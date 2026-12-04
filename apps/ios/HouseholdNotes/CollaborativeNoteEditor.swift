@@ -42,6 +42,7 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
         var deliveredText = ""
         private var applying = false
         private var composing = false
+        private var scheduledInput: Task<Void, Never>?
         private var scheduledSelection: Task<Void, Never>?
 
         init(_ parent: CollaborativeNoteEditor) { self.parent = parent }
@@ -91,13 +92,25 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
             guard !applying else { return }
             let marked = view.markedTextRange != nil
             let value = view.text ?? ""
-            if !marked, !deliveredText.utf16.elementsEqual(value.utf16) {
-                deliveredText = value
-                parent.onEdit(value)
+            let changed = !deliveredText.utf16.elementsEqual(value.utf16)
+            if (marked || changed) && !composing {
+                composing = true
+                parent.onComposition(true)
             }
-            if marked != composing {
-                composing = marked
-                parent.onComposition(marked)
+
+            // UIKit can deliver selection callbacks during a SwiftUI update. Commit on the next main-actor turn.
+            scheduledInput?.cancel()
+            if !marked, composing {
+                scheduledInput = Task { @MainActor in
+                    guard !Task.isCancelled else { return }
+                    if changed {
+                        deliveredText = value
+                        parent.onEdit(value)
+                    }
+                    composing = false
+                    parent.onComposition(false)
+                    scheduleSelection(view)
+                }
             }
             (view.superview as? Surface)?.overlay.setNeedsDisplay()
             scheduleSelection(view)
