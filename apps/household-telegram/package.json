@@ -1,0 +1,22 @@
+{
+  "name": "@household/telegram",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "24.x" },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "pilot": "node src/main.ts run",
+    "pilot:status": "node src/main.ts status",
+    "pilot:close-uncertain": "node src/main.ts close-uncertain"
+  },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.2",
+    "typescript": "5.9.3"
+  }
+}
