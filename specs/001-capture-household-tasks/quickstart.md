@@ -1,6 +1,6 @@
 # Quickstart: Verify household task capture
 
-Live checks run only in Household Mgmt Staging.
+Live task commands run only in Household Mgmt Staging. The shared Telegram bot delivers updates to the permanent Kind2 webhook.
 
 ## Local checks
 
@@ -14,17 +14,13 @@ npm --prefix apps/household-telegram test
 
 The suite should cover the real command handler with fake boundaries, the real Markdown and SQLite stores in temporary directories, blocked traffic before Pi, conflict handling, replay, and restart at the write-intent and replacement boundaries. Confirm that an uncertain Telegram reply never creates a second task. Simulate a manual edit completed before confirmation and verify it survives. Test the supported pause-and-edit protocol separately.
 
-## Live staging setup
+## Deployed staging setup
 
-1. Provision a bot identity installed only in Household Mgmt Staging. Keep Telegram privacy mode enabled initially. Confirm it receives addressed commands and can reply in one named staging topic. The production bot belongs to Household Mgmt and is unsuitable for staging-only polling while it remains there.
-2. Use a private, local, unsynced directory outside the checkout for the staging `tasks.md`, state, and operator configuration. Initialize `tasks.md` as a readable, valid empty task list. Configure the IDs for bot identity, staging chat, named topic, requesting/confirming testers, and household operator. Verify the bot has no active webhook or competing poller. Do not fetch production updates to discover IDs.
-3. Set the approved provider/model and fingerprints for at least three synthetic or explicitly approved capture texts. Agree the expected Markdown entries and cutoff. Run the same examples manually first. Record active time and accuracy. Inject the staging token as `HOUSEHOLD_TELEGRAM_TOKEN` and the approved provider key as `HOUSEHOLD_MODEL_API_KEY` from the operator's private environment. See the [operator contract](contracts/telegram-pilot.md) and [data model](data-model.md) for what the config and status contain.
-4. Set `HOUSEHOLD_PILOT_CONFIG` to the absolute path of the private configuration. Run the service, which starts paused for a new pilot. Check status in another shell with the same config path, then send `/resume@<bot>` as the staging operator.
+1. In a named topic in **Household Mgmt Staging**, send `/setup@transparent_agent_bot` as the designated Telegram account. The bot binds that topic and starts paused.
+2. Send `/resume@transparent_agent_bot`. After the acknowledgment, send `/capture@transparent_agent_bot Refill the guest-room water jug` and use the exact confirmation command from the preview.
+3. Check `https://household-bot.f7z.io/healthz` and use local operator status on Kind2 for workflow state. Production updates can reach the webhook, then fail staging routing before Pi or storage.
 
-```sh
-npm --prefix apps/household-telegram run pilot -- --config "$HOUSEHOLD_PILOT_CONFIG"
-npm --prefix apps/household-telegram run pilot:status -- --config "$HOUSEHOLD_PILOT_CONFIG"
-```
+The Kind2 service uses `/var/lib/household-telegram` for state, `/etc/household-telegram.env` for credentials, and loopback port `3417` behind Caddy. `HOUSEHOLD_TELEGRAM_TOKEN` and `HOUSEHOLD_WEBHOOK_SECRET` are required for an alternate installation. Set a provider credential only for a provider requiring one. The local Ollama backend runs on Kind2.
 
 ## Private configuration
 
@@ -45,8 +41,8 @@ Save the operator configuration with mode `0600` and give its staging directory 
   "operators": [
     10001
   ],
-  "provider": "openai",
-  "model": "gpt-4o-mini",
+  "provider": "ollama",
+  "model": "qwen2.5:1.5b",
   "approvedFingerprints": [
     "f1bfd9d145414937f4e2855817dea92b1e8fc6a56461b8a2e0f679941d758d21",
     "672a50e0df3e4ea0e4bb4fd45919e812404d41bc64a4511af90bc32fdec6b344",

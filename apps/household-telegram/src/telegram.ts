@@ -1,4 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises';
 import type { Configuration } from './config.ts';
 
 export type Update = {
@@ -6,8 +5,8 @@ export type Update = {
   message?: {
     message_id: number;
     date: number;
-    chat: { id: number; type: string; is_forum?: boolean };
-    from?: { id: number; is_bot: boolean };
+    chat: { id: number; type: string; is_forum?: boolean; title?: string };
+    from?: { id: number; is_bot: boolean; username?: string };
     sender_chat?: unknown;
     is_topic_message?: boolean;
     message_thread_id?: number;
@@ -29,12 +28,14 @@ export class TelegramError extends Error {
   }
 }
 
+type Destination = Pick<Configuration, 'botId' | 'botUsername'> & Partial<Pick<Configuration, 'chatId' | 'topicId'>>;
+
 export class Telegram {
-  private readonly config: Configuration;
+  private readonly config: Destination;
   private readonly endpoint: string;
   private readonly request: typeof fetch;
 
-  constructor(config: Configuration, token: string, request: typeof fetch = fetch) {
+  constructor(config: Destination, token: string, request: typeof fetch = fetch) {
     if (!/^\d{7,15}:[A-Za-z0-9_-]{30,}$/.test(token) || Number(token.split(':')[0]) !== config.botId) {
       throw new TelegramError(401);
     }
@@ -66,24 +67,14 @@ export class Telegram {
     if (bot.id !== this.config.botId || bot.is_bot !== true || bot.username?.toLowerCase() !== this.config.botUsername) {
       throw new TelegramError(401);
     }
-    const webhook = await this.call<{ url: string }>('getWebhookInfo', {}, 10_000);
-    if (webhook.url !== '') throw new TelegramError(409);
+    if (this.config.chatId === undefined) return;
     const chat = await this.call<{ id: number; type: string; title?: string; is_forum?: boolean }>('getChat', { chat_id: this.config.chatId }, 10_000);
     if (chat.id !== this.config.chatId || chat.type !== 'supergroup' || chat.is_forum !== true ||
       chat.title !== 'Household Mgmt Staging') throw new TelegramError(403);
   }
 
-  async poll(offset: number | null, signal: AbortSignal): Promise<Update[]> {
-    const updates = await this.call<Update[]>('getUpdates', {
-      ...(offset === null ? {} : { offset }), limit: 25, timeout: 25, allowed_updates: ['message'],
-    }, 35_000, signal);
-    if (!Array.isArray(updates) || updates.some(update => !Number.isSafeInteger(update?.update_id) || update.update_id < 1)) {
-      throw new TelegramError(503);
-    }
-    return updates.sort((a, b) => a.update_id - b.update_id);
-  }
-
   async reply(text: string): Promise<Delivery> {
+    if (this.config.chatId === undefined || this.config.topicId === undefined) return 'failed';
     try {
       const result = await this.call<{ chat?: { id?: number }; message_thread_id?: number; is_topic_message?: boolean }>('sendMessage', {
         chat_id: this.config.chatId, message_thread_id: this.config.topicId, text, link_preview_options: { is_disabled: true },
@@ -94,10 +85,4 @@ export class Telegram {
       return error instanceof TelegramError && error.code >= 400 && error.code < 500 ? 'failed' : 'unknown';
     }
   }
-}
-
-export async function pollBackoff(error: unknown, failures: number, signal: AbortSignal): Promise<void> {
-  if (!(error instanceof TelegramError) || [400, 401, 403, 404, 409].includes(error.code)) throw error;
-  const ms = Math.max(error.retryAfter * 1000, Math.min(30_000, 500 * 2 ** Math.min(failures, 6)));
-  await delay(ms, undefined, { signal });
 }

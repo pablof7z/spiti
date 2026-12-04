@@ -13,8 +13,8 @@ Paths are relative to the repository root. `[P]` marks independent work after it
 ## Phase 2: Foundational
 
 - [X] T002 Implement validated configuration and isolated operator paths in `apps/household-telegram/src/config.ts`. Map `Configuration.botId`, `Configuration.botUsername`, `Configuration.chatId`, `Configuration.topicId`, `Configuration.requesters`, `Configuration.confirmers`, `Configuration.operators`, `Configuration.provider`, `Configuration.model`, `Configuration.approvedFingerprints`, and `Configuration.directory` to [data-model.md](data-model.md#implementation-field-names). Keep credentials separate and reject unsafe staging paths.
-- [X] T003 [P] Implement SQLite initialization, state, and replay receipts in `apps/household-telegram/src/task-store.ts`. Map `Pilot state.identity`, `Pilot state.paused`, `Pilot state.generation`, `Pilot state.earliestMessage`, `Pilot state.offset`, `Pilot state.lastPoll`, `Outcome entry.messageKey`, `Outcome entry.kind`, `Outcome entry.disposition`, `Outcome entry.at`, `Outcome entry.reason`, and `Outcome entry.proposalId` to [data-model.md](data-model.md#implementation-field-names).
-- [X] T004 [P] Implement the narrow Telegram transport in `apps/household-telegram/src/telegram.ts`, with identity and webhook preflight, typed failures, named-topic outbound routing, exclusive polling, cursor resets, and bounded timeouts and retry behavior.
+- [X] T003 [P] Implement SQLite initialization, state, and replay receipts in `apps/household-telegram/src/task-store.ts`. Map `Pilot state.identity`, `Pilot state.paused`, `Pilot state.generation`, `Pilot state.earliestMessage`, `Outcome entry.messageKey`, `Outcome entry.kind`, `Outcome entry.disposition`, `Outcome entry.at`, `Outcome entry.reason`, and `Outcome entry.proposalId` to [data-model.md](data-model.md#implementation-field-names).
+- [X] T004 [P] Implement the narrow Telegram transport in `apps/household-telegram/src/telegram.ts`, and `apps/household-telegram/src/webhook.ts` with bot identity checks, authenticated webhook intake, named-topic outbound routing, serialized handling, and bounded timeouts.
 
 ## Phase 3: User Story 1 - Capture an agreed task (Priority: P1)
 
@@ -49,7 +49,7 @@ Paths are relative to the repository root. `[P]` marks independent work after it
 ## Phase 6: Polish & Cross-Cutting Concerns
 
 - [X] T014 Verify a clean install, typecheck, and full test suite on Node 24, then confirm the documented commands in `specs/001-capture-household-tasks/quickstart.md` match `apps/household-telegram/package.json`.
-- [ ] T015 Run the live staging scenarios and manual baseline comparison from `specs/001-capture-household-tasks/quickstart.md` once the staging-only identity, route, authorized fixtures and provider, and permission to send test messages are available. Record results with the guide's verification steps.
+- [ ] T015 Run the live staging scenarios and manual baseline comparison from `specs/001-capture-household-tasks/quickstart.md` using the shared bot after enrolling the intended staging route and confirming fixture/model behavior. Record results with the guide's verification steps.
 
 ## Dependencies & Execution Order
 
@@ -63,8 +63,8 @@ After the foundations, T005 owns tests and T006 owns the Pi adapter. Write the t
 
 ## Implementation Strategy
 
-Demonstrate US1 locally, then complete US2 isolation and US3 recovery before testing Telegram. The staging pilot stays limited to one approved update type and one designated record. The staging-only identity and baseline are activation inputs, so complete local work even if either is pending.
+Demonstrate US1 locally, then complete US2 isolation and US3 recovery before testing Telegram. The staging pilot stays limited to one approved update type and one designated record. Staging topic enrollment and the manual baseline are activation inputs.
 
 ## Verification status
 
-Local verification passed on Node 24.23.0 with a clean dependency install, type checking, 16 tests, and a credential-free CLI smoke check. T015 remains open while the deployed staging identity and its configuration are being identified.
+Local verification passed on Node 24.23.0 with a clean dependency install, type checking, and 18 tests. Pi also produced all three synthetic proposals through local Ollama on Kind2. The Kind2 service and shared Telegram webhook are deployed. T015 remains open until the staging topic is enrolled and the real Telegram task round trip is verified.

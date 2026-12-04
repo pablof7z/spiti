@@ -1,69 +1,94 @@
+import { existsSync, lstatSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Capture } from './capture.ts';
 import { loadConfiguration, PilotError } from './config.ts';
+import type { Configuration } from './config.ts';
+import { enroll } from './enrollment.ts';
 import { piProposer } from './propose.ts';
 import { TaskStore, workerLock } from './task-store.ts';
-import { pollBackoff, Telegram, TelegramError } from './telegram.ts';
+import { Telegram, TelegramError } from './telegram.ts';
+import { webhook } from './webhook.ts';
 
 async function main(): Promise<void> {
   process.umask(0o077);
   const [mode, ...args] = process.argv.slice(2);
   if (!['run', 'status', 'close-uncertain'].includes(mode)) throw new PilotError('unknown_operator_command');
   const { values } = parseArgs({ args, options: { config: { type: 'string' }, proposal: { type: 'string' } } });
-  const config = loadConfiguration(values.config);
+  const path = values.config;
+  if (!path || !isAbsolute(path)) throw new PilotError('absolute_config_path_required');
+  const config = existsSync(path) ? loadConfiguration(path) : undefined;
   if (mode === 'status') {
+    if (!config) { console.log('Awaiting staging setup.'); return; }
     const store = new TaskStore(config, true);
     try { console.log(JSON.stringify(store.status(), null, 2)); } finally { store.close(); }
     return;
   }
-  const unlock = workerLock(config.directory);
+  const directory = config?.directory ?? dirname(resolve(path));
+  const info = lstatSync(directory);
+  if (!info.isDirectory() || (info.mode & 0o077) !== 0 || realpathSync(directory) !== directory ||
+    (process.getuid && info.uid !== process.getuid())) throw new PilotError('unsafe_staging_directory');
+  const unlock = workerLock(directory);
+  let store: TaskStore | undefined;
   try {
-    const store = new TaskStore(config);
-    try {
+    if (mode === 'close-uncertain') {
+      if (!config || !values.proposal) throw new PilotError('proposal_reference_required');
+      store = new TaskStore(config);
       store.reconcile();
-      if (mode === 'close-uncertain') {
-        if (!values.proposal) throw new PilotError('proposal_reference_required');
-        if (store.proposal(values.proposal)?.state === 'uncertain') store.closeUncertain(values.proposal);
-        else if (!['applied', 'failed', 'uncertain_closed'].includes(store.proposal(values.proposal)?.state ?? '')) {
-          throw new PilotError('paused_uncertain_attempt_required');
-        }
-        console.log('Attempt reconciled or closed. Check local status before resuming.');
-        return;
+      if (store.proposal(values.proposal)?.state === 'uncertain') store.closeUncertain(values.proposal);
+      else if (!['applied', 'failed', 'uncertain_closed'].includes(store.proposal(values.proposal)?.state ?? '')) {
+        throw new PilotError('paused_uncertain_attempt_required');
       }
-      const bot = new Telegram(config, process.env.HOUSEHOLD_TELEGRAM_TOKEN ?? '');
-      const propose = piProposer(config.provider, config.model, process.env.HOUSEHOLD_MODEL_API_KEY ?? '');
+      console.log('Attempt reconciled or closed. Check local status before resuming.');
+      return;
+    }
+    const token = process.env.HOUSEHOLD_TELEGRAM_TOKEN ?? '';
+    const enrollment = {
+      botId: Number(process.env.HOUSEHOLD_BOT_ID), botUsername: (process.env.HOUSEHOLD_BOT_USERNAME ?? '').toLowerCase(),
+      owner: (process.env.HOUSEHOLD_ENROLL_OWNER ?? '').toLowerCase(), directory,
+      provider: process.env.HOUSEHOLD_PROVIDER ?? 'ollama', model: process.env.HOUSEHOLD_MODEL ?? 'qwen2.5:1.5b',
+    };
+    let capture: Capture | undefined;
+    const activate = async (target: Configuration, persist: boolean) => {
+      const bot = new Telegram(target, token);
       await bot.preflight();
+      const propose = piProposer(target.provider, target.model, process.env.HOUSEHOLD_MODEL_API_KEY ?? '');
+      if (persist) writeFileSync(path, `${JSON.stringify(target, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+      store = new TaskStore(target);
+      store.reconcile();
       if (!store.ready() && !store.state().paused) store.pause();
-      const abort = new AbortController();
-      process.once('SIGINT', () => abort.abort());
-      process.once('SIGTERM', () => abort.abort());
-      const capture = new Capture(config, store, propose, text => bot.reply(text));
-      const seconds = () => Math.floor(Date.now() / 1000);
-      let failures = 0;
-      if (seconds() - store.state().lastPoll >= 7 * 86400) store.advance(null, seconds());
-      console.log(store.state().paused ? 'Telegram staging poller started in pause.' : 'Telegram staging poller started.');
-      while (!abort.signal.aborted) {
-        const offset = store.state().offset;
-        let updates;
-        try { updates = await bot.poll(offset, abort.signal); }
-        catch (error) {
-          if (abort.signal.aborted) break;
-          failures += 1;
-          if (failures === 1) console.error(error instanceof TelegramError ? error.message : 'poll_failed');
-          try { await pollBackoff(error, failures, abort.signal); }
-          catch (backoff) { if (!abort.signal.aborted) throw backoff; }
-          continue;
-        }
-        failures = 0;
-        for (const update of updates) {
-          if (abort.signal.aborted) break;
-          await capture.handle(update);
-          store.advance(update.update_id + 1, seconds());
-        }
-        if (updates.length === 0) store.advance(null, seconds());
+      capture = new Capture(target, store, propose, text => bot.reply(text));
+      if (persist) await bot.reply(`Staging topic configured. The pilot is paused. Use /resume@${target.botUsername} to start.`);
+    };
+    if (config) await activate(config, false);
+    else {
+      if (!/^[a-z0-9_]{5,32}$/.test(enrollment.owner) || !/^[a-z0-9_]{5,32}$/.test(enrollment.botUsername)) {
+        throw new PilotError('enrollment_configuration_required');
       }
-    } finally { store.close(); }
-  } finally { unlock(); }
+      await new Telegram(enrollment, token).preflight();
+    }
+    const server = webhook(process.env.HOUSEHOLD_WEBHOOK_SECRET ?? '', async update => {
+      if (capture) return capture.handle(update);
+      const target = enroll(update, enrollment);
+      if (target) {
+        try { await activate(target, true); }
+        catch (error) {
+          if (existsSync(path) && !capture) setImmediate(() => process.kill(process.pid, 'SIGTERM'));
+          throw error;
+        }
+      }
+    }, () => capture !== undefined);
+    const port = Number(process.env.HOUSEHOLD_WEBHOOK_PORT ?? 3417);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new PilotError('invalid_webhook_port');
+    const stopped = new Promise<void>((done, reject) => {
+      server.once('error', reject);
+      server.once('close', done);
+    });
+    server.listen(port, '127.0.0.1', () => console.log('Telegram webhook ready.'));
+    process.once('SIGINT', () => server.close());
+    process.once('SIGTERM', () => server.close());
+    await stopped;
+  } finally { store?.close(); unlock(); }
 }
 
 main().catch(error => {

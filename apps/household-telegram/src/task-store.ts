@@ -12,7 +12,6 @@ import type { Delivery } from './telegram.ts';
 
 type State = {
   identity: string; paused: boolean; generation: number; earliestMessage: number;
-  offset: number | null; lastPoll: number;
 };
 type ProposalState = 'awaiting_preview' | 'pending' | 'declined' | 'invalidated' | 'applying' |
   'conflicted' | 'failed' | 'applied' | 'uncertain' | 'uncertain_closed';
@@ -97,13 +96,13 @@ export class TaskStore {
         CREATE TABLE IF NOT EXISTS outcomes (message_key TEXT PRIMARY KEY, body TEXT NOT NULL);
       `);
       const existing = this.db.prepare('SELECT body FROM pilot WHERE id=1').get();
-      if (!existing) this.writeState({ identity: this.identity, paused: true, generation: 0, earliestMessage: 0, offset: null, lastPoll: 0 });
+      if (!existing) this.writeState({ identity: this.identity, paused: true, generation: 0, earliestMessage: 0 });
       else if (this.state().identity !== this.identity) {
         if (!this.state().paused || this.proposals().some(p => ['applying', 'uncertain'].includes(p.state))) {
           throw new PilotError('pause_and_reconcile_before_configuration_change');
         }
         this.pause();
-        this.writeState({ ...this.state(), identity: this.identity, offset: null, lastPoll: 0 });
+        this.writeState({ ...this.state(), identity: this.identity });
       }
     } catch (error) {
       this.db.close();
@@ -127,10 +126,6 @@ export class TaskStore {
     this.db.exec('BEGIN IMMEDIATE');
     try { action(); this.db.exec('COMMIT'); }
     catch (error) { this.db.exec('ROLLBACK'); throw error; }
-  }
-
-  advance(offset: number | null, seconds: number): void {
-    this.writeState({ ...this.state(), offset, lastPoll: seconds });
   }
 
   seen(messageKey: string): boolean {

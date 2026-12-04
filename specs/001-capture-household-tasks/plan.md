@@ -16,10 +16,10 @@ An authorized tester in one named Household Mgmt Staging topic requests a task, 
 | Primary dependencies | Pi Agent Core and Pi AI `1.8.0`, Telegram Bot API over built-in `fetch`, and `node:sqlite`. Pin the operator-approved provider and model at startup. |
 | Storage | One private local staging directory containing `tasks.md`, the SQLite state file, and transient same-directory write files. Use SQLite rollback journaling in `DELETE` mode with `synchronous=EXTRA` and clear terminal candidate fields with `secure_delete=ON`. |
 | Testing | `node:test` with fake external boundaries and a temporary real SQLite/Markdown store. Use a dedicated bot and fixture record for the live checks. |
-| Target platform | Household Mac, local filesystem. One foreground service during the pilot. |
-| Project type and scope | One app under `apps/household-telegram/`, one poller, one named topic, one operation, one staging record. |
+| Target platform | Kind2 (Debian), one local staging directory, one persistent systemd service, and HTTPS terminated by Caddy. |
+| Project type and scope | One app under `apps/household-telegram/`, one authenticated webhook, one named topic, one operation, one staging record. |
 | Performance goal | Set the pilot cutoff with the household. Compare capture accuracy and median active time including review and correction against the same manual examples. Use bounded model calls and network timeouts. |
-| Constraints | Staging-only bot identity, explicit routing and role checks, synthetic or approved test fixtures, no tools in Pi, and a cooperative pause-before-edit rule for human saves. |
+| Constraints | Existing shared bot identity with staging routing and role checks, synthetic or approved test fixtures, no tools in Pi, and a cooperative pause-before-edit rule for human saves. |
 
 ## Constitution Check
 
@@ -31,7 +31,7 @@ An authorized tester in one named Household Mgmt Staging topic requests a task, 
 | Reliable and reversible changes | Pass under the pilot's cooperative writing boundary. | The store validates revision, records write intent, syncs and verifies replacement, and preserves a terminal outcome across retries. The operator pauses and checks recovery status before any manual save. |
 | Verification on real workflows | Pass. Staging acceptance and local failure tests can cover the spec. | The quickstart pairs the live success and boundary checks with repeatable storage, retry, and transport-failure cases. |
 
-The design passes the planning gates. Live staging verification and the comparison with manual capture are pending. A staging-only identity is a prerequisite because the supplied identity reportedly belongs to both groups. [Design research](research.md#telegram-transport-and-interaction)
+The design passes the planning gates. Live staging verification and the comparison with manual capture are pending. The project owner authorized the shared bot to receive updates from both groups. The app drops all updates outside the enrolled staging topic before model use or persistence. [Design research](research.md#telegram-transport-and-interaction)
 
 ## Project Structure
 
@@ -56,7 +56,9 @@ apps/household-telegram/
 ├── src/
 │   ├── main.ts           # Startup and local operator commands
 │   ├── config.ts         # Staging configuration and underlying path checks
-│   ├── telegram.ts       # Bot API, polling, named-topic routing and replies
+│   ├── telegram.ts       # Bot API identity checks and named-topic replies
+│   ├── webhook.ts        # Authenticated HTTP update intake
+│   ├── enrollment.ts    # One-time staging topic binding
 │   ├── capture.ts        # Requests, roles, proposal review, pause and outcomes
 │   ├── propose.ts        # Tool-free Pi session and validated task suggestion
 │   └── task-store.ts     # Markdown, durable workflow state and reconciliation

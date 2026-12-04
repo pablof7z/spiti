@@ -5,8 +5,8 @@
 | Entity | Fields and invariants |
 | --- | --- |
 | Configuration | Expected bot user ID and username, one staging supergroup ID and one named topic ID, numeric user ID sets for request/confirm/operate, approved provider/model, approved capture-text SHA-256 fingerprints, and one private staging data directory. Telegram and provider credentials are supplied separately. The record is the fixed `tasks.md` inside that directory. |
-| Pilot state | Configuration identity, paused flag, generation counter, earliest accepted message timestamp (reset on resume), last processed update offset, and last update/poll time. A new pilot starts paused. Changing bot, route, record, roles, or model policy requires a paused restart that invalidates pending proposals. Paths outside the staging directory and symlinked record destinations are rejected. |
-| Outcome entry | Stable identity based on the configured bot, chat, and Telegram message ID, plus event kind, disposition, timestamp, reason code, and associated proposal ID when present. No raw message bodies, URLs containing credentials, model responses, or record contents. Ignored ordinary events only advance the cursor. |
+| Pilot state | Configuration identity, paused flag, generation counter, earliest accepted message timestamp (reset on resume). A new pilot starts paused. Changing bot, route, record, roles, or model policy requires a paused restart that invalidates pending proposals. Paths outside the staging directory and symlinked record destinations are rejected. |
+| Outcome entry | Stable identity based on the configured bot, chat, and Telegram message ID, plus event kind, disposition, timestamp, reason code, and associated proposal ID when present. No raw message bodies, URLs containing credentials, model responses, or record contents. Ignored ordinary events create no outcome entry. |
 | Proposal | Opaque display ID, originating request key, pilot generation, author ID, validated task fields while open, preview delivery status, initial record digest, lifecycle state, and optional write intent with pre/post digests and operation ID. One request key creates at most one proposal. Keep terminal metadata as replay evidence during the pilot and remove the candidate content at terminal transition. |
 | Markdown task | One unchecked task line with summary, optional owner/timing/context, and an inline HTML comment `<!-- household-task:<proposal-id> -->`. The Markdown line is the task. The ID links it to status and identifies the exact addition for correction. The state database does not serve a separate task list. |
 
@@ -28,7 +28,7 @@ The staging record retains the approved task rendered as Markdown. Pending candi
 | Entity | Field names |
 | --- | --- |
 | Configuration | `botId`, `botUsername`, `chatId`, `topicId`, `requesters`, `confirmers`, `operators`, `provider`, `model`, `approvedFingerprints`, `directory`. |
-| Pilot state | `identity`, `paused`, `generation`, `earliestMessage`, `offset`, `lastPoll`. |
+| Pilot state | `identity`, `paused`, `generation`, `earliestMessage`. |
 | Outcome entry | `messageKey`, `kind`, `disposition`, `at`, `reason`, `proposalId`. |
 | Proposal | `id`, `requestKey`, `generation`, `authorId`, `task`, `previewDelivery`, `baseDigest`, `state`, `intent`, `resultDelivery`. The intent contains `beforeDigest`, `afterDigest`, and the operation ID, which is the proposal ID. |
 | Markdown task | `summary`, `owner`, `timing`, `context`, `operationId`. The [proposal contract](contracts/telegram-pilot.md#pi-proposal-boundary) defines field shape and limits. |

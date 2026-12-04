@@ -65,7 +65,7 @@ export class Capture {
     if (state.paused || message.date <= state.earliestMessage) { mark('blocked', 'paused_or_stale'); return; }
     if (kind === 'capture') {
       if (this.store.hasProposal(key)) { mark('replayed', 'request_already_handled'); return; }
-      if (!argument || argument.length > 800 || !config.approvedFingerprints.includes(fingerprint(argument))) {
+      if (!argument || argument.length > 160 || !config.approvedFingerprints.includes(fingerprint(argument))) {
         mark('blocked', 'fixture_not_approved');
         await this.reply('That capture is outside the approved staging examples. Use an approved example.');
         return;
