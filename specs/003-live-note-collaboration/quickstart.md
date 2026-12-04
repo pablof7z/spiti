@@ -61,3 +61,10 @@ xcodebuildmcp simulator test --project-path apps/ios/HouseholdNotes.xcodeproj \
 | Fallback | Disable the live Caddy route, keeping the sync route active. Edit, disconnect, and reconnect. Restore the live route. | Ordinary sync succeeds over polling. Live editing resumes after reconnection with existing drafts and notes available. |
 
 Use the [base pilot recovery guide](../002-collaborative-ios-notes/quickstart.md#pause-and-recovery) for durable-service issues. For a live-only issue, remove or revert the Caddy live route, reload Caddy, and verify polling with both phones. Keep the staging SQLite database and device checkpoints in place.
+
+## Verification record · 2026-12-04
+
+- Backend typecheck and all 15 tests passed, including credential rotation, live revocation, lease expiry, and restart with an open connection. All 16 iOS unit tests passed, including UTF-16 projection, composition ordering, and reconnect with the saved selection.
+- The two native UI review tests passed on the Household Notes UI Review iPhone simulator with iOS 26.5. Inspected light at standard size and dark at the largest accessibility text size. The synthetic collaborator's named caret and wrapped selection were visible with the keyboard open. At the largest size the initials indicator remained available when the inline tag had no space. The UI test found the collaborator's accessible name and verified uninterrupted typing. A full manual VoiceOver, Reduce Motion, and input-method review remains open.
+- Backend release `a64d2cb084fe` is active on kind2. The loopback live route rejected missing approval, relayed ten cursor changes in 5–18 ms, and delivered ten committed revision notices followed by public HTTPS sync in 41–74 ms. A disposable credential was revoked and its socket closed. These timings come from a script on kind2. The public WebSocket route and the two-phone latency trial remain open.
+- The shared Caddy configuration validated with the live route. Reload and the admin API timed out, so public HTTPS keeps serving the previous route set. The staged backend continues to serve the original sync API through that route set.

@@ -59,7 +59,7 @@ description: Dependency-ordered implementation tasks for live collaboration in H
 
 ## Phase 5 · Review and staging
 
-- [ ] T020 [P] Add the live WebSocket route to `apps/backend/deploy/notes-staging.f7z.io.caddy` alongside the existing routes. Validate the Caddy configuration before reloading.
+- [X] T020 [P] Add the live WebSocket route to `apps/backend/deploy/notes-staging.f7z.io.caddy` alongside the existing routes. Validate the Caddy configuration before reloading.
 - [ ] T021 [P] Run all local suites and the native UI review in `specs/003-live-note-collaboration/quickstart.md`. Inspect the synthetic screenshots and exercise keyboard, selection, IME input, VoiceOver names, Reduce Motion, color appearances, and large Dynamic Type using `apps/ios/DESIGN.md`.
 - [ ] T022 Roll out the backend and Caddy route on kind2 before installing the updated iOS build. Verify loopback readiness, denial on the public live route, and sync from an existing client using `specs/003-live-note-collaboration/quickstart.md` and `apps/backend/deploy/household-notes-staging.service`.
 - [ ] T023 Install the same signed Staging build on both phones and run the complete two-phone trial in `specs/003-live-note-collaboration/quickstart.md`. Record the latency samples, convergence, expiry and recovery results, and access checks. Exercise live-route rollback and verify polling before restoring the route.
