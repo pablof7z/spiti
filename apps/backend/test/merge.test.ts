@@ -3,19 +3,25 @@ import test from 'node:test';
 import { merge } from '../src/merge.ts';
 
 test('combines adjacent, disjoint edits without normalizing text', () => {
-  assert.deepEqual(merge('0123456789', '012AA56789', '01234BB789'), { body: '012AABB789', review: false });
-  assert.deepEqual(merge('👨‍👩‍👦\t\né', '👨‍👩‍👧\t\né', '👨‍👩‍👦\t\nê'), { body: '👨‍👩‍👧\t\nê', review: false });
+  assert.equal(merge('0123456789', '012AA56789', '01234BB789'), '012AABB789');
+  assert.equal(merge('👨‍👩‍👦\t\né', '👨‍👩‍👧\t\né', '👨‍👩‍👦\t\nê'), '👨‍👩‍👧\t\nê');
+  assert.equal(merge('milk\nsalt\npear', 'milk\nsea salt\napple', 'oat milk\nsalt\npear'),
+    'oat milk\nsea salt\napple');
 });
 
-test('applies identical edits once and detects competing insertions and repeated text', () => {
-  assert.deepEqual(merge('abc', 'a!bc', 'a!bc'), { body: 'a!bc', review: false });
-  assert.deepEqual(merge('abc', 'a!bc', 'a?bc'), { body: 'a?bc', review: true });
-  assert.equal(merge('🙂🙂🙂', '🙂🙂', '🤔🙂🙂').review, true);
+test('keeps both list additions at the same spot and applies identical edits once', () => {
+  assert.equal(merge('milk\nsalt', 'milk\nbread\nsalt', 'milk\noats\nsalt'), 'milk\noats\nbread\nsalt');
+  assert.equal(merge('milk', 'milk\nbread', 'milk\noats'), 'milk\noats\nbread');
+  assert.equal(merge('milk', 'milk\nbread', 'milk\noats\n'), 'milk\noats\nbread');
+  assert.equal(merge('milk\n', 'milk\nbread', 'milk\noats'), 'milk\noats\nbread');
+  assert.equal(merge('milk\n', 'milk\nbread', 'milk\noats\n'), 'milk\noats\nbread');
+  assert.equal(merge('milk\r\n', 'milk\r\nbread\r\n', 'milk\r\noats\r\n'), 'milk\r\noats\r\nbread\r\n');
+  assert.equal(merge('milk', 'milk\nbread', 'milk\nbread'), 'milk\nbread');
 });
 
-test('keeps the head at an overlap and merges the independent tail', () => {
-  assert.deepEqual(
-    merge('milk\nsalt\npear', 'bread\nsalt\napple', 'oats\nsalt\npear'),
-    { body: 'oats\nsalt\napple', review: true },
-  );
+test('takes the incoming wording at an overlap and merges independent lines', () => {
+  assert.equal(merge('abc', 'a!bc', 'a?bc'), 'a!bc');
+  assert.equal(merge('🙂🙂🙂', '🙂🙂', '🤔🙂🙂'), '🙂🙂');
+  assert.equal(merge('milk\nsalt\npear', 'bread\nsalt\npear', 'oats\nsalt\napple'), 'bread\nsalt\napple');
+  assert.equal(merge('milk\npear', 'bread\npear', 'oats\napple'), 'bread\napple');
 });

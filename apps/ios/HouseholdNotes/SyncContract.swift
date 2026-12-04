@@ -25,6 +25,7 @@ enum EditBase: Codable, Equatable {
 }
 
 struct Mutation: Codable, Equatable {
+    // A previous app build can have a frozen review action in its checkpoint.
     enum Kind: String, Codable { case write, resolveReview }
     let kind: Kind
     let mutationID: UUID
@@ -40,14 +41,6 @@ struct Mutation: Codable, Equatable {
         self.noteID = noteID
         self.base = base
         self.body = body
-    }
-
-    init(resolving reviewID: UUID, noteID: UUID, revision: Int) {
-        kind = .resolveReview
-        mutationID = UUID()
-        self.noteID = noteID
-        expectedRevision = revision
-        self.reviewID = reviewID
     }
 
     private enum Keys: String, CodingKey {
@@ -72,26 +65,16 @@ struct Mutation: Codable, Equatable {
 
 struct SyncRequest: Codable { let mutation: Mutation? }
 
-struct Review: Codable, Equatable, Identifiable {
-    let reviewID: UUID
-    let baseText: String
-    let headText: String
-    let submittedText: String
-    var id: UUID { reviewID }
-}
-
 struct SharedNote: Codable, Equatable {
     let noteID: UUID
     let revision: Int
     let body: String
-    let reviews: [Review]
 }
 
 struct Receipt: Codable, Equatable {
     let mutationID: UUID
     let noteID: UUID
     let revision: Int
-    let reviewIDs: [UUID]
 }
 
 struct Exchange: Codable {

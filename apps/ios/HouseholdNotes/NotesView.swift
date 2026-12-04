@@ -7,7 +7,6 @@ struct NotesView: View {
     let showsApproval: Bool
     @State private var path: [UUID] = []
     @State private var settings = false
-    @State private var reviewNote: UUID?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -16,10 +15,7 @@ struct NotesView: View {
                     VStack(alignment: .leading) {
                         Text(store.text(for: note.id).split(whereSeparator: \.isNewline).first.map(String.init) ?? "Untitled")
                             .lineLimit(1)
-                        if !note.reviews.isEmpty {
-                            Label("Review edits", systemImage: "exclamationmark.bubble")
-                                .font(.caption).foregroundStyle(.secondary)
-                        } else if note.pending && showsApproval {
+                        if note.pending && showsApproval {
                             Text("Waiting to sync").font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -48,9 +44,6 @@ struct NotesView: View {
                     if store.didFailSave(id) {
                         Button("Couldn't save. Retry") { store.retrySave(id) }.padding()
                     }
-                    if let note = store.note(id), !note.reviews.isEmpty {
-                        Button("Review edits") { reviewNote = id }.padding()
-                    }
                     TextEditor(text: Binding(get: { store.text(for: id) }, set: { store.edit(id, text: $0) }))
                         .accessibilityLabel("Note text")
                         .padding(.horizontal)
@@ -71,9 +64,6 @@ struct NotesView: View {
         }
         .sheet(isPresented: $settings) {
             SettingsView(store: store, credential: credential, showsApproval: showsApproval)
-        }
-        .sheet(isPresented: Binding(get: { reviewNote != nil }, set: { if !$0 { reviewNote = nil } })) {
-            if let id = reviewNote { ReviewView(store: store, noteID: id) }
         }
     }
 }

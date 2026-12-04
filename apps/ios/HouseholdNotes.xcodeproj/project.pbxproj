@@ -9,9 +9,7 @@
 /* Begin PBXBuildFile section */
 		26290DA01BC30860AD60EF48 /* SyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E91C9AADD176CB635D0110 /* SyncTests.swift */; };
 		2B4D333BDFDE989CFEC45F90 /* SyncCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B350399F60C1D62C08BBE92 /* SyncCoordinator.swift */; };
-		351BD9DC46DEC39AC06E460C /* ReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73BAE30CF7D31B09D7F5C87F /* ReviewView.swift */; };
 		487C71A80A80F995A89BCA7A /* HouseholdNotesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1B49301DA868D126B1DEE6 /* HouseholdNotesApp.swift */; };
-		5C5447C94DE88F567D462776 /* ReviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05A7DD0A8AF4ED73E6097398 /* ReviewTests.swift */; };
 		5FD631DD1B7888BB0FD0D9A7 /* OfflineNotesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B1DF483DA1CB7866FBF763E /* OfflineNotesTests.swift */; };
 		66EA3CD0FA77408892C4205E /* SettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1DCBE84279EDE86FAE7EE5D /* SettingsTests.swift */; };
 		6875CD60B8CA39433673FB78 /* InviteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D31B5E0B735BF9379AFFDE6 /* InviteTests.swift */; };
@@ -36,7 +34,6 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		05A7DD0A8AF4ED73E6097398 /* ReviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewTests.swift; sourceTree = "<group>"; };
 		1B1D6933001E53066E0174F3 /* SyncContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncContract.swift; sourceTree = "<group>"; };
 		1B1DF483DA1CB7866FBF763E /* OfflineNotesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineNotesTests.swift; sourceTree = "<group>"; };
 		1D31B5E0B735BF9379AFFDE6 /* InviteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InviteTests.swift; sourceTree = "<group>"; };
@@ -44,7 +41,6 @@
 		4C1B49301DA868D126B1DEE6 /* HouseholdNotesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HouseholdNotesApp.swift; sourceTree = "<group>"; };
 		5C050756707D34388EFF477A /* SyncClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncClient.swift; sourceTree = "<group>"; };
 		72D8BDFB0AA33B048940540E /* NotesInvite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesInvite.swift; sourceTree = "<group>"; };
-		73BAE30CF7D31B09D7F5C87F /* ReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewView.swift; sourceTree = "<group>"; };
 		7B350399F60C1D62C08BBE92 /* SyncCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncCoordinator.swift; sourceTree = "<group>"; };
 		93D2E33B658452CE4E938298 /* NoteStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteStore.swift; sourceTree = "<group>"; };
 		9D54BB992BF458B9441DDD93 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -80,7 +76,6 @@
 			children = (
 				1D31B5E0B735BF9379AFFDE6 /* InviteTests.swift */,
 				1B1DF483DA1CB7866FBF763E /* OfflineNotesTests.swift */,
-				05A7DD0A8AF4ED73E6097398 /* ReviewTests.swift */,
 				A1DCBE84279EDE86FAE7EE5D /* SettingsTests.swift */,
 				A0E91C9AADD176CB635D0110 /* SyncTests.swift */,
 			);
@@ -96,7 +91,6 @@
 				72D8BDFB0AA33B048940540E /* NotesInvite.swift */,
 				93D2E33B658452CE4E938298 /* NoteStore.swift */,
 				DF6BA86D3D501039B3720A65 /* NotesView.swift */,
-				73BAE30CF7D31B09D7F5C87F /* ReviewView.swift */,
 				9D54BB992BF458B9441DDD93 /* SettingsView.swift */,
 				5C050756707D34388EFF477A /* SyncClient.swift */,
 				1B1D6933001E53066E0174F3 /* SyncContract.swift */,
@@ -185,7 +179,6 @@
 				FEC1DA4C38DFAC09D41AB962 /* NoteStore.swift in Sources */,
 				CC242611CBFD93E274081B81 /* NotesInvite.swift in Sources */,
 				D149FBF58764E27C58E98D15 /* NotesView.swift in Sources */,
-				351BD9DC46DEC39AC06E460C /* ReviewView.swift in Sources */,
 				D13EA8A54D85DCD21FA115AC /* SettingsView.swift in Sources */,
 				8972C7596D27FC47259C1983 /* SyncClient.swift in Sources */,
 				8B4E4D5127B172F6E2584E3A /* SyncContract.swift in Sources */,
@@ -199,7 +192,6 @@
 			files = (
 				6875CD60B8CA39433673FB78 /* InviteTests.swift in Sources */,
 				5FD631DD1B7888BB0FD0D9A7 /* OfflineNotesTests.swift in Sources */,
-				5C5447C94DE88F567D462776 /* ReviewTests.swift in Sources */,
 				66EA3CD0FA77408892C4205E /* SettingsTests.swift in Sources */,
 				26290DA01BC30860AD60EF48 /* SyncTests.swift in Sources */,
 			);

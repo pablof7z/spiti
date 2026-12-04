@@ -41,20 +41,18 @@ Two household members change different parts of a shared note while offline. Whe
 
 ---
 
-### User Story 3 - Recover overlapping edits (Priority: P1)
+### User Story 3 - Merge overlapping edits automatically (Priority: P1)
 
-Two people replace the same text while offline. After syncing, each can see that the edits conflicted and recover either contribution from the app.
+Two people change the same passage or add items at the same spot in a shared note while offline. After syncing, both see the merged note and can keep editing it.
 
-**Why this priority** — A successful sync must leave each person's work recoverable.
-
-**Independent Test** — Have both devices replace the same sentence with different text while offline, then reconnect and open the note on both devices.
+**Independent Test** — Replace the same sentence differently on two offline devices, reconnect them in sequence, and reopen the note on both devices.
 
 **Acceptance Scenarios**
 
-1. **Given** two devices replace the same sentence with different wording while offline, **when** both catch up, **then** the note identifies the overlap and both wordings are available to review and reuse on either device.
-2. **Given** a device removes a passage while another rewrites that passage, **when** both catch up, **then** the note identifies the overlap and lets either device recover the rewrite.
-3. **Given** a conflict has been surfaced, **when** either user closes and reopens the app before reconciling the note, **then** the conflicting contributions remain available.
-4. **Given** both devices have caught up to a note with an unresolved conflict, **when** the service restarts and an approved device opens that note online for the first time, **then** it can review both contributions.
+1. **Given** two devices replace the same sentence, **when** both sync, **then** both see the wording from the edit that synced last alongside independent changes from either device.
+2. **Given** one device removes a passage while another rewrites it, **when** both sync, **then** the edit that syncs last determines the passage.
+3. **Given** both devices add different lines at the same spot, **when** they sync, **then** both additions appear in sync order. Identical additions appear once.
+4. **Given** the service already stored an edit for review, **when** it upgrades, **then** it applies the queued text wherever later edits allow. Both devices see the resulting note at their next sync.
 
 ---
 
@@ -75,7 +73,7 @@ A household member chooses the display name for their installation. Only approve
 ### Edge Cases
 
 - A connection can fail after a change reaches the service but before the device sees confirmation. The device retains pending work and the retry produces one logical result.
-- A device can reopen after being offline while other devices have continued editing. Its pending changes survive the reopen and follow the same sync and conflict rules.
+- A device can reopen after being offline while other devices have continued editing. Its pending changes survive the reopen and follow the same merge rules.
 - A first launch while disconnected provides access only to local notes. The app indicates that shared notes are unavailable until it can connect.
 - If the service is unreachable, the app continues to show locally saved notes and indicates which changes are waiting to sync. Catch-up resumes once service access returns while the app is active.
 
@@ -87,19 +85,19 @@ A household member chooses the display name for their installation. Only approve
 - **FR-002** The app MUST retain locally saved text and pending changes after an app close and reopen. A local save failure MUST be visible and allow the user to retry with their text intact while the editor is open.
 - **FR-003** Sync MUST start automatically while a connected app is active, including when it regains service access or is reopened online. An approved device MUST be able to sync while other devices are inactive.
 - **FR-004** Approved devices MUST receive shared notes created or modified by other approved devices. After catch-up, independent edits to separate parts of the same note MUST appear together on both devices.
-- **FR-005** The app MUST surface conflicting offline edits that replace overlapping text differently or remove text another device changed. Participants MUST be able to view and reuse both contributions after catch-up and after reopening the app.
+- **FR-005** The service MUST merge offline edits automatically. It MUST combine independent edits and distinct lines added at the same spot. When competing changes remain, it MUST apply the incoming change to the overlapping passage and retain submitted text for recovery.
 - **FR-006** A failed or unconfirmed sync MUST retain pending changes for retry. Retrying MUST apply each note creation or edit once. The app MUST distinguish pending changes from confirmed sync.
-- **FR-007** Confirmed shared text and unresolved contributions MUST remain available to authorized devices after a normal sync service restart.
+- **FR-007** Authorized devices MUST receive the confirmed shared text after a normal sync service restart.
 - **FR-008** Users MUST be able to set or change a nonblank display name on their installation. The chosen name MUST survive an app reopen. It serves as a label on that device.
 - **FR-009** The sync service MUST deny shared note reads and writes from installations without current approval, including installations that use an approved participant's display name.
 - **FR-010** The app MUST connect to its assigned sync destination without asking participants to enter an address. The kind2 service MUST be available for sync independently of whether household devices are active.
-- **FR-011** The notes app and its sync service own pilot note text, unresolved contributions, and the approval records needed to enforce access. The assigned kind2 service MUST be the sole network destination for shared note data. Pilot data MUST stay separate from production data. Diagnostic logs MUST omit note bodies and credentials.
+- **FR-011** The notes app and its sync service own pilot note text, saved submissions, and the approval records needed to enforce access. The assigned kind2 service MUST be the sole network destination for shared note data. Pilot data MUST stay separate from production data. Diagnostic logs MUST omit note bodies and credentials.
 
 ### Key Entities *(include if feature involves data)*
 
 - **Note** — A shared plain-text document that approved devices can read and edit. Devices can keep a local copy for offline use.
 - **Pending edit** — Locally saved work whose sync has yet to be confirmed.
-- **Overlapping edit** — Competing changes to the same part of a note, with both contributions available to recover.
+- **Overlapping edit** — Competing changes to the same part of a note. The service automatically chooses the synced text and retains the original submissions.
 - **Pilot installation** — An app installation with a locally chosen display name and a separately granted approval to access shared notes.
 
 ## Success Criteria *(mandatory)*
@@ -108,7 +106,7 @@ A household member chooses the display name for their installation. Only approve
 
 - **SC-001** In a staged trial on two approved devices, each participant edits and reopens a note while offline with all locally saved text intact. Each can set a different display name and see it retained after reopening the app.
 - **SC-002** After the first device confirms its edit synced, the second device shows both edits within 30 seconds of becoming active with stable service access. After the second device confirms sync, the first device shows both edits within 30 seconds of reopening online. Repeat with the device roles reversed.
-- **SC-003** In the two overlap scenarios, both contributions remain available on both devices after sync and after an app reopen. Each participant can find and reuse either contribution through the app.
+- **SC-003** In the overlap scenarios, both devices show the same merged text after sync and after an app reopen. Participants can continue editing directly.
 - **SC-004** The interrupted-sync trial produces zero duplicate notes or changes after retry, and the service restart trial makes the last confirmed note available to the second device.
 - **SC-005** In staging, zero shared note reads or writes succeed from an unapproved installation. The staging trial reads and writes only staging records, and a sample of diagnostic logs contains no note bodies or credentials.
 

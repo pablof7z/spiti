@@ -10,7 +10,6 @@ struct LocalNote: Codable, Equatable, Identifiable {
     var generation = 0
     var pending = true
     var blocked = false
-    var reviews: [Review] = []
 }
 
 private struct FrozenMutation: Codable, Equatable {
@@ -116,17 +115,6 @@ final class NoteStore: ObservableObject {
         try save(next)
     }
 
-    func queueResolution(_ review: Review, on id: UUID) throws -> Bool {
-        guard checkpoint.frozen == nil, !didFailSave(id), let note = note(id), !note.pending,
-              let revision = note.revision, note.reviews.contains(review) else { return false }
-        let mutation = Mutation(resolving: review.reviewID, noteID: id, revision: revision)
-        var next = checkpoint
-        next.frozen = FrozenMutation(mutation: mutation, generation: note.generation)
-        try save(next)
-        didSave?()
-        return true
-    }
-
     func prepareMutation() throws -> Mutation? {
         if let frozen = checkpoint.frozen { return frozen.mutation }
         guard let note = notes.first(where: { $0.pending && !$0.blocked }) else { return nil }
@@ -170,7 +158,6 @@ final class NoteStore: ObservableObject {
             }
             local.revision = shared.revision
             local.sharedBody = shared.body
-            local.reviews = shared.reviews
             if !local.pending { local.draft = shared.body }
             next.notes[shared.noteID] = local
         }

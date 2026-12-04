@@ -111,6 +111,8 @@ components:
         body:
           type: string
     ResolveReview:
+      deprecated: true
+      description: Legacy queued action. A committed request replays its receipt. A new request receives stale_review.
       type: object
       required: [kind, mutationID, noteID, expectedRevision, reviewID]
       additionalProperties: false
@@ -150,10 +152,9 @@ components:
         revision:
           $ref: "#/components/schemas/Revision"
         reviewIDs:
-          description: Reviews created by this mutation.
+          description: Empty array for installed pilot builds.
           type: array
-          items:
-            $ref: "#/components/schemas/ID"
+          maxItems: 0
     Note:
       type: object
       required: [noteID, revision, body, reviews]
@@ -166,19 +167,6 @@ components:
         body:
           type: string
         reviews:
+          description: Empty array for installed pilot builds.
           type: array
-          items:
-            $ref: "#/components/schemas/Review"
-    Review:
-      type: object
-      required: [reviewID, baseText, headText, submittedText]
-      additionalProperties: false
-      properties:
-        reviewID:
-          $ref: "#/components/schemas/ID"
-        baseText:
-          type: string
-        headText:
-          type: string
-        submittedText:
-          type: string
+          maxItems: 0

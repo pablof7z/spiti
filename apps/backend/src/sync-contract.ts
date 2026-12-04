@@ -10,9 +10,8 @@ export type ResolveReview = {
   reviewID: string;
 };
 export type Mutation = Write | ResolveReview;
-export type Receipt = { mutationID: string; noteID: string; revision: number; reviewIDs: string[] };
-export type Review = { reviewID: string; baseText: string; headText: string; submittedText: string };
-export type Note = { noteID: string; revision: number; body: string; reviews: Review[] };
+export type Receipt = { mutationID: string; noteID: string; revision: number; reviewIDs: [] };
+export type Note = { noteID: string; revision: number; body: string; reviews: [] };
 export type Exchange = { receipt: Receipt | null; notes: Note[] };
 
 const statuses = {

@@ -1,5 +1,7 @@
 ---
 description: Dependency-ordered implementation tasks for the collaborative iOS notes pilot
+
+This checklist records the original pilot implementation. The current [specification](spec.md) and [sync contract](contracts/sync-behavior.md) define automatic merging in place of manual review.
 ---
 
 # Tasks: Collaborative iOS Notes

@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import { approvedInstallation } from './installations.ts';
-import { exchange } from './sync.ts';
+import { applyQueuedEdits, exchange } from './sync.ts';
 import { maxRequestBytes, readMutation, SyncError } from './sync-contract.ts';
 
 function send(response: ServerResponse, status: number, body: unknown) {
@@ -30,6 +30,7 @@ async function bodyOf(request: IncomingMessage): Promise<unknown> {
 }
 
 export function createHTTPServer(db: DatabaseSync, log: (event: object) => void = event => console.log(JSON.stringify(event))) {
+  applyQueuedEdits(db);
   return createServer(async (request, response) => {
     const started = Date.now();
     let status: number;

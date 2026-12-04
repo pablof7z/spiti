@@ -18,7 +18,7 @@ xcodebuildmcp simulator test --project-path apps/ios/HouseholdNotes.xcodeproj \
   --scheme HouseholdNotes --simulator-id "$NOTES_SIMULATOR_ID"
 ```
 
-Server tests use temporary SQLite files and synthetic data. Exercise adjacent edits, Unicode graphemes, overlapping replacement and removal, ambiguous repeated text, lost acknowledgements, stale review resolution, denied authorization, and restart across the same database. The iOS tests use an injected transport and temporary checkpoints to verify writing offline, typing while sync is in flight, retry after a dropped response, and keeping unsaved text available when a checkpoint write fails.
+Server tests use temporary SQLite files and synthetic data. Exercise adjacent edits, Unicode graphemes, overlapping replacement and removal, ambiguous repeated text, lost acknowledgements, recovery of previously queued edits, denied authorization, and restart across the same database. The iOS tests use an injected transport and temporary checkpoints to verify writing offline, typing while sync is in flight, retry after a dropped response, and keeping unsaved text available when a checkpoint write fails.
 
 ## Prepare kind2 staging
 
@@ -58,8 +58,8 @@ Server tests use temporary SQLite files and synthetic data. Exercise adjacent ed
 | Device-local setup | Set different display names, then reopen both apps. | Names persist independently. An unapproved installation gets no shared notes and makes no writes, even if it uses an approved name. |
 | Offline editing | Open the shared note on both devices, disable connectivity on each, then edit separate lines. Create another local note. Close and reopen both apps while offline. | Local text survives and displays as pending. The new note has one local entry. |
 | Sequential reconnect | Reconnect the first device and confirm sync, close the first app, then reconnect the second. Reopen the first after the second confirms sync. Repeat with the roles reversed. | Each active device sees both changes within the spec's 30-second window. The offline-created note appears once. |
-| Overlap | Replace the same sentence differently while offline. Repeat with one device removing a passage while the other rewrites it. | Both devices show a review. Both versions can be read and reused after app reopen. Mark a reviewed conflict resolved after syncing the desired text. |
-| Lost response and restart | In the automated test, drop a successful response after the service commits. In staging, also restart the service after syncing a note and leaving a review open. | A retry yields one logical save. After restart another authorized installation sees the confirmed text and can recover both review versions. |
+| Overlap | Replace the same sentence differently while offline. Repeat with one device removing a passage while the other rewrites it. | Both devices show the edit that synced last for that passage and preserve independent edits. Both can continue editing directly. |
+| Lost response and restart | In the automated test, drop a successful response after the service commits. In staging, also restart the service after syncing overlapping changes. | A retry yields one logical save. After restart another authorized installation sees the confirmed merged text. |
 | Environment and logs | Observe requests and operational logs during the trial, with synthetic fixtures. | The app uses the staging destination and only staging data changes. Note bodies and credentials are absent from diagnostic and proxy logs. |
 
 Record device OS versions, observed reconnect times, failures and retry outcomes. An approved trial on iOS 17 is required before claiming that minimum version is verified.
@@ -73,7 +73,9 @@ sudo systemctl start household-notes-staging.service
 
 Stopping sync leaves the database and device checkpoints intact. Check service logs and disk space before resuming after a write failure. Use a consistent SQLite backup written to approved storage. Restore with the staging service stopped. If restoring an older point, inspect retained device drafts and reconcile missing confirmed or pending work before resuming. Rotate or revalidate approvals in the restored database so revoked credentials stay revoked. Verify the restored staging database and repeat the two-device check before reopening normal staging use.
 
-## Staging Verification
+## Initial staging verification
+
+These observations describe the initial pilot build, before automatic overlap handling.
 
 - 2026-12-04 — The kind2 service is enabled, loopback readiness passes, and `https://notes-staging.f7z.io/v1/sync` serves the API with trusted TLS. Missing and invalid credentials were rejected. The public readiness path returned 404.
 - Direct HTTPS trials with two approved test installations passed in both reconnect orders. Replaying a creation returned the original receipt. Competing replacements and a removal versus rewrite left review records available after service restart.
