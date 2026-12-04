@@ -75,4 +75,29 @@ final class NotesWorkflowTests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
     }
+    @MainActor
+    func testLiveSelectionWithNativeKeyboard() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_LIVE"] = "1"
+        app.launch()
+        app.buttons["New note"].tap()
+        let editor = app.textViews["Note text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        capture("Editor without peers", in: app)
+        editor.tap()
+        let initial = String(repeating: "Pick apples and pears for dinner. ", count: 4)
+        editor.typeText(initial)
+        let participant = app.staticTexts["Marina, editing"]
+        XCTAssertTrue(participant.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, initial)
+        capture("Marina with keyboard open", in: app)
+        editor.typeText("Today")
+        XCTAssertEqual(editor.value as? String, initial + "Today")
+        capture("Typing with a remote selection", in: app)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["New note"].waitForExistence(timeout: 5))
+    }
+
 }

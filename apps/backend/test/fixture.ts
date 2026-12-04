@@ -8,20 +8,22 @@ import { approve } from '../src/installations.ts';
 import { createHTTPServer } from '../src/http.ts';
 import type { Exchange } from '../src/sync-contract.ts';
 
-export async function makeFixture() {
+export async function makeFixture(log: (event: object) => void = () => {}) {
   const directory = mkdtempSync(join(tmpdir(), 'household-notes-'));
   let db = openStore(directory);
   const a = approve(db);
   const b = approve(db);
-  let server = createHTTPServer(db, () => {});
+  let server = createHTTPServer(db, log);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const stop = async () => {
+    server.stopLive();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     db.close();
   };
   return {
     a, b, directory,
+    get liveURL() { return `ws://127.0.0.1:${(server.address() as AddressInfo).port}/v1/live`; },
     get db() { return db; },
     async send(token?: string, mutation?: unknown) {
       const port = (server.address() as AddressInfo).port;
@@ -39,7 +41,7 @@ export async function makeFixture() {
     async restart() {
       await stop();
       db = openStore(directory);
-      server = createHTTPServer(db, () => {});
+      server = createHTTPServer(db, log);
       server.listen(0, '127.0.0.1');
       await once(server, 'listening');
     },

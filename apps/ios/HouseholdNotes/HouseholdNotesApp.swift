@@ -79,7 +79,8 @@ private struct HouseholdNotesRoot: View {
             if needsInvite {
                 InviteWelcomeView(rejected: hasCredential, accept: accept)
             } else {
-                NotesView(store: sync.store, sync: sync, credential: credential, showsApproval: inviteEnabled)
+                NotesView(store: sync.store, sync: sync, credential: credential, showsApproval: inviteEnabled,
+                          reviewLive: reviewLive)
             }
         }
         .onChange(of: incomingURL, initial: true) { _, url in
@@ -94,6 +95,14 @@ private struct HouseholdNotesRoot: View {
         } message: {
             Text(message ?? "")
         }
+    }
+
+    private var reviewLive: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_LIVE"] == "1"
+        #else
+        false
+        #endif
     }
 
     private var needsInvite: Bool {

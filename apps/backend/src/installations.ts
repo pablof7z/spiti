@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
-const tokenDigest = (token: string) => createHash('sha256').update(token).digest('hex');
+export const tokenDigest = (token: string) => createHash('sha256').update(token).digest('hex');
 const newToken = () => randomBytes(32).toString('base64url');
 
 export function approve(db: DatabaseSync) {
@@ -24,7 +24,11 @@ export function revoke(db: DatabaseSync, installationID: string): boolean {
 }
 
 export function approvedInstallation(db: DatabaseSync, token: string): string | undefined {
+  return approvedInstallationByDigest(db, tokenDigest(token));
+}
+
+export function approvedInstallationByDigest(db: DatabaseSync, digest: string): string | undefined {
   const row = db.prepare('SELECT id FROM installation WHERE token_digest = ? AND revoked_at IS NULL')
-    .get(tokenDigest(token));
+    .get(digest);
   return row?.id as string | undefined;
 }

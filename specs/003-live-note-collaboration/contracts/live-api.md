@@ -4,7 +4,7 @@
 
 - Upgrade `GET /v1/live` at `wss://notes-staging.f7z.io`. Authenticate with the existing `Authorization: Bearer <credential>` header before upgrade. Reject invalid or revoked credentials with HTTP 401. Require the exact path without query parameters and reject redirects on iOS.
 - The client sends one `join` within five seconds of opening. The server verifies the note exists and assigns a random peer ID for this connection. The pilot's existing approval covers shared notes. Opening another note uses a fresh connection.
-- Use UTF-8 JSON text messages, up to 4 KiB per message in either direction, without compression. Cap sessions at 32 for the pilot and close a slow consumer whose pending output exceeds 64 KiB. Send validation or authorization closure codes without private content.
+- Use UTF-8 JSON text messages, up to 1 KiB per message in either direction, without compression. Cap sessions at 32 for the pilot and close a slow consumer whose pending output exceeds 64 KiB. Send validation or authorization closure codes without private content.
 
 ## Client messages
 
@@ -12,8 +12,6 @@
 | --- | --- | --- |
 | `join` | `noteID` UUID, `name` string | Open a note. Name is a single-line trimmed string, 1–240 UTF-8 bytes. Derive a bounded presentation name in iOS, with “Someone” for an empty name. |
 | `presence` | `editing` boolean, `range` object or null | Replace the previous state and renew the lease. A range requires `editing: true` and contains integers `revision`, `start`, and `end`. |
-
-Send `join` once within five seconds of upgrade. Require a known note UUID and a trimmed, single-line name of at most 240 UTF-8 bytes. Prepare the name on the client without changing the saved preference. Bound messages to 1 KiB of UTF-8 JSON text and disable WebSocket compression. Close peers with a persistently backed-up send buffer.
 
 Send the latest changed position at most ten times per second. Renew every two seconds, including while idle. Publish promptly after committing local composition or applying a revision if the selection can be located. Send a null range for an unsafe or unavailable selection. The server checks ranges against the joined note's current revision and UTF-16 length, rejects split surrogate pairs, and treats a stale revision as a null range. Receiving iOS code checks grapheme boundaries after projection. Invalid message sequence or malformed input closes the socket with a policy error.
 

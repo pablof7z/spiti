@@ -5,6 +5,7 @@ struct NotesView: View {
     @ObservedObject var sync: SyncCoordinator
     let credential: InstallationCredential
     let showsApproval: Bool
+    let reviewLive: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var path: [UUID] = []
     @State private var settings = false
@@ -41,16 +42,8 @@ struct NotesView: View {
                 }
             }
             .navigationDestination(for: UUID.self) { id in
-                VStack(spacing: 0) {
-                    if store.didFailSave(id) {
-                        Button("Couldn't save. Retry") { store.retrySave(id) }.padding()
-                    }
-                    TextEditor(text: Binding(get: { store.text(for: id) }, set: { store.edit(id, text: $0) }))
-                        .accessibilityLabel("Note text")
-                        .padding(.horizontal)
-                }
-                .navigationTitle("Note")
-                .navigationBarTitleDisplayMode(.inline)
+                NoteDetail(id: id, store: store, sync: sync, credential: credential,
+                           liveEnabled: showsApproval, reviewLive: reviewLive)
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -66,5 +59,96 @@ struct NotesView: View {
         .sheet(isPresented: $settings) {
             SettingsView(store: store, credential: credential, showsApproval: showsApproval)
         }
+    }
+}
+
+private struct NoteDetail: View {
+    let id: UUID
+    @ObservedObject var store: NoteStore
+    @ObservedObject var sync: SyncCoordinator
+    let credential: InstallationCredential
+    let liveEnabled: Bool
+    let reviewLive: Bool
+    @StateObject private var live = LiveNoteSession()
+    @Environment(\.scenePhase) private var phase
+
+    private var canSubscribe: Bool {
+        liveEnabled && phase == .active && sync.status != .approvalRequired && store.note(id)?.revision != nil
+    }
+
+    private var peers: [Collaborator] {
+        guard phase == .active else { return [] }
+        #if DEBUG && targetEnvironment(simulator)
+        if reviewLive, store.text(for: id).utf16.count > 30 {
+            let now = ContinuousClock.now
+            let end = store.text(for: id).utf16.count
+            let peer = LivePeer(peerID: id, name: "Marina", editing: true,
+                                range: LiveRange(revision: 1, start: end - 30, end: end - 5), leaseMS: 6000)
+            return [Collaborator(peer: peer, colorIndex: 0, showNameUntil: now.advanced(by: .seconds(2)),
+                                 expiresAt: now.advanced(by: .seconds(6)))]
+        }
+        #endif
+        return live.peers.filter { $0.peer.editing }
+    }
+
+    var body: some View {
+        let displayed = store.text(for: id)
+        let note = store.note(id)
+        let peers = peers
+        let markers = peers.compactMap { peer -> EditorMarker? in
+            guard let range = peer.peer.range,
+                  let visible = LiveCursor.visibleRange(range, revision: reviewLive ? 1 : note?.revision,
+                                                        shared: reviewLive ? displayed : note?.sharedBody ?? "",
+                                                        displayed: displayed) else { return nil }
+            return EditorMarker(peer: peer, range: visible)
+        }
+
+        VStack(spacing: 0) {
+            if store.didFailSave(id) {
+                Button("Couldn't save. Retry") { store.retrySave(id) }.padding()
+            }
+            CollaborativeNoteEditor(text: displayed, markers: markers,
+                                    onEdit: { store.edit(id, text: $0) },
+                                    onComposition: { sync.setComposing($0, noteID: id) },
+                                    onSelection: publishSelection)
+                .padding(.horizontal)
+        }
+        .navigationTitle("Note")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let peer = peers.first {
+                ToolbarItem(placement: .topBarTrailing) {
+                    let initials = peer.peer.name.split(whereSeparator: \.isWhitespace).prefix(2)
+                        .compactMap(\.first).map(String.init).joined().uppercased()
+                    Text(initials)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color(uiColor: peer.uiColor).opacity(0.18), in: Capsule())
+                        .accessibilityLabel(peers.map { "\($0.peer.name), editing" }.joined(separator: ". "))
+                }
+            }
+        }
+        .task(id: canSubscribe) {
+            guard canSubscribe, let token = try? credential.read() else { return }
+            await live.run(origin: NotesInvite.stagingOrigin, noteID: id, name: store.displayName,
+                           token: token) { revision, joined in
+                sync.requireRevision(revision, noteID: id)
+                if joined { sync.kick() }
+            }
+        }
+        .onDisappear { sync.endLiveEditing(id) }
+    }
+
+    private func publishSelection(text: String, editing: Bool, selection: Range<Int>?) {
+        guard editing, let selection, let note = store.note(id), let revision = note.revision,
+              let range = LiveCursor.project(selection, from: text, to: note.sharedBody,
+                                             collapseInsertedCaret: true) else {
+            live.update(LivePresence(editing: editing))
+            return
+        }
+        live.update(LivePresence(editing: true, range: LiveRange(revision: revision,
+                                                                 start: range.lowerBound, end: range.upperBound)))
     }
 }

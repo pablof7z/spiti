@@ -7,6 +7,14 @@ notes-staging.f7z.io {
         reverse_proxy 127.0.0.1:18761
     }
 
+    @live {
+        method GET
+        path /v1/live
+    }
+    handle @live {
+        reverse_proxy 127.0.0.1:18761
+    }
+
     handle /invite {
         root * /opt/household-notes-staging/current/deploy/invite
         header {

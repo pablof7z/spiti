@@ -27,6 +27,8 @@ final class SyncCoordinator: ObservableObject {
     private var request: Task<Void, Never>?
     private var timer: Task<Void, Never>?
     private var failures = 0
+    private var required: (noteID: UUID, revision: Int)?
+    private var composingNoteID: UUID?
 
     init(store: NoteStore, enabled: Bool = true, send: @escaping @MainActor (Mutation?) async throws -> Exchange) {
         self.store = store
@@ -47,10 +49,31 @@ final class SyncCoordinator: ObservableObject {
     }
 
     func credentialChanged() {
+        required = nil
         request?.cancel()
         failures = 0
         status = enabled ? .waiting : .localOnly
         kick()
+    }
+
+    func requireRevision(_ revision: Int, noteID: UUID) {
+        guard revision > (store.note(noteID)?.revision ?? 0) else { return }
+        if let required, required.noteID == noteID, required.revision >= revision { return }
+        required = (noteID, revision)
+        if failures == 0 { kick() }
+    }
+
+    func endLiveEditing(_ noteID: UUID) {
+        if required?.noteID == noteID { required = nil }
+        setComposing(false, noteID: noteID)
+    }
+
+    func setComposing(_ composing: Bool, noteID: UUID) {
+        if composing {
+            composingNoteID = noteID
+        } else if composingNoteID == noteID {
+            composingNoteID = nil
+        }
     }
 
     func kick() {
@@ -73,6 +96,10 @@ final class SyncCoordinator: ObservableObject {
             try Task.checkCancellation()
             sent = try store.prepareMutation()
             let response = try await send(sent)
+            // The input method still owns the old visible buffer. Let it commit locally before apply advances its base.
+            while composingNoteID != nil {
+                try await Task.sleep(for: .milliseconds(40))
+            }
             try Task.checkCancellation()
             try store.apply(response, confirming: sent)
             failures = 0
@@ -81,7 +108,8 @@ final class SyncCoordinator: ObservableObject {
             } else {
                 status = store.hasSendableChanges ? .waiting : .synced
             }
-            if store.hasSendableChanges { nextDelay = 0 }
+            if let hint = required, (store.note(hint.noteID)?.revision ?? 0) >= hint.revision { required = nil }
+            if store.hasSendableChanges || required != nil { nextDelay = 0 }
         } catch where Task.isCancelled || error is CancellationError {
             nextDelay = 0
         } catch SyncFailure.approvalRequired {

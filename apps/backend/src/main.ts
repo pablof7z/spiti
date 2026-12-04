@@ -13,4 +13,7 @@ if (!values['state-dir'] || !Number.isInteger(port) || port < 1 || port > 65535)
 const db = openStore(values['state-dir']);
 const server = createHTTPServer(db);
 server.listen(port, '127.0.0.1', () => console.log(JSON.stringify({ category: 'listening', port })));
-process.once('SIGTERM', () => server.close(() => db.close()));
+process.once('SIGTERM', () => {
+  server.stopLive();
+  server.close(() => db.close());
+});

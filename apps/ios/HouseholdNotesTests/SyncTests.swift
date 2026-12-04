@@ -78,6 +78,44 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(store.text(for: id), "Peer")
         coordinator.setActive(false)
     }
+    func testRevisionHintAndMarkedTextWaitForTheOriginalBase() async throws {
+        let store = try TestDisk().open()
+        let id = UUID()
+        let first = SharedNote(noteID: id, revision: 1, body: "Original")
+        let second = SharedNote(noteID: id, revision: 2, body: "Peer")
+        try store.apply(Exchange(receipt: nil, notes: [first]), confirming: nil)
+        let started = expectation(description: "request started")
+        let caughtUp = expectation(description: "requests drained")
+        var respond: CheckedContinuation<Exchange, Never>?
+        var requests = 0
+        let sync = SyncCoordinator(store: store) { mutation in
+            requests += 1
+            if requests == 1 {
+                return await withCheckedContinuation { continuation in
+                    respond = continuation
+                    started.fulfill()
+                }
+            }
+            XCTAssertEqual(mutation?.base, .revision(1))
+            XCTAssertEqual(mutation?.body, "Original + local")
+            caughtUp.fulfill()
+            return ack(try XCTUnwrap(mutation), revision: 2, body: second.body)
+        }
+        sync.setActive(true)
+        await fulfillment(of: [started], timeout: 2)
+        sync.setComposing(true, noteID: id)
+        sync.requireRevision(2, noteID: id)
+        sync.requireRevision(2, noteID: id)
+        respond?.resume(returning: Exchange(receipt: nil, notes: [first]))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(store.note(id)?.revision, 1)
+        store.edit(id, text: "Original + local")
+        sync.setComposing(false, noteID: id)
+        await fulfillment(of: [caughtUp], timeout: 2)
+        XCTAssertEqual(requests, 2)
+        sync.setActive(false)
+    }
+
 }
 
 func ack(_ mutation: Mutation, revision: Int = 1, body: String) -> Exchange {

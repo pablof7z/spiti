@@ -10,13 +10,13 @@ description: Dependency-ordered implementation tasks for live collaboration in H
 
 ## Phase 1 · Setup
 
-- [ ] T001 Run the existing Notes backend, iOS unit, and native UI review checks from `specs/003-live-note-collaboration/quickstart.md` to establish the baseline.
-- [ ] T002 Add the planned `ws` server library and TypeScript types to `apps/backend/package.json` and update `apps/backend/package-lock.json`. Use the existing service and Node runtime.
+- [X] T001 Run the existing Notes backend, iOS unit, and native UI review checks from `specs/003-live-note-collaboration/quickstart.md` to establish the baseline.
+- [X] T002 Add the planned `ws` server library and TypeScript types to `apps/backend/package.json` and update `apps/backend/package-lock.json`. Use the existing service and Node runtime.
 
 ## Phase 2 · Shared foundations
 
-- [ ] T003 [P] Define and validate the client and server WebSocket messages, bounded frames, and join fields in `apps/backend/src/live-contract.ts`. Use the [live API contract](contracts/live-api.md) and [data-model.md for `Live session.note ID`, `Live session.display name`, `Live session.editing state`, and `Live session.optional range`](data-model.md#in-memory-state).
-- [ ] T004 [P] Add the matching Codable wire values and nullable range to `apps/ios/HouseholdNotes/LiveNoteProtocol.swift`, using the [live API contract](contracts/live-api.md) and [data-model.md for `Cursor range.revision`, `Cursor range.start`, and `Cursor range.end`](data-model.md#in-memory-state).
+- [X] T003 [P] Define and validate the client and server WebSocket messages, bounded frames, and join fields in `apps/backend/src/live-contract.ts`. Use the [live API contract](contracts/live-api.md) and [data-model.md for `Live session.note ID`, `Live session.display name`, `Live session.editing state`, and `Live session.optional range`](data-model.md#in-memory-state).
+- [X] T004 [P] Add the matching Codable wire values and nullable range to `apps/ios/HouseholdNotes/LiveNoteProtocol.swift`, using the [live API contract](contracts/live-api.md) and [data-model.md for `Cursor range.revision`, `Cursor range.start`, and `Cursor range.end`](data-model.md#in-memory-state).
 
 ## Phase 3 · US1 · See a collaborator edit the same note (P1, MVP)
 
@@ -26,20 +26,20 @@ description: Dependency-ordered implementation tasks for live collaboration in H
 
 ### Tests
 
-- [ ] T005 [P] [US1] Write WebSocket contract tests for approved join, note isolation, two peers sharing a credential, current and stale ranges, malformed frames, newly committed revision hints, and receipt replay in `apps/backend/test/live.test.ts`. Check the existing sync response shape.
-- [ ] T006 [P] [US1] Test UTF-16 projection, composed-character boundaries, local pending insertions, ambiguous or replaced text, and a range arriving ahead of text in `apps/ios/HouseholdNotesTests/LiveCursorTests.swift`.
-- [ ] T007 [P] [US1] Test that a newer revision hint survives an in-flight exchange, duplicate hints coalesce, and a response deferred during marked text applies after the local composition is saved against its original base in `apps/ios/HouseholdNotesTests/SyncTests.swift`.
-- [ ] T008 [P] [US1] Add a synthetic peer UI review scenario in `apps/ios/HouseholdNotesUIReviewTests/NotesWorkflowTests.swift` for named caret, wrapped selection, offscreen collaborator, and unchanged local typing and scroll during peer movement.
+- [X] T005 [P] [US1] Write WebSocket contract tests for approved join, note isolation, two peers sharing a credential, current and stale ranges, malformed frames, newly committed revision hints, and receipt replay in `apps/backend/test/live.test.ts`. Check the existing sync response shape.
+- [X] T006 [P] [US1] Test UTF-16 projection, composed-character boundaries, local pending insertions, ambiguous or replaced text, and a range arriving ahead of text in `apps/ios/HouseholdNotesTests/LiveCursorTests.swift`.
+- [X] T007 [P] [US1] Test that a newer revision hint survives an in-flight exchange, duplicate hints coalesce, and a response deferred during marked text applies after the local composition is saved against its original base in `apps/ios/HouseholdNotesTests/SyncTests.swift`.
+- [X] T008 [P] [US1] Add a synthetic peer UI review scenario in `apps/ios/HouseholdNotesUIReviewTests/NotesWorkflowTests.swift` for named caret, wrapped selection, offscreen collaborator, and unchanged local typing and scroll during peer movement.
 
 ### Implementation
 
-- [ ] T009 [P] [US1] Implement approved upgrades, one-note join, independent peer identities, current-head range checks, and note-scoped broadcast in `apps/backend/src/live.ts`. Follow [data-model.md for `Live session.peer ID`, `Live session.authorized credential reference`, `Live session.note ID`, `Live session.editing state`, `Live session.optional range`, `Cursor range.revision`, `Cursor range.start`, and `Cursor range.end`](data-model.md#in-memory-state).
-- [ ] T010 [P] [US1] Implement conservative projection in `apps/ios/HouseholdNotes/LiveCursor.swift` using [data-model.md for `Cursor range.revision`, `Cursor range.start`, `Cursor range.end`, and `Remote peer.latest range`](data-model.md#position-rules). Publish and display against the correct snapshot, and withhold positions that cannot be located.
-- [ ] T011 [P] [US1] Extend the existing sync loop in `apps/ios/HouseholdNotes/SyncCoordinator.swift` with coalesced hints and a composition-aware application boundary. Preserve the frozen mutation and normal retry behavior. Follow [data-model.md for `Required revision.highest revision hinted for the active note`](data-model.md#in-memory-state) and the [marked text rule](data-model.md#position-rules).
-- [ ] T012 [P] [US1] Implement the authorized foreground WebSocket client in `apps/ios/HouseholdNotes/LiveNoteSession.swift`, using the normal staging origin and credential. Send the latest eligible range and route joined and changed hints to a sync callback. Apply [data-model.md for `Remote peer.peer ID`, `Remote peer.display name`, `Remote peer.editing state`, and `Remote peer.latest range`](data-model.md#in-memory-state).
-- [ ] T013 [US1] Attach the live server and publish a hint only after a new revision commits in `apps/backend/src/http.ts` and `apps/backend/src/sync.ts`. Keep receipt replay and the older client's response encoding compatible.
-- [ ] T014 [US1] Bridge one native text view in `apps/ios/HouseholdNotes/CollaborativeNoteEditor.swift`. Implement clipped caret and selection drawing, a fading name tag, selection and viewport preservation, and marked-text reporting under the [editor contract](contracts/editor.md). Use [data-model.md for `Remote peer.color for this editor session` and `Remote peer.latest range`](data-model.md#in-memory-state).
-- [ ] T015 [US1] Connect the editor, initials indicator, sync callbacks, and review-only synthetic input in `apps/ios/HouseholdNotes/NotesView.swift` and `apps/ios/HouseholdNotes/HouseholdNotesApp.swift`. Connect only for a confirmed shared note and stop the subscription when its editor closes. Update source membership via `apps/ios/project.yml` and regenerate `apps/ios/HouseholdNotes.xcodeproj/project.pbxproj`.
+- [X] T009 [P] [US1] Implement approved upgrades, one-note join, independent peer identities, current-head range checks, and note-scoped broadcast in `apps/backend/src/live.ts`. Follow [data-model.md for `Live session.peer ID`, `Live session.authorized credential reference`, `Live session.note ID`, `Live session.editing state`, `Live session.optional range`, `Cursor range.revision`, `Cursor range.start`, and `Cursor range.end`](data-model.md#in-memory-state).
+- [X] T010 [P] [US1] Implement conservative projection in `apps/ios/HouseholdNotes/LiveCursor.swift` using [data-model.md for `Cursor range.revision`, `Cursor range.start`, `Cursor range.end`, and `Remote peer.latest range`](data-model.md#position-rules). Publish and display against the correct snapshot, and withhold positions that cannot be located.
+- [X] T011 [P] [US1] Extend the existing sync loop in `apps/ios/HouseholdNotes/SyncCoordinator.swift` with coalesced hints and a composition-aware application boundary. Preserve the frozen mutation and normal retry behavior. Follow [data-model.md for `Required revision.highest revision hinted for the active note`](data-model.md#in-memory-state) and the [marked text rule](data-model.md#position-rules).
+- [X] T012 [P] [US1] Implement the authorized foreground WebSocket client in `apps/ios/HouseholdNotes/LiveNoteSession.swift`, using the normal staging origin and credential. Send the latest eligible range and route joined and changed hints to a sync callback. Apply [data-model.md for `Remote peer.peer ID`, `Remote peer.display name`, `Remote peer.editing state`, and `Remote peer.latest range`](data-model.md#in-memory-state).
+- [X] T013 [US1] Attach the live server and publish a hint only after a new revision commits in `apps/backend/src/http.ts` and `apps/backend/src/sync.ts`. Keep receipt replay and the older client's response encoding compatible.
+- [X] T014 [US1] Bridge one native text view in `apps/ios/HouseholdNotes/CollaborativeNoteEditor.swift`. Implement clipped caret and selection drawing, a fading name tag, selection and viewport preservation, and marked-text reporting under the [editor contract](contracts/editor.md). Use [data-model.md for `Remote peer.color for this editor session` and `Remote peer.latest range`](data-model.md#in-memory-state).
+- [X] T015 [US1] Connect the editor, initials indicator, sync callbacks, and review-only synthetic input in `apps/ios/HouseholdNotes/NotesView.swift` and `apps/ios/HouseholdNotes/HouseholdNotesApp.swift`. Connect only for a confirmed shared note and stop the subscription when its editor closes. Update source membership via `apps/ios/project.yml` and regenerate `apps/ios/HouseholdNotes.xcodeproj/project.pbxproj`.
 
 ## Phase 4 · US2 · Keep writing through a disconnect (P1)
 
@@ -49,13 +49,13 @@ description: Dependency-ordered implementation tasks for live collaboration in H
 
 ### Tests
 
-- [ ] T016 [P] [US2] Test denied upgrades, live credential revocation and rotation, lease expiry, departure, restart with connected sockets, and privacy of operational logs in `apps/backend/test/live-recovery.test.ts`.
-- [ ] T017 [P] [US2] Test peer expiry, callbacks from an old note or socket, reconnect and republish, and offline draft and polling recovery in `apps/ios/HouseholdNotesTests/LiveSessionTests.swift` and `apps/ios/HouseholdNotesTests/OfflineNotesTests.swift`.
+- [X] T016 [P] [US2] Test denied upgrades, live credential revocation and rotation, lease expiry, departure, restart with connected sockets, and privacy of operational logs in `apps/backend/test/live-recovery.test.ts`.
+- [X] T017 [P] [US2] Test peer expiry, callbacks from an old note or socket, reconnect and republish, and offline draft and polling recovery in `apps/ios/HouseholdNotesTests/LiveSessionTests.swift` and `apps/ios/HouseholdNotesTests/OfflineNotesTests.swift`.
 
 ### Implementation
 
-- [ ] T018 [P] [US2] Revalidate active authorization, enforce renewal and expiry, notify departures, and close upgraded sockets before SQLite teardown in `apps/backend/src/live.ts` and `apps/backend/src/main.ts`. Keep operational logs free of live and note data. Follow [data-model.md for `Live session.last accepted update` and `Live session.authorized credential reference`](data-model.md#in-memory-state).
-- [ ] T019 [P] [US2] Add renewal, local expiry, cancellation, and reconnect with bounded backoff in `apps/ios/HouseholdNotes/LiveNoteSession.swift`. Ignore obsolete callbacks and republish after catch-up. Clear on Back, a note switch, scene inactivity, or credential change via `apps/ios/HouseholdNotes/NotesView.swift` and `apps/ios/HouseholdNotes/HouseholdNotesApp.swift`. Preserve the existing poll when the socket is unavailable. Follow [data-model.md for `Remote peer.receipt time`](data-model.md#in-memory-state).
+- [X] T018 [P] [US2] Revalidate active authorization, enforce renewal and expiry, notify departures, and close upgraded sockets before SQLite teardown in `apps/backend/src/live.ts` and `apps/backend/src/main.ts`. Keep operational logs free of live and note data. Follow [data-model.md for `Live session.last accepted update` and `Live session.authorized credential reference`](data-model.md#in-memory-state).
+- [X] T019 [P] [US2] Add renewal, local expiry, cancellation, and reconnect with bounded backoff in `apps/ios/HouseholdNotes/LiveNoteSession.swift`. Ignore obsolete callbacks and republish after catch-up. Clear on Back, a note switch, scene inactivity, or credential change via `apps/ios/HouseholdNotes/NotesView.swift` and `apps/ios/HouseholdNotes/HouseholdNotesApp.swift`. Preserve the existing poll when the socket is unavailable. Follow [data-model.md for `Remote peer.receipt time`](data-model.md#in-memory-state).
 
 ## Phase 5 · Review and staging
 

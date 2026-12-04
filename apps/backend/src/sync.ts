@@ -8,7 +8,7 @@ import { SyncError, type Exchange, type Mutation, type Note, type Receipt, type 
 type Head = { noteID: string; revision: number; body: string };
 type StoredReceipt = { digest: string; noteID: string; revision: number; submittedBody: string | null };
 
-function headFor(db: DatabaseSync, id: string): Head | undefined {
+export function headFor(db: DatabaseSync, id: string): Head | undefined {
   return db.prepare(`SELECT n.id AS noteID, r.version AS revision, r.body
     FROM note n JOIN revision r ON r.note_id = n.id AND r.version = n.head_revision WHERE n.id = ?`)
     .get(id) as Head | undefined;
@@ -74,13 +74,13 @@ export function applyQueuedEdits(db: DatabaseSync): void {
   });
 }
 
-function apply(db: DatabaseSync, installation: string, mutation: Mutation): Receipt {
+function apply(db: DatabaseSync, installation: string, mutation: Mutation): { receipt: Receipt; committed: boolean } {
   const digest = createHash('sha256').update(JSON.stringify(mutation)).digest('hex');
   const existing = storedReceipt(db, installation, mutation.mutationID);
   if (existing) {
     if (existing.digest !== digest) throw new SyncError('mutation_id_reused');
-    return { mutationID: mutation.mutationID, noteID: existing.noteID,
-      revision: existing.revision, reviewIDs: [] };
+    return { committed: false, receipt: { mutationID: mutation.mutationID, noteID: existing.noteID,
+      revision: existing.revision, reviewIDs: [] } };
   }
 
   // An older device may still hold an uncommitted review action in its offline queue.
@@ -92,13 +92,17 @@ function apply(db: DatabaseSync, installation: string, mutation: Mutation): Rece
   const revision = saveRevision(db, mutation.noteID, head, body);
   db.prepare(`INSERT INTO receipt (installation_id, mutation_id, request_digest, note_id, version, submitted_body, review_ids)
     VALUES (?, ?, ?, ?, ?, ?, '[]')`).run(installation, mutation.mutationID, digest, mutation.noteID, revision, mutation.body);
-  return { mutationID: mutation.mutationID, noteID: mutation.noteID, revision, reviewIDs: [] };
+  return { committed: true, receipt: { mutationID: mutation.mutationID, noteID: mutation.noteID, revision, reviewIDs: [] } };
 }
 
-export function exchange(db: DatabaseSync, token: string, mutation?: Mutation): Exchange {
-  return transaction(db, mutation ? 'write' : 'read', () => {
+export function exchange(db: DatabaseSync, token: string, mutation?: Mutation,
+                         didCommit?: (noteID: string, revision: number) => void): Exchange {
+  const { write, snapshot } = transaction(db, mutation ? 'write' : 'read', () => {
     const installation = approvedInstallation(db, token);
     if (!installation) throw new SyncError('approval_required');
-    return { receipt: mutation ? apply(db, installation, mutation) : null, notes: notes(db) };
+    const write = mutation ? apply(db, installation, mutation) : undefined;
+    return { write, snapshot: notes(db) };
   });
+  if (write?.committed) didCommit?.(write.receipt.noteID, write.receipt.revision);
+  return { receipt: write?.receipt ?? null, notes: snapshot };
 }

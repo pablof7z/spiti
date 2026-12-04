@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
+import { attachLive } from './live.ts';
 import { approvedInstallation } from './installations.ts';
 import { applyQueuedEdits, exchange } from './sync.ts';
 import { maxRequestBytes, readMutation, SyncError } from './sync-contract.ts';
@@ -31,7 +32,7 @@ async function bodyOf(request: IncomingMessage): Promise<unknown> {
 
 export function createHTTPServer(db: DatabaseSync, log: (event: object) => void = event => console.log(JSON.stringify(event))) {
   applyQueuedEdits(db);
-  return createServer(async (request, response) => {
+  const server = createServer(async (request, response) => {
     const started = Date.now();
     let status: number;
     let category: string;
@@ -45,7 +46,7 @@ export function createHTTPServer(db: DatabaseSync, log: (event: object) => void 
         const token = request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1];
         if (!token || !approvedInstallation(db, token)) throw new SyncError('approval_required');
         const mutation = readMutation(await bodyOf(request));
-        const result = exchange(db, token, mutation);
+        const result = exchange(db, token, mutation, live.committed);
         status = 200;
         category = mutation?.kind ?? 'poll';
         send(response, status, result);
@@ -65,4 +66,6 @@ export function createHTTPServer(db: DatabaseSync, log: (event: object) => void 
     }
     log({ status, category, durationMS: Date.now() - started });
   });
+  const live = attachLive(server, db);
+  return Object.assign(server, { stopLive: live.close });
 }
