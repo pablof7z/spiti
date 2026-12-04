@@ -1,0 +1,12 @@
+notes-staging.f7z.io {
+    @sync {
+        method POST
+        path /v1/sync
+    }
+    handle @sync {
+        reverse_proxy 127.0.0.1:18761
+    }
+    handle {
+        respond 404
+    }
+}

@@ -1,0 +1,184 @@
+openapi: 3.1.0
+info:
+  title: Household Notes Sync
+  version: 1.0.0
+  description: Private pilot workspace exchange. See sync-behavior.md.
+servers:
+  - url: https://notes-staging.f7z.io
+    description: Kind2 staging hostname. TLS and sync service are verified at deployment.
+security:
+  - installationToken: []
+paths:
+  /v1/sync:
+    post:
+      operationId: syncNotes
+      summary: Poll current notes and optionally submit one mutation.
+      requestBody:
+        required: true
+        description: JSON body limited to 256 KiB. An empty object requests a poll.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                mutation:
+                  oneOf:
+                    - $ref: "#/components/schemas/Write"
+                    - $ref: "#/components/schemas/ResolveReview"
+      responses:
+        "200":
+          description: A current workspace snapshot and any confirmed receipt.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Exchange"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "413":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+components:
+  securitySchemes:
+    installationToken:
+      type: http
+      scheme: bearer
+  responses:
+    Error:
+      description: Error category without text or credential data.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code]
+            additionalProperties: false
+            properties:
+              code:
+                enum:
+                  - invalid_request
+                  - approval_required
+                  - unknown_base
+                  - note_id_collision
+                  - mutation_id_reused
+                  - stale_review
+                  - request_too_large
+                  - temporarily_unavailable
+  schemas:
+    ID:
+      type: string
+      format: uuid
+    Revision:
+      type: integer
+      minimum: 1
+      maximum: 9007199254740991
+    Write:
+      type: object
+      required: [kind, mutationID, noteID, base, body]
+      additionalProperties: false
+      properties:
+        kind:
+          const: write
+        mutationID:
+          $ref: "#/components/schemas/ID"
+        noteID:
+          $ref: "#/components/schemas/ID"
+        base:
+          description: Null for creation, current or older canonical revision for a regular write, or the same installation's previous accepted write for a newer local draft.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [revision]
+              additionalProperties: false
+              properties:
+                revision:
+                  $ref: "#/components/schemas/Revision"
+            - type: object
+              required: [submissionID]
+              additionalProperties: false
+              properties:
+                submissionID:
+                  $ref: "#/components/schemas/ID"
+        body:
+          type: string
+    ResolveReview:
+      type: object
+      required: [kind, mutationID, noteID, expectedRevision, reviewID]
+      additionalProperties: false
+      properties:
+        kind:
+          const: resolveReview
+        mutationID:
+          $ref: "#/components/schemas/ID"
+        noteID:
+          $ref: "#/components/schemas/ID"
+        expectedRevision:
+          $ref: "#/components/schemas/Revision"
+        reviewID:
+          $ref: "#/components/schemas/ID"
+    Exchange:
+      type: object
+      required: [receipt, notes]
+      additionalProperties: false
+      properties:
+        receipt:
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/Receipt"
+        notes:
+          type: array
+          items:
+            $ref: "#/components/schemas/Note"
+    Receipt:
+      type: object
+      required: [mutationID, noteID, revision, reviewIDs]
+      additionalProperties: false
+      properties:
+        mutationID:
+          $ref: "#/components/schemas/ID"
+        noteID:
+          $ref: "#/components/schemas/ID"
+        revision:
+          $ref: "#/components/schemas/Revision"
+        reviewIDs:
+          description: Reviews created by this mutation.
+          type: array
+          items:
+            $ref: "#/components/schemas/ID"
+    Note:
+      type: object
+      required: [noteID, revision, body, reviews]
+      additionalProperties: false
+      properties:
+        noteID:
+          $ref: "#/components/schemas/ID"
+        revision:
+          $ref: "#/components/schemas/Revision"
+        body:
+          type: string
+        reviews:
+          type: array
+          items:
+            $ref: "#/components/schemas/Review"
+    Review:
+      type: object
+      required: [reviewID, baseText, headText, submittedText]
+      additionalProperties: false
+      properties:
+        reviewID:
+          $ref: "#/components/schemas/ID"
+        baseText:
+          type: string
+        headText:
+          type: string
+        submittedText:
+          type: string

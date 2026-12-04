@@ -1,0 +1,43 @@
+name: HouseholdNotes
+options:
+  deploymentTarget:
+    iOS: "17.0"
+configs:
+  Debug: debug
+  Release: release
+  Staging: release
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+targets:
+  HouseholdNotes:
+    type: application
+    platform: iOS
+    sources: [HouseholdNotes]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes.dev
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Household Notes
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      configs:
+        Staging:
+          PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes.staging
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: HOUSEHOLD_STAGING
+  HouseholdNotesTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [HouseholdNotesTests]
+    dependencies:
+      - target: HouseholdNotes
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes.tests
+schemes:
+  HouseholdNotes:
+    build:
+      targets:
+        HouseholdNotes: all
+    test:
+      targets: [HouseholdNotesTests]

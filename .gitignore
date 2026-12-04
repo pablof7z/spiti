@@ -5,3 +5,8 @@ build/
 coverage/
 *.log
 .env*
+.build/
+DerivedData/
+.swiftpm/
+xcuserdata/
+*.xcuserstate

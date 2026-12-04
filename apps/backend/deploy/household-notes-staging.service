@@ -1,0 +1,20 @@
+[Unit]
+Description=Household Notes staging sync
+After=network.target
+
+[Service]
+Type=simple
+User=household-notes
+Group=household-notes
+StateDirectory=household-notes-staging
+StateDirectoryMode=0700
+WorkingDirectory=/opt/household-notes-staging/current
+Environment=NODE_ENV=production
+ExecStart=/opt/household-notes-staging/runtime/bin/node src/main.ts --state-dir /var/lib/household-notes-staging --listen 127.0.0.1:18761
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,129 @@
+import Combine
+import Foundation
+
+@MainActor
+final class SyncCoordinator: ObservableObject {
+    enum Status: Equatable {
+        case waiting, synced, approvalRequired, localOnly, requestTooLarge, invalidRequest, incompatibleState
+
+        var label: String {
+            switch self {
+            case .waiting: return "Waiting to sync"
+            case .synced: return "Up to date"
+            case .approvalRequired: return "Device approval required"
+            case .localOnly: return "Notes stay on this device"
+            case .requestTooLarge: return "Note too large to sync. Shorten it to retry."
+            case .invalidRequest: return "Change couldn't sync. Edit the note to retry."
+            case .incompatibleState: return "Sync paused. Your draft is saved on this device."
+            }
+        }
+    }
+
+    @Published private(set) var status: Status = .waiting
+    let store: NoteStore
+    private let send: @MainActor (Mutation?) async throws -> Exchange
+    private let enabled: Bool
+    private var active = false
+    private var request: Task<Void, Never>?
+    private var timer: Task<Void, Never>?
+    private var failures = 0
+
+    init(store: NoteStore, enabled: Bool = true, send: @escaping @MainActor (Mutation?) async throws -> Exchange) {
+        self.store = store
+        self.enabled = enabled
+        self.send = send
+        if !enabled { status = .localOnly }
+        store.didSave = { [weak self] in self?.kick() }
+    }
+
+    func setActive(_ active: Bool) {
+        self.active = active
+        if active {
+            kick()
+        } else {
+            timer?.cancel()
+            request?.cancel()
+        }
+    }
+
+    func credentialChanged() {
+        failures = 0
+        status = enabled ? .waiting : .localOnly
+        kick()
+    }
+
+    func kick() {
+        guard enabled, active, status != .approvalRequired, status != .incompatibleState,
+              request == nil else { return }
+        timer?.cancel()
+        request = Task { [weak self] in await self?.runExchange() }
+    }
+
+    private func runExchange() async {
+        var sent: Mutation?
+        var nextDelay = 5
+        defer {
+            request = nil
+            if active, status != .approvalRequired, status != .incompatibleState {
+                schedule(after: nextDelay)
+            }
+        }
+        do {
+            try Task.checkCancellation()
+            sent = try store.prepareMutation()
+            let response = try await send(sent)
+            try Task.checkCancellation()
+            try store.apply(response, confirming: sent)
+            failures = 0
+            if store.hasBlockedChanges {
+                if status != .requestTooLarge { status = .invalidRequest }
+            } else {
+                status = store.hasSendableChanges ? .waiting : .synced
+            }
+            if store.hasSendableChanges { nextDelay = 0 }
+        } catch is CancellationError {
+            nextDelay = 0
+        } catch SyncFailure.approvalRequired {
+            status = .approvalRequired
+        } catch SyncFailure.incompatibleState {
+            status = .incompatibleState
+        } catch SyncFailure.requestTooLarge {
+            reject(sent, status: .requestTooLarge)
+        } catch SyncFailure.invalidRequest {
+            reject(sent, status: .invalidRequest)
+        } catch SyncFailure.staleReview {
+            do {
+                if let sent { try store.discardRejectedMutation(sent, requiresEdit: false) }
+                nextDelay = 0
+            } catch {}
+            status = .waiting
+        } catch {
+            if Task.isCancelled {
+                nextDelay = 0
+            } else {
+                status = .waiting
+                failures = min(failures + 1, 4)
+                nextDelay = min(1 << failures, 10)
+            }
+        }
+    }
+
+    private func reject(_ sent: Mutation?, status: Status) {
+        do {
+            if let sent { try store.discardRejectedMutation(sent, requiresEdit: true) }
+            self.status = status
+        } catch {
+            self.status = .waiting
+        }
+    }
+
+    private func schedule(after seconds: Int) {
+        timer?.cancel()
+        timer = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(seconds))
+                self?.kick()
+            } catch {}
+        }
+    }
+}
