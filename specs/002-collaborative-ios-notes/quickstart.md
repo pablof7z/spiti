@@ -49,7 +49,7 @@ Server tests use temporary SQLite files and synthetic data. Exercise adjacent ed
      --scheme HouseholdNotes --configuration Staging --device-id "$NOTES_DEVICE_ID"
    ```
 
-   Direct Universal Links require an explicit provisioning profile for `app.pfer.household.notes.staging` with Associated Domains. Build with `CODE_SIGN_ENTITLEMENTS=AssociatedDomains.entitlements` once the profile is available. When the browser blocks **Open Household Notes**, tap **Copy invite link** and then **Paste** on the app’s welcome screen. In-app QR scanning accepts the same invite directly.
+   The Staging configuration signs `app.pfer.household.notes.staging` with Associated Domains so iOS can open invite links in the app. Sign into Xcode with access to team `456SHKPP26` to provision a device build. When the browser blocks **Open Household Notes**, tap **Copy invite link** and then **Paste** on the app’s welcome screen. In-app QR scanning accepts the same invite directly.
 
 ## Staging acceptance
 

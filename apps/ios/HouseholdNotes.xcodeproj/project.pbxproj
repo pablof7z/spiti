@@ -390,7 +390,9 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = AssociatedDomains.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				DEVELOPMENT_TEAM = 456SHKPP26;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = HouseholdNotes/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (

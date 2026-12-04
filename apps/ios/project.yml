@@ -31,6 +31,8 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
       configs:
         Staging:
+          CODE_SIGN_ENTITLEMENTS: AssociatedDomains.entitlements
+          DEVELOPMENT_TEAM: 456SHKPP26
           PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes.staging
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: HOUSEHOLD_STAGING
   HouseholdNotesTests:
