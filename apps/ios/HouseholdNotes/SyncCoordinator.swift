@@ -47,6 +47,7 @@ final class SyncCoordinator: ObservableObject {
     }
 
     func credentialChanged() {
+        request?.cancel()
         failures = 0
         status = enabled ? .waiting : .localOnly
         kick()
@@ -81,7 +82,7 @@ final class SyncCoordinator: ObservableObject {
                 status = store.hasSendableChanges ? .waiting : .synced
             }
             if store.hasSendableChanges { nextDelay = 0 }
-        } catch is CancellationError {
+        } catch where Task.isCancelled || error is CancellationError {
             nextDelay = 0
         } catch SyncFailure.approvalRequired {
             status = .approvalRequired

@@ -13,13 +13,22 @@ targets:
   HouseholdNotes:
     type: application
     platform: iOS
-    sources: [HouseholdNotes]
+    sources:
+      - path: HouseholdNotes
+        excludes: [Info.plist]
+    info:
+      path: HouseholdNotes/Info.plist
+      properties:
+        CFBundleDisplayName: Household Notes
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLSchemes: [household-notes]
+        NSCameraUsageDescription: Scan a Household Notes invite QR code.
+        UILaunchScreen: {}
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes.dev
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: Household Notes
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
       configs:
         Staging:
           PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes.staging

@@ -9,7 +9,15 @@ import { isID } from './sync-contract.ts';
 export function runOperator(db: DatabaseSync, args: string[]) {
   const [command, id] = args;
   if (command === 'approve' && args.length === 1) return approve(db);
-  if (!isID(id) || args.length !== 2) throw new Error('Provide approve, rotate ID, or revoke ID');
+  if (command === 'invite' && args.length === 2) {
+    const name = id.trim();
+    if (!name || Buffer.byteLength(name) > 240) throw new Error('Provide a recipient name');
+    const { installationID, token } = approve(db);
+    const link = new URL('https://notes-staging.f7z.io/invite');
+    link.hash = 'v1.' + Buffer.from(JSON.stringify({ name, credential: token })).toString('base64url');
+    return { installationID, link: link.href };
+  }
+  if (!isID(id) || args.length !== 2) throw new Error('Provide approve, invite NAME, rotate ID, or revoke ID');
   if (command === 'rotate') {
     const renewed = rotate(db, id.toLowerCase());
     if (renewed) return renewed;

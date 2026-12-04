@@ -4,11 +4,12 @@ import SwiftUI
 struct HouseholdNotesApp: App {
     @Environment(\.scenePhase) private var phase
     @State private var sync: SyncCoordinator?
+    @State private var incomingURL: URL?
     private let credential = InstallationCredential()
 
     private var origin: URL? {
         #if HOUSEHOLD_STAGING
-        URL(string: "https://notes-staging.f7z.io")
+        NotesInvite.stagingOrigin
         #else
         nil
         #endif
@@ -18,7 +19,8 @@ struct HouseholdNotesApp: App {
         WindowGroup {
             Group {
                 if let sync {
-                    NotesView(store: sync.store, sync: sync, credential: credential, showsApproval: origin != nil)
+                    HouseholdNotesRoot(sync: sync, credential: credential,
+                                       inviteEnabled: origin != nil, incomingURL: $incomingURL)
                 } else {
                     ContentUnavailableView("Notes unavailable", systemImage: "exclamationmark.triangle")
                 }
@@ -26,6 +28,7 @@ struct HouseholdNotesApp: App {
             .task {
                 if sync == nil { openNotes() }
             }
+            .onOpenURL { incomingURL = $0 }
             .onChange(of: phase) { _, phase in
                 sync?.setActive(phase == .active)
             }
@@ -44,5 +47,71 @@ struct HouseholdNotesApp: App {
         }
         sync = coordinator
         coordinator.setActive(phase == .active)
+    }
+}
+
+private struct HouseholdNotesRoot: View {
+    @ObservedObject var sync: SyncCoordinator
+    let credential: InstallationCredential
+    let inviteEnabled: Bool
+    @Binding var incomingURL: URL?
+    @State private var hasCredential: Bool
+    @State private var message: String?
+
+    init(sync: SyncCoordinator, credential: InstallationCredential, inviteEnabled: Bool,
+         incomingURL: Binding<URL?>) {
+        self.sync = sync
+        self.credential = credential
+        self.inviteEnabled = inviteEnabled
+        _incomingURL = incomingURL
+        _hasCredential = State(initialValue: inviteEnabled && (try? credential.read()) != nil)
+    }
+
+    var body: some View {
+        Group {
+            if needsInvite {
+                InviteWelcomeView(rejected: hasCredential, accept: accept)
+            } else {
+                NotesView(store: sync.store, sync: sync, credential: credential, showsApproval: inviteEnabled)
+            }
+        }
+        .onChange(of: incomingURL, initial: true) { _, url in
+            guard let url else { return }
+            incomingURL = nil
+            _ = accept(url)
+        }
+        .alert("Household Notes invite", isPresented: Binding(
+            get: { message != nil }, set: { if !$0 { message = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(message ?? "")
+        }
+    }
+
+    private var needsInvite: Bool {
+        inviteEnabled && (!hasCredential || sync.status == .approvalRequired)
+    }
+
+    @discardableResult
+    private func accept(_ url: URL) -> Bool {
+        guard inviteEnabled, let invite = NotesInvite(url: url) else {
+            message = "This code or link isn’t a Household Notes invite."
+            return false
+        }
+        guard needsInvite else {
+            message = "This iPhone is already set up."
+            return false
+        }
+        do {
+            try sync.store.setDisplayName(invite.name)
+            try credential.save(invite.credential)
+            hasCredential = true
+            sync.credentialChanged()
+            return true
+        } catch {
+            message = "Couldn’t save the invite. Try opening it again."
+            return false
+        }
     }
 }

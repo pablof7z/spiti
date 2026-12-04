@@ -44,3 +44,16 @@ test('operator runs from the deployed current-release symlink', async t => {
   const approved = JSON.parse(result.stdout) as { token: string };
   assert.equal((await f.send(approved.token)).status, 200);
 });
+
+test('operator bootstraps a named invite with an approved credential in its fragment', async t => {
+  const f = await makeFixture();
+  t.after(() => f.close());
+  const issued = runOperator(f.db, ['invite', '  María  ']);
+  assert.ok('link' in issued && typeof issued.link === 'string');
+  const url = new URL(issued.link);
+  assert.equal(url.origin + url.pathname, 'https://notes-staging.f7z.io/invite');
+  assert.equal(url.search, '');
+  const payload = JSON.parse(Buffer.from(url.hash.slice(4), 'base64url').toString('utf8'));
+  assert.equal(payload.name, 'María');
+  assert.equal((await f.send(payload.credential)).status, 200);
+});

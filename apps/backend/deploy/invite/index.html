@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Household Notes invite</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { padding: 3rem 1.5rem; }
+    main { max-width: 24rem; margin: auto; }
+    h1 { font-size: 1.75rem; }
+    a { display: inline-block; padding: 0.75rem 1rem; border-radius: 0.75rem; background: #2257ad; color: white; text-decoration: none; }
+    a[hidden] { display: none; }
+    button { font: inherit; margin: .5rem 0 0; padding: .65rem .85rem; }
+  </style>
+  <script src="/invite.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Join Household Notes</h1>
+    <a id="open-invite" hidden>Open Household Notes</a>
+    <button id="copy-invite" hidden>Copy invite link</button>
+    <p id="invite-help">Ask someone in your household for a complete invite link.</p>
+  </main>
+</body>
+</html>

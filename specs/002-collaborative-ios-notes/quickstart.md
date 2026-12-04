@@ -31,13 +31,15 @@ Server tests use temporary SQLite files and synthetic data. Exercise adjacent ed
      "https://$NOTES_STAGING_HOST/v1/sync"
    ```
 
-3. Use the backend's local operator command to approve two installations. On kind2, run the following separately for each device from a private operator terminal. Deliver each resulting credential privately and enter it in Settings on its assigned device.
+3. Use the backend's local operator command to bootstrap a named invite for the first phone. On kind2, run the following from a private operator terminal.
 
    ```sh
    sudo -u household-notes /opt/household-notes-staging/runtime/bin/node \
      /opt/household-notes-staging/current/src/operator.ts \
-     --state-dir /var/lib/household-notes-staging approve
+     --state-dir /var/lib/household-notes-staging invite "Pablo"
    ```
+
+   Open the returned invite link on the first phone. From **Settings → Invite someone**, that phone can name and invite the next recipient by link or QR code. An invite shares the inviter’s current credential. Revoking that credential disables sync for everyone who used it.
 
    Configure Xcode development signing for the Staging build. Launch and verify each device separately:
 
@@ -46,6 +48,8 @@ Server tests use temporary SQLite files and synthetic data. Exercise adjacent ed
    xcodebuildmcp device build-and-run --project-path apps/ios/HouseholdNotes.xcodeproj \
      --scheme HouseholdNotes --configuration Staging --device-id "$NOTES_DEVICE_ID"
    ```
+
+   Direct Universal Links require an explicit provisioning profile for `app.pfer.household.notes.staging` with Associated Domains. Build with `CODE_SIGN_ENTITLEMENTS=AssociatedDomains.entitlements` once the profile is available. When the browser blocks **Open Household Notes**, tap **Copy invite link** and then **Paste** on the app’s welcome screen. In-app QR scanning accepts the same invite directly.
 
 ## Staging acceptance
 

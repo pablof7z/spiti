@@ -70,7 +70,7 @@ struct NotesView: View {
             }
         }
         .sheet(isPresented: $settings) {
-            SettingsView(store: store, sync: sync, credential: credential, showsApproval: showsApproval)
+            SettingsView(store: store, credential: credential, showsApproval: showsApproval)
         }
         .sheet(isPresented: Binding(get: { reviewNote != nil }, set: { if !$0 { reviewNote = nil } })) {
             if let id = reviewNote { ReviewView(store: store, noteID: id) }
