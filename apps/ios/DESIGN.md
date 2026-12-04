@@ -15,6 +15,8 @@ Use built-in SwiftUI layout, navigation, controls, and transitions before making
 
 For a new flow, name the user goal and sketch the shortest route through it before writing views. Compare the proposed pattern with a relevant Apple app, such as Notes for list-to-editor navigation or Settings for grouped controls. Check API availability against the iOS 17 deployment target. Record a custom pattern only when it solves a specific problem the platform controls leave open. [Apple HIG](https://developer.apple.com/design/human-interface-guidelines/) · [Toolbars](https://developer.apple.com/design/human-interface-guidelines/toolbars) · [Typography](https://developer.apple.com/design/human-interface-guidelines/typography) · [Accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility) · [SwiftUI](https://developer.apple.com/documentation/swiftui)
 
+The repository includes Wondelai's UX Heuristics 1.6.0 and iOS HIG Design 1.5.1, pinned to the same upstream revision. [Upstream source and MIT license](https://github.com/wondelai/skills/tree/436074a61568d7805e94607bdedec4a73784a6da)
+
 ## Review a running build
 
 From the repository root, use a dedicated simulator for review. Choose an installed compact iPhone and use its UUID. Include an iPad for changes that affect layout or navigation there.
