@@ -1,0 +1,63 @@
+# Quickstart · Verify Live Note Collaboration
+
+Run after implementation using synthetic or explicitly approved notes. Use the existing [staging preparation](../002-collaborative-ios-notes/quickstart.md#prepare-kind2-staging) and [native UI review workflow](../../apps/ios/DESIGN.md#review-a-running-build).
+
+## Local checks
+
+From the repository root with Node 24.15.x and the Xcode simulator available:
+
+```sh
+(
+  cd apps/backend
+  npm ci
+  npm run typecheck
+  npm test
+)
+xcodebuildmcp simulator-management list
+xcodebuildmcp simulator test --project-path apps/ios/HouseholdNotes.xcodeproj \
+  --scheme HouseholdNotes --configuration Debug --simulator-id "$NOTES_SIMULATOR_ID"
+xcodebuildmcp simulator test --project-path apps/ios/HouseholdNotes.xcodeproj \
+  --scheme HouseholdNotesUIReview --configuration Debug --simulator-id "$NOTES_SIMULATOR_ID" \
+  --derived-data-path build/notes-ui-review
+```
+
+- **Backend** — Test denied upgrade, note scoping, two peers sharing one credential, revocation and rotation while connected, lease expiry, actual revision notifications, receipt replay, and restart with an open socket. Confirm `/v1/sync` still serves an older client.
+- **iOS** — Inject a revision hint during an outstanding exchange and verify a follow-up when the response is older. Exercise duplicates, reconnect, failed local saves, Unicode ranges, an ambiguous replacement, and an exchange arriving during IME composition.
+- **Visual review** — With synthetic peer events, capture the open note without peers, a named caret, and a wrapped selection while scrolled with the keyboard open. Inspect light and dark screenshots at standard and large accessibility type sizes. Exercise system selection, paste, undo, IME input, Back, VoiceOver names, and Reduce Motion. Record device, OS, appearance, and type size.
+
+## kind2 staging
+
+1. Deploy the backend to the existing staging service and validate the additive Caddy route before reloading. Check loopback readiness and an existing client's normal sync. Check denial at the public live route without sending a credential:
+
+   ```sh
+   curl --http1.1 --max-time 5 -sS -o /dev/null -w '%{http_code}\n' \
+     -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+     -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+     'https://notes-staging.f7z.io/v1/live'
+   ```
+
+   Expect `401`. Use a privately enrolled staging build for positive authorization.
+
+2. Install the same signed Staging build on both phones, repeating the command for each selected device ID:
+
+   ```sh
+   xcodebuildmcp device list
+   xcodebuildmcp device build-and-run --project-path apps/ios/HouseholdNotes.xcodeproj \
+     --scheme HouseholdNotes --configuration Staging --device-id "$NOTES_DEVICE_ID"
+   ```
+
+3. Use a disposable staging note and test credentials for scenarios that revoke access. Record the app revision, device and OS, network, results, and elapsed times. Use the normal Notes and Invite entry points.
+
+## Two-phone trials
+
+| Trial | Action | Expected outcome |
+| --- | --- | --- |
+| First open | Enroll both phones via one shared invite credential with distinct names. Open the same note, then focus its text on phone A. | Phone B can identify A and see its cursor. Both phones can publish separate markers. |
+| Latency | Alternate sender roles. Record both screens in the same video. Send 10 short typing bursts and 10 caret or selection changes. Time from the last keystroke or completed gesture to its appearance on the other phone. | At least 9 of 10 in each set are visible within one second on stable Wi-Fi. |
+| Concurrent typing | Type at separate positions in the same paragraph, then overlap a replacement. Include an emoji sequence and a composed accent. | The local cursor stays anchored to surviving text. A peer appears only at a valid location. Both notes converge under the existing merge rules. |
+| Scope and expiry | Move one phone to another note, then background it. Repeat with airplane mode while the note is open. | Only peers in the open note are visible. Back and background clear promptly. A silent disconnect clears in at most 15 seconds. |
+| Reconnect and recovery | Edit on both phones while disconnected. Relaunch the offline app, confirm the draft, and restore connectivity. Restart the backend while both editors are open. | Drafts survive relaunch. Both phones catch up and resume live editing. |
+| Access | Revoke the disposable shared credential from the operator path while both phones are joined, then try reconnecting. Check operational logs. | Live updates end and both devices lose sync access. Logs omit names, cursor positions, note text, and credentials. |
+| Fallback | Disable the live Caddy route, keeping the sync route active. Edit, disconnect, and reconnect. Restore the live route. | Ordinary sync succeeds over polling. Live editing resumes after reconnection with existing drafts and notes available. |
+
+Use the [base pilot recovery guide](../002-collaborative-ios-notes/quickstart.md#pause-and-recovery) for durable-service issues. For a live-only issue, remove or revert the Caddy live route, reload Caddy, and verify polling with both phones. Keep the staging SQLite database and device checkpoints in place.
