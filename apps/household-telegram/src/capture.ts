@@ -2,10 +2,11 @@ import { fingerprint } from './config.ts';
 import type { Configuration } from './config.ts';
 import { describeTask, TaskStore } from './task-store.ts';
 import type { Propose, Task } from './propose.ts';
+import { forumTopicId } from './telegram.ts';
 import type { Reply, Update } from './telegram.ts';
 
 const reference = /^[a-f0-9]{32}$/;
-const commands = /^(\/capture|\/confirm|\/decline|\/pause|\/resume)@([\w]+)$/i;
+const commands = /^(\/capture|\/confirm|\/decline|\/pause|\/resume|\/setup)@([\w]+)$/i;
 const savedText = (id: string) => `Saved task ${id} in the staging record.`;
 
 export class Capture {
@@ -29,7 +30,7 @@ export class Capture {
     const message = update.message;
     const config = this.config;
     if (!message || message.chat?.id !== config.chatId || message.chat.type !== 'supergroup' ||
-      message.chat.is_forum !== true || message.is_topic_message !== true || message.message_thread_id !== config.topicId ||
+      message.chat.is_forum !== true || forumTopicId(message) !== config.topicId ||
       message.sender_chat !== undefined || !message.from || message.from.is_bot !== false ||
       !Number.isSafeInteger(message.from.id) || !Number.isSafeInteger(message.message_id) || message.message_id < 1 ||
       !Number.isSafeInteger(message.date) || typeof message.text !== 'string' || !Array.isArray(message.entities)) return;
@@ -48,6 +49,13 @@ export class Capture {
     const argument = suffix.trim();
     const allowed = kind === 'capture' ? config.requesters : kind === 'confirm' || kind === 'decline' ? config.confirmers : config.operators;
     if (!allowed.includes(actor)) { mark('blocked', 'actor_not_allowed'); return; }
+    if (kind === 'setup') {
+      if (argument) return;
+      mark('completed', 'already_configured');
+      const status = this.store.state().paused ? `Paused. Use /resume@${config.botUsername} to start.` : 'The pilot is active.';
+      await this.reply(`This staging topic is configured. ${status}`);
+      return;
+    }
     if (kind === 'pause' || kind === 'resume') {
       if (argument || message.date < this.started) { mark('blocked', 'invalid_operator_command'); return; }
       if (kind === 'pause') {

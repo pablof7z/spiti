@@ -9,12 +9,12 @@ import type { Delivery, Update } from '../src/telegram.ts';
 export const body = 'Refill the guest-room water jug';
 export const now = 1_800_000_000;
 
-export function fixture(delivery: (text: string) => Delivery = () => 'acknowledged') {
+export function fixture(delivery: (text: string) => Delivery = () => 'acknowledged', topicId = 12) {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'household-pilot-'));
   const path = join(directory, 'tasks.md');
   writeFileSync(path, '# Staging tasks\n', { mode: 0o600 });
   const config = parseConfiguration({
-    directory, chatId: -1000000035100, topicId: 12, botId: 1000000, botUsername: 'stagingbot',
+    directory, chatId: -1000000035100, topicId, botId: 1000000, botUsername: 'stagingbot',
     requesters: [10], confirmers: [10], operators: [10], provider: 'openai', model: 'test-model',
     approvedFingerprints: [fingerprint(body), fingerprint('Something unclear')],
   });
@@ -28,7 +28,7 @@ export function fixture(delivery: (text: string) => Delivery = () => 'acknowledg
   const update = (id: number, text: string, changes: Partial<NonNullable<Update['message']>> = {}): Update => ({
     update_id: id, message: {
       message_id: id, date: text.startsWith('/resume') ? now : now + 1, chat: { id: config.chatId, type: 'supergroup', is_forum: true },
-      from: { id: 10, is_bot: false }, is_topic_message: true, message_thread_id: 12, text,
+      from: { id: 10, is_bot: false }, is_topic_message: topicId !== 1, message_thread_id: topicId === 1 ? undefined : topicId, text,
       entities: text.startsWith('/') ? [{ type: 'bot_command', offset: 0, length: text.split(' ')[0].length }] : [], ...changes,
     },
   });

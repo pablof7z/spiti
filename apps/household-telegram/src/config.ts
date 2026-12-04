@@ -72,7 +72,6 @@ export function parseConfiguration(input: unknown): Configuration {
     throw new PilotError('unsafe_staging_directory');
   }
   const topicId = integer(value.topicId, true);
-  if (topicId === 1) throw new PilotError('named_topic_required');
   const chatId = integer(value.chatId, false);
   return {
     botId: integer(value.botId, true), botUsername: value.botUsername.toLowerCase(), chatId, topicId,

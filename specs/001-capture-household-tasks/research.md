@@ -10,9 +10,9 @@
 
 ## Telegram transport and interaction
 
-**Decision** — Register `https://household-bot.f7z.io/telegram/webhook` for the supplied `@transparent_agent_bot`. Telegram authenticates requests via the webhook secret header. Accept one named staging topic and role-specific Telegram user IDs. Confirm each Telegram update after processing it. Preserve message identity and proposal IDs across redelivery.
+**Decision** — Register `https://household-bot.f7z.io/telegram/webhook` for the supplied `@transparent_agent_bot`. Telegram authenticates requests via the webhook secret header. Accept one staging topic and role-specific Telegram user IDs. Confirm each Telegram update after processing it. Preserve message identity and proposal IDs across redelivery.
 
-**Rationale** — The owner approved this identity receiving messages for Household Mgmt and Household Mgmt Staging. Route filtering at the app boundary discards production, General, other topics, and ordinary chat before agent access or storage. The existing Kind2 Caddy and systemd services provide public TLS and supervision. One-time enrollment learns the actual topic ID from the designated owner's Telegram command, verifies the staging title through the Bot API, and starts paused. [Telegram setWebhook](https://core.telegram.org/bots/api#setwebhook) · [Telegram messages](https://core.telegram.org/bots/api#message)
+**Rationale** — The owner approved this identity receiving messages for Household Mgmt and Household Mgmt Staging. Route filtering at the app boundary discards production, other topics, and ordinary chat before agent access or storage. The existing Kind2 Caddy and systemd services provide public TLS and supervision. One-time enrollment learns the actual topic ID from the designated owner's Telegram command, verifies the staging title through the Bot API, and starts paused. [Telegram setWebhook](https://core.telegram.org/bots/api#setwebhook) · [Telegram messages](https://core.telegram.org/bots/api#message)
 
 ## Pi proposal and data disclosure
 
@@ -32,4 +32,4 @@
 
 ## Activation inputs
 
-The Kind2 service supplies the shared bot credential and approved local Ollama model. The first owner command binds the staging chat, named topic, and role IDs. The pilot uses a dedicated state directory and three preapproved synthetic fixture fingerprints. Verify staging identity and visibility, provider authorization, fixture correctness, and the manual baseline before judging the pilot. These are deployment inputs and validation results. The design has defaults for routing, interaction, ownership, retention, and recovery.
+The Kind2 service supplies the shared bot credential and approved local Ollama model. The first owner command binds the staging chat, topic, and role IDs. The pilot uses a dedicated state directory and three preapproved synthetic fixture fingerprints. Verify staging identity and visibility, provider authorization, fixture correctness, and the manual baseline before judging the pilot. These are deployment inputs and validation results. The design has defaults for routing, interaction, ownership, retention, and recovery.

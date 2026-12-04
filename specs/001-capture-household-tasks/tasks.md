@@ -67,4 +67,4 @@ Demonstrate US1 locally, then complete US2 isolation and US3 recovery before tes
 
 ## Verification status
 
-Local verification passed on Node 24.23.0 with a clean dependency install, type checking, and 18 tests. Pi also produced all three synthetic proposals through local Ollama on Kind2. The Kind2 service and shared Telegram webhook are deployed. T015 remains open until the staging topic is enrolled and the real Telegram task round trip is verified.
+Local verification passed on Node 24.23.0 with a clean dependency install, type checking, and 20 tests. Pi also produced all three synthetic proposals through local Ollama on Kind2. The Kind2 service and shared Telegram webhook are deployed. T015 remains open until the staging topic is enrolled and the real Telegram task round trip is verified.

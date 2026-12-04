@@ -17,7 +17,7 @@ An authorized tester in one named Household Mgmt Staging topic requests a task, 
 | Storage | One private local staging directory containing `tasks.md`, the SQLite state file, and transient same-directory write files. Use SQLite rollback journaling in `DELETE` mode with `synchronous=EXTRA` and clear terminal candidate fields with `secure_delete=ON`. |
 | Testing | `node:test` with fake external boundaries and a temporary real SQLite/Markdown store. Use a dedicated bot and fixture record for the live checks. |
 | Target platform | Kind2 (Debian), one local staging directory, one persistent systemd service, and HTTPS terminated by Caddy. |
-| Project type and scope | One app under `apps/household-telegram/`, one authenticated webhook, one named topic, one operation, one staging record. |
+| Project type and scope | One app under `apps/household-telegram/`, one authenticated webhook, one topic, one operation, one staging record. |
 | Performance goal | Set the pilot cutoff with the household. Compare capture accuracy and median active time including review and correction against the same manual examples. Use bounded model calls and network timeouts. |
 | Constraints | Existing shared bot identity with staging routing and role checks, synthetic or approved test fixtures, no tools in Pi, and a cooperative pause-before-edit rule for human saves. |
 
@@ -25,7 +25,7 @@ An authorized tester in one named Household Mgmt Staging topic requests a task, 
 
 | Principle | Planning gate | Phase 1 recheck |
 | --- | --- | --- |
-| Household control | Pass. The spec defines explicit requests, confirmation and operator pause. | The contract binds commands to a named staging topic and numeric roles. Confirmation applies the preview in the current generation. Pause invalidates unapplied proposals and resume accepts only fresh messages. |
+| Household control | Pass. The spec defines explicit requests, confirmation and operator pause. | The contract binds commands to one staging topic and numeric roles. Confirmation applies the preview in the current generation. Pause invalidates unapplied proposals and resume accepts only fresh messages. |
 | Privacy by default | Pass. Data access and external disclosure can be limited to approved fixtures. | The host gates Pi input by approved fixture fingerprint. The Pi agent receives only the approved task text. Logs and receipts omit source chat contents and credentials. |
 | Clear app ownership | Pass. The app owns one workflow and one record. | The proposal is structured data. The staging Markdown stays human-editable, and SQLite retains only workflow state and metadata needed to recover. |
 | Reliable and reversible changes | Pass under the pilot's cooperative writing boundary. | The store validates revision, records write intent, syncs and verifies replacement, and preserves a terminal outcome across retries. The operator pauses and checks recovery status before any manual save. |

@@ -16,7 +16,7 @@ The suite should cover the real command handler with fake boundaries, the real M
 
 ## Deployed staging setup
 
-1. In a named topic in **Household Mgmt Staging**, send `/setup@transparent_agent_bot` as the designated Telegram account. The bot binds that topic and starts paused.
+1. In General or the topic you want to use in **Household Mgmt Staging**, send `/setup@transparent_agent_bot` as the designated Telegram account. The bot binds that topic and starts paused.
 2. Send `/resume@transparent_agent_bot`. After the acknowledgment, send `/capture@transparent_agent_bot Refill the guest-room water jug` and use the exact confirmation command from the preview.
 3. Check `https://household-bot.f7z.io/healthz` and use local operator status on Kind2 for workflow state. Production updates can reach the webhook, then fail staging routing before Pi or storage.
 
@@ -64,8 +64,8 @@ Initialize the designated directory's `tasks.md` with `# Staging tasks` on its f
 
 | Check | Expected outcome |
 | --- | --- |
-| Capture and confirm each approved fixture. Inspect the preview and the Markdown before and after confirmation. | One accurate task per confirmed proposal. Both responses appear in the named topic. No pre-confirmation write. |
-| Send an ordinary message, General root message and reply, a command in another named staging topic, and a request or confirmation from a staging participant lacking the role. | No off-scope replies or writes. Confirm via sanitized status and local instrumentation that ignored content never reached Pi. |
+| Capture and confirm each approved fixture. Inspect the preview and the Markdown before and after confirmation. | One accurate task per confirmed proposal. Both responses appear in the configured topic. No pre-confirmation write. |
+| Send an ordinary message, a command in a topic other than the configured one, and a request or confirmation from a staging participant lacking the role. | No off-scope replies or writes. Confirm via sanitized status and local instrumentation that ignored content never reached Pi. |
 | Decline one proposal. Pause with another proposal pending, try its confirmation, then resume and retry the old reference. | No write from either proposal. A fresh request in the new generation can succeed. |
 | Attempt a capture outside the approved fixture list. | Generic rejection in the authorized topic, no provider call, no task change. |
 | Repeat confirmation after a successful save, then pause and amend or remove just that task. | Exactly one original addition, other tasks preserved, and status still identifies the completed operation. The old confirmation cannot recreate a manually removed task. |

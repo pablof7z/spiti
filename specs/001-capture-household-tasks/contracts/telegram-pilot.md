@@ -2,11 +2,11 @@
 
 ## Routing and commands
 
-The HTTPS webhook authenticates Telegram using `X-Telegram-Bot-Api-Secret-Token`. The shared bot may receive updates from both groups. Accept new text messages in the configured forum supergroup and named topic, with `is_topic_message` true and the configured thread ID. Require an actual human sender and numeric role membership. Commands use a leading Telegram `bot_command` entity and the configured staging bot username. General, other chats and topics, edited messages, anonymous `sender_chat`, other bots, and out-of-scope text are ignored. Telegram may deliver some ignored content to the transport. It is discarded before Pi use or storage. Always send to the configured topic, with no route fallback.
+The HTTPS webhook authenticates Telegram using `X-Telegram-Bot-Api-Secret-Token`. The shared bot may receive updates from both groups. Accept new text messages in the configured forum supergroup and selected topic. Named topics require `is_topic_message` and the matching thread ID. General uses topic ID `1` internally. Generic reply threading does not change its route, and sends to General omit `message_thread_id`. Require an actual human sender and numeric role membership. Commands use a leading Telegram `bot_command` entity and the configured staging bot username. Other chats and topics, edited messages, anonymous `sender_chat`, other bots, and out-of-scope text are ignored. Telegram may deliver some ignored content to the transport. It is discarded before Pi use or storage. Always send to the configured topic, with no route fallback.
 
 | Command | Role | Visible outcome in the designated topic |
 | --- | --- | --- |
-| `/setup@<bot>` | Designated owner, before enrollment | In the selected named topic in Household Mgmt Staging, binds the chat, topic, and sender IDs. The pilot starts paused. |
+| `/setup@<bot>` | Designated owner, or an operator after enrollment | Binds General or the selected named topic in Household Mgmt Staging and starts paused. A repeat in the enrolled topic reports its existing status. |
 | `/capture@<bot> <agreed task>` | Request | For approved fixture text, shows one immutable task preview and its opaque reference, or asks the requester to supply a new, complete capture with clearer wording. If the disclosure is unapproved, gives a generic explanation without calling Pi or echoing the text. |
 | `/confirm@<bot> <reference>` | Confirm | Applies an eligible, previously displayed proposal once. Returns the confirmed outcome or an actionable fixture-safe failure. Repeating confirmation for an applied reference returns saved status without writing. |
 | `/decline@<bot> <reference>` | Confirm | Closes a pending proposal without a write. |

@@ -15,6 +15,17 @@ export type Update = {
   };
 };
 
+export const generalTopicId = 1;
+
+type Thread = { is_topic_message?: boolean; message_thread_id?: number };
+
+// Without the topic flag, Telegram may still attach a generic reply-thread ID in General.
+export function forumTopicId(message: Thread): number | undefined {
+  if (message.is_topic_message !== true) return generalTopicId;
+  const id = message.message_thread_id;
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
 export type Delivery = 'acknowledged' | 'failed' | 'unknown';
 export type Reply = (message: string) => Promise<Delivery>;
 
@@ -77,10 +88,12 @@ export class Telegram {
     if (this.config.chatId === undefined || this.config.topicId === undefined) return 'failed';
     try {
       const result = await this.call<{ chat?: { id?: number }; message_thread_id?: number; is_topic_message?: boolean }>('sendMessage', {
-        chat_id: this.config.chatId, message_thread_id: this.config.topicId, text, link_preview_options: { is_disabled: true },
+        chat_id: this.config.chatId,
+        ...(this.config.topicId === generalTopicId ? {} : { message_thread_id: this.config.topicId }),
+        text, link_preview_options: { is_disabled: true },
       }, 10_000);
-      return result.chat?.id === this.config.chatId && result.message_thread_id === this.config.topicId &&
-        result.is_topic_message === true ? 'acknowledged' : 'unknown';
+      return result.chat?.id === this.config.chatId && forumTopicId(result) === this.config.topicId
+        ? 'acknowledged' : 'unknown';
     } catch (error) {
       return error instanceof TelegramError && error.code >= 400 && error.code < 500 ? 'failed' : 'unknown';
     }

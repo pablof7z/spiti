@@ -47,3 +47,17 @@ test('pause invalidates pending proposals and delayed captures cannot run after 
   await f.send(8, `/capture@stagingbot ${body}`, { date: now + 3 });
   assert.equal(f.store.status().proposals[0].state, 'pending');
 });
+
+test('a configured General topic accepts setup retries and capture replies but ignores named topics', async t => {
+  const f = fixture(() => 'acknowledged', 1); t.after(f.close);
+  await f.send(1, '/setup@stagingbot');
+  assert.match(f.outputs.at(-1) ?? '', /configured.*Paused/);
+  await f.send(2, '/resume@stagingbot');
+  await f.send(3, `/capture@stagingbot ${body}`, { is_topic_message: true, message_thread_id: 12 });
+  assert.deepEqual(f.modelInputs, []);
+  await f.send(4, `/capture@stagingbot ${body}`, { is_topic_message: undefined, message_thread_id: 87 });
+  assert.deepEqual(f.modelInputs, [body]);
+  const { id } = f.store.status().proposals[0];
+  await f.send(5, `/confirm@stagingbot ${id}`);
+  assert.match(readFileSync(f.path, 'utf8'), new RegExp(id));
+});

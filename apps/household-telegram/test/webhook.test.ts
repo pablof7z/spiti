@@ -25,14 +25,16 @@ test('webhook authenticates before invoking the serial update handler', async t 
   assert.deepEqual(handled, [2]);
 });
 
-test('one-time enrollment requires a named staging topic and the designated owner', t => {
+test('one-time enrollment requires a staging topic and the designated owner', t => {
   const f = fixture(); t.after(f.close);
   const setup = { directory: f.directory, botId: f.config.botId, botUsername: 'stagingbot', owner: 'pablof7z', provider: 'ollama', model: 'test-model' };
   const chat = { title: 'Household Mgmt Staging', id: f.config.chatId, type: 'supergroup', is_forum: true };
   const from = { id: 33, is_bot: false, username: 'pablof7z' };
   assert.equal(enroll(f.update(1, '/setup@stagingbot', { chat, from: { ...from, username: 'someone_else' } }), setup), undefined);
   assert.equal(enroll(f.update(1, '/setup@stagingbot', { from, chat: { ...chat, title: 'Household Mgmt' } }), setup), undefined);
-  assert.equal(enroll(f.update(1, '/setup@stagingbot', { chat, from, is_topic_message: false }), setup), undefined);
+  assert.equal(enroll(f.update(1, '/setup@stagingbot', { chat, from, is_topic_message: undefined, message_thread_id: undefined }), setup)?.topicId, 1);
+  assert.equal(enroll(f.update(1, '/setup@stagingbot', { chat, from, is_topic_message: false, message_thread_id: 87 }), setup)?.topicId, 1);
+  assert.equal(enroll(f.update(1, '/setup@stagingbot', { chat, from, is_topic_message: true, message_thread_id: undefined }), setup), undefined);
   const config = enroll(f.update(1, '/setup@stagingbot', { chat, from }), setup);
   assert.equal(config?.chatId, chat.id);
   assert.equal(config?.topicId, 12);
