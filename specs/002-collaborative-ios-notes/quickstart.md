@@ -20,6 +20,8 @@ xcodebuildmcp simulator test --project-path apps/ios/HouseholdNotes.xcodeproj \
 
 Server tests use temporary SQLite files and synthetic data. Exercise adjacent edits, Unicode graphemes, overlapping replacement and removal, ambiguous repeated text, lost acknowledgements, recovery of previously queued edits, denied authorization, and restart across the same database. The iOS tests use an injected transport and temporary checkpoints to verify writing offline, typing while sync is in flight, retry after a dropped response, and keeping unsaved text available when a checkpoint write fails.
 
+For changes to the iOS interface, run the [native UI review](../../apps/ios/DESIGN.md#review-a-running-build).
+
 ## Prepare kind2 staging
 
 1. Recheck kind2, free space and the proposed loopback port. Verify `notes-staging.f7z.io` still resolves to kind2. Configure Caddy to issue a trusted certificate and route the staging hostname to the dedicated service. The service uses a separate systemd user, app-local Node runtime, and staging state directory.

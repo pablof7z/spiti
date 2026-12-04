@@ -1,0 +1,47 @@
+# Household Notes interface
+
+Make it quick for a household member to open or start a plain-text note and keep writing while offline. After writing, they should be able to tell whether their text was saved locally and whether sharing needs attention. Use the [feature spec](../../specs/002-collaborative-ios-notes/spec.md) for acceptance scenarios and the [staging quickstart](../../specs/002-collaborative-ios-notes/quickstart.md#staging-acceptance) for device-to-device verification.
+
+## Patterns
+
+| Surface | Use |
+| --- | --- |
+| Notes | A native `List` inside `NavigationStack`, with the first line as the note's title and a compose action in the toolbar. Keep compose easy to find on an empty list. Use `ContentUnavailableView` for a meaningful empty state. Save tabs for distinct top-level destinations. |
+| Editor | A system text editor with standard selection, keyboard, and back navigation. Give the text the space and focus needed to start or resume writing. Report failed local saves with a retry at the editor and keep the draft available. Show sharing problems when they affect the user's next step. |
+| Settings | A dismissible sheet with a grouped `Form`, standard controls, and a visible Done action. Put the display name and invite entry here. |
+| Invites | A clear next action for a person joining the household. Use the system paste and sharing controls. Keep the link path usable with the camera unavailable or denied. Give errors a way forward. |
+
+Use built-in SwiftUI layout, navigation, controls, and transitions before making custom ones. Prefer semantic text styles, SF Symbols with accessible names, system colors and materials, and platform spacing. Keep both appearances legible. Let content wrap or scroll at accessibility sizes and keep controls reachable above the keyboard and inside safe areas. Preserve system gestures, VoiceOver focus and reading order, and Reduce Motion behavior. Give each visible label a job. Use symbols for familiar actions and plain language for states and recovery.
+
+For a new flow, name the user goal and sketch the shortest route through it before writing views. Compare the proposed pattern with a relevant Apple app, such as Notes for list-to-editor navigation or Settings for grouped controls. Check API availability against the iOS 17 deployment target. Record a custom pattern only when it solves a specific problem the platform controls leave open. [Apple HIG](https://developer.apple.com/design/human-interface-guidelines/) · [Toolbars](https://developer.apple.com/design/human-interface-guidelines/toolbars) · [Typography](https://developer.apple.com/design/human-interface-guidelines/typography) · [Accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility) · [SwiftUI](https://developer.apple.com/documentation/swiftui)
+
+## Review a running build
+
+From the repository root, use a dedicated simulator for review. Choose an installed compact iPhone and use its UUID. Include an iPad for changes that affect layout or navigation there.
+
+```sh
+xcodebuildmcp simulator-management list
+xcodebuildmcp simulator test --scheme HouseholdNotesUIReview --configuration Debug \
+  --simulator-id "$NOTES_SIMULATOR_ID" --derived-data-path build/notes-ui-review
+```
+
+The review test uses a fresh local checkpoint and synthetic text. It creates a note, edits it, relaunches the app, reopens the note, and saves a display name in Settings. Accessibility audits run on settled screens. The test saves screenshots in the printed `.xcresult`. Open the bundle in Xcode to inspect the screen captures and any audit findings, or export the attachments to an ignored directory. [Apple accessibility audits](https://developer.apple.com/documentation/accessibility/performing-accessibility-audits-for-your-app)
+
+```sh
+xcrun xcresulttool export attachments --path "$NOTES_XCRESULT" \
+  --output-path build/notes-ui-review/attachments
+```
+
+For a changed flow, run the app and use its normal entry point. Capture a before and after screenshot when changing an existing layout. Inspect the screenshots beside the relevant HIG or system app pattern, checking hierarchy, obvious next actions, and how much of the screen is available for the task.
+
+```sh
+xcodebuildmcp simulator build-and-run --configuration Debug --simulator-id "$NOTES_SIMULATOR_ID"
+xcodebuildmcp simulator screenshot --simulator-id "$NOTES_SIMULATOR_ID"
+xcodebuildmcp ui-automation snapshot-ui --simulator-id "$NOTES_SIMULATOR_ID"
+xcodebuildmcp simulator-management set-appearance --simulator-id "$NOTES_SIMULATOR_ID" --mode dark
+xcrun simctl ui "$NOTES_SIMULATOR_ID" content_size accessibility-extra-extra-extra-large
+```
+
+Recheck the changed flow in light and dark appearances and at a large accessibility text size. Rerun the automated review with those settings to capture the same screens. On a dedicated review simulator, restore the standard size with `xcrun simctl ui "$NOTES_SIMULATOR_ID" content_size large`. For changes involving navigation or input, exercise Back, dismissal, and the keyboard. For changed controls, check VoiceOver names, traversal, and activation.
+
+For changes to how a household member performs a task, give a participant the goal and watch where they hesitate and whether they recognize success. Use an appropriate device for camera and permission flows. Use the staging quickstart for invite, pending, recovery, and confirmed sync behavior. Use only synthetic or explicitly approved data in captured evidence.

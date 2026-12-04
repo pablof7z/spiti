@@ -11,7 +11,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("This device") {
+                Section {
                     TextField("Display name", text: $name)
                     Button("Save name") {
                         do {
@@ -22,6 +22,7 @@ struct SettingsView: View {
                             message = "Enter a display name and try saving again."
                         }
                     }
+                    .tint(.primary)
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 if showsApproval {

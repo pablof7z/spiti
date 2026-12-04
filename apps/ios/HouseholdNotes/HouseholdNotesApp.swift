@@ -36,10 +36,17 @@ struct HouseholdNotesApp: App {
     }
 
     private func openNotes() {
-        let file = URL.applicationSupportDirectory
+        var directory = URL.applicationSupportDirectory
             .appendingPathComponent("HouseholdNotes", isDirectory: true)
-            .appendingPathComponent("notes.json")
-        guard let store = try? NoteStore(checkpointURL: file) else { return }
+        #if DEBUG && targetEnvironment(simulator)
+        if let value = ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_ID"],
+           let reviewID = UUID(uuidString: value) {
+            directory = URL.temporaryDirectory
+                .appendingPathComponent("HouseholdNotesUIReview", isDirectory: true)
+                .appendingPathComponent(reviewID.uuidString, isDirectory: true)
+        }
+        #endif
+        guard let store = try? NoteStore(checkpointURL: directory.appendingPathComponent("notes.json")) else { return }
         let client = origin.map(SyncClient.init)
         let coordinator = SyncCoordinator(store: store, enabled: client != nil) { mutation in
             guard let client, let token = try credential.read() else { throw SyncFailure.approvalRequired }

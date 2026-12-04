@@ -45,6 +45,16 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes.tests
+  HouseholdNotesUIReviewTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [HouseholdNotesUIReviewTests]
+    dependencies:
+      - target: HouseholdNotes
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes.ui-review
 schemes:
   HouseholdNotes:
     build:
@@ -52,3 +62,10 @@ schemes:
         HouseholdNotes: all
     test:
       targets: [HouseholdNotesTests]
+  HouseholdNotesUIReview:
+    build:
+      targets:
+        HouseholdNotes: all
+    test:
+      config: Debug
+      targets: [HouseholdNotesUIReviewTests]

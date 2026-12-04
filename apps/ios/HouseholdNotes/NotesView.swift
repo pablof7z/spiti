@@ -5,6 +5,7 @@ struct NotesView: View {
     @ObservedObject var sync: SyncCoordinator
     let credential: InstallationCredential
     let showsApproval: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var path: [UUID] = []
     @State private var settings = false
 
@@ -14,7 +15,7 @@ struct NotesView: View {
                 NavigationLink(value: note.id) {
                     VStack(alignment: .leading) {
                         Text(store.text(for: note.id).split(whereSeparator: \.isNewline).first.map(String.init) ?? "Untitled")
-                            .lineLimit(1)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         if note.pending && showsApproval {
                             Text("Waiting to sync").font(.caption).foregroundStyle(.secondary)
                         }

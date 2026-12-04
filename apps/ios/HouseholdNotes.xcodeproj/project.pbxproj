@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		26290DA01BC30860AD60EF48 /* SyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E91C9AADD176CB635D0110 /* SyncTests.swift */; };
 		2B4D333BDFDE989CFEC45F90 /* SyncCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B350399F60C1D62C08BBE92 /* SyncCoordinator.swift */; };
+		3BF9E41A83C29C45F685CF4B /* NotesWorkflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EA0D69FBB2569A8CB12A3E9 /* NotesWorkflowTests.swift */; };
 		487C71A80A80F995A89BCA7A /* HouseholdNotesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1B49301DA868D126B1DEE6 /* HouseholdNotesApp.swift */; };
 		5FD631DD1B7888BB0FD0D9A7 /* OfflineNotesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B1DF483DA1CB7866FBF763E /* OfflineNotesTests.swift */; };
 		66EA3CD0FA77408892C4205E /* SettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1DCBE84279EDE86FAE7EE5D /* SettingsTests.swift */; };
@@ -24,6 +25,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		2DEBFA15254CF789CCE41071 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = DBF4759A8F01F9DF48C382B6 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CF0ADC7CBCB35239C59AC5A7;
+			remoteInfo = HouseholdNotes;
+		};
 		55E8914DD2295E56608192D5 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = DBF4759A8F01F9DF48C382B6 /* Project object */;
@@ -42,6 +50,8 @@
 		5C050756707D34388EFF477A /* SyncClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncClient.swift; sourceTree = "<group>"; };
 		72D8BDFB0AA33B048940540E /* NotesInvite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesInvite.swift; sourceTree = "<group>"; };
 		7B350399F60C1D62C08BBE92 /* SyncCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncCoordinator.swift; sourceTree = "<group>"; };
+		7C335B0A25878BE715A35285 /* HouseholdNotesUIReviewTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = HouseholdNotesUIReviewTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		8EA0D69FBB2569A8CB12A3E9 /* NotesWorkflowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesWorkflowTests.swift; sourceTree = "<group>"; };
 		93D2E33B658452CE4E938298 /* NoteStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteStore.swift; sourceTree = "<group>"; };
 		9D54BB992BF458B9441DDD93 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		A0496A8F6E470B73906E3C08 /* InviteViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InviteViews.swift; sourceTree = "<group>"; };
@@ -58,6 +68,7 @@
 			children = (
 				A41D08C35668B77C580459B6 /* HouseholdNotes */,
 				47092F73EB995F84945DC532 /* HouseholdNotesTests */,
+				7E06AD27129FDF24989C9836 /* HouseholdNotesUIReviewTests */,
 				3EBF143249DEC9063241CD56 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -67,6 +78,7 @@
 			children = (
 				386177B879018A8C2EAC12C0 /* HouseholdNotes.app */,
 				AE2CCAE6541BF7C2FB1841D2 /* HouseholdNotesTests.xctest */,
+				7C335B0A25878BE715A35285 /* HouseholdNotesUIReviewTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -80,6 +92,14 @@
 				A0E91C9AADD176CB635D0110 /* SyncTests.swift */,
 			);
 			path = HouseholdNotesTests;
+			sourceTree = "<group>";
+		};
+		7E06AD27129FDF24989C9836 /* HouseholdNotesUIReviewTests */ = {
+			isa = PBXGroup;
+			children = (
+				8EA0D69FBB2569A8CB12A3E9 /* NotesWorkflowTests.swift */,
+			);
+			path = HouseholdNotesUIReviewTests;
 			sourceTree = "<group>";
 		};
 		A41D08C35668B77C580459B6 /* HouseholdNotes */ = {
@@ -102,6 +122,24 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		1CB45A47EBD786D8A0A1AFB6 /* HouseholdNotesUIReviewTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 9A71E1BC4AB7C122DD9598B8 /* Build configuration list for PBXNativeTarget "HouseholdNotesUIReviewTests" */;
+			buildPhases = (
+				40ECFFBDE49F28D7C4435027 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				257DC602BB548E75E608327B /* PBXTargetDependency */,
+			);
+			name = HouseholdNotesUIReviewTests;
+			packageProductDependencies = (
+			);
+			productName = HouseholdNotesUIReviewTests;
+			productReference = 7C335B0A25878BE715A35285 /* HouseholdNotesUIReviewTests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 		73A169E2E9568EC8779C32BB /* HouseholdNotesTests */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = ACE981020EEF2E3C1A7728C5 /* Build configuration list for PBXNativeTarget "HouseholdNotesTests" */;
@@ -146,6 +184,9 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
+					1CB45A47EBD786D8A0A1AFB6 = {
+						TestTargetID = CF0ADC7CBCB35239C59AC5A7;
+					};
 				};
 			};
 			buildConfigurationList = F5A3523C95836CDBE464F892 /* Build configuration list for PBXProject "HouseholdNotes" */;
@@ -164,11 +205,20 @@
 			targets = (
 				CF0ADC7CBCB35239C59AC5A7 /* HouseholdNotes */,
 				73A169E2E9568EC8779C32BB /* HouseholdNotesTests */,
+				1CB45A47EBD786D8A0A1AFB6 /* HouseholdNotesUIReviewTests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXSourcesBuildPhase section */
+		40ECFFBDE49F28D7C4435027 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3BF9E41A83C29C45F685CF4B /* NotesWorkflowTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		6CD56C3C7F86F48532E248CB /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -200,6 +250,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		257DC602BB548E75E608327B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = CF0ADC7CBCB35239C59AC5A7 /* HouseholdNotes */;
+			targetProxy = 2DEBFA15254CF789CCE41071 /* PBXContainerItemProxy */;
+		};
 		2931A164A197F60A2E007E32 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = CF0ADC7CBCB35239C59AC5A7 /* HouseholdNotes */;
@@ -378,6 +433,40 @@
 			};
 			name = Staging;
 		};
+		80146D337557E9D9F5F2AF2E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "app.pfer.household.notes.ui-review";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = HouseholdNotes;
+			};
+			name = Release;
+		};
+		8625B937804F402307B91349 /* Staging */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "app.pfer.household.notes.ui-review";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = HouseholdNotes;
+			};
+			name = Staging;
+		};
 		8926A05AE437C7AD1A6FB5CD /* Staging */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -414,6 +503,23 @@
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HouseholdNotes.app/HouseholdNotes";
 			};
 			name = Staging;
+		};
+		AF9D07B5929C8AEEA1C5CBB3 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "app.pfer.household.notes.ui-review";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = HouseholdNotes;
+			};
+			name = Debug;
 		};
 		DD92993F1979D91C3C29B0C7 /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -497,6 +603,16 @@
 				01C6152C5BF8115351E5E7C7 /* Debug */,
 				369BC20FE1309648E674FCE0 /* Release */,
 				8926A05AE437C7AD1A6FB5CD /* Staging */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		9A71E1BC4AB7C122DD9598B8 /* Build configuration list for PBXNativeTarget "HouseholdNotesUIReviewTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AF9D07B5929C8AEEA1C5CBB3 /* Debug */,
+				80146D337557E9D9F5F2AF2E /* Release */,
+				8625B937804F402307B91349 /* Staging */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
