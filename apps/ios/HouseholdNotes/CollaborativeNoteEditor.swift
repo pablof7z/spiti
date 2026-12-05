@@ -211,9 +211,17 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
             let localCaret = textView.selectedTextRange.map {
                 textView.textInputView.convert(textView.caretRect(for: $0.end), to: self)
             }
-            for highlight in highlights {
-                guard let range = textRange(highlight.range, in: textView) else { continue }
-                paint(range, in: textView, color: CollaboratorColor.forName(highlight.author).withAlphaComponent(0.13))
+            let body = (textView.text ?? "") as NSString
+            for highlight in highlights where highlight.range.upperBound <= body.length {
+                let offsets = NSRange(location: highlight.range.lowerBound, length: highlight.range.count)
+                let color = CollaboratorColor.forName(highlight.author).withAlphaComponent(0.13)
+                body.enumerateSubstrings(in: offsets, options: [.byLines, .substringNotRequired]) { _, line, _, _ in
+                    let visible = NSIntersectionRange(line, offsets)
+                    if visible.length > 0,
+                       let range = self.textRange(visible.location..<NSMaxRange(visible), in: textView) {
+                        self.paint(range, in: textView, color: color)
+                    }
+                }
             }
             for marker in markers {
                 guard let range = textRange(marker.range, in: textView) else { continue }
