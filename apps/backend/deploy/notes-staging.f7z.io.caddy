@@ -1,7 +1,7 @@
 notes-staging.f7z.io {
     @sync {
         method POST
-        path /v1/sync /v1/invites
+        path /v1/sync /v1/invites /v2/workspace/sync
     }
     handle @sync {
         reverse_proxy 127.0.0.1:18761
@@ -9,7 +9,7 @@ notes-staging.f7z.io {
 
     @live {
         method GET
-        path /v1/live
+        path /v1/live /v2/live
     }
     handle @live {
         reverse_proxy 127.0.0.1:18761
