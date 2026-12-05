@@ -3,16 +3,32 @@ import Foundation
 struct NotesInvite: Codable, Equatable {
     static let stagingOrigin = URL(string: "https://notes-staging.f7z.io")!
     static let scheme = "household-notes"
+    static let maxNameUTF8Bytes = 240
     let name: String
     let credential: String
 
     init?(name: String, credential: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.utf8.count <= 240,
+        guard !name.isEmpty, name.utf8.count <= Self.maxNameUTF8Bytes,
               credential.utf8.count == 43,
               credential.utf8.allSatisfy(Self.isURLSafe) else { return nil }
         self.name = name
         self.credential = credential
+    }
+
+    static func extract(from rawText: String) -> URL? {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let direct = URL(string: trimmed), NotesInvite(url: direct) != nil {
+            return direct
+        }
+        let punctuation = CharacterSet(charactersIn: ".,;:!?()\"'<>[]{}")
+        for token in trimmed.components(separatedBy: .whitespacesAndNewlines) where !token.isEmpty {
+            let cleaned = token.trimmingCharacters(in: punctuation)
+            if let candidate = URL(string: cleaned), NotesInvite(url: candidate) != nil {
+                return candidate
+            }
+        }
+        return nil
     }
 
     var link: URL? {

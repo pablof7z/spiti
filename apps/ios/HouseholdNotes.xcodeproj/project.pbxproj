@@ -12,6 +12,8 @@
 		2B4D333BDFDE989CFEC45F90 /* SyncCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B350399F60C1D62C08BBE92 /* SyncCoordinator.swift */; };
 		3BF9E41A83C29C45F685CF4B /* NotesWorkflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EA0D69FBB2569A8CB12A3E9 /* NotesWorkflowTests.swift */; };
 		487C71A80A80F995A89BCA7A /* HouseholdNotesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1B49301DA868D126B1DEE6 /* HouseholdNotesApp.swift */; };
+		503B7A3766509BD459D3E7B7 /* NoteSummaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 762ADCA8DD17363B8AE5D0B2 /* NoteSummaryTests.swift */; };
+		54DA1A0A56576B2AC5843A7C /* NoteSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ACE170AC44F768D4FA25396 /* NoteSummary.swift */; };
 		5FD631DD1B7888BB0FD0D9A7 /* OfflineNotesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B1DF483DA1CB7866FBF763E /* OfflineNotesTests.swift */; };
 		66CD0190A998D5ABC935BA5F /* LiveSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F5FFF424F11D5BB86CD6422 /* LiveSessionTests.swift */; };
 		66EA3CD0FA77408892C4205E /* SettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1DCBE84279EDE86FAE7EE5D /* SettingsTests.swift */; };
@@ -58,8 +60,10 @@
 		386177B879018A8C2EAC12C0 /* HouseholdNotes.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = HouseholdNotes.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		3B69BFF30168941807B074EC /* LiveNoteSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveNoteSession.swift; sourceTree = "<group>"; };
 		4C1B49301DA868D126B1DEE6 /* HouseholdNotesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HouseholdNotesApp.swift; sourceTree = "<group>"; };
+		5ACE170AC44F768D4FA25396 /* NoteSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteSummary.swift; sourceTree = "<group>"; };
 		5C050756707D34388EFF477A /* SyncClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncClient.swift; sourceTree = "<group>"; };
 		72D8BDFB0AA33B048940540E /* NotesInvite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesInvite.swift; sourceTree = "<group>"; };
+		762ADCA8DD17363B8AE5D0B2 /* NoteSummaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteSummaryTests.swift; sourceTree = "<group>"; };
 		7B350399F60C1D62C08BBE92 /* SyncCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncCoordinator.swift; sourceTree = "<group>"; };
 		7C335B0A25878BE715A35285 /* HouseholdNotesUIReviewTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = HouseholdNotesUIReviewTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		8E1FFC23E6FF02DAA2990556 /* LiveEditHighlights.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveEditHighlights.swift; sourceTree = "<group>"; };
@@ -103,6 +107,7 @@
 				1D31B5E0B735BF9379AFFDE6 /* InviteTests.swift */,
 				CFE4698F5762DA20D14E1580 /* LiveCursorTests.swift */,
 				8F5FFF424F11D5BB86CD6422 /* LiveSessionTests.swift */,
+				762ADCA8DD17363B8AE5D0B2 /* NoteSummaryTests.swift */,
 				1B1DF483DA1CB7866FBF763E /* OfflineNotesTests.swift */,
 				A1DCBE84279EDE86FAE7EE5D /* SettingsTests.swift */,
 				A0E91C9AADD176CB635D0110 /* SyncTests.swift */,
@@ -131,6 +136,7 @@
 				3B69BFF30168941807B074EC /* LiveNoteSession.swift */,
 				72D8BDFB0AA33B048940540E /* NotesInvite.swift */,
 				93D2E33B658452CE4E938298 /* NoteStore.swift */,
+				5ACE170AC44F768D4FA25396 /* NoteSummary.swift */,
 				DF6BA86D3D501039B3720A65 /* NotesView.swift */,
 				9D54BB992BF458B9441DDD93 /* SettingsView.swift */,
 				5C050756707D34388EFF477A /* SyncClient.swift */,
@@ -253,6 +259,7 @@
 				8CCEE9740E4270766A4287E8 /* LiveNoteProtocol.swift in Sources */,
 				86A14FF91B857C1C0372F8CC /* LiveNoteSession.swift in Sources */,
 				FEC1DA4C38DFAC09D41AB962 /* NoteStore.swift in Sources */,
+				54DA1A0A56576B2AC5843A7C /* NoteSummary.swift in Sources */,
 				CC242611CBFD93E274081B81 /* NotesInvite.swift in Sources */,
 				D149FBF58764E27C58E98D15 /* NotesView.swift in Sources */,
 				D13EA8A54D85DCD21FA115AC /* SettingsView.swift in Sources */,
@@ -269,6 +276,7 @@
 				6875CD60B8CA39433673FB78 /* InviteTests.swift in Sources */,
 				6C32889C62F6B0F1B7231505 /* LiveCursorTests.swift in Sources */,
 				66CD0190A998D5ABC935BA5F /* LiveSessionTests.swift in Sources */,
+				503B7A3766509BD459D3E7B7 /* NoteSummaryTests.swift in Sources */,
 				5FD631DD1B7888BB0FD0D9A7 /* OfflineNotesTests.swift in Sources */,
 				66EA3CD0FA77408892C4205E /* SettingsTests.swift in Sources */,
 				26290DA01BC30860AD60EF48 /* SyncTests.swift in Sources */,

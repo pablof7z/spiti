@@ -30,4 +30,18 @@ final class InviteTests: XCTestCase {
         XCTAssertNil(NotesInvite(url: try XCTUnwrap(URL(string: "household-notes://invite#v2.invalid"))))
         XCTAssertNil(NotesInvite(url: try XCTUnwrap(URL(string: "household-notes://invite#v1.invalid"))))
     }
+
+    func testExtractsInviteLinkFromRawOrEmbeddedClipboardText() throws {
+        let invite = try XCTUnwrap(NotesInvite(name: "Marina", credential: token))
+        let link = try XCTUnwrap(invite.link)
+
+        XCTAssertEqual(NotesInvite.extract(from: "  \(link.absoluteString)\n"), link)
+        XCTAssertEqual(
+            NotesInvite.extract(from: "Join Household Notes here: (\(link.absoluteString))."),
+            link
+        )
+        XCTAssertNil(NotesInvite.extract(from: "Not an invite link at all"))
+        XCTAssertNil(NotesInvite.extract(from: "https://example.com/invite#v1.abc"))
+        XCTAssertEqual(NotesInvite.maxNameUTF8Bytes, 240)
+    }
 }

@@ -1,9 +1,57 @@
 import SwiftUI
 
+private enum AppLoadState {
+    case loading
+    case ready(SyncCoordinator)
+    case failed
+}
+
+#if DEBUG && targetEnvironment(simulator)
+private enum UIReviewScenario: String {
+    case inviteWelcome = "invite-welcome"
+    case shareInvite = "share-invite"
+    case saveFailure = "save-failure"
+}
+
+private final class SimulatedSaveFault {
+    private var lastFailedDraft: String?
+    private var recovered = false
+
+    func write(_ data: Data, to url: URL) throws {
+        if !recovered, let draft = firstNonEmptyDraft(in: data) {
+            if draft == lastFailedDraft {
+                recovered = true
+            } else {
+                lastFailedDraft = draft
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+        }
+        var directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var properties = URLResourceValues()
+        properties.isExcludedFromBackup = true
+        try directory.setResourceValues(properties)
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+    }
+
+    private struct SavedCheckpoint: Decodable {
+        struct SavedNote: Decodable {
+            let draft: String
+        }
+        let notes: [UUID: SavedNote]
+    }
+
+    private func firstNonEmptyDraft(in data: Data) -> String? {
+        guard let decoded = try? JSONDecoder().decode(SavedCheckpoint.self, from: data) else { return nil }
+        return decoded.notes.values.first(where: { !$0.draft.isEmpty })?.draft
+    }
+}
+#endif
+
 @main
 struct HouseholdNotesApp: App {
     @Environment(\.scenePhase) private var phase
-    @State private var sync: SyncCoordinator?
+    @State private var loadState: AppLoadState = .loading
     @State private var incomingURL: URL?
     private let credential = InstallationCredential()
 
@@ -15,22 +63,60 @@ struct HouseholdNotesApp: App {
         #endif
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    private var reviewScenario: UIReviewScenario? {
+        ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"]
+            .flatMap(UIReviewScenario.init(rawValue:))
+    }
+    #endif
+
     var body: some Scene {
         WindowGroup {
             Group {
-                if let sync {
-                    HouseholdNotesRoot(sync: sync, credential: credential,
-                                       inviteEnabled: origin != nil, incomingURL: $incomingURL)
+                #if DEBUG && targetEnvironment(simulator)
+                if reviewScenario == .inviteWelcome {
+                    ReviewInviteWelcomeHost()
+                } else if reviewScenario == .shareInvite {
+                    ReviewShareInviteHost()
                 } else {
-                    ContentUnavailableView("Notes unavailable", systemImage: "exclamationmark.triangle")
+                    mainContent
                 }
+                #else
+                mainContent
+                #endif
             }
             .task {
-                if sync == nil { openNotes() }
+                if case .loading = loadState { openNotes() }
             }
             .onOpenURL { incomingURL = $0 }
             .onChange(of: phase) { _, phase in
-                sync?.setActive(phase == .active)
+                if case .ready(let sync) = loadState {
+                    sync.setActive(phase == .active)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var mainContent: some View {
+        switch loadState {
+        case .loading:
+            ProgressView("Opening notes…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .ready(let sync):
+            HouseholdNotesRoot(sync: sync, credential: credential,
+                               inviteEnabled: origin != nil, incomingURL: $incomingURL)
+        case .failed:
+            ContentUnavailableView {
+                Label("Notes unavailable", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text("Couldn’t open local notes storage on this device.")
+            } actions: {
+                Button("Try again") {
+                    loadState = .loading
+                    openNotes()
+                }
+                .buttonStyle(.borderedProminent)
             }
         }
     }
@@ -46,13 +132,37 @@ struct HouseholdNotesApp: App {
                 .appendingPathComponent(reviewID.uuidString, isDirectory: true)
         }
         #endif
-        guard let store = try? NoteStore(checkpointURL: directory.appendingPathComponent("notes.json")) else { return }
+        let checkpointURL = directory.appendingPathComponent("notes.json")
+        let store: NoteStore
+        do {
+            #if DEBUG && targetEnvironment(simulator)
+            if reviewScenario == .saveFailure {
+                let fault = SimulatedSaveFault()
+                store = try NoteStore(read: {
+                    do {
+                        return try Data(contentsOf: checkpointURL)
+                    } catch CocoaError.fileReadNoSuchFile {
+                        return nil
+                    }
+                }, write: { data in
+                    try fault.write(data, to: checkpointURL)
+                })
+            } else {
+                store = try NoteStore(checkpointURL: checkpointURL)
+            }
+            #else
+            store = try NoteStore(checkpointURL: checkpointURL)
+            #endif
+        } catch {
+            loadState = .failed
+            return
+        }
         let client = origin.map(SyncClient.init)
         let coordinator = SyncCoordinator(store: store, enabled: client != nil) { mutation, liveWriteID in
             guard let client, let token = try credential.read() else { throw SyncFailure.approvalRequired }
             return try await client.exchange(mutation, token: token, liveWriteID: liveWriteID)
         }
-        sync = coordinator
+        loadState = .ready(coordinator)
         coordinator.setActive(phase == .active)
     }
 }
@@ -77,10 +187,10 @@ private struct HouseholdNotesRoot: View {
     var body: some View {
         Group {
             if needsInvite {
-                InviteWelcomeView(rejected: hasCredential, accept: accept)
+                InviteWelcomeView(rejected: hasCredential, accept: accept, onInvalidPaste: invalidPaste)
             } else {
                 NotesView(store: sync.store, sync: sync, credential: credential, showsApproval: inviteEnabled,
-                          reviewLive: reviewLive)
+                          reviewLive: reviewLive, reviewPeerCount: reviewPeerCount)
             }
         }
         .onChange(of: incomingURL, initial: true) { _, url in
@@ -105,8 +215,20 @@ private struct HouseholdNotesRoot: View {
         #endif
     }
 
+    private var reviewPeerCount: Int {
+        #if DEBUG && targetEnvironment(simulator)
+        Int(ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_PEERS"] ?? "") ?? 1
+        #else
+        1
+        #endif
+    }
+
     private var needsInvite: Bool {
         inviteEnabled && (!hasCredential || sync.status == .approvalRequired)
+    }
+
+    private func invalidPaste() {
+        message = "Clipboard doesn’t contain a Household Notes invite link. Copy an invite link and try again."
     }
 
     @discardableResult
@@ -116,7 +238,7 @@ private struct HouseholdNotesRoot: View {
             return false
         }
         guard needsInvite else {
-            message = "This iPhone is already set up."
+            message = "This device is already set up."
             return false
         }
         do {
@@ -131,3 +253,40 @@ private struct HouseholdNotesRoot: View {
         }
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+private struct ReviewInviteWelcomeHost: View {
+    @State private var message: String?
+
+    var body: some View {
+        InviteWelcomeView(rejected: false, accept: { url in
+            if let invite = NotesInvite(url: url) {
+                message = "Accepted invite for \(invite.name)."
+                return true
+            }
+            message = "This code or link isn’t a Household Notes invite."
+            return false
+        }, onInvalidPaste: {
+            message = "Clipboard doesn’t contain a Household Notes invite link. Copy an invite link and try again."
+        })
+        .alert("Household Notes invite", isPresented: Binding(
+            get: { message != nil }, set: { if !$0 { message = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(message ?? "")
+        }
+    }
+}
+
+private struct ReviewShareInviteHost: View {
+    private let syntheticToken = String(repeating: "A", count: 43)
+
+    var body: some View {
+        NavigationStack {
+            ShareInviteView(credential: InstallationCredential(service: "HouseholdNotesUIReview.Synthetic"),
+                            overrideToken: syntheticToken)
+        }
+    }
+}
+#endif

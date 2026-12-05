@@ -5,21 +5,66 @@ import VisionKit
 
 struct ShareInviteView: View {
     let credential: InstallationCredential
+    var overrideToken: String? = nil
     @State private var name = ""
+    @FocusState private var isNameFocused: Bool
+
+    private var trimmedName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var nameTooLong: Bool {
+        trimmedName.utf8.count > NotesInvite.maxNameUTF8Bytes
+    }
+
+    private var activeToken: String? {
+        overrideToken ?? (try? credential.read())
+    }
 
     var body: some View {
         Form {
             Section {
-                TextField("Recipient’s display name", text: $name)
+                Text("Recipient’s display name")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color(.label))
+                    .listRowSeparator(.hidden)
+
+                TextField("Name", text: $name)
                     .textContentType(.name)
+                    .textInputAutocapitalization(.words)
+                    .submitLabel(.done)
+                    .focused($isNameFocused)
+                    .onSubmit { isNameFocused = false }
+                    .accessibilityLabel("Recipient’s display name")
+            } footer: {
+                if nameTooLong {
+                    Text("Name is too long for an invite link. Shorten it to continue.")
+                        .foregroundStyle(.red)
+                } else if trimmedName.isEmpty {
+                    Text("Enter a display name to generate a QR code and shareable invite link.")
+                        .foregroundStyle(.primary)
+                } else if activeToken == nil {
+                    Text("This device doesn’t have an active invite credential yet.")
+                        .foregroundStyle(.red)
+                }
             }
-            if let token = try? credential.read(), let link = NotesInvite(name: name, credential: token)?.link {
+
+            if let token = activeToken, let link = NotesInvite(name: name, credential: token)?.link {
                 Section {
-                    InviteQRCode(link: link)
+                    InviteQRCode(link: link, recipientName: trimmedName)
                         .frame(maxWidth: .infinity)
                     ShareLink(item: link) {
-                        Label("Share invite link", systemImage: "square.and.arrow.up")
+                        HStack(spacing: 8) {
+                            Image(systemName: "square.and.arrow.up")
+                                .accessibilityHidden(true)
+                            Text("Share invite link")
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(.borderedProminent)
+                    .tint(HighContrastTint.accent)
                 }
             }
         }
@@ -30,6 +75,7 @@ struct ShareInviteView: View {
 
 private struct InviteQRCode: View {
     let link: URL
+    let recipientName: String
     private static let context = CIContext()
 
     private var code: CGImage? {
@@ -41,14 +87,14 @@ private struct InviteQRCode: View {
 
     var body: some View {
         if let code {
-            Image(decorative: code, scale: 1)
+            Image(code, scale: 1, label: Text("Invite QR code for \(recipientName)"))
                 .interpolation(.none)
                 .resizable()
                 .scaledToFit()
-                .frame(width: 224, height: 224)
+                .frame(maxWidth: 224, maxHeight: 224)
                 .padding(16)
                 .background(.white, in: .rect(cornerRadius: 12))
-                .accessibilityLabel("Invite QR code")
+                .accessibilityIdentifier("invite-qr-code")
         }
     }
 }
@@ -56,33 +102,43 @@ private struct InviteQRCode: View {
 struct InviteWelcomeView: View {
     let rejected: Bool
     let accept: (URL) -> Bool
+    var onInvalidPaste: () -> Void = {}
     @State private var scanning = false
     @State private var problem: String?
+    @State private var canOpenSettings = false
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        VStack(spacing: 20) {
-            ContentUnavailableView(
-                "Join Household Notes",
-                systemImage: "person.crop.circle.badge.plus",
-                description: Text(rejected ? "This invite can no longer sync. Ask someone for a new one."
-                                  : "Ask someone in your household for an invite, then scan their QR code or open their link.")
-            )
-            .fixedSize(horizontal: false, vertical: true)
-            Button {
-                Task { await startScanner() }
-            } label: {
-                Label("Scan invite QR code", systemImage: "qrcode.viewfinder")
-            }
-            .buttonStyle(.borderedProminent)
-            PasteButton(payloadType: String.self) { values in
-                if let value = values.first, let url = URL(string: value.trimmingCharacters(in: .whitespacesAndNewlines)) {
+        ScrollView {
+            VStack(spacing: 20) {
+                ContentUnavailableView(
+                    "Join Household Notes",
+                    systemImage: "person.crop.circle.badge.plus",
+                    description: Text(rejected ? "This invite can no longer sync. Ask someone for a new one."
+                                      : "Ask someone in your household for an invite, then scan their QR code or open their link.")
+                        .foregroundStyle(.primary)
+                )
+                .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    Task { await startScanner() }
+                } label: {
+                    Label("Scan invite QR code", systemImage: "qrcode.viewfinder")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(HighContrastTint.accent)
+                PasteButton(payloadType: String.self) { values in
+                    guard let value = values.first,
+                          let url = NotesInvite.extract(from: value) else {
+                        onInvalidPaste()
+                        return
+                    }
                     _ = accept(url)
                 }
+                .accessibilityLabel("Paste invite link")
             }
-            .accessibilityLabel("Paste invite link")
+            .frame(maxWidth: .infinity)
+            .padding()
         }
-        .padding()
         .sheet(isPresented: $scanning) {
             NavigationStack {
                 InviteQRScanner { url in
@@ -100,7 +156,7 @@ struct InviteWelcomeView: View {
         .alert("Can’t scan a QR code", isPresented: Binding(
             get: { problem != nil }, set: { if !$0 { problem = nil } }
         )) {
-            if AVCaptureDevice.authorizationStatus(for: .video) == .denied,
+            if canOpenSettings,
                let settings = URL(string: UIApplication.openSettingsURLString) {
                 Button("Open Settings") { openURL(settings) }
             }
@@ -112,15 +168,25 @@ struct InviteWelcomeView: View {
 
     @MainActor
     private func startScanner() async {
+        canOpenSettings = false
         guard DataScannerViewController.isSupported else {
-            problem = "Open the invite link on this device to join."
+            problem = "Open or paste the invite link on this device to join."
             return
         }
-        if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        if status == .restricted {
+            problem = "Camera access is restricted on this device. Open or paste the invite link instead."
+            return
+        }
+        if status == .notDetermined {
             _ = await AVCaptureDevice.requestAccess(for: .video)
         }
         guard DataScannerViewController.isAvailable else {
-            problem = "Allow camera access in Settings, or open the invite link on this device."
+            let latest = AVCaptureDevice.authorizationStatus(for: .video)
+            canOpenSettings = (latest == .denied)
+            problem = latest == .restricted
+                ? "Camera access is restricted on this device. Open or paste the invite link instead."
+                : "Allow camera access in Settings, or open the invite link on this device."
             return
         }
         scanning = true

@@ -6,49 +6,178 @@ struct NotesView: View {
     let credential: InstallationCredential
     let showsApproval: Bool
     let reviewLive: Bool
+    var reviewPeerCount: Int = 1
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var path: [UUID] = []
+    @State private var selectedNoteID: UUID?
+    @State private var autoFocusNoteID: UUID?
+    @State private var searchQuery = ""
     @State private var settings = false
+    @State private var errorFeedbackTrigger = 0
+
+    private var filteredNotes: [LocalNote] {
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return store.notes }
+        return store.notes.filter {
+            store.text(for: $0.id).localizedCaseInsensitiveContains(query)
+        }
+    }
 
     var body: some View {
+        Group {
+            if horizontalSizeClass == .regular {
+                splitLayout
+            } else {
+                stackLayout
+            }
+        }
+        .sheet(isPresented: $settings) {
+            SettingsView(store: store, credential: credential, showsApproval: showsApproval)
+        }
+        .sensoryFeedback(.error, trigger: errorFeedbackTrigger)
+    }
+
+    private var stackLayout: some View {
         NavigationStack(path: $path) {
-            List(store.notes) { note in
-                NavigationLink(value: note.id) {
-                    VStack(alignment: .leading) {
-                        Text(store.text(for: note.id).split(whereSeparator: \.isNewline).first.map(String.init) ?? "Untitled")
-                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                        if note.pending && showsApproval {
-                            Text("Waiting to sync").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+            notesListContent(useSelection: false)
+                .navigationDestination(for: UUID.self) { id in
+                    detailView(for: id)
                 }
+        }
+    }
+
+    private var splitLayout: some View {
+        NavigationSplitView {
+            notesListContent(useSelection: true)
+        } detail: {
+            if let selectedNoteID, store.note(selectedNoteID) != nil {
+                detailView(for: selectedNoteID)
+                    .id(selectedNoteID)
+            } else {
+                ContentUnavailableView(
+                    "Select a note",
+                    systemImage: "note.text",
+                    description: Text("Choose a note from the list or create a new one.")
+                        .foregroundStyle(.primary)
+                )
             }
-            .navigationTitle("Notes")
-            .overlay {
-                if store.notes.isEmpty {
-                    ContentUnavailableView("No notes", systemImage: "note.text")
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { settings = true } label: { Label("Settings", systemImage: "gearshape") }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
+        }
+    }
+
+    @ViewBuilder
+    private func detailView(for id: UUID) -> some View {
+        NoteDetail(
+            id: id,
+            store: store,
+            sync: sync,
+            credential: credential,
+            liveEnabled: showsApproval,
+            reviewLive: reviewLive,
+            reviewPeerCount: reviewPeerCount,
+            shouldAutoFocus: autoFocusNoteID == id
+        )
+    }
+
+    private func notesListContent(useSelection: Bool) -> some View {
+        Group {
+            if useSelection {
+                List(filteredNotes) { note in
+                    let isSelected = selectedNoteID == note.id
                     Button {
-                        if let id = store.createNote() { path.append(id) }
+                        selectedNoteID = note.id
                     } label: {
-                        Label("New note", systemImage: "square.and.pencil")
+                        HStack(spacing: 10) {
+                            if isSelected {
+                                Capsule()
+                                    .fill(HighContrastTint.accent)
+                                    .frame(width: 4)
+                                    .padding(.vertical, 4)
+                                    .accessibilityHidden(true)
+                            }
+                            noteRow(for: note)
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Color(.systemBackground))
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+                .listStyle(.plain)
+            } else {
+                List(filteredNotes) { note in
+                    NavigationLink(value: note.id) {
+                        noteRow(for: note)
                     }
                 }
             }
-            .navigationDestination(for: UUID.self) { id in
-                NoteDetail(id: id, store: store, sync: sync, credential: credential,
-                           liveEnabled: showsApproval, reviewLive: reviewLive)
+        }
+        .navigationTitle("Notes")
+        .modifier(ConditionalSearchModifier(enabled: !store.notes.isEmpty || !searchQuery.isEmpty, text: $searchQuery))
+        .overlay {
+            if store.notes.isEmpty {
+                ScrollView {
+                    VStack(spacing: 14) {
+                        Image(systemName: "note.text")
+                            .font(.system(.largeTitle))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        Text("No notes")
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Create a note to start writing. Notes stay saved on this device even while offline.")
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button(action: createAndOpenNote) {
+                            Label("Create note", systemImage: "square.and.pencil")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(HighContrastTint.accent)
+                        .padding(.top, 4)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 64)
+                }
+            } else if filteredNotes.isEmpty {
+                ContentUnavailableView.search(text: searchQuery)
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { settings = true } label: {
+                    Label("Settings", systemImage: "gearshape")
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: createAndOpenNote) {
+                    Label("New note", systemImage: "square.and.pencil")
+                }
+                .keyboardShortcut("n", modifiers: .command)
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if showsApproval || store.creationFailed {
-                Text(store.creationFailed ? "Couldn't create the note. Try again." : sync.status.label)
+            if store.creationFailed {
+                HStack(spacing: 12) {
+                    Label("Couldn’t create the note.", systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    Button("Retry", action: createAndOpenNote)
+                        .buttonStyle(.borderedProminent)
+                        .tint(HighContrastTint.accent)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.bar)
+                .accessibilityIdentifier("sync-status")
+            } else if showsApproval {
+                Text(sync.status.label)
                     .font(.footnote)
                     .frame(maxWidth: .infinity)
                     .padding(8)
@@ -56,8 +185,45 @@ struct NotesView: View {
                     .accessibilityIdentifier("sync-status")
             }
         }
-        .sheet(isPresented: $settings) {
-            SettingsView(store: store, credential: credential, showsApproval: showsApproval)
+    }
+
+    private func noteRow(for note: LocalNote) -> some View {
+        let summary = NoteSummary(
+            text: store.text(for: note.id),
+            pending: note.pending,
+            blocked: note.blocked,
+            showsApproval: showsApproval
+        )
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(summary.title)
+                .font(.body)
+                .foregroundStyle(Color(.label))
+                .fixedSize(horizontal: false, vertical: true)
+            if let preview = summary.preview {
+                Text(preview)
+                    .font(.subheadline)
+                    .foregroundStyle(Color(.label).opacity(0.75))
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+            }
+            if let label = summary.syncIndicator.label, let symbol = summary.syncIndicator.systemImage {
+                Label(label, systemImage: symbol)
+                    .font(.caption)
+                    .foregroundStyle(summary.syncIndicator == .needsAttention ? Color.red : Color(.label).opacity(0.75))
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func createAndOpenNote() {
+        if let id = store.createNote() {
+            autoFocusNoteID = id
+            if horizontalSizeClass == .regular {
+                selectedNoteID = id
+            } else {
+                path.append(id)
+            }
+        } else {
+            errorFeedbackTrigger += 1
         }
     }
 }
@@ -69,13 +235,20 @@ private struct NoteDetail: View {
     let credential: InstallationCredential
     let liveEnabled: Bool
     let reviewLive: Bool
+    let reviewPeerCount: Int
+    let shouldAutoFocus: Bool
     @StateObject private var live = LiveNoteSession()
     @State private var displayedHighlights: HighlightSnapshot?
+    @State private var isEditorFocused = false
+    @State private var dismissFocusTrigger = 0
+    @State private var saveErrorTrigger = 0
+    @State private var saveRecoveredTrigger = 0
     #if DEBUG && targetEnvironment(simulator)
     @State private var reviewTypingUntil: ContinuousClock.Instant?
     #endif
     @Environment(\.scenePhase) private var phase
-    @ScaledMetric(relativeTo: .caption) private var avatarSize = 24.0
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private struct HighlightSnapshot {
         let body: String
@@ -86,16 +259,50 @@ private struct NoteDetail: View {
         liveEnabled && phase == .active && sync.status != .approvalRequired && store.note(id)?.revision != nil
     }
 
+    private var showsActionableSyncProblem: Bool {
+        guard liveEnabled else { return false }
+        switch sync.status {
+        case .requestTooLarge, .invalidRequest, .incompatibleState:
+            return true
+        case .waiting, .synced, .approvalRequired, .localOnly:
+            return false
+        }
+    }
+
     private var peers: [Collaborator] {
         guard phase == .active else { return [] }
         #if DEBUG && targetEnvironment(simulator)
         if reviewLive, store.text(for: id).utf16.count > 30 {
             let now = ContinuousClock.now
             let end = store.text(for: id).utf16.count
-            let peer = LivePeer(peerID: id, name: "Marina", editing: true,
-                                range: LiveRange(revision: 1, start: end - 30, end: end - 5), leaseMS: 6000)
-            return [Collaborator(peer: peer, showNameUntil: reviewTypingUntil ?? now,
-                                 expiresAt: now.advanced(by: .seconds(6)))]
+            let expires = now.advanced(by: .seconds(6))
+            let marina = LivePeer(
+                peerID: id,
+                name: "Marina",
+                editing: true,
+                range: LiveRange(revision: 1, start: end - 30, end: end - 5),
+                leaseMS: 6000
+            )
+            var result = [
+                Collaborator(peer: marina, showNameUntil: reviewTypingUntil ?? now, expiresAt: expires),
+            ]
+            if reviewPeerCount >= 2 {
+                let diegoID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+                result.append(Collaborator(
+                    peer: LivePeer(peerID: diegoID, name: "Diego", editing: false, range: nil, leaseMS: 6000),
+                    showNameUntil: now,
+                    expiresAt: expires
+                ))
+            }
+            if reviewPeerCount >= 3 {
+                let sofiaID = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!
+                result.append(Collaborator(
+                    peer: LivePeer(peerID: sofiaID, name: "Sofia", editing: false, range: nil, leaseMS: 6000),
+                    showNameUntil: now,
+                    expiresAt: expires
+                ))
+            }
+            return result
         }
         #endif
         return live.peers
@@ -109,6 +316,7 @@ private struct NoteDetail: View {
         let displayed = store.text(for: id)
         let note = store.note(id)
         let peers = peers
+        let saveFailed = store.didFailSave(id)
         let markers = peers.compactMap { peer -> EditorMarker? in
             guard let range = peer.peer.range,
                   let visible = LiveCursor.visibleRange(range, revision: reviewLive ? 1 : note?.revision,
@@ -119,36 +327,56 @@ private struct NoteDetail: View {
 
         let highlights = visibleHighlights(displayed: displayed, note: note)
 
-        VStack(spacing: 0) {
-            if store.didFailSave(id) {
-                Button("Couldn't save. Retry") { store.retrySave(id) }.padding()
+        CollaborativeNoteEditor(
+            text: displayed,
+            markers: markers,
+            highlights: highlights,
+            localColor: CollaboratorColor.forName(localName),
+            autoFocus: shouldAutoFocus,
+            dismissFocusTrigger: dismissFocusTrigger,
+            onEdit: edit,
+            onComposition: { sync.setComposing($0, noteID: id) },
+            onSelection: publishSelection,
+            onFocusChange: { isEditorFocused = $0 }
+        )
+        .padding(.horizontal)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if saveFailed {
+                saveFailureBanner
             }
-            CollaborativeNoteEditor(text: displayed, markers: markers, highlights: highlights,
-                                    localColor: CollaboratorColor.forName(localName),
-                                    onEdit: edit,
-                                    onComposition: { sync.setComposing($0, noteID: id) },
-                                    onSelection: publishSelection)
-                .padding(.horizontal)
+        }
+        .safeAreaInset(edge: .bottom) {
+            if showsActionableSyncProblem {
+                Label(sync.status.label, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.bar)
+                    .accessibilityIdentifier("sync-status")
+            }
         }
         .navigationTitle("Note")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !peers.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Text("\(localName) (you)")
-                        ForEach(peers) { peer in Text(peer.peer.name) }
-                    } label: {
-                        HStack(spacing: 4) {
-                            avatar(for: localName)
-                            ForEach(peers.prefix(2)) { peer in
-                                avatar(for: peer.peer.name)
-                            }
-                        }
-                    }
-                    .accessibilityLabel("People in note")
-                    .accessibilityValue((["\(localName), you"] + peers.map { $0.peer.name }).joined(separator: ". "))
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !peers.isEmpty {
+                    peopleMenu(peers: peers)
                 }
+                if isEditorFocused {
+                    Button("Done") {
+                        dismissFocusTrigger += 1
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+        .onChange(of: saveFailed) { oldValue, newValue in
+            if newValue && !oldValue {
+                saveErrorTrigger += 1
+            } else if !newValue && oldValue {
+                saveRecoveredTrigger += 1
             }
         }
         .onChange(of: note?.revision, initial: true) { _, _ in
@@ -166,6 +394,83 @@ private struct NoteDetail: View {
             }
         }
         .onDisappear { sync.endLiveEditing(id) }
+        .sensoryFeedback(.error, trigger: saveErrorTrigger)
+        .sensoryFeedback(.success, trigger: saveRecoveredTrigger)
+    }
+
+    private var saveFailureBanner: some View {
+        let showDetailLine = !(typeSize.isAccessibilitySize && isEditorFocused)
+        let message = VStack(alignment: .leading, spacing: 4) {
+            Label("Couldn’t save changes", systemImage: "exclamationmark.triangle.fill")
+                .font(typeSize.isAccessibilitySize ? .footnote.weight(.semibold) : .subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            if showDetailLine {
+                Text("Your text is still here. Retry to save it to this device.")
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        let retryButton = Button("Retry") {
+            store.retrySave(id)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(HighContrastTint.accent)
+
+        return Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    message
+                    retryButton
+                }
+            } else {
+                HStack(alignment: .center, spacing: 12) {
+                    message
+                    Spacer(minLength: 8)
+                    retryButton
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Color(.systemBackground))
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("save-failure-banner")
+    }
+
+    private func peopleMenu(peers: [Collaborator]) -> some View {
+        let visibleNames = [localName] + peers.prefix(2).map { $0.peer.name }
+        let overflowCount = max(0, peers.count - 2)
+        return Menu {
+            Button {} label: {
+                Label {
+                    Text("\(localName) (you)")
+                } icon: {
+                    Image(uiImage: CollaboratorColor.swatchImage(for: localName, colorScheme: colorScheme))
+                }
+            }
+            ForEach(peers) { peer in
+                Button {} label: {
+                    Label {
+                        Text(peer.peer.name)
+                    } icon: {
+                        Image(uiImage: CollaboratorColor.swatchImage(for: peer.peer.name, colorScheme: colorScheme))
+                    }
+                }
+            }
+        } label: {
+            Image(uiImage: CollaboratorColor.avatarStripImage(
+                names: visibleNames,
+                overflow: overflowCount,
+                colorScheme: colorScheme
+            ))
+            .accessibilityHidden(true)
+        }
+        .accessibilityLabel("People in note")
+        .accessibilityValue((["\(localName), you"] + peers.map { $0.peer.name }).joined(separator: ". "))
     }
 
     private func edit(_ text: String) {
@@ -176,15 +481,6 @@ private struct NoteDetail: View {
         #endif
         live.typed()
         store.edit(id, text: text)
-    }
-
-    private func avatar(for name: String) -> some View {
-        Text(String(name.uppercased().prefix(1)))
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.primary)
-            .lineLimit(1)
-            .frame(width: avatarSize, height: avatarSize)
-            .background(Color(uiColor: CollaboratorColor.forName(name)).opacity(0.24), in: Circle())
     }
 
     private func visibleHighlights(displayed: String, note: LocalNote?) -> [AuthoredRange] {
@@ -218,5 +514,18 @@ private struct NoteDetail: View {
         }
         live.update(LivePresence(editing: editing, range: LiveRange(revision: revision,
                                                                  start: range.lowerBound, end: range.upperBound)))
+    }
+}
+
+private struct ConditionalSearchModifier: ViewModifier {
+    let enabled: Bool
+    @Binding var text: String
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.searchable(text: $text, prompt: "Search notes")
+        } else {
+            content
+        }
     }
 }

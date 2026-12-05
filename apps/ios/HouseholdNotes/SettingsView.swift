@@ -7,24 +7,49 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var message: String?
+    @State private var isError = false
+    @State private var saveSuccessTrigger = 0
+    @State private var saveErrorTrigger = 0
+    @FocusState private var isNameFocused: Bool
+
+    private var trimmedName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canSave: Bool {
+        !trimmedName.isEmpty && trimmedName != store.displayName
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Display name", text: $name)
-                    Button("Save name") {
-                        do {
-                            try store.setDisplayName(name)
-                            name = store.displayName
-                            message = "Name saved"
-                        } catch {
-                            message = "Enter a display name and try saving again."
+                    Text("Display name")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color(.label))
+                        .listRowSeparator(.hidden)
+
+                    TextField("Name", text: $name)
+                        .textContentType(.name)
+                        .textInputAutocapitalization(.words)
+                        .submitLabel(.done)
+                        .focused($isNameFocused)
+                        .onSubmit {
+                            if canSave { saveName() } else { isNameFocused = false }
                         }
+                        .accessibilityLabel("Display name")
+
+                    Button("Save name", action: saveName)
+                        .buttonStyle(SaveButtonStyle(isActive: canSave))
+                        .disabled(!canSave)
+                } footer: {
+                    if let message {
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(isError ? Color.red : Color.primary)
                     }
-                    .tint(.primary)
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+
                 if showsApproval {
                     Section {
                         NavigationLink {
@@ -34,12 +59,60 @@ struct SettingsView: View {
                         }
                     }
                 }
-                if let message { Text(message).foregroundStyle(.secondary) }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
-            .onAppear { name = store.displayName }
+            .onAppear {
+                name = store.displayName
+                message = nil
+                isError = false
+            }
+            .onChange(of: name) { _, _ in
+                if !isError, message != nil, trimmedName != store.displayName {
+                    message = nil
+                }
+            }
+            .sensoryFeedback(.success, trigger: saveSuccessTrigger)
+            .sensoryFeedback(.error, trigger: saveErrorTrigger)
         }
+    }
+
+    private func saveName() {
+        do {
+            try store.setDisplayName(name)
+            name = store.displayName
+            isNameFocused = false
+            isError = false
+            message = "Name saved"
+            saveSuccessTrigger += 1
+        } catch {
+            isError = true
+            message = "Enter a display name and try saving again."
+            saveErrorTrigger += 1
+        }
+    }
+}
+
+private struct SaveButtonStyle: ButtonStyle {
+    let isActive: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .fontWeight(.semibold)
+            .foregroundStyle(isActive ? Color.white : Color(.label).opacity(0.72))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(
+                isActive ? HighContrastTint.accent : Color(.systemBackground),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay {
+                if !isActive {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color(.opaqueSeparator), lineWidth: 1)
+                }
+            }
+            .opacity(configuration.isPressed && isActive ? 0.85 : 1)
     }
 }
