@@ -1,0 +1,7 @@
+# Note Document Contract
+
+- A supported frontmatter block begins with a standalone `---` at the start of the document and ends with another standalone `---` on its own line. The Markdown body follows. Treat malformed or ambiguous blocks as opaque source and keep the original document editable. Preserve CRLF when editing an existing recognized prefix.
+- Recognize safe flat rows with plain or JSON double-quoted string keys. Encode changed editable keys and values as JSON double-quoted scalars, preserving spaces, Unicode, punctuation, and escaped newlines. Accept common safe plain string values. Preserve comments, ordering, and unknown scalar syntax on untouched rows. Preserve ambiguous multiline or duplicate-key blocks as a unit.
+- People references in values and the body use `[@Name](household-member:UUID)`. The UUID determines identity. Sanitize Markdown delimiters in labels on insertion. Use the plain label as a fallback if the member is absent. In the roster UI show the current display name and clearly distinguish duplicate names.
+- Send only full Markdown on the existing write path. Retain the prior UTF-16 coordinate protocol and translate prefixes at the iOS boundary.
+- A valid property merge uses normalized keys and prioritizes an incoming change to a conflicting key. Unchanged rows preserve their exact original syntax. Apply the existing text merge to the body. Preserve incompatible prefixes through the existing text path and full submission recovery rather than guessing their structure.
