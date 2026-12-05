@@ -106,6 +106,7 @@ final class MarkdownGutter: UIView {
     var onToggle: ((Int) -> Void)?
     private var buttons: [Int: UIButton] = [:]
     private var dots: [CGPoint] = []
+    private var dotRadius: CGFloat = 1.8
 
     init() {
         super.init(frame: .zero)
@@ -119,6 +120,8 @@ final class MarkdownGutter: UIView {
     func update(_ items: [NoteMarkdown.ListItem], in textView: UITextView) {
         var visible: Set<Int> = []
         dots.removeAll()
+        let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: textView.traitCollection)
+        dotRadius = max(1.8, font.pointSize * 0.09)
         if !items.isEmpty && !textView.bounds.isEmpty {
             let layout = textView.layoutManager
             let container = textView.textContainer
@@ -158,7 +161,7 @@ final class MarkdownGutter: UIView {
     override func draw(_ rect: CGRect) {
         UIColor.label.setFill()
         for dot in dots {
-            UIBezierPath(ovalIn: CGRect(x: dot.x - 1.8, y: dot.y - 1.8, width: 3.6, height: 3.6)).fill()
+            UIBezierPath(ovalIn: CGRect(x: dot.x - dotRadius, y: dot.y - dotRadius, width: 2 * dotRadius, height: 2 * dotRadius)).fill()
         }
     }
 
@@ -199,6 +202,7 @@ final class MarkdownKeyboard: UIInputView {
     private var roster: HouseholdRoster?
     private var query: String?
     private var configured = false
+    private var usesLargeText = false
     private lazy var mentionItem = UIBarButtonItem(image: UIImage(systemName: "at"), menu: nil)
 
     init() {
@@ -255,28 +259,37 @@ final class MarkdownKeyboard: UIInputView {
     required init?(coder: NSCoder) { fatalError("Use init()") }
 
     func update(roster: HouseholdRoster?, query: String?) {
-        guard !configured || self.query != query || self.roster?.members != roster?.members else { return }
+        let largeText = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        guard !configured || self.query != query || self.roster?.members != roster?.members
+                || usesLargeText != largeText else { return }
         configured = true
+        usesLargeText = largeText
         self.roster = roster
         self.query = query
+
         let eligible = roster?.choices ?? []
-        let emptyStatus = roster == nil ? "Connect to load household members" : "No household members to mention"
+        let matches = eligible.filter {
+            guard let query, !query.isEmpty else { return true }
+            return $0.name.localizedCaseInsensitiveContains(query)
+                || $0.detail?.localizedCaseInsensitiveContains(query) == true
+        }
+        let menuMembers = largeText ? matches : eligible
+        let status = roster == nil ? "People unavailable" : "No matching people"
         let actions = roster.map { roster in
-            eligible.map { member in
+            menuMembers.map { member in
                 UIAction(title: member.choiceLabel(in: roster)) { [weak self] _ in self?.onMention?(member) }
             }
         } ?? []
-        mentionItem.menu = UIMenu(children: actions.isEmpty ? [UIAction(title: emptyStatus, attributes: .disabled) { _ in }] : actions)
+        mentionItem.menu = UIMenu(children: actions.isEmpty ? [UIAction(title: status, attributes: .disabled) { _ in }] : actions)
+        mentionItem.accessibilityHint = largeText && query != nil ? "Shows matching household members" : nil
 
-        toolbar.isHidden = query != nil
-        suggestions.isHidden = query == nil
-        close.isHidden = query == nil
+        // Prefer the system menu when large labels cannot fit in a one-line keyboard bar.
+        let showsSuggestions = query != nil && !largeText
+        toolbar.isHidden = showsSuggestions
+        suggestions.isHidden = !showsSuggestions
+        close.isHidden = !showsSuggestions
         choices.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        guard let query else { return }
-        let matches = eligible.filter {
-            query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) ||
-                $0.detail?.localizedCaseInsensitiveContains(query) == true
-        }
+        guard showsSuggestions else { return }
         for member in matches {
             var configuration = UIButton.Configuration.bordered()
             configuration.title = roster.map { member.choiceLabel(in: $0) } ?? member.name

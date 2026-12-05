@@ -29,6 +29,9 @@ final class MarkdownWorkflowTests: XCTestCase {
         checklist.tap()
         editor.typeText("Oats\n@Al")
         let garden = app.buttons["Alex (Garden)"].firstMatch
+        if !garden.waitForExistence(timeout: 2) {
+            app.buttons["Mention"].tap()
+        }
         XCTAssertTrue(garden.waitForExistence(timeout: 5))
         capture("Keyboard toolbar and mention choices", in: app)
         garden.tap()
@@ -60,7 +63,10 @@ final class MarkdownWorkflowTests: XCTestCase {
         garden.tap()
         XCTAssertEqual(assignee.value as? String, "Alex (Garden)")
 
-        app.buttons["Add Property"].tap()
+        capture("Properties people fields", in: app)
+        let addProperty = app.buttons["Add Property"]
+        scrollTo(addProperty, in: app)
+        addProperty.tap()
         let key = app.textFields["property-key"]
         XCTAssertTrue(key.waitForExistence(timeout: 5))
         key.tap()
@@ -70,7 +76,8 @@ final class MarkdownWorkflowTests: XCTestCase {
         value.tap()
         value.typeText("Athens")
         app.buttons["Save"].tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Trip")).firstMatch.waitForExistence(timeout: 5))
+        let trip = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Trip")).firstMatch
+        scrollTo(trip, in: app)
         capture("Properties with creator, assignee, and a custom field", in: app)
         try app.performAccessibilityAudit(for: .contrast)
 
@@ -84,8 +91,18 @@ final class MarkdownWorkflowTests: XCTestCase {
         XCTAssertTrue(note.waitForExistence(timeout: 10))
         note.tap()
         properties.tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Trip")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(assignee.waitForExistence(timeout: 5))
         XCTAssertEqual(assignee.value as? String, "Alex (Garden)")
+        scrollTo(trip, in: app)
+    }
+
+    @MainActor
+    private func scrollTo(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<4 {
+            if element.exists && element.isHittable { return }
+            app.swipeUp()
+        }
+        XCTAssertTrue(element.exists && element.isHittable)
     }
 
     @MainActor
