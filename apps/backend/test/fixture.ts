@@ -39,6 +39,15 @@ export async function makeFixture(log: (event: object) => void = () => {}) {
       return { status: response.status, cache: response.headers.get('cache-control'),
         value: await response.json() as Exchange & { code?: string } };
     },
+    async invite(token?: string) {
+      const port = (server.address() as AddressInfo).port;
+      const response = await fetch(`http://127.0.0.1:${port}/v1/invites`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      return { status: response.status, cache: response.headers.get('cache-control'),
+        value: await response.json() as { token?: string; code?: string } };
+    },
     async restart() {
       await stop();
       db = openStore(directory);

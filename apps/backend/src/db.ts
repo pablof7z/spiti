@@ -14,6 +14,16 @@ export function openStore(stateDirectory: string): DatabaseSync {
       token_digest TEXT NOT NULL UNIQUE,
       revoked_at TEXT
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS household_member (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+      detail TEXT,
+      active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS installation_member (
+      installation_id TEXT PRIMARY KEY NOT NULL REFERENCES installation(id),
+      member_id TEXT NOT NULL REFERENCES household_member(id)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS note (
       id TEXT PRIMARY KEY NOT NULL,
       head_revision INTEGER NOT NULL CHECK (head_revision > 0),
