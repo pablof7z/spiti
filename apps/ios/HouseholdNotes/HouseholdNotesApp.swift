@@ -2,7 +2,7 @@ import SwiftUI
 
 private enum AppLoadState {
     case loading
-    case ready(SyncCoordinator)
+    case ready(WorkspaceSyncCoordinator)
     case failed
 }
 
@@ -11,18 +11,21 @@ private enum UIReviewScenario: String {
     case inviteWelcome = "invite-welcome"
     case shareInvite = "share-invite"
     case saveFailure = "save-failure"
+    case sampleWorkspace = "sample-workspace"
 }
 
-private final class SimulatedSaveFault {
-    private var lastFailedDraft: String?
+private final class SimulatedWorkspaceSaveFault {
+    private var lastFailedContent: String?
     private var recovered = false
 
     func write(_ data: Data, to url: URL) throws {
-        if !recovered, let draft = firstNonEmptyDraft(in: data) {
-            if draft == lastFailedDraft {
+        if url.pathExtension == "md", !recovered,
+           let text = String(data: data, encoding: .utf8),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if text == lastFailedContent {
                 recovered = true
             } else {
-                lastFailedDraft = draft
+                lastFailedContent = text
                 throw CocoaError(.fileWriteOutOfSpace)
             }
         }
@@ -30,20 +33,8 @@ private final class SimulatedSaveFault {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var properties = URLResourceValues()
         properties.isExcludedFromBackup = true
-        try directory.setResourceValues(properties)
+        try? directory.setResourceValues(properties)
         try data.write(to: url, options: [.atomic, .completeFileProtection])
-    }
-
-    private struct SavedCheckpoint: Decodable {
-        struct SavedNote: Decodable {
-            let draft: String
-        }
-        let notes: [UUID: SavedNote]
-    }
-
-    private func firstNonEmptyDraft(in data: Data) -> String? {
-        guard let decoded = try? JSONDecoder().decode(SavedCheckpoint.self, from: data) else { return nil }
-        return decoded.notes.values.first(where: { !$0.draft.isEmpty })?.draft
     }
 }
 #endif
@@ -123,7 +114,7 @@ struct HouseholdNotesApp: App {
 
     private func openNotes() {
         var directory = URL.applicationSupportDirectory
-            .appendingPathComponent("HouseholdNotes", isDirectory: true)
+            .appendingPathComponent("HouseholdNotesWorkspace", isDirectory: true)
         #if DEBUG && targetEnvironment(simulator)
         if let value = ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_ID"],
            let reviewID = UUID(uuidString: value) {
@@ -132,61 +123,67 @@ struct HouseholdNotesApp: App {
                 .appendingPathComponent(reviewID.uuidString, isDirectory: true)
         }
         #endif
-        let checkpointURL = directory.appendingPathComponent("notes.json")
-        let store: NoteStore
+
+        let store: WorkspaceStore
         do {
             #if DEBUG && targetEnvironment(simulator)
             if reviewScenario == .saveFailure {
-                let fault = SimulatedSaveFault()
-                store = try NoteStore(read: {
-                    do {
-                        return try Data(contentsOf: checkpointURL)
-                    } catch CocoaError.fileReadNoSuchFile {
-                        return nil
-                    }
-                }, write: { data in
-                    try fault.write(data, to: checkpointURL)
-                })
+                let fault = SimulatedWorkspaceSaveFault()
+                store = try WorkspaceStore(rootDirectory: directory) { data, url in
+                    try fault.write(data, to: url)
+                }
             } else {
-                store = try NoteStore(checkpointURL: checkpointURL)
+                store = try WorkspaceStore(rootDirectory: directory)
+            }
+            if ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_ROSTER"] == "1" {
+                store.setRoster(Self.reviewRoster)
+            }
+            if reviewScenario == .sampleWorkspace, store.paths.isEmpty {
+                store.edit("README.md", text: """
+                Household Home
+                Need to buy:
+                - [ ] Shampoo
+                - [ ] Flight ticket
+
+                * project1
+                * project2
+                """)
+                store.edit("3.md", text: "Loose note dropped in folder\nAppears automatically below README.")
             }
             #else
-            store = try NoteStore(checkpointURL: checkpointURL)
+            store = try WorkspaceStore(rootDirectory: directory)
             #endif
         } catch {
             loadState = .failed
             return
         }
-        #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_ROSTER"] == "1",
-           ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_ID"].flatMap(UUID.init(uuidString:)) != nil {
-            let alex = HouseholdMember(id: UUID(uuidString: "17A2429F-A460-4EF9-9908-AAF1EE86B6D1")!,
-                                       name: "Alex", detail: "Kitchen", active: true)
-            let otherAlex = HouseholdMember(id: UUID(uuidString: "8777C45D-ECE7-4499-ABDD-25642FBE89FD")!,
-                                            name: "Alex", detail: "Garden", active: true)
-            let roster = HouseholdRoster(currentMemberID: alex.id, members: [alex, otherAlex])
-            try? store.apply(Exchange(receipt: nil, notes: [], roster: roster), confirming: nil)
-        }
-        #endif
-        let client = origin.map(SyncClient.init)
-        let coordinator = SyncCoordinator(store: store, enabled: client != nil) { mutation, liveWriteID in
-            guard let client, let token = try credential.read() else { throw SyncFailure.approvalRequired }
-            return try await client.exchange(mutation, token: token, liveWriteID: liveWriteID)
-        }
+
+        let coordinator = WorkspaceSyncCoordinator(store: store, origin: origin, credential: credential)
         loadState = .ready(coordinator)
         coordinator.setActive(phase == .active)
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private static let reviewRoster: HouseholdRoster = {
+        let kitchen = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let garden = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+        return HouseholdRoster(currentMemberID: kitchen, members: [
+            HouseholdMember(id: kitchen, name: "Alex", detail: "Kitchen", active: true),
+            HouseholdMember(id: garden, name: "Alex", detail: "Garden", active: true),
+        ])
+    }()
+    #endif
 }
 
 private struct HouseholdNotesRoot: View {
-    @ObservedObject var sync: SyncCoordinator
+    @ObservedObject var sync: WorkspaceSyncCoordinator
     let credential: InstallationCredential
     let inviteEnabled: Bool
     @Binding var incomingURL: URL?
     @State private var hasCredential: Bool
     @State private var message: String?
 
-    init(sync: SyncCoordinator, credential: InstallationCredential, inviteEnabled: Bool,
+    init(sync: WorkspaceSyncCoordinator, credential: InstallationCredential, inviteEnabled: Bool,
          incomingURL: Binding<URL?>) {
         self.sync = sync
         self.credential = credential
@@ -200,8 +197,7 @@ private struct HouseholdNotesRoot: View {
             if needsInvite {
                 InviteWelcomeView(rejected: hasCredential, accept: accept, onInvalidPaste: invalidPaste)
             } else {
-                NotesView(store: sync.store, sync: sync, credential: credential, showsApproval: inviteEnabled,
-                          reviewLive: reviewLive, reviewPeerCount: reviewPeerCount)
+                WorkspaceRootView(store: sync.store, sync: sync, credential: credential, showsApproval: inviteEnabled)
             }
         }
         .onChange(of: incomingURL, initial: true) { _, url in
@@ -216,22 +212,6 @@ private struct HouseholdNotesRoot: View {
         } message: {
             Text(message ?? "")
         }
-    }
-
-    private var reviewLive: Bool {
-        #if DEBUG && targetEnvironment(simulator)
-        ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_LIVE"] == "1"
-        #else
-        false
-        #endif
-    }
-
-    private var reviewPeerCount: Int {
-        #if DEBUG && targetEnvironment(simulator)
-        Int(ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_PEERS"] ?? "") ?? 1
-        #else
-        1
-        #endif
     }
 
     private var needsInvite: Bool {

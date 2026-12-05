@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @ObservedObject var store: NoteStore
+    @ObservedObject var store: WorkspaceStore
     let credential: InstallationCredential
     let showsApproval: Bool
     @Environment(\.dismiss) private var dismiss

@@ -1,0 +1,141 @@
+import XCTest
+
+final class BlockWorkspaceWorkflowTests: XCTestCase {
+    @MainActor
+    func testReadmeUnlinkedAppendixSwipeDrillInAndCheckboxToggling() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launch()
+
+        // 1. Root /README.md opens with its content + unlinked sibling file 3.md listed below
+        let unlinkedRow = app.cells.matching(identifier: "unlinked-entry-3.md").firstMatch
+        XCTAssertTrue(unlinkedRow.waitForExistence(timeout: 10))
+        capture("Home README with unlinked sibling 3.md", in: app)
+        try audit(app)
+
+        // 2. Unlinked checkbox 'Shampoo': 1-tap toggles completion immediately
+        let shampooRow = app.buttons["checklist-row-Shampoo"]
+        XCTAssertTrue(shampooRow.waitForExistence(timeout: 5))
+        let shampooCheck = app.buttons.matching(NSPredicate(format: "label == %@", "Shampoo")).firstMatch
+        XCTAssertEqual(shampooCheck.value as? String, "Incomplete")
+        shampooRow.tap()
+        XCTAssertEqual(shampooCheck.value as? String, "Completed")
+        capture("Toggled Shampoo checkbox in one tap", in: app)
+
+        // 3. Swipe left on unlinked bullet 'project1' -> lazy sub-note opens -> back without typing leaves no link
+        let project1 = app.textViews.matching(NSPredicate(format: "label == %@", "project1")).firstMatch
+        XCTAssertTrue(project1.waitForExistence(timeout: 5))
+        project1.swipeLeft()
+        let openAction = app.buttons["Open"]
+        if openAction.waitForExistence(timeout: 2) {
+            openAction.tap()
+        }
+        // Wait for pushed sub-note nav bar (Properties button appears on pushed notes)
+        let properties = app.buttons["note-properties"]
+        XCTAssertTrue(properties.waitForExistence(timeout: 5))
+        capture("Lazy empty sub-note before typing", in: app)
+        // Navigate back without typing -> no link created
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(unlinkedRow.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["linked-item-project1"].exists)
+
+        // 4. Swipe left on 'project1' again, write content, go back -> promoted to linked item!
+        project1.swipeLeft()
+        if openAction.waitForExistence(timeout: 2) {
+            openAction.tap()
+        }
+        XCTAssertTrue(properties.waitForExistence(timeout: 5))
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        if !app.keyboards.firstMatch.exists {
+            editor.tap()
+        }
+        editor.typeText("Project 1 plan\nDetails inside project 1")
+        if app.buttons["Dismiss keyboard"].exists {
+            app.buttons["Dismiss keyboard"].tap()
+        }
+        capture("Sub-note project1.md with written content", in: app)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // Now project1 is a linked navigation item -> single tap pushes straight back into project1.md!
+        let linkedProject1 = app.buttons["linked-item-project1"]
+        XCTAssertTrue(linkedProject1.waitForExistence(timeout: 5))
+        capture("Home README after project1 promoted to link", in: app)
+        try audit(app)
+
+        linkedProject1.tap()
+        XCTAssertTrue(properties.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Project 1 plan")).firstMatch.waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // 5. Global search finds both README and nested notes
+        let searchBtn = app.buttons["Search notes"]
+        XCTAssertTrue(searchBtn.waitForExistence(timeout: 5))
+        searchBtn.tap()
+        let searchField = app.searchFields["Search all notes"]
+        XCTAssertTrue(searchField.waitForExistence(timeout: 5))
+        searchField.tap()
+        searchField.typeText("Loose note")
+        let looseResult = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Loose note")).firstMatch
+        XCTAssertTrue(looseResult.waitForExistence(timeout: 5))
+        capture("Global workspace search", in: app)
+        looseResult.tap()
+        XCTAssertTrue(properties.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Appears automatically below README.")).firstMatch.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testSettingsInviteAndSaveFailureRecovery() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "invite-welcome"
+        app.launch()
+
+        XCTAssertTrue(app.staticTexts["Join Household Notes"].waitForExistence(timeout: 10))
+        try audit(app)
+
+        app.terminate()
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "save-failure"
+        app.launch()
+
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
+        editor.typeText("Unsaved draft")
+        let retry = app.buttons["Retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        if app.buttons["Dismiss keyboard"].exists {
+            app.buttons["Dismiss keyboard"].tap()
+        }
+        try audit(app)
+        retry.tap()
+        XCTAssertTrue(retry.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func audit(_ app: XCUIApplication) throws {
+        try app.performAccessibilityAudit { issue in
+            let isSystemToolbarDone = issue.element?.elementType == .button
+                && issue.element?.label == "Done"
+                && (issue.auditType == .dynamicType
+                    || issue.auditType == .sufficientElementDescription
+                    || issue.auditType == .elementDetection)
+            let isSystemSearchField = issue.auditType == .textClipped
+                && issue.element?.elementType == .searchField
+            let isModalBackdropOCR = issue.element == nil
+                && issue.compactDescription == "Potentially inaccessible text"
+            return isSystemToolbarDone || isSystemSearchField || isModalBackdropOCR
+        }
+    }
+
+    @MainActor
+    private func capture(_ name: String, in app: XCUIApplication) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}

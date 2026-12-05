@@ -1,0 +1,43 @@
+import XCTest
+@testable import HouseholdNotes
+
+final class WorkspacePathTests: XCTestCase {
+    func testNormalizesAndRejectsUnsafePaths() {
+        XCTAssertEqual(WorkspacePath.normalize("README.md"), "README.md")
+        XCTAssertEqual(WorkspacePath.normalize("/project1/budget.md"), "project1/budget.md")
+        XCTAssertNil(WorkspacePath.normalize("../escape.md"))
+        XCTAssertNil(WorkspacePath.normalize("a/../b.md"))
+        XCTAssertNil(WorkspacePath.normalize(".hidden.md"))
+        XCTAssertNil(WorkspacePath.normalize("notes.txt"))
+        XCTAssertNil(WorkspacePath.normalize("bad\\path.md"))
+    }
+
+    func testOptionACompanionDirectoryAndChildPathProposal() {
+        XCTAssertEqual(WorkspacePath.companionDirectory(for: "README.md"), "")
+        XCTAssertEqual(WorkspacePath.companionDirectory(for: "trips/README.md"), "trips")
+        XCTAssertEqual(WorkspacePath.companionDirectory(for: "project1.md"), "project1")
+
+        // From root README -> flat sibling
+        let p1 = WorkspacePath.proposeChildPath(for: "Project 1", from: "README.md", existingPaths: [])
+        XCTAssertEqual(p1, "project-1.md")
+
+        // Collision avoidance
+        let p1Dup = WorkspacePath.proposeChildPath(for: "Project 1", from: "README.md", existingPaths: ["project-1.md"])
+        XCTAssertEqual(p1Dup, "project-1-2.md")
+
+        // From leaf project1.md -> project1/budget.md without moving project1.md!
+        let child = WorkspacePath.proposeChildPath(for: "Budget", from: "project1.md", existingPaths: ["project1.md"])
+        XCTAssertEqual(child, "project1/budget.md")
+    }
+
+    func testResolvesAndComputesRelativeLinksSafely() {
+        XCTAssertEqual(WorkspacePath.resolveLink("project1.md", from: "README.md"), "project1.md")
+        XCTAssertEqual(WorkspacePath.resolveLink("project1/budget.md", from: "project1.md"), "project1/budget.md")
+        XCTAssertEqual(WorkspacePath.resolveLink("../README.md", from: "project1/budget.md"), "README.md")
+        XCTAssertNil(WorkspacePath.resolveLink("../../etc/passwd.md", from: "project1/budget.md"))
+        XCTAssertNil(WorkspacePath.resolveLink("https://example.com", from: "README.md"))
+
+        XCTAssertEqual(WorkspacePath.relativeLink(from: "README.md", to: "project1.md"), "project1.md")
+        XCTAssertEqual(WorkspacePath.relativeLink(from: "project1.md", to: "project1/budget.md"), "project1/budget.md")
+    }
+}

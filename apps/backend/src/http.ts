@@ -1,10 +1,33 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import { attachLive } from './live.ts';
+import { attachWorkspaceLive } from './workspace-live.ts';
+import { type ClientFileSync, type WorkspaceStore } from './workspace-store.ts';
 import { transaction } from './db.ts';
+import { rosterFor } from './household-members.ts';
 import { approve, approvedInstallation } from './installations.ts';
 import { applyQueuedEdits, exchange } from './sync.ts';
 import { maxRequestBytes, readMutation, SyncError } from './sync-contract.ts';
+
+function readWorkspaceSyncBody(body: unknown): ClientFileSync[] {
+  if (!body || typeof body !== 'object') throw new SyncError('invalid_request');
+  const files = (body as Record<string, unknown>).files;
+  if (!Array.isArray(files)) throw new SyncError('invalid_request');
+  const parsed: ClientFileSync[] = [];
+  for (const item of files) {
+    if (!item || typeof item !== 'object') throw new SyncError('invalid_request');
+    const record = item as Record<string, unknown>;
+    if (typeof record.path !== 'string') throw new SyncError('invalid_request');
+    if (record.version !== undefined && typeof record.version !== 'string') throw new SyncError('invalid_request');
+    if (record.update !== undefined && typeof record.update !== 'string') throw new SyncError('invalid_request');
+    parsed.push({
+      path: record.path,
+      version: record.version as string | undefined,
+      update: record.update as string | undefined,
+    });
+  }
+  return parsed;
+}
 
 function bearerToken(request: IncomingMessage) {
   return request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1];
@@ -35,7 +58,11 @@ async function bodyOf(request: IncomingMessage): Promise<unknown> {
   }
 }
 
-export function createHTTPServer(db: DatabaseSync, log: (event: object) => void = event => console.log(JSON.stringify(event))) {
+export function createHTTPServer(
+  db: DatabaseSync,
+  log: (event: object) => void = event => console.log(JSON.stringify(event)),
+  workspace?: WorkspaceStore,
+) {
   applyQueuedEdits(db);
   const server = createServer(async (request, response) => {
     const started = Date.now();
@@ -47,6 +74,16 @@ export function createHTTPServer(db: DatabaseSync, log: (event: object) => void 
         status = 200;
         category = 'ready';
         send(response, status, { ready: true });
+      } else if (request.method === 'POST' && request.url === '/v2/workspace/sync' && workspace) {
+        const token = bearerToken(request);
+        const installationID = token ? approvedInstallation(db, token) : undefined;
+        if (!installationID) throw new SyncError('approval_required');
+        const clientFiles = readWorkspaceSyncBody(await bodyOf(request));
+        const roster = rosterFor(db, installationID);
+        const result = workspace.sync(clientFiles, roster);
+        status = 200;
+        category = 'workspace_sync';
+        send(response, status, result);
       } else if (request.method === 'POST' && request.url === '/v1/sync') {
         const token = bearerToken(request);
         if (!token || !approvedInstallation(db, token)) throw new SyncError('approval_required');
@@ -85,6 +122,12 @@ export function createHTTPServer(db: DatabaseSync, log: (event: object) => void 
     }
     log({ status, category, durationMS: Date.now() - started });
   });
-  const live = attachLive(server, db);
-  return Object.assign(server, { stopLive: live.close });
+  const workspaceLive = workspace ? attachWorkspaceLive(server, db, workspace) : undefined;
+  const live = attachLive(server, db, workspaceLive?.handleUpgrade);
+  return Object.assign(server, {
+    stopLive: () => {
+      workspaceLive?.close();
+      live.close();
+    },
+  });
 }

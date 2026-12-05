@@ -22,7 +22,11 @@ type Connection = {
   participant?: Participant;
 };
 
-export function attachLive(server: Server, db: DatabaseSync) {
+export function attachLive(
+  server: Server,
+  db: DatabaseSync,
+  interceptUpgrade?: (request: import('node:http').IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => boolean,
+) {
   const live = new WebSocketServer({ noServer: true, maxPayload: maxLiveMessageBytes, perMessageDeflate: false });
   const connections = new Map<WebSocket, Connection>();
   let stopping = false;
@@ -68,6 +72,7 @@ export function attachLive(server: Server, db: DatabaseSync) {
   }
 
   server.on('upgrade', (request, socket, head) => {
+    if (interceptUpgrade?.(request, socket, head)) return;
     const token = request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1];
     const digest = token && tokenDigest(token);
     const status = request.method !== 'GET' || request.url !== '/v1/live' ? '404 Not Found'

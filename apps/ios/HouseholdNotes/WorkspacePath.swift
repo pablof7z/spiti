@@ -1,0 +1,172 @@
+import Foundation
+
+enum WorkspacePath {
+    static let rootReadme = "README.md"
+    static let maxLength = 240
+
+    static func normalize(_ input: String) -> String? {
+        guard !input.isEmpty, input.count <= maxLength else { return nil }
+        if input.contains("\\") || input.contains("\0") { return nil }
+        if input.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) { return nil }
+
+        let stripped = input.drop(while: { $0 == "/" })
+        guard !stripped.isEmpty, !stripped.hasSuffix("/") else { return nil }
+        let segments = stripped.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        for segment in segments {
+            if segment.isEmpty || segment == "." || segment == ".." || segment.hasPrefix(".") || segment.contains(":") {
+                return nil
+            }
+        }
+        let joined = segments.joined(separator: "/")
+        guard joined.lowercased().hasSuffix(".md") else { return nil }
+        return joined
+    }
+
+    static func isReadme(_ path: String) -> Bool {
+        let last = path.split(separator: "/").last.map(String.init) ?? path
+        return last.caseInsensitiveCompare("README.md") == .orderedSame
+    }
+
+    static func parentDirectory(of path: String) -> String {
+        guard let slash = path.lastIndex(of: "/") else { return "" }
+        return String(path[..<slash])
+    }
+
+    /// Option A companion directory for child/unlinked files:
+    /// - `README.md` -> `""` (workspace root)
+    /// - `trips/README.md` -> `"trips"`
+    /// - `project1.md` -> `"project1"` (no move/symlink required)
+    /// - `trips/athens.md` -> `"trips/athens"`
+    static func companionDirectory(for path: String) -> String {
+        if isReadme(path) {
+            return parentDirectory(of: path)
+        }
+        if path.lowercased().hasSuffix(".md") {
+            return String(path.dropLast(3))
+        }
+        return path
+    }
+
+    static func isExternalURL(_ target: String) -> Bool {
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let colon = trimmed.firstIndex(of: ":") else { return false }
+        let scheme = trimmed[..<colon].lowercased()
+        return ["http", "https", "mailto", "tel", "sms", "household-member", "household-notes"].contains(scheme)
+    }
+
+    static func resolveLink(_ rawTarget: String, from sourcePath: String) -> String? {
+        var target = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty, !isExternalURL(target) else { return nil }
+        if target.hasPrefix("<"), target.hasSuffix(">"), target.count >= 2 {
+            target = String(target.dropFirst().dropLast())
+        }
+        if let hash = target.firstIndex(of: "#") {
+            target = String(target[..<hash])
+        }
+        if let query = target.firstIndex(of: "?") {
+            target = String(target[..<query])
+        }
+        target = target.removingPercentEncoding ?? target
+        guard !target.isEmpty, !target.contains("\\"), !target.contains("\0") else { return nil }
+
+        let isRootRelative = target.hasPrefix("/")
+        var stack: [String] = isRootRelative
+            ? []
+            : parentDirectory(of: sourcePath).split(separator: "/").map(String.init)
+
+        let trailingSlash = target.hasSuffix("/")
+        let parts = target.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        for part in parts {
+            if part == "." { continue }
+            if part == ".." {
+                guard !stack.isEmpty else { return nil }
+                stack.removeLast()
+            } else {
+                if part.hasPrefix(".") || part.contains(":") { return nil }
+                stack.append(part)
+            }
+        }
+
+        if stack.isEmpty {
+            return rootReadme
+        }
+
+        var last = stack.removeLast()
+        if trailingSlash {
+            stack.append(last)
+            stack.append("README.md")
+        } else if !last.lowercased().hasSuffix(".md") {
+            last += ".md"
+            stack.append(last)
+        } else {
+            stack.append(last)
+        }
+        return normalize(stack.joined(separator: "/"))
+    }
+
+    static func relativeLink(from sourcePath: String, to targetPath: String) -> String {
+        let baseParts = parentDirectory(of: sourcePath).split(separator: "/").map(String.init)
+        let targetParts = targetPath.split(separator: "/").map(String.init)
+        var common = 0
+        while common < baseParts.count && common < targetParts.count - 1 && baseParts[common] == targetParts[common] {
+            common += 1
+        }
+        let ups = Array(repeating: "..", count: baseParts.count - common)
+        let downs = Array(targetParts[common...])
+        return (ups + downs).joined(separator: "/")
+    }
+
+    static func slugify(_ input: String) -> String {
+        let folded = input
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        var result = ""
+        var previousDash = false
+        for scalar in folded.unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar) {
+                result.unicodeScalars.append(scalar)
+                previousDash = false
+            } else if !previousDash && !result.isEmpty {
+                result.append("-")
+                previousDash = true
+            }
+        }
+        while result.hasSuffix("-") { result.removeLast() }
+        let trimmed = String(result.prefix(64))
+        return trimmed.isEmpty ? "note" : trimmed
+    }
+
+    static func proposeChildPath(for label: String, from parentPath: String, existingPaths: Set<String>) -> String {
+        let slug = slugify(label)
+        let dir = companionDirectory(for: parentPath)
+        let lowerExisting = Set(existingPaths.map { $0.lowercased() })
+
+        func candidate(_ name: String) -> String {
+            dir.isEmpty ? "\(name).md" : "\(dir)/\(name).md"
+        }
+
+        var path = candidate(slug)
+        var suffix = 2
+        while lowerExisting.contains(path.lowercased()) {
+            path = candidate("\(slug)-\(suffix)")
+            suffix += 1
+        }
+        return path
+    }
+
+    static func displayName(for path: String) -> String {
+        if path.caseInsensitiveCompare(rootReadme) == .orderedSame {
+            return "Notes"
+        }
+        let parts = path.split(separator: "/").map(String.init)
+        let stem: String
+        if isReadme(path), parts.count >= 2 {
+            stem = parts[parts.count - 2]
+        } else {
+            let last = parts.last ?? path
+            stem = last.lowercased().hasSuffix(".md") ? String(last.dropLast(3)) : last
+        }
+        let spaced = stem.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
+        guard let first = spaced.first else { return "Untitled" }
+        return first.uppercased() + spaced.dropFirst()
+    }
+}
