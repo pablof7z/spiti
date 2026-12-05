@@ -70,11 +70,17 @@ private struct NoteDetail: View {
     let liveEnabled: Bool
     let reviewLive: Bool
     @StateObject private var live = LiveNoteSession()
+    @State private var displayedHighlights: HighlightSnapshot?
     #if DEBUG && targetEnvironment(simulator)
     @State private var reviewTypingUntil: ContinuousClock.Instant?
     #endif
     @Environment(\.scenePhase) private var phase
     @ScaledMetric(relativeTo: .caption) private var avatarSize = 24.0
+
+    private struct HighlightSnapshot {
+        let body: String
+        let ranges: [AuthoredRange]
+    }
 
     private var canSubscribe: Bool {
         liveEnabled && phase == .active && sync.status != .approvalRequired && store.note(id)?.revision != nil
@@ -145,6 +151,12 @@ private struct NoteDetail: View {
                 }
             }
         }
+        .onChange(of: note?.revision, initial: true) { _, _ in
+            rememberHighlights(for: store.note(id))
+        }
+        .onChange(of: live.highlights.revision) { _, _ in
+            rememberHighlights(for: store.note(id))
+        }
         .task(id: canSubscribe) {
             guard canSubscribe, let token = try? credential.read() else { return }
             await live.run(origin: NotesInvite.stagingOrigin, noteID: id, name: localName, token: token,
@@ -181,10 +193,19 @@ private struct NoteDetail: View {
             return [AuthoredRange(author: "Marina", range: 5..<16)]
         }
         #endif
-        guard phase == .active, let note, note.revision == live.highlights.revision else { return [] }
-        return live.highlights.ranges.compactMap { highlight in
-            LiveCursor.project(highlight.range, from: note.sharedBody, to: displayed)
-                .map { AuthoredRange(author: highlight.author, range: $0) }
+        guard phase == .active, let snapshot = highlightSnapshot(for: note) ?? displayedHighlights else { return [] }
+        return LiveCursor.projectHighlights(snapshot.ranges, from: snapshot.body, to: displayed)
+    }
+
+    private func highlightSnapshot(for note: LocalNote?) -> HighlightSnapshot? {
+        guard let note, let revision = note.revision, let authored = live.highlights(at: revision) else { return nil }
+        return HighlightSnapshot(body: note.sharedBody, ranges: authored.ranges)
+    }
+
+    private func rememberHighlights(for note: LocalNote?) {
+        // The socket can announce a revision before the matching body arrives over HTTPS.
+        if let snapshot = highlightSnapshot(for: note) {
+            displayedHighlights = snapshot
         }
     }
 

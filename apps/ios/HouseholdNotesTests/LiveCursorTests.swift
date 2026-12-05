@@ -48,4 +48,15 @@ final class LiveCursorTests: XCTestCase {
         XCTAssertTrue(highlights.ranges.isEmpty)
     }
 
+    func testVisibleHighlightsSurviveTypingBeforeTheMatchingRevisionArrives() {
+        let marker = AuthoredRange(author: "Marina", range: 0..<4)
+        XCTAssertEqual(LiveCursor.projectHighlights([marker], from: "Oats and te", to: "Oats and tea"), [marker])
+        XCTAssertEqual(LiveCursor.projectHighlights([marker], from: "Oats and tea", to: "Oats and teaa"), [marker])
+        XCTAssertEqual(LiveCursor.projectHighlights([marker], from: "Oats and tea", to: "Oats, and tea"), [marker])
+        XCTAssertEqual(LiveCursor.projectHighlights([marker], from: "Oats and tea", to: "Oxts and tea"), [
+            AuthoredRange(author: "Marina", range: 0..<1),
+            AuthoredRange(author: "Marina", range: 2..<4),
+        ])
+    }
+
 }

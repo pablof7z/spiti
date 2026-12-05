@@ -23,6 +23,8 @@ final class LiveSessionTests: XCTestCase {
                 if payload["type"] as? String == "join" {
                     continuation.yield(Data(#"{"type":"joined","revision":1,"peerID":"\#(local)"}"#.utf8))
                     if number == 0 {
+                        continuation.yield(Data(#"{"type":"changed","revision":2,"splices":[{"start":0,"removed":0,"inserted":3}],"author":"Marina"}"#.utf8))
+                        continuation.yield(Data(#"{"type":"changed","revision":3,"splices":[{"start":3,"removed":0,"inserted":1}],"author":"Marina"}"#.utf8))
                         continuation.yield(Data(#"{"type":"peer","peerID":"\#(remote)","name":"Marina","editing":true,"range":null,"leaseMS":500}"#.utf8))
                     } else { reconnect.fulfill() }
                 } else if number == 1, payload["range"] is [String: Any] {
@@ -37,6 +39,8 @@ final class LiveSessionTests: XCTestCase {
             var hasPeer = false
             for await peers in session.$peers.values {
                 if !peers.isEmpty && !hasPeer {
+                    XCTAssertEqual(session.highlights(at: 2)?.ranges, [AuthoredRange(author: "Marina", range: 0..<3)])
+                    XCTAssertEqual(session.highlights(at: 3)?.ranges, [AuthoredRange(author: "Marina", range: 0..<4)])
                     hasPeer = true
                     marker.fulfill()
                 } else if peers.isEmpty && hasPeer {

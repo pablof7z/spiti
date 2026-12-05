@@ -19,6 +19,7 @@ struct LiveSocket {
 final class LiveNoteSession: ObservableObject {
     @Published private(set) var peers: [Collaborator] = []
     @Published private(set) var highlights = LiveEditHighlights()
+    private var recentHighlights: [LiveEditHighlights] = []
     private var activity = 0
     private var presence = LivePresence(editing: false)
     private var generation = UUID()
@@ -42,6 +43,20 @@ final class LiveNoteSession: ObservableObject {
 
     init(connect: @escaping (URLRequest) -> LiveSocket) {
         self.connect = connect
+    }
+
+    func highlights(at revision: Int) -> LiveEditHighlights? {
+        if highlights.revision == revision { return highlights }
+        return recentHighlights.last { $0.revision == revision }
+    }
+
+    private func recordHighlights(_ next: LiveEditHighlights) {
+        guard next != highlights else { return }
+        if highlights.revision != nil {
+            recentHighlights.append(highlights)
+            if recentHighlights.count > 8 { recentHighlights.removeFirst() }
+        }
+        highlights = next
     }
 
     func update(_ presence: LivePresence) {
@@ -111,12 +126,16 @@ final class LiveNoteSession: ObservableObject {
             case .joined(let peerID, let revision, let writeID):
                 guard localPeer == nil, revision > 0 else { throw SyncFailure.invalidRequest }
                 localPeer = peerID
-                highlights.join(at: revision)
+                var next = highlights
+                next.join(at: revision)
+                recordHighlights(next)
                 onWriteID(writeID)
                 onRevision(revision, true)
             case .changed(let edit):
                 guard localPeer != nil, edit.revision > 0 else { throw SyncFailure.invalidRequest }
-                highlights.apply(edit)
+                var next = highlights
+                next.apply(edit)
+                recordHighlights(next)
                 onRevision(edit.revision, false)
             case .peer(let peer):
                 guard let localPeer, peer.id != localPeer else { throw SyncFailure.invalidRequest }
