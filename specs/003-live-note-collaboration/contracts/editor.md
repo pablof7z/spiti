@@ -5,7 +5,7 @@ Open an existing note from **Notes** and write with the system keyboard. When Ma
 ## Presentation
 
 - Keep the document as the primary surface. Use a thin caret with a small cap, a translucent selection fill, and a semantic caption label on a contrasting background. Keep body text legible in both appearances. Derive the same color from a display name whenever it appears. Use it for the native local caret, remote caret, and avatar background.
-- While anyone else has the note open, the toolbar shows matching color badges for you and the other people in the note, including idle viewers. Opening the people menu reveals each display name. VoiceOver can read the names without announcing every cursor move.
+- While anyone else has the note open, the toolbar shows first-initial avatars with matching colors for you and the other people in the note, including idle viewers. Opening the people menu reveals each display name and identifies your avatar. VoiceOver can read the names without announcing every cursor move.
 - Text inserted or replaced by a remote collaborator during the current viewing session gets a light tint in the same color. Tint is transient and follows surviving text when the note changes.
 - Keep names within the viewport and away from the system selection handles. Shorten the visible tag at large text sizes while preserving its full accessible name. Fit the default layout with the keyboard open on a compact iPhone. Use immediate updates with Reduce Motion.
 - After Back, backgrounding, disconnection, or lease expiry, clear the decoration. Keep existing local-save and sync feedback available when it affects the next action.

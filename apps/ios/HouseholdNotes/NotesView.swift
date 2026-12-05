@@ -74,7 +74,7 @@ private struct NoteDetail: View {
     @State private var reviewTypingUntil: ContinuousClock.Instant?
     #endif
     @Environment(\.scenePhase) private var phase
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption) private var avatarSize = 24.0
 
     private var canSubscribe: Bool {
         liveEnabled && phase == .active && sync.status != .approvalRequired && store.note(id)?.revision != nil
@@ -134,16 +134,9 @@ private struct NoteDetail: View {
                         ForEach(peers) { peer in Text(peer.peer.name) }
                     } label: {
                         HStack(spacing: 4) {
-                            presenceBadge("You", name: localName)
+                            avatar(for: localName)
                             ForEach(peers.prefix(2)) { peer in
-                                let name = peer.peer.name
-                                let label = peers.count == 1 && !typeSize.isAccessibilitySize
-                                    ? String((name.split(whereSeparator: \.isWhitespace).first ?? Substring(name)).prefix(10))
-                                    : initials(of: name)
-                                presenceBadge(label, name: name)
-                            }
-                            if peers.count > 2 {
-                                Text("+\(peers.count - 2)").font(.caption)
+                                avatar(for: peer.peer.name)
                             }
                         }
                     }
@@ -173,19 +166,13 @@ private struct NoteDetail: View {
         store.edit(id, text: text)
     }
 
-    private func initials(of name: String) -> String {
-        name.split(whereSeparator: \.isWhitespace).prefix(2)
-            .compactMap(\.first).map(String.init).joined().uppercased()
-    }
-
-    private func presenceBadge(_ label: String, name: String) -> some View {
-        Text(label)
+    private func avatar(for name: String) -> some View {
+        Text(String(name.uppercased().prefix(1)))
             .font(.caption.weight(.semibold))
             .foregroundStyle(.primary)
             .lineLimit(1)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
-            .background(Color(uiColor: CollaboratorColor.forName(name)).opacity(0.24), in: Capsule())
+            .frame(width: avatarSize, height: avatarSize)
+            .background(Color(uiColor: CollaboratorColor.forName(name)).opacity(0.24), in: Circle())
     }
 
     private func visibleHighlights(displayed: String, note: LocalNote?) -> [AuthoredRange] {
