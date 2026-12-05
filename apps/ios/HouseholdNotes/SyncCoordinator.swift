@@ -21,7 +21,7 @@ final class SyncCoordinator: ObservableObject {
 
     @Published private(set) var status: Status = .waiting
     let store: NoteStore
-    private let send: @MainActor (Mutation?) async throws -> Exchange
+    private let send: @MainActor (Mutation?, UUID?) async throws -> Exchange
     private let enabled: Bool
     private var active = false
     private var request: Task<Void, Never>?
@@ -29,8 +29,9 @@ final class SyncCoordinator: ObservableObject {
     private var failures = 0
     private var required: (noteID: UUID, revision: Int)?
     private var composingNoteID: UUID?
+    private var liveWriter: (noteID: UUID, writeID: UUID)?
 
-    init(store: NoteStore, enabled: Bool = true, send: @escaping @MainActor (Mutation?) async throws -> Exchange) {
+    init(store: NoteStore, enabled: Bool = true, send: @escaping @MainActor (Mutation?, UUID?) async throws -> Exchange) {
         self.store = store
         self.enabled = enabled
         self.send = send
@@ -50,6 +51,7 @@ final class SyncCoordinator: ObservableObject {
 
     func credentialChanged() {
         required = nil
+        liveWriter = nil
         request?.cancel()
         failures = 0
         status = enabled ? .waiting : .localOnly
@@ -63,7 +65,16 @@ final class SyncCoordinator: ObservableObject {
         if failures == 0 { kick() }
     }
 
+    func setLiveWriter(_ writeID: UUID?, for noteID: UUID) {
+        if let writeID {
+            liveWriter = (noteID, writeID)
+        } else if liveWriter?.noteID == noteID {
+            liveWriter = nil
+        }
+    }
+
     func endLiveEditing(_ noteID: UUID) {
+        setLiveWriter(nil, for: noteID)
         if required?.noteID == noteID { required = nil }
         setComposing(false, noteID: noteID)
     }
@@ -95,7 +106,8 @@ final class SyncCoordinator: ObservableObject {
         do {
             try Task.checkCancellation()
             sent = try store.prepareMutation()
-            let response = try await send(sent)
+            let writeID = sent?.noteID == liveWriter?.noteID ? liveWriter?.writeID : nil
+            let response = try await send(sent, writeID)
             // The input method still owns the old visible buffer. Let it commit locally before apply advances its base.
             while composingNoteID != nil {
                 try await Task.sleep(for: .milliseconds(40))

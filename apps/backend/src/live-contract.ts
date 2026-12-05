@@ -3,15 +3,16 @@ import { isID } from './sync-contract.ts';
 export const maxLiveMessageBytes = 1024;
 export const liveLeaseMS = 6000;
 export type CursorRange = { revision: number; start: number; end: number };
-export type Presence = { editing: boolean; range: CursorRange | null };
+export type Presence = { editing: boolean; range: CursorRange | null; activity?: number };
+export type LiveSplice = { start: number; removed: number; inserted: number };
 export type LiveInput =
   | { type: 'join'; noteID: string; name: string }
   | ({ type: 'presence' } & Presence);
 export type LiveOutput =
-  | { type: 'joined'; peerID: string; revision: number }
-  | ({ type: 'peer'; peerID: string; name: string; leaseMS: number } & Presence)
+  | { type: 'joined'; peerID: string; revision: number; writeID: string }
+  | ({ type: 'peer'; peerID: string; name: string; leaseMS: number; typingMS?: number } & Presence)
   | { type: 'departed'; peerID: string }
-  | { type: 'changed'; revision: number };
+  | { type: 'changed'; revision: number; splices?: LiveSplice[]; author?: string };
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -31,13 +32,17 @@ export function readLiveMessage(text: string): LiveInput | undefined {
       && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(input.name)) {
     return { type: 'join', noteID: input.noteID.toLowerCase(), name: input.name };
   }
-  if (input.type !== 'presence' || Object.keys(input).length !== 3 || typeof input.editing !== 'boolean') return;
-  if (input.range === null) return { type: 'presence', editing: input.editing, range: null };
+  if (input.type !== 'presence' || typeof input.editing !== 'boolean') return;
+  const activity = input.activity;
+  if (Object.keys(input).length !== (activity === undefined ? 3 : 4)
+      || (activity !== undefined && (!integer(activity) || activity < 0))) return;
+  const activityField = activity === undefined ? {} : { activity };
+  if (input.range === null) return { type: 'presence', editing: input.editing, range: null, ...activityField };
   const range = input.range;
-  if (!input.editing || !record(range) || Object.keys(range).length !== 3
+  if (!record(range) || Object.keys(range).length !== 3
       || !integer(range.revision) || !integer(range.start) || !integer(range.end)
       || range.revision < 1 || range.start < 0 || range.end < range.start) return;
-  return { type: 'presence', editing: true, range: { revision: range.revision, start: range.start, end: range.end } };
+  return { type: 'presence', editing: input.editing, range: { revision: range.revision, start: range.start, end: range.end }, ...activityField };
 }
 
 export function validRange(range: CursorRange, body: string): boolean {

@@ -46,7 +46,9 @@ export function createHTTPServer(db: DatabaseSync, log: (event: object) => void 
         const token = request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1];
         if (!token || !approvedInstallation(db, token)) throw new SyncError('approval_required');
         const mutation = readMutation(await bodyOf(request));
-        const result = exchange(db, token, mutation, live.committed);
+        const writeID = request.headers['x-notes-live-write'];
+        const result = exchange(db, token, mutation, edit =>
+          live.committed(edit, token, typeof writeID === 'string' ? writeID : undefined));
         status = 200;
         category = mutation?.kind ?? 'poll';
         send(response, status, result);

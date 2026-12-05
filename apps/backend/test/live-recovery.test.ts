@@ -28,6 +28,7 @@ test('rejects unauthorized upgrades, revokes running peers and restarts with ope
     const second = await connect(f.liveURL, rotated.token);
     second.send({ type: 'join', noteID, name: 'Editor' });
     const joined = await second.next('joined');
+    await other.next('peer');
     second.send({ type: 'presence', editing: true, range: null });
     await other.next('peer');
     revoke(f.db, f.a.installationID);
@@ -53,6 +54,7 @@ test('an unrenewed cursor expires and the observer receives departure', { timeou
       peer.send({ type: 'join', noteID, name });
       await peer.next('joined');
     }
+    await b.next('peer');
     a.send({ type: 'presence', editing: true, range: { revision: 1, start: 0, end: 0 } });
     await b.next('peer');
     const keepAlive = setInterval(() => b.send({ type: 'presence', editing: false, range: null }), 1000);

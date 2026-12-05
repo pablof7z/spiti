@@ -25,13 +25,14 @@ export async function makeFixture(log: (event: object) => void = () => {}) {
     a, b, directory,
     get liveURL() { return `ws://127.0.0.1:${(server.address() as AddressInfo).port}/v1/live`; },
     get db() { return db; },
-    async send(token?: string, mutation?: unknown) {
+    async send(token?: string, mutation?: unknown, liveWriteID?: string) {
       const port = (server.address() as AddressInfo).port;
       const response = await fetch(`http://127.0.0.1:${port}/v1/sync`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(liveWriteID ? { 'X-Notes-Live-Write': liveWriteID } : {}),
         },
         body: JSON.stringify(mutation === undefined ? {} : { mutation }),
       });

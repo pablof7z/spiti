@@ -68,7 +68,7 @@ final class SyncTests: XCTestCase {
         let store = try TestDisk().open()
         let id = UUID()
         let arrived = expectation(description: "Catch-up pulled from foreground")
-        let coordinator = SyncCoordinator(store: store) { mutation in
+        let coordinator = SyncCoordinator(store: store) { mutation, _ in
             XCTAssertNil(mutation)
             arrived.fulfill()
             return Exchange(receipt: nil, notes: [SharedNote(noteID: id, revision: 1, body: "Peer")])
@@ -88,7 +88,7 @@ final class SyncTests: XCTestCase {
         let caughtUp = expectation(description: "requests drained")
         var respond: CheckedContinuation<Exchange, Never>?
         var requests = 0
-        let sync = SyncCoordinator(store: store) { mutation in
+        let sync = SyncCoordinator(store: store) { mutation, _ in
             requests += 1
             if requests == 1 {
                 return await withCheckedContinuation { continuation in

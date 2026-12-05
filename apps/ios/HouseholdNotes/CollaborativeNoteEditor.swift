@@ -6,15 +6,21 @@ struct EditorMarker: Equatable {
     let range: Range<Int>
 }
 
-extension Collaborator {
-    var uiColor: UIColor {
-        [.systemTeal, .systemPurple, .systemOrange, .systemPink, .systemIndigo][colorIndex]
+enum CollaboratorColor {
+    static func forName(_ name: String) -> UIColor {
+        let colorKey = name.precomposedStringWithCanonicalMapping.lowercased()
+        let hash = colorKey.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 }
+        let colors: [UIColor] = [.systemIndigo, .systemBlue, .systemRed, .systemTeal,
+                                 .systemGreen, .systemPurple, .systemOrange, .systemPink]
+        return colors[Int(hash % UInt32(colors.count))]
     }
 }
 
 struct CollaborativeNoteEditor: UIViewRepresentable {
     let text: String
     let markers: [EditorMarker]
+    let highlights: [AuthoredRange]
+    let localColor: UIColor
     let onEdit: (String) -> Void
     let onComposition: (Bool) -> Void
     let onSelection: (String, Bool, Range<Int>?) -> Void
@@ -33,7 +39,8 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
         coordinator.apply(text, to: surface.textView)
-        surface.overlay.update(markers)
+        surface.textView.tintColor = localColor
+        surface.overlay.update(markers, highlights: highlights)
         coordinator.scheduleSelection(surface.textView)
     }
 
@@ -42,6 +49,7 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
         var deliveredText = ""
         private var applying = false
         private var composing = false
+        private var didFocus = false
         private var scheduledInput: Task<Void, Never>?
         private var scheduledSelection: Task<Void, Never>?
 
@@ -81,7 +89,10 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
 
         func textViewDidChange(_ view: UITextView) { inputChanged(view) }
         func textViewDidChangeSelection(_ view: UITextView) { inputChanged(view) }
-        func textViewDidBeginEditing(_ view: UITextView) { inputChanged(view) }
+        func textViewDidBeginEditing(_ view: UITextView) {
+            didFocus = true
+            inputChanged(view)
+        }
         func textViewDidEndEditing(_ view: UITextView) { inputChanged(view) }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -121,7 +132,7 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
             scheduledSelection = Task { @MainActor [weak self, weak view] in
                 guard !Task.isCancelled, let self, let view else { return }
                 let selection = view.selectedRange
-                let range = view.isFirstResponder && view.markedTextRange == nil && selection.location != NSNotFound
+                let range = self.didFocus && view.markedTextRange == nil && selection.location != NSNotFound
                     ? selection.location..<(selection.location + selection.length) : nil
                 self.parent.onSelection(view.text ?? "", view.isFirstResponder, range)
             }
@@ -159,6 +170,7 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
     final class MarkerOverlay: UIView {
         private weak var textView: UITextView?
         private var markers: [EditorMarker] = []
+        private var highlights: [AuthoredRange] = []
         private var fade: Task<Void, Never>?
         private let clock = ContinuousClock()
 
@@ -174,8 +186,9 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError("Use init(textView:)") }
 
-        func update(_ markers: [EditorMarker]) {
+        func update(_ markers: [EditorMarker], highlights: [AuthoredRange]) {
             self.markers = markers
+            self.highlights = highlights
             setNeedsDisplay()
             fade?.cancel()
             let deadlines = Set(markers.map { $0.peer.showNameUntil }).filter { $0 > clock.now }.sorted()
@@ -193,24 +206,21 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
         }
 
         override func draw(_ rect: CGRect) {
-            guard let textView, !markers.isEmpty, textView.markedTextRange == nil else { return }
+            guard let textView, textView.markedTextRange == nil else { return }
             let secureViewport = bounds.insetBy(dx: 2, dy: 2)
             let localCaret = textView.selectedTextRange.map {
                 textView.textInputView.convert(textView.caretRect(for: $0.end), to: self)
             }
+            for highlight in highlights {
+                guard let range = textRange(highlight.range, in: textView) else { continue }
+                paint(range, in: textView, color: CollaboratorColor.forName(highlight.author).withAlphaComponent(0.13))
+            }
             for marker in markers {
-                guard let start = textView.position(from: textView.beginningOfDocument, offset: marker.range.lowerBound),
-                      let end = textView.position(from: textView.beginningOfDocument, offset: marker.range.upperBound),
-                      textView.offset(from: textView.beginningOfDocument, to: start) == marker.range.lowerBound,
-                      textView.offset(from: textView.beginningOfDocument, to: end) == marker.range.upperBound,
-                      let range = textView.textRange(from: start, to: end) else { continue }
-                let color = marker.peer.uiColor
-                color.withAlphaComponent(0.16).setFill()
+                guard let range = textRange(marker.range, in: textView) else { continue }
+                let end = range.end
+                let color = CollaboratorColor.forName(marker.peer.peer.name)
                 if !marker.range.isEmpty {
-                    for selection in textView.selectionRects(for: range) where !selection.rect.isEmpty {
-                        let highlight = textView.textInputView.convert(selection.rect, to: self)
-                        UIBezierPath(roundedRect: highlight, cornerRadius: 2).fill()
-                    }
+                    paint(range, in: textView, color: color.withAlphaComponent(0.23))
                 }
                 let caret = textView.textInputView.convert(textView.caretRect(for: end), to: self)
                 guard caret.intersects(secureViewport) else { continue }
@@ -219,6 +229,22 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
                 UIBezierPath(roundedRect: CGRect(x: caret.midX - 2, y: caret.minY - 1, width: 4, height: 3),
                              cornerRadius: 1).fill()
                 drawName(marker.peer, at: caret, avoiding: localCaret, inside: secureViewport)
+            }
+        }
+
+        private func textRange(_ offsets: Range<Int>, in textView: UITextView) -> UITextRange? {
+            guard let start = textView.position(from: textView.beginningOfDocument, offset: offsets.lowerBound),
+                  let end = textView.position(from: textView.beginningOfDocument, offset: offsets.upperBound),
+                  textView.offset(from: textView.beginningOfDocument, to: start) == offsets.lowerBound,
+                  textView.offset(from: textView.beginningOfDocument, to: end) == offsets.upperBound else { return nil }
+            return textView.textRange(from: start, to: end)
+        }
+
+        private func paint(_ range: UITextRange, in textView: UITextView, color: UIColor) {
+            color.setFill()
+            for selection in textView.selectionRects(for: range) where !selection.rect.isEmpty {
+                let highlight = textView.textInputView.convert(selection.rect, to: self)
+                UIBezierPath(roundedRect: highlight, cornerRadius: 2).fill()
             }
         }
 
@@ -245,6 +271,8 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
             guard y + height <= viewport.maxY else { return }
             let tag = CGRect(x: x, y: y, width: width, height: height)
             UIColor.secondarySystemBackground.withAlphaComponent(alpha).setFill()
+            UIBezierPath(roundedRect: tag, cornerRadius: 5).fill()
+            CollaboratorColor.forName(peer.peer.name).withAlphaComponent(0.18 * alpha).setFill()
             UIBezierPath(roundedRect: tag, cornerRadius: 5).fill()
             name.draw(in: tag.insetBy(dx: 6, dy: 2), withAttributes: attributes)
         }

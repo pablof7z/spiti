@@ -22,11 +22,12 @@ final class SyncClient {
         session = URLSession(configuration: config, delegate: RejectRedirects(), delegateQueue: nil)
     }
 
-    func exchange(_ mutation: Mutation?, token: String) async throws -> Exchange {
+    func exchange(_ mutation: Mutation?, token: String, liveWriteID: UUID?) async throws -> Exchange {
         var request = URLRequest(url: origin.appending(path: "v1/sync"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let liveWriteID { request.setValue(liveWriteID.uuidString.lowercased(), forHTTPHeaderField: "X-Notes-Live-Write") }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         request.httpBody = try encoder.encode(SyncRequest(mutation: mutation))

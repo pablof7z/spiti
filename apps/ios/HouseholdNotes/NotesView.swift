@@ -70,7 +70,11 @@ private struct NoteDetail: View {
     let liveEnabled: Bool
     let reviewLive: Bool
     @StateObject private var live = LiveNoteSession()
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var reviewTypingUntil: ContinuousClock.Instant?
+    #endif
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var canSubscribe: Bool {
         liveEnabled && phase == .active && sync.status != .approvalRequired && store.note(id)?.revision != nil
@@ -84,11 +88,15 @@ private struct NoteDetail: View {
             let end = store.text(for: id).utf16.count
             let peer = LivePeer(peerID: id, name: "Marina", editing: true,
                                 range: LiveRange(revision: 1, start: end - 30, end: end - 5), leaseMS: 6000)
-            return [Collaborator(peer: peer, colorIndex: 0, showNameUntil: now.advanced(by: .seconds(2)),
+            return [Collaborator(peer: peer, showNameUntil: reviewTypingUntil ?? now,
                                  expiresAt: now.advanced(by: .seconds(6)))]
         }
         #endif
-        return live.peers.filter { $0.peer.editing }
+        return live.peers
+    }
+
+    private var localName: String {
+        LiveJoin.presentationName(reviewLive ? "Pablo" : store.displayName)
     }
 
     var body: some View {
@@ -103,12 +111,15 @@ private struct NoteDetail: View {
             return EditorMarker(peer: peer, range: visible)
         }
 
+        let highlights = visibleHighlights(displayed: displayed, note: note)
+
         VStack(spacing: 0) {
             if store.didFailSave(id) {
                 Button("Couldn't save. Retry") { store.retrySave(id) }.padding()
             }
-            CollaborativeNoteEditor(text: displayed, markers: markers,
-                                    onEdit: { store.edit(id, text: $0) },
+            CollaborativeNoteEditor(text: displayed, markers: markers, highlights: highlights,
+                                    localColor: CollaboratorColor.forName(localName),
+                                    onEdit: edit,
                                     onComposition: { sync.setComposing($0, noteID: id) },
                                     onSelection: publishSelection)
                 .padding(.horizontal)
@@ -116,24 +127,35 @@ private struct NoteDetail: View {
         .navigationTitle("Note")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let peer = peers.first {
+            if !peers.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    let initials = peer.peer.name.split(whereSeparator: \.isWhitespace).prefix(2)
-                        .compactMap(\.first).map(String.init).joined().uppercased()
-                    Text(initials)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color(uiColor: peer.uiColor).opacity(0.18), in: Capsule())
-                        .accessibilityLabel(peers.map { "\($0.peer.name), editing" }.joined(separator: ". "))
+                    Menu {
+                        Text("\(localName) (you)")
+                        ForEach(peers) { peer in Text(peer.peer.name) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            presenceBadge("You", name: localName)
+                            ForEach(peers.prefix(2)) { peer in
+                                let name = peer.peer.name
+                                let label = peers.count == 1 && !typeSize.isAccessibilitySize
+                                    ? String((name.split(whereSeparator: \.isWhitespace).first ?? Substring(name)).prefix(10))
+                                    : initials(of: name)
+                                presenceBadge(label, name: name)
+                            }
+                            if peers.count > 2 {
+                                Text("+\(peers.count - 2)").font(.caption)
+                            }
+                        }
+                    }
+                    .accessibilityLabel("People in note")
+                    .accessibilityValue((["\(localName), you"] + peers.map { $0.peer.name }).joined(separator: ". "))
                 }
             }
         }
         .task(id: canSubscribe) {
             guard canSubscribe, let token = try? credential.read() else { return }
-            await live.run(origin: NotesInvite.stagingOrigin, noteID: id, name: store.displayName,
-                           token: token) { revision, joined in
+            await live.run(origin: NotesInvite.stagingOrigin, noteID: id, name: localName, token: token,
+                           onWriteID: { sync.setLiveWriter($0, for: id) }) { revision, joined in
                 sync.requireRevision(revision, noteID: id)
                 if joined { sync.kick() }
             }
@@ -141,14 +163,52 @@ private struct NoteDetail: View {
         .onDisappear { sync.endLiveEditing(id) }
     }
 
+    private func edit(_ text: String) {
+        #if DEBUG && targetEnvironment(simulator)
+        if reviewLive, reviewTypingUntil == nil, text.utf16.count > 30 {
+            reviewTypingUntil = ContinuousClock.now.advanced(by: .seconds(5))
+        }
+        #endif
+        live.typed()
+        store.edit(id, text: text)
+    }
+
+    private func initials(of name: String) -> String {
+        name.split(whereSeparator: \.isWhitespace).prefix(2)
+            .compactMap(\.first).map(String.init).joined().uppercased()
+    }
+
+    private func presenceBadge(_ label: String, name: String) -> some View {
+        Text(label)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(Color(uiColor: CollaboratorColor.forName(name)).opacity(0.24), in: Capsule())
+    }
+
+    private func visibleHighlights(displayed: String, note: LocalNote?) -> [AuthoredRange] {
+        #if DEBUG && targetEnvironment(simulator)
+        if reviewLive, displayed.utf16.count > 30 {
+            return [AuthoredRange(author: "Marina", range: 5..<16)]
+        }
+        #endif
+        guard phase == .active, let note, note.revision == live.highlights.revision else { return [] }
+        return live.highlights.ranges.compactMap { highlight in
+            LiveCursor.project(highlight.range, from: note.sharedBody, to: displayed)
+                .map { AuthoredRange(author: highlight.author, range: $0) }
+        }
+    }
+
     private func publishSelection(text: String, editing: Bool, selection: Range<Int>?) {
-        guard editing, let selection, let note = store.note(id), let revision = note.revision,
+        guard let selection, let note = store.note(id), let revision = note.revision,
               let range = LiveCursor.project(selection, from: text, to: note.sharedBody,
                                              collapseInsertedCaret: true) else {
             live.update(LivePresence(editing: editing))
             return
         }
-        live.update(LivePresence(editing: true, range: LiveRange(revision: revision,
+        live.update(LivePresence(editing: editing, range: LiveRange(revision: revision,
                                                                  start: range.lowerBound, end: range.upperBound)))
     }
 }

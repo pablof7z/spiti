@@ -48,9 +48,9 @@ struct HouseholdNotesApp: App {
         #endif
         guard let store = try? NoteStore(checkpointURL: directory.appendingPathComponent("notes.json")) else { return }
         let client = origin.map(SyncClient.init)
-        let coordinator = SyncCoordinator(store: store, enabled: client != nil) { mutation in
+        let coordinator = SyncCoordinator(store: store, enabled: client != nil) { mutation, liveWriteID in
             guard let client, let token = try credential.read() else { throw SyncFailure.approvalRequired }
-            return try await client.exchange(mutation, token: token)
+            return try await client.exchange(mutation, token: token, liveWriteID: liveWriteID)
         }
         sync = coordinator
         coordinator.setActive(phase == .active)

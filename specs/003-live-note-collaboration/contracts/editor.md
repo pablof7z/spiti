@@ -1,11 +1,12 @@
 # Native Editor Contract
 
-Open an existing note from **Notes** and write with the system keyboard. When Marina types elsewhere in that note, her words appear beside a colored caret, with a compact **Marina** tag. A selected passage gets a soft tint in the same color. The inline name appears on arrival or renewed activity and fades after two seconds. Quiet heartbeats keep the cursor alive without extending the tag.
+Open an existing note from **Notes** and write with the system keyboard. When Marina types elsewhere in that note, her words appear beside a colored caret, with a compact **Marina** tag. A selected passage gets a soft tint in the same color. The inline name appears when a collaborator types and fades five seconds after their last keystroke. The caret remains visible and cursor movement and heartbeats leave the name timer alone.
 
 ## Presentation
 
-- Keep the document as the primary surface. Use a thin caret with a small cap, a translucent selection fill, and a semantic caption label on a contrasting background. Keep body text legible in both appearances. Choose a stable color per peer for that editor session and use the name as well as color.
-- A compact initials indicator in the editor toolbar keeps the active collaborator identifiable when the cursor is offscreen or temporarily cannot be positioned. The VoiceOver label includes the display name and “editing”. Keep this read-only and present only while a peer is editing. Avoid announcing every cursor move.
+- Keep the document as the primary surface. Use a thin caret with a small cap, a translucent selection fill, and a semantic caption label on a contrasting background. Keep body text legible in both appearances. Derive the same color from a display name whenever it appears. Use it for the native local caret, remote caret, and avatar background.
+- While anyone else has the note open, the toolbar shows matching color badges for you and the other people in the note, including idle viewers. Opening the people menu reveals each display name. VoiceOver can read the names without announcing every cursor move.
+- Text inserted or replaced by a remote collaborator during the current viewing session gets a light tint in the same color. Tint is transient and follows surviving text when the note changes.
 - Keep names within the viewport and away from the system selection handles. Shorten the visible tag at large text sizes while preserving its full accessible name. Fit the default layout with the keyboard open on a compact iPhone. Use immediate updates with Reduce Motion.
 - After Back, backgrounding, disconnection, or lease expiry, clear the decoration. Keep existing local-save and sync feedback available when it affects the next action.
 

@@ -21,7 +21,7 @@ final class SettingsTests: XCTestCase {
         let id = try XCTUnwrap(store.createNote())
         store.edit(id, text: "Saved locally")
         let rejected = expectation(description: "Approval denied")
-        let coordinator = SyncCoordinator(store: store) { _ in
+        let coordinator = SyncCoordinator(store: store) { _, _ in
             rejected.fulfill()
             throw SyncFailure.approvalRequired
         }

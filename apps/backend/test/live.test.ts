@@ -23,26 +23,31 @@ test('live peers share a credential but receive events only for their own note',
     other.send({ type: 'join', noteID: otherID, name: 'Jo' });
     const mine = await a.next('joined');
     const remote = await b.next('joined');
-    assert.notDeepEqual(mine, remote);
+    assert.ok(mine.type === "joined" && remote.type === "joined");
+    assert.notEqual(mine.peerID, remote.peerID);
     await other.next('joined');
 
-    while (b.messages.some(message => message.type === 'peer')) await b.next('peer');
+    const viewer = await a.next('peer');
+    assert.ok(viewer.type === 'peer' && viewer.name === 'Sam' && !viewer.editing);
+    await b.next('peer');
     const range = { revision: 1, start: 1, end: 3 };
-    a.send({ type: 'presence', editing: true, range });
+    a.send({ type: 'presence', editing: true, range, activity: 1 });
     const peer = await b.next('peer');
     assert.ok(peer.type === 'peer' && peer.name === 'Alex');
     assert.deepEqual(peer.range, range);
+    assert.ok(peer.typingMS && peer.typingMS <= 5000);
     assert.deepEqual(other.messages, []);
     assert.deepEqual(a.messages, []);
 
     const mutation = write(noteID, 'a🙂c', { revision: 1 });
-    const first = await f.send(f.a.token, mutation);
+    const first = await f.send(f.a.token, mutation, mine.writeID);
     assert.equal(first.status, 200);
     assert.deepEqual(Object.keys(first.value).sort(), ['notes', 'receipt']);
-    assert.deepEqual(await a.next('changed'), { type: 'changed', revision: 2 });
-    assert.deepEqual(await b.next('changed'), { type: 'changed', revision: 2 });
+    const splices = [{ start: 3, removed: 1, inserted: 1 }];
+    assert.deepEqual(await a.next('changed'), { type: 'changed', revision: 2, splices });
+    assert.deepEqual(await b.next('changed'), { type: 'changed', revision: 2, splices, author: 'Alex' });
     assert.deepEqual((await f.send(f.a.token, mutation)).value.receipt, first.value.receipt);
-    a.send({ type: 'presence', editing: true, range });
+    a.send({ type: 'presence', editing: true, range, activity: 1 });
     const stale = await b.next('peer');
     assert.ok(stale.type === 'peer' && stale.range === null);
     assert.deepEqual(b.messages, []);

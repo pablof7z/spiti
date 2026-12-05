@@ -3,7 +3,6 @@ import Foundation
 
 struct Collaborator: Identifiable, Equatable {
     let peer: LivePeer
-    let colorIndex: Int
     let showNameUntil: ContinuousClock.Instant
     let expiresAt: ContinuousClock.Instant
 
@@ -19,6 +18,8 @@ struct LiveSocket {
 @MainActor
 final class LiveNoteSession: ObservableObject {
     @Published private(set) var peers: [Collaborator] = []
+    @Published private(set) var highlights = LiveEditHighlights()
+    private var activity = 0
     private var presence = LivePresence(editing: false)
     private var generation = UUID()
     private let connect: (URLRequest) -> LiveSocket
@@ -47,7 +48,12 @@ final class LiveNoteSession: ObservableObject {
         self.presence = presence
     }
 
+    func typed() {
+        activity += 1
+    }
+
     func run(origin: URL, noteID: UUID, name: String, token: String,
+             onWriteID: @escaping (UUID?) -> Void = { _ in },
              onRevision: @escaping (Int, Bool) -> Void) async {
         guard var url = URLComponents(url: origin, resolvingAgainstBaseURL: false), url.scheme == "https" else { return }
         url.scheme = "wss"
@@ -58,19 +64,25 @@ final class LiveNoteSession: ObservableObject {
         let generation = UUID()
         self.generation = generation
         peers = []
-        defer { if self.generation == generation { peers = [] } }
+        defer {
+            if self.generation == generation {
+                peers = []
+                onWriteID(nil)
+            }
+        }
 
         let join = LiveJoin(noteID: noteID, name: LiveJoin.presentationName(name))
         var delay = 1
         while !Task.isCancelled, self.generation == generation {
             let socket = connect(request)
             let started = clock.now
+            let initialActivity = activity
             do {
                 try await withTaskCancellationHandler {
                     try await socket.send(JSONEncoder().encode(join))
                     try await withThrowingTaskGroup(of: Void.self) { group in
-                        group.addTask { try await self.receive(socket, generation: generation, onRevision: onRevision) }
-                        group.addTask { try await self.publish(socket, generation: generation) }
+                        group.addTask { try await self.receive(socket, generation: generation, onWriteID: onWriteID, onRevision: onRevision) }
+                        group.addTask { try await self.publish(socket, generation: generation, initialActivity: initialActivity) }
                         defer { socket.close(); group.cancelAll() }
                         _ = try await group.next()
                     }
@@ -80,13 +92,15 @@ final class LiveNoteSession: ObservableObject {
             }
             guard !Task.isCancelled, self.generation == generation else { return }
             peers = []
+            onWriteID(nil)
             if started.duration(to: clock.now) > .seconds(5) { delay = 1 }
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             delay = min(delay * 2, 8)
         }
     }
 
-    private func receive(_ socket: LiveSocket, generation: UUID, onRevision: (Int, Bool) -> Void) async throws {
+    private func receive(_ socket: LiveSocket, generation: UUID, onWriteID: (UUID?) -> Void,
+                         onRevision: (Int, Bool) -> Void) async throws {
         let decoder = JSONDecoder()
         var localPeer: UUID?
         while !Task.isCancelled, self.generation == generation {
@@ -94,13 +108,16 @@ final class LiveNoteSession: ObservableObject {
             guard !Task.isCancelled, self.generation == generation else { return }
             let event = try decoder.decode(LiveEvent.self, from: data)
             switch event {
-            case .joined(let peerID, let revision):
+            case .joined(let peerID, let revision, let writeID):
                 guard localPeer == nil, revision > 0 else { throw SyncFailure.invalidRequest }
                 localPeer = peerID
+                highlights.join(at: revision)
+                onWriteID(writeID)
                 onRevision(revision, true)
-            case .changed(let revision):
-                guard localPeer != nil, revision > 0 else { throw SyncFailure.invalidRequest }
-                onRevision(revision, false)
+            case .changed(let edit):
+                guard localPeer != nil, edit.revision > 0 else { throw SyncFailure.invalidRequest }
+                highlights.apply(edit)
+                onRevision(edit.revision, false)
             case .peer(let peer):
                 guard let localPeer, peer.id != localPeer else { throw SyncFailure.invalidRequest }
                 store(peer)
@@ -110,7 +127,7 @@ final class LiveNoteSession: ObservableObject {
         }
     }
 
-    private func publish(_ socket: LiveSocket, generation: UUID) async throws {
+    private func publish(_ socket: LiveSocket, generation: UUID, initialActivity: Int) async throws {
         let encoder = JSONEncoder()
         var sent: LivePresence?
         var nextHeartbeat = clock.now
@@ -119,7 +136,8 @@ final class LiveNoteSession: ObservableObject {
             if peers.contains(where: { $0.expiresAt <= now }) {
                 peers.removeAll { $0.expiresAt <= now }
             }
-            let latest = presence
+            var latest = presence
+            latest.activity = activity > initialActivity ? activity - initialActivity : nil
             if latest != sent || now >= nextHeartbeat {
                 try await socket.send(encoder.encode(latest))
                 sent = latest
@@ -133,17 +151,16 @@ final class LiveNoteSession: ObservableObject {
         guard (1...6000).contains(peer.leaseMS) else { return }
         let now = clock.now
         let expiresAt = now.advanced(by: .milliseconds(peer.leaseMS))
-        if let index = peers.firstIndex(where: { $0.id == peer.id }) {
-            let previous = peers[index]
-            let changed = peer.range != previous.peer.range || peer.editing != previous.peer.editing
-            peers[index] = Collaborator(peer: peer, colorIndex: previous.colorIndex,
-                                        showNameUntil: changed ? now.advanced(by: .seconds(2)) : previous.showNameUntil,
-                                        expiresAt: expiresAt)
+        let index = peers.firstIndex(where: { $0.id == peer.id })
+        let previous = index.map { peers[$0] }
+        let typed = (peer.activity ?? 0) > (previous?.peer.activity ?? 0)
+        let remaining = min(5000, max(0, peer.typingMS ?? 0))
+        let deadline = typed ? now.advanced(by: .milliseconds(remaining)) : previous?.showNameUntil ?? now
+        let collaborator = Collaborator(peer: peer, showNameUntil: deadline, expiresAt: expiresAt)
+        if let index {
+            peers[index] = collaborator
         } else {
-            let used = Set(peers.map(\.colorIndex))
-            let color = (0..<5).first { !used.contains($0) } ?? peers.count % 5
-            peers.append(Collaborator(peer: peer, colorIndex: color,
-                                      showNameUntil: now.advanced(by: .seconds(2)), expiresAt: expiresAt))
+            peers.append(collaborator)
         }
     }
 }

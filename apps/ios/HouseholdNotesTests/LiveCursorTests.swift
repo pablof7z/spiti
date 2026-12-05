@@ -24,4 +24,28 @@ final class LiveCursorTests: XCTestCase {
         XCTAssertEqual(LiveCursor.visibleRange(range, revision: 2, shared: "abc", displayed: "abc"), 1..<2)
         XCTAssertNil(LiveCursor.visibleRange(range, revision: 3, shared: "abc", displayed: "abc"))
     }
+    func testAuthoredTextMovesWithNewEditsAndKeepsItsAuthor() {
+        var highlights = LiveEditHighlights()
+        highlights.join(at: 1)
+        highlights.apply(LiveEdit(revision: 2, splices: [
+            LiveSplice(start: 3, removed: 0, inserted: 3),
+        ], author: "Marina"))
+        highlights.apply(LiveEdit(revision: 3, splices: [
+            LiveSplice(start: 0, removed: 0, inserted: 2),
+            LiveSplice(start: 4, removed: 1, inserted: 1),
+        ], author: nil))
+        XCTAssertEqual(highlights.ranges, [
+            AuthoredRange(author: "Marina", range: 5..<6),
+            AuthoredRange(author: "Marina", range: 7..<8),
+        ])
+        highlights.apply(LiveEdit(revision: 4, splices: [
+            LiveSplice(start: 8, removed: 0, inserted: 2),
+        ], author: "Marina"))
+        XCTAssertEqual(highlights.ranges.last, AuthoredRange(author: "Marina", range: 7..<10))
+        highlights.join(at: 4)
+        XCTAssertEqual(highlights.ranges.count, 2)
+        highlights.join(at: 6)
+        XCTAssertTrue(highlights.ranges.isEmpty)
+    }
+
 }

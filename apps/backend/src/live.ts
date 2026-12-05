@@ -4,13 +4,16 @@ import type { DatabaseSync } from 'node:sqlite';
 import { WebSocket, WebSocketServer } from 'ws';
 import { approvedInstallationByDigest, tokenDigest } from './installations.ts';
 import { liveLeaseMS, maxLiveMessageBytes, readLiveMessage, validRange, type LiveOutput, type Presence } from './live-contract.ts';
-import { headFor } from './sync.ts';
+import { headFor, type CommittedEdit } from './sync.ts';
+import { liveSplices } from './merge.ts';
 
 type Participant = {
   noteID: string;
   peerID: string;
+  writeID: string;
   name: string;
   presence: Presence;
+  typedAt?: number;
 };
 
 type Connection = {
@@ -58,7 +61,9 @@ export function attachLive(server: Server, db: DatabaseSync) {
   }
 
   function peer(connection: Connection, participant: Participant): LiveOutput {
-    return { type: 'peer', peerID: participant.peerID, name: participant.name, ...participant.presence,
+    const typingMS = participant.typedAt === undefined ? undefined
+      : Math.max(0, Math.ceil(5000 - (performance.now() - participant.typedAt)));
+    return { type: 'peer', peerID: participant.peerID, name: participant.name, ...participant.presence, typingMS,
       leaseMS: Math.max(0, Math.min(liveLeaseMS, Math.ceil(connection.expiresAt - performance.now()))) };
   }
 
@@ -85,12 +90,13 @@ export function attachLive(server: Server, db: DatabaseSync) {
           const note = headFor(db, input.noteID);
           if (!note || connection.participant) { disconnect(client, 1008); return; }
           const participant: Participant = {
-            noteID: input.noteID, peerID: randomUUID(), name: input.name,
+            noteID: input.noteID, peerID: randomUUID(), writeID: randomUUID(), name: input.name,
             presence: { editing: false, range: null },
           };
           connection.participant = participant;
           connection.expiresAt = performance.now() + liveLeaseMS;
-          send(client, { type: 'joined', peerID: participant.peerID, revision: note.revision });
+          send(client, { type: 'joined', peerID: participant.peerID, revision: note.revision, writeID: participant.writeID });
+          broadcast(participant.noteID, peer(connection, participant), client);
           for (const [otherSocket, other] of connections) {
             if (otherSocket !== client && other.participant?.noteID === participant.noteID
                 && current(otherSocket, other)) send(client, peer(other, other.participant));
@@ -109,7 +115,8 @@ export function attachLive(server: Server, db: DatabaseSync) {
             return;
           }
         }
-        participant.presence = { editing: input.editing, range };
+        if ((input.activity ?? 0) > (participant.presence.activity ?? 0)) participant.typedAt = performance.now();
+        participant.presence = { editing: input.editing, range, activity: input.activity };
         connection.expiresAt = performance.now() + liveLeaseMS;
         broadcast(participant.noteID, peer(connection, participant), client);
       });
@@ -130,8 +137,20 @@ export function attachLive(server: Server, db: DatabaseSync) {
   server.once('close', close);
   return {
     close,
-    committed(noteID: string, revision: number) {
-      broadcast(noteID, { type: 'changed', revision });
+    committed(edit: CommittedEdit, token: string, writeID?: string) {
+      const viewers = [...connections].filter(([, connection]) => connection.participant?.noteID === edit.noteID);
+      if (!viewers.length) return;
+      const digest = writeID && tokenDigest(token);
+      const writer = viewers.find(([, connection]) => connection.digest === digest
+        && connection.expiresAt > performance.now() && connection.participant?.writeID === writeID);
+      const splices = liveSplices(edit.before, edit.after);
+      for (const [socket, connection] of viewers) {
+        if (!connections.has(socket) || !current(socket, connection)) continue;
+        const author = writer && writer[0] !== socket ? writer[1].participant?.name : undefined;
+        const update: LiveOutput = { type: 'changed', revision: edit.revision, splices, author };
+        send(socket, Buffer.byteLength(JSON.stringify(update)) <= maxLiveMessageBytes
+          ? update : { type: 'changed', revision: edit.revision });
+      }
     },
   };
 }

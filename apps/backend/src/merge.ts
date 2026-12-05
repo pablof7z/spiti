@@ -1,3 +1,4 @@
+import type { LiveSplice } from './live-contract.ts';
 import { diffArrays } from 'diff';
 
 const segmenter = new Intl.Segmenter('und', { granularity: 'grapheme' });
@@ -147,4 +148,18 @@ export function merge(base: string, submitted: string, head: string): string {
     if (!incoming || !shared) return incoming;
     return mergeGraphemes(text, incoming, shared) ?? incoming;
   }) ?? submitted;
+}
+
+// Positions refer to the committed body before the edit, in UTF-16 code units.
+export function liveSplices(previous: string, next: string): LiveSplice[] | undefined {
+  const base = graphemes(previous);
+  const changes = spans(base, graphemes(next));
+  if (!changes || changes.length > 16) return;
+  const offsets = [0];
+  for (const part of base) offsets.push(offsets[offsets.length - 1] + part.length);
+  return changes.map(change => ({
+    start: offsets[change.start],
+    removed: offsets[change.end] - offsets[change.start],
+    inserted: change.parts.reduce((length, part) => length + part.length, 0),
+  }));
 }

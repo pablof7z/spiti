@@ -89,13 +89,24 @@ final class NotesWorkflowTests: XCTestCase {
         editor.tap()
         let initial = String(repeating: "Pick apples and pears for dinner. ", count: 4)
         editor.typeText(initial)
-        let participant = app.staticTexts["Marina, editing"]
+        let participant = app.buttons["People in note"]
         XCTAssertTrue(participant.waitForExistence(timeout: 5))
+        XCTAssertEqual(participant.value as? String, "Pablo, you. Marina")
         XCTAssertEqual(editor.value as? String, initial)
         capture("Marina with keyboard open", in: app)
         editor.typeText("Today")
         XCTAssertEqual(editor.value as? String, initial + "Today")
         capture("Typing with a remote selection", in: app)
+        Thread.sleep(forTimeInterval: 5.2)
+        XCTAssertTrue(participant.exists)
+        capture("After the inline name fades", in: app)
+        participant.tap()
+        capture("People in note", in: app)
+        let marina = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Marina")).firstMatch
+        XCTAssertTrue(marina.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Pablo (you)")).firstMatch.exists)
+        editor.tap()
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["New note"].waitForExistence(timeout: 5))
     }
