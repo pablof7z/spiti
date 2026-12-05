@@ -80,6 +80,13 @@ struct Receipt: Codable, Equatable {
 struct Exchange: Codable {
     let receipt: Receipt?
     let notes: [SharedNote]
+    let roster: HouseholdRoster?
+
+    init(receipt: Receipt?, notes: [SharedNote], roster: HouseholdRoster? = nil) {
+        self.receipt = receipt
+        self.notes = notes
+        self.roster = roster
+    }
 }
 
 enum SyncFailure: Error, Equatable {

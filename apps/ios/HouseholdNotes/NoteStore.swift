@@ -21,6 +21,7 @@ private struct Checkpoint: Codable {
     var notes: [UUID: LocalNote] = [:]
     var displayName = ""
     var frozen: FrozenMutation?
+    var roster: HouseholdRoster?
 }
 
 @MainActor
@@ -59,6 +60,7 @@ final class NoteStore: ObservableObject {
 
     var notes: [LocalNote] { checkpoint.notes.values.sorted { $0.id.uuidString < $1.id.uuidString } }
     var displayName: String { checkpoint.displayName }
+    var roster: HouseholdRoster? { checkpoint.roster }
     func note(_ id: UUID) -> LocalNote? { checkpoint.notes[id] }
     func text(for id: UUID) -> String { failedDrafts[id] ?? checkpoint.notes[id]?.draft ?? "" }
     func isPending(_ id: UUID) -> Bool { checkpoint.notes[id]?.pending == true }
@@ -67,8 +69,12 @@ final class NoteStore: ObservableObject {
     func createNote() -> UUID? {
         let id = UUID()
         var next = checkpoint
-        next.notes[id] = LocalNote(id: id)
         do {
+            var note = LocalNote(id: id)
+            if let creator = roster?.currentMember {
+                note.draft = try NoteDocument("").settingPerson(.createdBy, reference: creator.reference)
+            }
+            next.notes[id] = note
             try save(next)
             creationFailed = false
             didSave?()
@@ -107,11 +113,12 @@ final class NoteStore: ObservableObject {
 
     var hasBlockedChanges: Bool { notes.contains { $0.pending && $0.blocked } }
 
-    func setDisplayName(_ name: String) throws {
+    func setDisplayName(_ name: String, replacingCredential: Bool = false) throws {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw SyncFailure.invalidRequest }
         var next = checkpoint
         next.displayName = trimmed
+        if replacingCredential { next.roster = nil }
         try save(next)
     }
 
@@ -144,6 +151,7 @@ final class NoteStore: ObservableObject {
             throw SyncFailure.unavailable
         }
 
+        if let roster = exchange.roster { next.roster = roster }
         for shared in exchange.notes {
             var local = next.notes[shared.noteID] ?? LocalNote(id: shared.noteID, pending: false)
             if let revision = local.revision, revision > shared.revision { continue }

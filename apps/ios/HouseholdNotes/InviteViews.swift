@@ -6,14 +6,26 @@ import VisionKit
 struct ShareInviteView: View {
     let credential: InstallationCredential
     @State private var name = ""
+    @State private var link: URL?
+    @State private var issuing = false
+    @State private var problem: String?
 
     var body: some View {
         Form {
             Section {
                 TextField("Recipient’s display name", text: $name)
                     .textContentType(.name)
+                    .disabled(issuing)
+                if link == nil {
+                    Button(problem == nil ? "Create invite" : "Retry") {
+                        Task { await issueInvite() }
+                    }
+                    .disabled(issuing || recipientName.isEmpty || recipientName.utf8.count > 240)
+                    if issuing { ProgressView("Creating invite…") }
+                    if let problem { Text(problem).foregroundStyle(.secondary) }
+                }
             }
-            if let token = try? credential.read(), let link = NotesInvite(name: name, credential: token)?.link {
+            if let link {
                 Section {
                     InviteQRCode(link: link)
                         .frame(maxWidth: .infinity)
@@ -23,8 +35,35 @@ struct ShareInviteView: View {
                 }
             }
         }
+        .onChange(of: name) { _, _ in
+            link = nil
+            problem = nil
+        }
         .navigationTitle("Invite someone")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var recipientName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    @MainActor
+    private func issueInvite() async {
+        guard !issuing else { return }
+        issuing = true
+        problem = nil
+        defer { issuing = false }
+        do {
+            try Task.checkCancellation()
+            guard let token = try credential.read() else { throw SyncFailure.approvalRequired }
+            let issued = try await SyncClient(origin: NotesInvite.stagingOrigin).issueInvite(token: token)
+            guard let invite = NotesInvite(name: recipientName, credential: issued) else { throw SyncFailure.invalidRequest }
+            link = invite.link
+        } catch SyncFailure.approvalRequired {
+            problem = "This device needs approval before it can create an invite."
+        } catch {
+            problem = "Couldn’t create the invite. Check your connection and try again."
+        }
     }
 }
 

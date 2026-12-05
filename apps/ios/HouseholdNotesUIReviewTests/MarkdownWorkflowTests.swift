@@ -1,0 +1,98 @@
+import XCTest
+
+final class MarkdownWorkflowTests: XCTestCase {
+    @MainActor
+    func testWritesChecklistAndEditsProperties() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ROSTER"] = "1"
+        app.launch()
+
+        let compose = app.buttons["New note"]
+        XCTAssertTrue(compose.waitForExistence(timeout: 10))
+        compose.tap()
+
+        let editor = app.textViews["Note text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        editor.typeText("Packing list\n")
+        let format = app.buttons["Format"]
+        XCTAssertTrue(format.waitForExistence(timeout: 5))
+        format.tap()
+        let bulletedList = app.buttons["Bulleted List"]
+        XCTAssertTrue(bulletedList.waitForExistence(timeout: 5))
+        bulletedList.tap()
+        editor.typeText("Light jacket\n")
+        let checklist = app.buttons["Checklist"]
+        XCTAssertTrue(checklist.waitForExistence(timeout: 5))
+        checklist.tap()
+        editor.typeText("Oats\n@Al")
+        let garden = app.buttons["Alex (Garden)"].firstMatch
+        XCTAssertTrue(garden.waitForExistence(timeout: 5))
+        capture("Keyboard toolbar and mention choices", in: app)
+        garden.tap()
+        XCTAssertTrue((editor.value as? String)?.contains("Oats") == true)
+        let item = app.buttons.matching(identifier: "Checklist item").firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5))
+        XCTAssertEqual(item.value as? String, "Incomplete")
+        item.tap()
+        XCTAssertEqual(item.value as? String, "Completed")
+        XCTAssertTrue((editor.value as? String)?.contains("Alex (Garden)") == true)
+        editor.typeText("\n")
+        format.tap()
+        let bold = app.buttons["Bold"]
+        XCTAssertTrue(bold.waitForExistence(timeout: 5))
+        bold.tap()
+        editor.typeText("Important")
+        XCTAssertTrue((editor.value as? String)?.contains("**Important**") == true)
+        capture("Checked item, bold text, and inserted mention", in: app)
+
+        let properties = app.buttons["note-properties"]
+        XCTAssertTrue(properties.isHittable)
+        properties.tap()
+        let creator = app.buttons["Created by"]
+        XCTAssertTrue(creator.waitForExistence(timeout: 5))
+        XCTAssertEqual(creator.value as? String, "Alex (Kitchen)")
+        let assignee = app.buttons["Assigned to"]
+        assignee.tap()
+        XCTAssertTrue(garden.waitForExistence(timeout: 5))
+        garden.tap()
+        XCTAssertEqual(assignee.value as? String, "Alex (Garden)")
+
+        app.buttons["Add Property"].tap()
+        let key = app.textFields["property-key"]
+        XCTAssertTrue(key.waitForExistence(timeout: 5))
+        key.tap()
+        key.typeText("Trip")
+        let value = app.descendants(matching: .any)["property-value"].firstMatch
+        XCTAssertTrue(value.exists)
+        value.tap()
+        value.typeText("Athens")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Trip")).firstMatch.waitForExistence(timeout: 5))
+        capture("Properties with creator, assignee, and a custom field", in: app)
+        try app.performAccessibilityAudit(for: .contrast)
+
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertTrue((editor.value as? String)?.contains("Packing list") == true)
+        app.terminate()
+        app.launch()
+
+        let note = app.staticTexts["Packing list"]
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.tap()
+        properties.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Trip")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(assignee.value as? String, "Alex (Garden)")
+    }
+
+    @MainActor
+    private func capture(_ name: String, in app: XCUIApplication) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
