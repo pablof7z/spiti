@@ -42,6 +42,7 @@ struct NotePropertiesView: View {
                     "Properties unavailable",
                     systemImage: "doc.text",
                     description: Text("This note’s frontmatter format can’t be safely edited here. The original text is available in the note.")
+                        .foregroundStyle(.primary)
                 )
             }
         }
@@ -66,9 +67,9 @@ struct NotePropertiesView: View {
             person(.assignedTo, reference: document.assignedTo, editable: document.canEditPerson(.assignedTo))
         } footer: {
             if roster == nil {
-                Text("Connect to sync the household member list.").foregroundStyle(Color(.label))
+                Text("Connect to sync the household member list.").foregroundStyle(HighContrastTint.secondaryText)
             } else if roster?.choices.isEmpty == true {
-                Text("No household members are available to select.").foregroundStyle(Color(.label))
+                Text("No household members are available to select.").foregroundStyle(HighContrastTint.secondaryText)
             }
         }
     }
@@ -80,7 +81,9 @@ struct NotePropertiesView: View {
         let label = reference.map(personLabel) ?? "Not set"
 
         if !editable {
-            LabeledContent(field.rawValue, value: "Preserved")
+            LabeledContent(field.rawValue) {
+                Text("Preserved").foregroundStyle(HighContrastTint.secondaryText)
+            }
         } else if roster?.choices.isEmpty == false || canClear {
             Menu {
                 if let roster {
@@ -102,12 +105,12 @@ struct NotePropertiesView: View {
             } label: {
                 LabeledContent(field.rawValue) {
                     HStack(spacing: 6) {
-                        Text(label).foregroundStyle(Color(.label))
+                        Text(label).foregroundStyle(HighContrastTint.secondaryText)
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.caption2.weight(.semibold))
+                            .foregroundStyle(HighContrastTint.secondaryText)
                             .accessibilityHidden(true)
                     }
-                    .foregroundStyle(.secondary)
                 }
                 .foregroundStyle(.primary)
                 .contentShape(Rectangle())
@@ -116,7 +119,9 @@ struct NotePropertiesView: View {
             .accessibilityLabel(field.rawValue)
             .accessibilityValue(label)
         } else {
-            LabeledContent(field.rawValue, value: label)
+            LabeledContent(field.rawValue) {
+                Text(label).foregroundStyle(HighContrastTint.secondaryText)
+            }
         }
     }
 
@@ -134,13 +139,14 @@ struct NotePropertiesView: View {
                 Button {
                     draft = PropertyDraft(property: property)
                 } label: {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(property.key)
+                            .font(.body.weight(.medium))
                             .foregroundStyle(.primary)
                         if !property.value.isEmpty {
                             Text(property.value)
                                 .font(.subheadline)
-                                .foregroundStyle(Color(.label))
+                                .foregroundStyle(HighContrastTint.secondaryText)
                                 .lineLimit(2)
                         }
                     }
@@ -158,12 +164,13 @@ struct NotePropertiesView: View {
                 draft = PropertyDraft()
             } label: {
                 Label("Add Property", systemImage: "plus")
+                    .foregroundStyle(HighContrastTint.linkText)
             }
-            .tint(.primary)
+            .tint(HighContrastTint.linkText)
         } footer: {
             if document.hasUnsupportedProperties {
                 Text("The note also contains properties in another format. Their original text is preserved.")
-                    .foregroundStyle(Color(.label))
+                    .foregroundStyle(HighContrastTint.secondaryText)
             }
         }
     }
@@ -187,6 +194,15 @@ private struct PropertyEditor: View {
         self.onChange = onChange
         _key = State(initialValue: property?.key ?? "")
         _value = State(initialValue: property?.value ?? "")
+    }
+
+    private var canSave: Bool {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains(where: \.isNewline) else { return false }
+        if let property {
+            return key != property.key || value != property.value
+        }
+        return true
     }
 
     var body: some View {
@@ -219,6 +235,7 @@ private struct PropertyEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { apply(.save(key: key, value: value, renaming: property?.key)) }
+                        .disabled(!canSave)
                 }
             }
             .alert("Couldn’t change property", isPresented: Binding(

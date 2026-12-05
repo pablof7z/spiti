@@ -15,18 +15,24 @@ final class MarkdownWorkflowTests: XCTestCase {
 
         let editor = app.textViews["Note text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
-        editor.tap()
+        if !app.keyboards.firstMatch.exists {
+            editor.tap()
+        }
         editor.typeText("Packing list\n")
         let bulletedList = app.buttons["Bulleted List"]
         XCTAssertTrue(bulletedList.waitForExistence(timeout: 5))
         let bold = app.buttons["Bold"]
-        XCTAssertTrue(bold.isHittable)
+        XCTAssertTrue(bold.waitForExistence(timeout: 5))
+        let dismissKeyboard = app.buttons["Dismiss keyboard"]
+        XCTAssertTrue(dismissKeyboard.exists)
         bulletedList.tap()
-        editor.typeText("Light jacket\n")
+        // Return continues the bullet list; second item converts to checklist cleanly.
+        editor.typeText("Light jacket\nWool socks\n")
         let checklist = app.buttons["Checklist"]
         XCTAssertTrue(checklist.waitForExistence(timeout: 5))
         checklist.tap()
-        editor.typeText("Oats\n@Al")
+        // Return continues the checklist with a fresh unchecked item; another Return exits cleanly.
+        editor.typeText("Oats and almond milk for early breakfast\nPack chargers\n\n@Al")
         let garden = app.buttons["Alex (Garden)"].firstMatch
         if !garden.waitForExistence(timeout: 2) {
             app.buttons["Mention"].tap()
@@ -35,6 +41,7 @@ final class MarkdownWorkflowTests: XCTestCase {
         capture("Keyboard toolbar and mention choices", in: app)
         garden.tap()
         XCTAssertTrue((editor.value as? String)?.contains("Oats") == true)
+        XCTAssertTrue((editor.value as? String)?.contains("- [ ] Pack chargers") == true)
         let item = app.buttons.matching(identifier: "Checklist item").firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5))
         XCTAssertEqual(item.value as? String, "Incomplete")

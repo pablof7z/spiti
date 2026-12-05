@@ -19,13 +19,14 @@ final class NotesWorkflowTests: XCTestCase {
         createButton.tap()
         let editor = app.textViews["Note text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
-        let keyboardDone = app.navigationBars.buttons["Done"]
-        XCTAssertTrue(keyboardDone.waitForExistence(timeout: 5))
+        let dismissKeyboard = app.buttons["Dismiss keyboard"]
+        XCTAssertTrue(dismissKeyboard.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.navigationBars.buttons["Done"].exists)
         let text = "Weekend groceries\nOats and oranges"
         editor.typeText(text)
         XCTAssertEqual(editor.value as? String, text)
         capture("Writing a note", in: app)
-        keyboardDone.tap()
+        dismissKeyboard.tap()
 
         app.terminate()
         app.launch()
@@ -55,8 +56,16 @@ final class NotesWorkflowTests: XCTestCase {
         note.tap()
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         XCTAssertEqual(editor.value as? String, text)
+        let titleButton = app.buttons["note-title-button"]
+        XCTAssertTrue(titleButton.waitForExistence(timeout: 5))
+        XCTAssertEqual(titleButton.label, "Weekend groceries")
         capture("Reopened note", in: app)
         try audit(app)
+
+        // Tapping the note title focuses the title line for direct editing.
+        titleButton.tap()
+        XCTAssertTrue(app.buttons["Dismiss keyboard"].waitForExistence(timeout: 5))
+        app.buttons["Dismiss keyboard"].tap()
 
         returnToNotesListIfNeeded(in: app)
         let settings = app.buttons["Settings"]
@@ -125,8 +134,8 @@ final class NotesWorkflowTests: XCTestCase {
         XCTAssertEqual(editor.value as? String, initial + "Today")
         capture("Typing with a remote selection", in: app)
         if UIDevice.current.userInterfaceIdiom == .pad,
-           app.navigationBars.buttons["Done"].exists {
-            app.navigationBars.buttons["Done"].tap()
+           app.buttons["Dismiss keyboard"].exists {
+            app.buttons["Dismiss keyboard"].tap()
             try audit(app)
         }
         Thread.sleep(forTimeInterval: 5.2)
@@ -205,8 +214,8 @@ final class NotesWorkflowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Couldn’t save changes"].exists)
         XCTAssertEqual(editor.value as? String, "Unsaved draft")
         capture("Save failure recovery", in: app)
-        if app.navigationBars.buttons["Done"].exists {
-            app.navigationBars.buttons["Done"].tap()
+        if app.buttons["Dismiss keyboard"].exists {
+            app.buttons["Dismiss keyboard"].tap()
         }
         try audit(app)
 

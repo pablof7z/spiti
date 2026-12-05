@@ -151,15 +151,22 @@ struct InviteWelcomeView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 20) {
-                ContentUnavailableView(
-                    "Join Household Notes",
-                    systemImage: "person.crop.circle.badge.plus",
-                    description: Text(rejected ? "This invite can no longer sync. Ask someone for a new one."
-                                      : "Ask someone in your household for an invite, then scan their QR code or open their link.")
-                        .foregroundStyle(.primary)
-                )
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 16) {
+                Image(systemName: "person.crop.circle.badge.plus")
+                    .font(.system(.largeTitle))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text("Join Household Notes")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(rejected ? "This invite can no longer sync. Ask someone for a new one."
+                              : "Ask someone in your household for an invite, then scan their QR code or open their link.")
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                 Button {
                     Task { await startScanner() }
                 } label: {
@@ -167,6 +174,7 @@ struct InviteWelcomeView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(HighContrastTint.accent)
+                .padding(.top, 4)
                 PasteButton(payloadType: String.self) { values in
                     guard let value = values.first,
                           let url = NotesInvite.extract(from: value) else {
@@ -178,7 +186,8 @@ struct InviteWelcomeView: View {
                 .accessibilityLabel("Paste invite link")
             }
             .frame(maxWidth: .infinity)
-            .padding()
+            .padding(.horizontal, 24)
+            .padding(.vertical, 32)
         }
         .sheet(isPresented: $scanning) {
             NavigationStack {

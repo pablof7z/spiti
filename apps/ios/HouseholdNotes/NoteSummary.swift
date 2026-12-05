@@ -9,6 +9,20 @@ enum HighContrastTint {
         }
         return UIColor(red: 0.22, green: 0.20, blue: 0.68, alpha: 1)
     })
+
+    static let secondaryText = Color(uiColor: UIColor { traits in
+        if traits.userInterfaceStyle == .dark {
+            return UIColor(white: 0.72, alpha: 1)
+        }
+        return UIColor(white: 0.36, alpha: 1)
+    })
+
+    static let linkText = Color(uiColor: UIColor { traits in
+        if traits.userInterfaceStyle == .dark {
+            return UIColor(red: 0.48, green: 0.68, blue: 1.0, alpha: 1)
+        }
+        return UIColor(red: 0.16, green: 0.25, blue: 0.72, alpha: 1)
+    })
 }
 
 enum NoteSyncIndicator: Equatable {
@@ -36,14 +50,59 @@ enum NoteSyncIndicator: Equatable {
 struct NoteSummary: Equatable {
     let title: String
     let preview: String?
+    let isUntitled: Bool
     let syncIndicator: NoteSyncIndicator
+
+    private static let mentionPattern = try! NSRegularExpression(
+        pattern: #"\[(@[^\[\]\r\n]+)\]\(household-member:[0-9a-fA-F-]{36}\)"#
+    )
+    private static let leadingSyntaxPattern = try! NSRegularExpression(
+        pattern: #"^(?:[ \t]*)(?:#{1,6}[ \t]+|[-+*][ \t]+\[[ xX]\](?:[ \t]+|$)|[-+*][ \t]+|\d+[.)][ \t]+|>[ \t]*)"#
+    )
+    private static let boldPattern = try! NSRegularExpression(
+        pattern: #"\*\*(?![\s*])((?:[^*\r\n]|\*(?!\*))+?)(?<!\s)\*\*"#
+    )
+    private static let italicPattern = try! NSRegularExpression(
+        pattern: #"(?<!\*)\*(?![\s*])([^*\r\n]+?)(?<!\s)\*(?!\*)"#
+    )
+    private static let strikePattern = try! NSRegularExpression(
+        pattern: #"~~(?![\s~])([^~\r\n]+?)(?<!\s)~~"#
+    )
+    private static let codePattern = try! NSRegularExpression(
+        pattern: #"`([^`\r\n]+)`"#
+    )
+
+    static func plainLine(from line: Substring) -> String {
+        var result = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !result.isEmpty else { return "" }
+        let replace: (NSRegularExpression, String) -> Void = { regex, template in
+            let range = NSRange(result.startIndex..., in: result)
+            result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: template)
+        }
+        replace(mentionPattern, "$1")
+        replace(leadingSyntaxPattern, "")
+        replace(boldPattern, "$1")
+        replace(italicPattern, "$1")
+        replace(strikePattern, "$1")
+        replace(codePattern, "$1")
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func plainText(from markdown: String) -> String {
+        markdown
+            .split(whereSeparator: \.isNewline)
+            .map(plainLine(from:))
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+    }
 
     init(text: String, pending: Bool, blocked: Bool, showsApproval: Bool) {
         let nonEmptyLines = text
             .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .map(Self.plainLine(from:))
             .filter { !$0.isEmpty }
 
+        self.isUntitled = nonEmptyLines.isEmpty
         self.title = nonEmptyLines.first ?? "Untitled"
         self.preview = nonEmptyLines.count > 1 ? nonEmptyLines[1] : nil
 

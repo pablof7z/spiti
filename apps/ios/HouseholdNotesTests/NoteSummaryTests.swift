@@ -34,4 +34,19 @@ final class NoteSummaryTests: XCTestCase {
         XCTAssertEqual(blocked.syncIndicator, .needsAttention)
         XCTAssertEqual(blocked.syncIndicator.label, "Needs attention")
     }
+
+    func testStripsMarkdownAndResolvesMentionsForTitleAndPreview() {
+        let summary = NoteSummary(
+            text: "# **Weekend** plan\n- [ ] Ask [@Alex](household-member:24de3d5d-8019-4cca-9e7a-863f99e6d758) for *oats*",
+            pending: false,
+            blocked: false,
+            showsApproval: false
+        )
+        XCTAssertFalse(summary.isUntitled)
+        XCTAssertEqual(summary.title, "Weekend plan")
+        XCTAssertEqual(summary.preview, "Ask @Alex for oats")
+
+        let empty = NoteSummary(text: "   ", pending: false, blocked: false, showsApproval: false)
+        XCTAssertTrue(empty.isUntitled)
+    }
 }

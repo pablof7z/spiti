@@ -61,6 +61,51 @@ final class NoteMarkdownTests: XCTestCase {
         XCTAssertEqual(markdown.boldSpans.map { markdown.source.substring(with: $0.range(at: 1)) }, ["bold"])
     }
 
+    func testReturnContinuesAndExitsBulletChecklistAndOrderedLists() throws {
+        // Bullet continuation & split
+        let bullet = "- Buy milk"
+        let split = try XCTUnwrap(NoteMarkdown(bullet).returnEdit(at: NSRange(location: 6, length: 0)))
+        XCTAssertEqual(applying(split, to: bullet), "- Buy \n- milk")
+
+        // Checked checklist continues as unchecked
+        let checked = "- [x] Done"
+        let nextCheck = try XCTUnwrap(NoteMarkdown(checked).returnEdit(at: NSRange(location: checked.utf16.count, length: 0)))
+        XCTAssertEqual(applying(nextCheck, to: checked), "- [x] Done\n- [ ] ")
+
+        // Ordered list increments number
+        let ordered = "1. First"
+        let nextOrdered = try XCTUnwrap(NoteMarkdown(ordered).returnEdit(at: NSRange(location: ordered.utf16.count, length: 0)))
+        XCTAssertEqual(applying(nextOrdered, to: ordered), "1. First\n2. ")
+
+        // Empty list item exits list; nested empty item outdents first
+        let emptyCheck = "- [ ] "
+        let exitEdit = try XCTUnwrap(NoteMarkdown(emptyCheck).returnEdit(at: NSRange(location: emptyCheck.utf16.count, length: 0)))
+        XCTAssertEqual(applying(exitEdit, to: emptyCheck), "")
+
+        let nestedEmpty = "  - "
+        let outdentEdit = try XCTUnwrap(NoteMarkdown(nestedEmpty).returnEdit(at: NSRange(location: nestedEmpty.utf16.count, length: 0)))
+        XCTAssertEqual(applying(outdentEdit, to: nestedEmpty), "- ")
+    }
+
+    func testBackspaceAtomicallyRemovesListPrefixesAndMentions() throws {
+        let checklist = "- [ ] Milk"
+        let removePrefix = try XCTUnwrap(NoteMarkdown(checklist).backspaceEdit(at: NSRange(location: 6, length: 0)))
+        XCTAssertEqual(applying(removePrefix, to: checklist), "Milk")
+
+        let mention = "Hi [@Alex](household-member:24de3d5d-8019-4cca-9e7a-863f99e6d758)"
+        let removeMention = try XCTUnwrap(NoteMarkdown(mention).backspaceEdit(at: NSRange(location: mention.utf16.count, length: 0)))
+        XCTAssertEqual(applying(removeMention, to: mention), "Hi ")
+    }
+
+    func testNormalizesCaretOutOfHiddenPrefixesAndSelectsTitle() {
+        let text = "Weekend plan\n- [ ] Oats"
+        let md = NoteMarkdown(text)
+        let prefixMiddle = "Weekend plan\n".utf16.count + 2
+        XCTAssertEqual(md.normalizedSelection(NSRange(location: prefixMiddle, length: 0)).location,
+                       "Weekend plan\n- [ ] ".utf16.count)
+        XCTAssertEqual((text as NSString).substring(with: md.titleSelectionRange()), "Weekend plan")
+    }
+
     private func applying(_ edit: MarkdownEdit, to text: String) -> String {
         (text as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
     }

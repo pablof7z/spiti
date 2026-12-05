@@ -19,8 +19,19 @@ struct NotesView: View {
     private var filteredNotes: [LocalNote] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return store.notes }
-        return store.notes.filter {
-            store.text(for: $0.id).localizedCaseInsensitiveContains(query)
+        return store.notes.filter { note in
+            let body = NoteDocument(store.text(for: note.id)).body
+            return NoteSummary.plainText(from: body).localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private var showsListSyncError: Bool {
+        guard showsApproval else { return false }
+        switch sync.status {
+        case .requestTooLarge, .invalidRequest, .incompatibleState:
+            return true
+        case .waiting, .synced, .approvalRequired, .localOnly:
+            return false
         }
     }
 
@@ -94,7 +105,7 @@ struct NotesView: View {
                                 Capsule()
                                     .fill(HighContrastTint.accent)
                                     .frame(width: 4)
-                                    .padding(.vertical, 4)
+                                    .padding(.vertical, 2)
                                     .accessibilityHidden(true)
                             }
                             noteRow(for: note)
@@ -113,6 +124,12 @@ struct NotesView: View {
                         noteRow(for: note)
                     }
                 }
+                .listStyle(.plain)
+            }
+        }
+        .refreshable {
+            if showsApproval {
+                sync.kick()
             }
         }
         .navigationTitle("Notes")
@@ -163,7 +180,7 @@ struct NotesView: View {
                 .keyboardShortcut("n", modifiers: .command)
             }
         }
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaInset(edge: .top, spacing: 0) {
             if store.creationFailed {
                 HStack(spacing: 12) {
                     Label("Couldn’t create the note.", systemImage: "exclamationmark.triangle.fill")
@@ -176,14 +193,18 @@ struct NotesView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .background(.bar)
+                .background(Color(.systemBackground))
+                .overlay(alignment: .bottom) { Divider() }
                 .accessibilityIdentifier("sync-status")
-            } else if showsApproval {
-                Text(sync.status.label)
+            } else if showsListSyncError {
+                Label(sync.status.label, systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote)
-                    .frame(maxWidth: .infinity)
-                    .padding(8)
-                    .background(.bar)
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color(.systemBackground))
+                    .overlay(alignment: .bottom) { Divider() }
                     .accessibilityIdentifier("sync-status")
             }
         }
@@ -196,24 +217,25 @@ struct NotesView: View {
             blocked: note.blocked,
             showsApproval: showsApproval
         )
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 3) {
             Text(summary.title)
-                .font(.body)
-                .foregroundStyle(Color(.label))
+                .font(.headline)
+                .foregroundStyle(summary.isUntitled ? HighContrastTint.secondaryText : Color(.label))
+                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 .fixedSize(horizontal: false, vertical: true)
             if let preview = summary.preview {
                 Text(preview)
                     .font(.subheadline)
-                    .foregroundStyle(Color(.label).opacity(0.75))
+                    .foregroundStyle(HighContrastTint.secondaryText)
                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
             }
             if let label = summary.syncIndicator.label, let symbol = summary.syncIndicator.systemImage {
                 Label(label, systemImage: symbol)
                     .font(.caption)
-                    .foregroundStyle(summary.syncIndicator == .needsAttention ? Color.red : Color(.label).opacity(0.75))
+                    .foregroundStyle(summary.syncIndicator == .needsAttention ? Color.red : HighContrastTint.secondaryText)
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 2)
     }
 
     private func createAndOpenNote() {
@@ -243,9 +265,11 @@ private struct NoteDetail: View {
     @State private var displayedHighlights: HighlightSnapshot?
     @State private var isEditorFocused = false
     @State private var dismissFocusTrigger = 0
+    @State private var focusTitleTrigger = 0
     @State private var saveErrorTrigger = 0
     @State private var saveRecoveredTrigger = 0
     @State private var showsProperties = false
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #if DEBUG && targetEnvironment(simulator)
     @State private var reviewTypingUntil: ContinuousClock.Instant?
     #endif
@@ -315,21 +339,31 @@ private struct NoteDetail: View {
         LiveJoin.presentationName(reviewLive ? "Pablo" : store.displayName)
     }
 
+    private func navTitleDisplay(for summary: NoteSummary) -> String {
+        let title = summary.title
+        if title.count > 24 {
+            return String(title.prefix(23)) + "…"
+        }
+        return title
+    }
+
     var body: some View {
         let displayed = NoteDocument(store.text(for: id))
+        let noteSummary = NoteSummary(text: displayed.body, pending: false, blocked: false, showsApproval: false)
         let note = store.note(id)
         let shared = NoteDocument(note?.sharedBody ?? "")
         let peers = peers
         let saveFailed = store.didFailSave(id)
         let markers = peers.compactMap { peer -> EditorMarker? in
             guard let range = peer.peer.range,
-                      let visible = LiveCursor.visibleBodyRange(range, revision: reviewLive ? 1 : note?.revision,
+                  let visible = LiveCursor.visibleBodyRange(range, revision: reviewLive ? 1 : note?.revision,
                                                             shared: reviewLive ? displayed : shared,
                                                             displayed: displayed) else { return nil }
             return EditorMarker(peer: peer, range: visible)
         }
 
         let highlights = visibleHighlights(displayed: displayed, note: note)
+        let showsPrincipalTitle = peers.isEmpty || horizontalSizeClass == .regular
 
         CollaborativeNoteEditor(
             text: displayed.body,
@@ -338,13 +372,13 @@ private struct NoteDetail: View {
             localColor: CollaboratorColor.forName(localName),
             autoFocus: shouldAutoFocus,
             dismissFocusTrigger: dismissFocusTrigger,
+            focusTitleTrigger: focusTitleTrigger,
             onEdit: edit,
             onComposition: { sync.setComposing($0, noteID: id) },
             onSelection: publishSelection,
             onFocusChange: { isEditorFocused = $0 },
             roster: store.roster
         )
-        .padding(.horizontal)
         .safeAreaInset(edge: .top, spacing: 0) {
             if saveFailed {
                 saveFailureBanner
@@ -362,18 +396,28 @@ private struct NoteDetail: View {
                     .accessibilityIdentifier("sync-status")
             }
         }
-        .navigationTitle("Note")
+        .navigationTitle(showsPrincipalTitle ? navTitleDisplay(for: noteSummary) : "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if showsPrincipalTitle {
+                ToolbarItem(placement: .principal) {
+                    Button {
+                        focusTitleTrigger += 1
+                    } label: {
+                        Text(navTitleDisplay(for: noteSummary))
+                            .font(.headline)
+                            .foregroundStyle(noteSummary.isUntitled ? HighContrastTint.secondaryText : Color(.label))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(noteSummary.title)
+                    .accessibilityHint("Edits the note title")
+                    .accessibilityIdentifier("note-title-button")
+                }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if !peers.isEmpty {
                     peopleMenu(peers: peers)
-                }
-                if isEditorFocused {
-                    Button("Done") {
-                        dismissFocusTrigger += 1
-                    }
-                    .fontWeight(.semibold)
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {

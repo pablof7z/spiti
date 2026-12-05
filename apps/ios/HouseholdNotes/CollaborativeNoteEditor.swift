@@ -100,6 +100,7 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
     let localColor: UIColor
     let autoFocus: Bool
     let dismissFocusTrigger: Int
+    var focusTitleTrigger: Int = 0
     let onEdit: (String) -> Void
     let onComposition: (Bool) -> Void
     let onSelection: (String, Bool, Range<Int>?) -> Void
@@ -117,6 +118,7 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
         surface.updatePlaceholder()
         coordinator.deliveredText = text
         coordinator.lastDismissTrigger = dismissFocusTrigger
+        coordinator.lastFocusTitleTrigger = focusTitleTrigger
         coordinator.connect(surface)
         coordinator.refresh(surface.textView)
         return surface
@@ -136,6 +138,10 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
                 surface.textView.resignFirstResponder()
             }
         }
+        if coordinator.lastFocusTitleTrigger != focusTitleTrigger {
+            coordinator.lastFocusTitleTrigger = focusTitleTrigger
+            coordinator.focusTitle(in: surface.textView)
+        }
         coordinator.refresh(surface.textView)
         coordinator.scheduleSelection(surface.textView)
     }
@@ -144,6 +150,7 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
         var parent: CollaborativeNoteEditor
         var deliveredText = ""
         var lastDismissTrigger = 0
+        var lastFocusTitleTrigger = 0
         private var applying = false
         private var composing = false
         private var didFocus = false
@@ -167,9 +174,19 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
                 guard let self, let view else { return }
                 self.perform(NoteMarkdown(view.text).listEdit(.checklist(false), at: view.selectedRange), in: view, name: "Checklist")
             }
+            let indent: () -> Void = { [weak self, weak view] in
+                guard let self, let view else { return }
+                self.perform(NoteMarkdown(view.text).indentEdit(outdent: false, at: view.selectedRange), in: view, name: "Indent")
+            }
+            let outdent: () -> Void = { [weak self, weak view] in
+                guard let self, let view else { return }
+                self.perform(NoteMarkdown(view.text).indentEdit(outdent: true, at: view.selectedRange), in: view, name: "Outdent")
+            }
             view.boldCommand = bold
             view.bulletCommand = bullets
             view.checklistCommand = checklist
+            view.indentCommand = indent
+            view.outdentCommand = outdent
             surface.keyboard.onBold = bold
             surface.keyboard.onBullet = bullets
             surface.keyboard.onChecklist = checklist
@@ -187,6 +204,9 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
                 self.suppressedMention = NoteMarkdown(view.text).mentionQuery(at: view.selectedRange)
                 self.refresh(view)
             }
+            surface.keyboard.onDismissKeyboard = { [weak view] in
+                view?.resignFirstResponder()
+            }
             surface.gutter.onToggle = { [weak self, weak view] marker in
                 guard let self, let view else { return }
                 let edit = NoteMarkdown(view.text).checklistEdit(marker: marker, selection: view.selectedRange)
@@ -194,12 +214,25 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
             }
         }
 
+        func focusTitle(in view: UITextView) {
+            let markdown = NoteMarkdown(view.text ?? "")
+            let target = markdown.titleSelectionRange()
+            view.setContentOffset(CGPoint(x: 0, y: -view.adjustedContentInset.top), animated: true)
+            if !view.isFirstResponder {
+                view.becomeFirstResponder()
+            }
+            view.selectedRange = target
+            view.scrollRangeToVisible(target)
+        }
+
         func refresh(_ view: UITextView) {
             guard !applying, view.markedTextRange == nil, let surface = view.superview as? Surface else { return }
             applying = true
             defer { applying = false }
             surface.refreshMarkdown()
-            let query = surface.presentation.document.mentionQuery(at: view.selectedRange)
+            let doc = surface.presentation.document
+            surface.keyboard.updateActiveFormats(doc.activeFormats(at: view.selectedRange))
+            let query = doc.mentionQuery(at: view.selectedRange)
             if query != suppressedMention { suppressedMention = nil }
             surface.keyboard.update(roster: parent.roster, query: query == suppressedMention ? nil : query?.text)
         }
@@ -218,6 +251,8 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
             let start = LiveCursor.boundary(atOrBefore: max(0, selection.location), in: result)
             let end = LiveCursor.boundary(atOrBefore: NSMaxRange(selection), in: result)
             view.selectedRange = NSRange(location: start, length: max(0, end - start))
+            (view.superview as? Surface)?.updatePlaceholder()
+            (view.superview as? Surface)?.refreshMarkdown()
             applying = false
 
             let replacementRange = edit.range.location..<(edit.range.location + edit.replacement.utf16.count)
@@ -267,17 +302,65 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
             view.setContentOffset(restored, animated: false)
         }
 
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            guard !applying, textView.markedTextRange == nil else { return true }
+            let current = textView.text ?? ""
+            let markdown = NoteMarkdown(current)
+
+            if text == "\n" {
+                if let edit = markdown.returnEdit(at: range) {
+                    perform(edit, in: textView, name: "New List Item")
+                    return false
+                }
+                return true
+            }
+
+            if text.isEmpty && range.length == 1 {
+                let caretAfterDelete = NSRange(location: NSMaxRange(range), length: 0)
+                if let edit = markdown.backspaceEdit(at: caretAfterDelete) {
+                    perform(edit, in: textView, name: "Delete")
+                    return false
+                }
+                return true
+            }
+
+            if text == "\t" {
+                if let edit = markdown.indentEdit(outdent: false, at: range) {
+                    perform(edit, in: textView, name: "Indent")
+                    return false
+                }
+                return true
+            }
+
+            return true
+        }
+
         func textViewDidChange(_ view: UITextView) {
             (view.superview as? Surface)?.updatePlaceholder()
+            refresh(view)
             inputChanged(view)
         }
-        func textViewDidChangeSelection(_ view: UITextView) { inputChanged(view) }
+
+        func textViewDidChangeSelection(_ view: UITextView) {
+            if !applying && view.markedTextRange == nil && view.selectedRange.length == 0 {
+                let doc = (view.superview as? Surface)?.presentation.document ?? NoteMarkdown(view.text ?? "")
+                let snapped = doc.normalizedSelection(view.selectedRange)
+                if snapped != view.selectedRange {
+                    applying = true
+                    view.selectedRange = snapped
+                    applying = false
+                }
+            }
+            inputChanged(view)
+        }
+
         func textViewDidBeginEditing(_ view: UITextView) {
             didFocus = true
             let notify = parent.onFocusChange
             Task { @MainActor in notify(true) }
             inputChanged(view)
         }
+
         func textViewDidEndEditing(_ view: UITextView) {
             let notify = parent.onFocusChange
             Task { @MainActor in notify(false) }
@@ -287,7 +370,7 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard let surface = scrollView.superview as? Surface else { return }
             surface.overlay.setNeedsDisplay()
-            surface.setNeedsLayout()
+            surface.refreshGutter()
         }
 
         private func inputChanged(_ view: UITextView) {
@@ -356,13 +439,15 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
             textView.adjustsFontForContentSizeCategory = true
             textView.backgroundColor = .clear
             textView.textColor = .label
+            textView.textContainerInset = UIEdgeInsets(top: 12, left: 16, bottom: 140, right: 16)
+            textView.smartDashesType = .no
             textView.accessibilityLabel = "Note text"
             textView.accessibilityIdentifier = "Note text"
             textView.alwaysBounceVertical = true
             textView.keyboardDismissMode = .interactive
 
-            placeholderLabel.text = "Start writing…"
-            placeholderLabel.font = .preferredFont(forTextStyle: .body)
+            placeholderLabel.text = "Title"
+            placeholderLabel.font = Self.titlePlaceholderFont(compatibleWith: traitCollection)
             placeholderLabel.adjustsFontForContentSizeCategory = true
             placeholderLabel.textColor = .tertiaryLabel
             placeholderLabel.numberOfLines = 0
@@ -373,12 +458,20 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
             addSubview(placeholderLabel)
             addSubview(overlay)
             addSubview(gutter)
-            registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (surface: Surface, _: UITraitCollection) in
+            registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (surface: Surface, traits: UITraitCollection) in
+                surface.placeholderLabel.font = Self.titlePlaceholderFont(compatibleWith: traits)
                 surface.refreshMarkdown()
+                surface.setNeedsLayout()
             }
         }
 
         required init?(coder: NSCoder) { fatalError("Use init()") }
+
+        private static func titlePlaceholderFont(compatibleWith traits: UITraitCollection) -> UIFont {
+            let base = UIFont.preferredFont(forTextStyle: .title2, compatibleWith: traits)
+            let descriptor = base.fontDescriptor.withSymbolicTraits(.traitBold) ?? base.fontDescriptor
+            return UIFont(descriptor: descriptor, size: base.pointSize)
+        }
 
         func updatePlaceholder() {
             placeholderLabel.isHidden = !(textView.text ?? "").isEmpty
