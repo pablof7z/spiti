@@ -169,6 +169,9 @@ final class NotesWorkflowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Recipient’s display name"].exists)
         recipientField.tap()
         recipientField.typeText("Marina\n")
+        let createInvite = app.buttons["Create invite"]
+        XCTAssertTrue(createInvite.waitForExistence(timeout: 5))
+        createInvite.tap()
         let qr = app.images["Invite QR code for Marina"]
         XCTAssertTrue(qr.waitForExistence(timeout: 5))
         let shareLink = app.buttons["Share invite link"]

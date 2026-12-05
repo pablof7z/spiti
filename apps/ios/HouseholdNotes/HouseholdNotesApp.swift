@@ -157,6 +157,17 @@ struct HouseholdNotesApp: App {
             loadState = .failed
             return
         }
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_ROSTER"] == "1",
+           ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_ID"].flatMap(UUID.init(uuidString:)) != nil {
+            let alex = HouseholdMember(id: UUID(uuidString: "17A2429F-A460-4EF9-9908-AAF1EE86B6D1")!,
+                                       name: "Alex", detail: "Kitchen", active: true)
+            let otherAlex = HouseholdMember(id: UUID(uuidString: "8777C45D-ECE7-4499-ABDD-25642FBE89FD")!,
+                                            name: "Alex", detail: "Garden", active: true)
+            let roster = HouseholdRoster(currentMemberID: alex.id, members: [alex, otherAlex])
+            try? store.apply(Exchange(receipt: nil, notes: [], roster: roster), confirming: nil)
+        }
+        #endif
         let client = origin.map(SyncClient.init)
         let coordinator = SyncCoordinator(store: store, enabled: client != nil) { mutation, liveWriteID in
             guard let client, let token = try credential.read() else { throw SyncFailure.approvalRequired }
@@ -242,7 +253,7 @@ private struct HouseholdNotesRoot: View {
             return false
         }
         do {
-            try sync.store.setDisplayName(invite.name)
+            try sync.store.setDisplayName(invite.name, replacingCredential: true)
             try credential.save(invite.credential)
             hasCredential = true
             sync.credentialChanged()

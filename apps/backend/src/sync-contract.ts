@@ -12,7 +12,9 @@ export type ResolveReview = {
 export type Mutation = Write | ResolveReview;
 export type Receipt = { mutationID: string; noteID: string; revision: number; reviewIDs: [] };
 export type Note = { noteID: string; revision: number; body: string; reviews: [] };
-export type Exchange = { receipt: Receipt | null; notes: Note[] };
+export type HouseholdMember = { id: string; name: string; detail?: string; active: boolean };
+export type Roster = { currentMemberID: string | null; members: HouseholdMember[] };
+export type Exchange = { receipt: Receipt | null; notes: Note[]; roster: Roster };
 
 const statuses = {
   invalid_request: 400,

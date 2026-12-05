@@ -22,6 +22,20 @@ final class SyncClient {
         session = URLSession(configuration: config, delegate: RejectRedirects(), delegateQueue: nil)
     }
 
+    func issueInvite(token: String) async throws -> String {
+        struct IssuedInvite: Decodable { let token: String }
+        var request = URLRequest(url: origin.appending(path: "v1/invites"))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw SyncFailure.unavailable }
+        switch http.statusCode {
+        case 200, 201: return try JSONDecoder().decode(IssuedInvite.self, from: data).token
+        case 401: throw SyncFailure.approvalRequired
+        default: throw SyncFailure.unavailable
+        }
+    }
+
     func exchange(_ mutation: Mutation?, token: String, liveWriteID: UUID?) async throws -> Exchange {
         var request = URLRequest(url: origin.appending(path: "v1/sync"))
         request.httpMethod = "POST"

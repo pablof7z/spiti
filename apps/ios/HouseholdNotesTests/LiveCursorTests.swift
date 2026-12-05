@@ -24,6 +24,23 @@ final class LiveCursorTests: XCTestCase {
         XCTAssertEqual(LiveCursor.visibleRange(range, revision: 2, shared: "abc", displayed: "abc"), 1..<2)
         XCTAssertNil(LiveCursor.visibleRange(range, revision: 3, shared: "abc", displayed: "abc"))
     }
+    func testFrontmatterChangesKeepBodyCaretsAndHighlightsAligned() {
+        let shared = NoteDocument("---\nPlace: Αθήνα 🌿\n---\na🙂b")
+        let displayed = NoteDocument("---\nPlace: Garden\nNew: yes\n---\na🙂b")
+        let offset = shared.bodyOffset
+        XCTAssertGreaterThan(offset, 10)
+        XCTAssertEqual(LiveCursor.sharedDocumentRange(0..<0, displayedBody: displayed.body, shared: shared),
+                       offset..<offset)
+        XCTAssertEqual(LiveCursor.sharedDocumentRange(1..<3, displayedBody: displayed.body, shared: shared),
+                       (offset + 1)..<(offset + 3))
+        XCTAssertEqual(LiveCursor.visibleBodyRange(LiveRange(revision: 7, start: offset + 1, end: offset + 3),
+                                                  revision: 7, shared: shared, displayed: displayed), 1..<3)
+        let prefix = AuthoredRange(author: "Alex", range: 3..<(offset - 1))
+        let body = AuthoredRange(author: "Alex", range: (offset - 1)..<(offset + 1))
+        XCTAssertEqual(LiveCursor.visibleBodyHighlights([prefix, body], shared: shared, displayed: displayed),
+                       [AuthoredRange(author: "Alex", range: 0..<1)])
+    }
+
     func testAuthoredTextMovesWithNewEditsAndKeepsItsAuthor() {
         var highlights = LiveEditHighlights()
         highlights.join(at: 1)

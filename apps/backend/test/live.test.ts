@@ -42,7 +42,8 @@ test('live peers share a credential but receive events only for their own note',
     const mutation = write(noteID, 'a🙂c', { revision: 1 });
     const first = await f.send(f.a.token, mutation, mine.writeID);
     assert.equal(first.status, 200);
-    assert.deepEqual(Object.keys(first.value).sort(), ['notes', 'receipt']);
+    assert.deepEqual(Object.keys(first.value).sort(), ['notes', 'receipt', 'roster']);
+    assert.deepEqual(first.value.roster, { currentMemberID: null, members: [] });
     const splices = [{ start: 3, removed: 1, inserted: 1 }];
     assert.deepEqual(await a.next('changed'), { type: 'changed', revision: 2, splices });
     assert.deepEqual(await b.next('changed'), { type: 'changed', revision: 2, splices, author: 'Alex' });

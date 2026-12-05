@@ -52,8 +52,10 @@ struct NotesView: View {
             notesListContent(useSelection: true)
         } detail: {
             if let selectedNoteID, store.note(selectedNoteID) != nil {
-                detailView(for: selectedNoteID)
-                    .id(selectedNoteID)
+                NavigationStack {
+                    detailView(for: selectedNoteID)
+                }
+                .id(selectedNoteID)
             } else {
                 ContentUnavailableView(
                     "Select a note",
@@ -189,7 +191,7 @@ struct NotesView: View {
 
     private func noteRow(for note: LocalNote) -> some View {
         let summary = NoteSummary(
-            text: store.text(for: note.id),
+            text: NoteDocument(store.text(for: note.id)).body,
             pending: note.pending,
             blocked: note.blocked,
             showsApproval: showsApproval
@@ -243,6 +245,7 @@ private struct NoteDetail: View {
     @State private var dismissFocusTrigger = 0
     @State private var saveErrorTrigger = 0
     @State private var saveRecoveredTrigger = 0
+    @State private var showsProperties = false
     #if DEBUG && targetEnvironment(simulator)
     @State private var reviewTypingUntil: ContinuousClock.Instant?
     #endif
@@ -313,22 +316,23 @@ private struct NoteDetail: View {
     }
 
     var body: some View {
-        let displayed = store.text(for: id)
+        let displayed = NoteDocument(store.text(for: id))
         let note = store.note(id)
+        let shared = NoteDocument(note?.sharedBody ?? "")
         let peers = peers
         let saveFailed = store.didFailSave(id)
         let markers = peers.compactMap { peer -> EditorMarker? in
             guard let range = peer.peer.range,
-                  let visible = LiveCursor.visibleRange(range, revision: reviewLive ? 1 : note?.revision,
-                                                        shared: reviewLive ? displayed : note?.sharedBody ?? "",
-                                                        displayed: displayed) else { return nil }
+                      let visible = LiveCursor.visibleBodyRange(range, revision: reviewLive ? 1 : note?.revision,
+                                                            shared: reviewLive ? displayed : shared,
+                                                            displayed: displayed) else { return nil }
             return EditorMarker(peer: peer, range: visible)
         }
 
         let highlights = visibleHighlights(displayed: displayed, note: note)
 
         CollaborativeNoteEditor(
-            text: displayed,
+            text: displayed.body,
             markers: markers,
             highlights: highlights,
             localColor: CollaboratorColor.forName(localName),
@@ -337,7 +341,8 @@ private struct NoteDetail: View {
             onEdit: edit,
             onComposition: { sync.setComposing($0, noteID: id) },
             onSelection: publishSelection,
-            onFocusChange: { isEditorFocused = $0 }
+            onFocusChange: { isEditorFocused = $0 },
+            roster: store.roster
         )
         .padding(.horizontal)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -369,6 +374,36 @@ private struct NoteDetail: View {
                         dismissFocusTrigger += 1
                     }
                     .fontWeight(.semibold)
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showsProperties = true } label: {
+                    Label("Properties", systemImage: "list.bullet.rectangle")
+                }
+                .accessibilityIdentifier("note-properties")
+            }
+        }
+        .navigationDestination(isPresented: $showsProperties) {
+            NotePropertiesView(source: store.text(for: id), roster: store.roster) { change in
+                let current = store.text(for: id)
+                let updated = try change.applying(to: current)
+                if !updated.utf8.elementsEqual(current.utf8) { store.edit(id, text: updated) }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if store.didFailSave(id) {
+                    HStack {
+                        Text("Couldn’t save changes.")
+                        Button("Retry") { store.retrySave(id) }
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity)
+                    .background(.bar)
+                } else if liveEnabled && store.isPending(id) {
+                    Text(sync.status == .synced ? "Waiting to sync" : sync.status.label)
+                        .font(.footnote)
+                        .padding(8)
+                        .frame(maxWidth: .infinity)
+                        .background(.bar)
                 }
             }
         }
@@ -480,17 +515,19 @@ private struct NoteDetail: View {
         }
         #endif
         live.typed()
-        store.edit(id, text: text)
+        let document = NoteDocument(store.text(for: id))
+        store.edit(id, text: document.replacingBody(with: text))
     }
 
-    private func visibleHighlights(displayed: String, note: LocalNote?) -> [AuthoredRange] {
+    private func visibleHighlights(displayed: NoteDocument, note: LocalNote?) -> [AuthoredRange] {
         #if DEBUG && targetEnvironment(simulator)
-        if reviewLive, displayed.utf16.count > 30 {
+        if reviewLive, displayed.body.utf16.count > 30 {
             return [AuthoredRange(author: "Marina", range: 5..<16)]
         }
         #endif
         guard phase == .active, let snapshot = highlightSnapshot(for: note) ?? displayedHighlights else { return [] }
-        return LiveCursor.projectHighlights(snapshot.ranges, from: snapshot.body, to: displayed)
+        return LiveCursor.visibleBodyHighlights(snapshot.ranges, shared: NoteDocument(snapshot.body),
+                                                displayed: displayed)
     }
 
     private func highlightSnapshot(for note: LocalNote?) -> HighlightSnapshot? {
@@ -507,8 +544,8 @@ private struct NoteDetail: View {
 
     private func publishSelection(text: String, editing: Bool, selection: Range<Int>?) {
         guard let selection, let note = store.note(id), let revision = note.revision,
-              let range = LiveCursor.project(selection, from: text, to: note.sharedBody,
-                                             collapseInsertedCaret: true) else {
+              let range = LiveCursor.sharedDocumentRange(selection, displayedBody: text,
+                                                         shared: NoteDocument(note.sharedBody)) else {
             live.update(LivePresence(editing: editing))
             return
         }

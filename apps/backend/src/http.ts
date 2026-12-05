@@ -1,9 +1,14 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import { attachLive } from './live.ts';
-import { approvedInstallation } from './installations.ts';
+import { transaction } from './db.ts';
+import { approve, approvedInstallation } from './installations.ts';
 import { applyQueuedEdits, exchange } from './sync.ts';
 import { maxRequestBytes, readMutation, SyncError } from './sync-contract.ts';
+
+function bearerToken(request: IncomingMessage) {
+  return request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1];
+}
 
 function send(response: ServerResponse, status: number, body: unknown) {
   response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -43,7 +48,7 @@ export function createHTTPServer(db: DatabaseSync, log: (event: object) => void 
         category = 'ready';
         send(response, status, { ready: true });
       } else if (request.method === 'POST' && request.url === '/v1/sync') {
-        const token = request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1];
+        const token = bearerToken(request);
         if (!token || !approvedInstallation(db, token)) throw new SyncError('approval_required');
         const mutation = readMutation(await bodyOf(request));
         const writeID = request.headers['x-notes-live-write'];
@@ -52,6 +57,18 @@ export function createHTTPServer(db: DatabaseSync, log: (event: object) => void 
         status = 200;
         category = mutation?.kind ?? 'poll';
         send(response, status, result);
+      } else if (request.method === 'POST' && request.url === '/v1/invites') {
+        const token = bearerToken(request);
+        const invited = transaction(db, 'write', () => {
+          if (!token || !approvedInstallation(db, token)) throw new SyncError('approval_required');
+          if (request.headers['transfer-encoding'] || Number(request.headers['content-length'] ?? 0) !== 0) {
+            throw new SyncError('invalid_request');
+          }
+          return approve(db);
+        });
+        status = 201;
+        category = 'invite';
+        send(response, status, { token: invited.token });
       } else {
         status = 404;
         category = 'not_found';

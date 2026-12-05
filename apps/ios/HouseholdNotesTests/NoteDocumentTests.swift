@@ -1,0 +1,135 @@
+import Foundation
+import XCTest
+@testable import HouseholdNotes
+
+final class NoteDocumentTests: XCTestCase {
+    func testPlainNoteUsesTheWholeBodyAndAcceptsAProperty() throws {
+        let body = "Groceries 🥛\r\nMilk\r\n"
+        let plain = NoteDocument(body)
+        let updated = try plain.settingProperty(key: "Store", value: "Market")
+        let document = NoteDocument(updated)
+
+        XCTAssertEqual(plain.body, body)
+        XCTAssertEqual(plain.bodyOffset, 0)
+        XCTAssertTrue(plain.canEditProperties)
+        XCTAssertEqual(document.body, body)
+        XCTAssertEqual(document.customProperties, [.init(key: "Store", value: "Market")])
+        XCTAssertEqual(document.replacingBody(with: body), updated)
+        XCTAssertEqual(try document.removingProperty(key: "Store"), body)
+    }
+
+    func testFreeformKeysAndMultilineUnicodeValuesRoundTrip() throws {
+        let key = " Shelf: # \"a\" "
+        let value = "Café 👩🏽‍🤝‍👩🏻\nSecond line\t# text\r\nLast line\u{2028}After separator"
+        let document = try NoteDocument(NoteDocument("Notes").settingProperty(key: key, value: value))
+        let renamed = try NoteDocument(document.settingProperty(key: "Budget?", value: "", renaming: key))
+
+        XCTAssertEqual(document.customProperties, [.init(key: key, value: value)])
+        XCTAssertEqual(renamed.customProperties, [.init(key: "Budget?", value: "")])
+        XCTAssertEqual(renamed.body, "Notes")
+    }
+
+    func testPrefixUsesUTF16AndPreservesCRLFAndUnrelatedRows() throws {
+        let prefix = "---\r\n# Keep this\r\n\"🌿\" : \"old\"\r\nTags: [one, {two: \"a ] # b\"}] # preserve\r\nCount: 3\r\n---\r\n"
+        let document = NoteDocument(prefix + "Packing")
+        let updated = try document.settingProperty(key: "🌿", value: "new", renaming: "🌿")
+
+        XCTAssertEqual(document.body, "Packing")
+        XCTAssertEqual(document.bodyOffset, prefix.utf16.count)
+        XCTAssertEqual(document.replacingBody(with: "Updated body"), prefix + "Updated body")
+        XCTAssertEqual(updated, prefix.replacingOccurrences(of: "\"🌿\" : \"old\"", with: "\"🌿\": \"new\"") + "Packing")
+        XCTAssertTrue(NoteDocument(updated).hasUnsupportedProperties)
+    }
+
+    func testSafePlainScalarsRemainReadableAndUnsupportedTypesArePreserved() throws {
+        let source = "---\nLocation: Athens # trip\nNotes: \"a # b\" # comment\nTags: [gear, food]\nArchived: true\nCount: 3\n---\nBody"
+        let document = NoteDocument(source)
+
+        XCTAssertEqual(document.customProperties, [.init(key: "Location", value: "Athens"),
+                                                   .init(key: "Notes", value: "a # b")])
+        XCTAssertTrue(document.hasUnsupportedProperties)
+        XCTAssertThrowsError(try document.removingProperty(key: "Count")) {
+            XCTAssertEqual($0 as? NoteDocument.EditError, .unsupportedProperty)
+        }
+    }
+
+    func testKeyValidationPreventsDuplicateAndReservedNamesAndRetainsOtherRows() throws {
+        let existing = try NoteDocument("Packing").settingProperty(key: "Café", value: "Bag")
+        let document = NoteDocument(existing)
+
+        XCTAssertThrowsError(try document.settingProperty(key: "  CAFE\u{0301}\u{FEFF}", value: "Other")) {
+            XCTAssertEqual($0 as? NoteDocument.EditError, .duplicateKey)
+        }
+        XCTAssertThrowsError(try document.settingProperty(key: " Assigned to ", value: "Jordan")) {
+            XCTAssertEqual($0 as? NoteDocument.EditError, .reservedKey)
+        }
+        for key in ["  ", "Broken\nKey", "Broken\u{000B}Key", "Broken\0Key"] {
+            XCTAssertThrowsError(try document.settingProperty(key: key, value: "Other")) {
+                XCTAssertEqual($0 as? NoteDocument.EditError, .invalidKey)
+            }
+        }
+        XCTAssertEqual(document.replacingBody(with: "Packing"), existing)
+    }
+
+    func testAmbiguousFrontmatterStaysAccessibleAsText() throws {
+        let ambiguous = [
+            "---",
+            "---\nMissing closing delimiter\nBody",
+            "---\nTheme: dark\n theme: light\n---\nBody",
+            "---\nTheme: dark\n\"THEME\": light\n---\nBody",
+            "---\nTags: [gear,\nLocation: Athens\n---\nBody",
+            "---\nNotes: \"draft\nLocation: Athens\n---\nBody",
+        ]
+        for source in ambiguous {
+            let document = NoteDocument(source)
+            XCTAssertFalse(document.canEditProperties, source)
+            XCTAssertEqual(document.body, source)
+            XCTAssertEqual(document.bodyOffset, 0)
+            XCTAssertThrowsError(try document.settingProperty(key: "Location", value: "Athens")) {
+                XCTAssertEqual($0 as? NoteDocument.EditError, .unavailable)
+            }
+        }
+    }
+
+    func testAddingBodyAfterClosingDelimiterAtEndOfFileInsertsOneSeparator() {
+        let source = "---\r\nLocation: Athens\r\n---"
+        let document = NoteDocument(source)
+        XCTAssertEqual(document.body, "")
+        XCTAssertEqual(document.bodyOffset, source.utf16.count)
+        XCTAssertEqual(document.replacingBody(with: "Body"), source + "\r\nBody")
+    }
+
+    func testRemovingLastPropertyDoesNotExposeAFrontmatterLikeBody() throws {
+        let body = "---\nExample: preserved\n---\nSample note"
+        let document = NoteDocument("---\nLabel: Sample\n---\n" + body)
+        let updated = NoteDocument(try document.removingProperty(key: "Label"))
+
+        XCTAssertEqual(updated.body, body)
+        XCTAssertTrue(updated.customProperties.isEmpty)
+    }
+
+    func testBuiltInPeopleCanBeSetAndClearedIndependently() throws {
+        let author = "[@Marina](household-member:5f922f49-763b-4b9b-99d5-3eb404136e84)"
+        let assignee = "[@Jordan](household-member:47a8121f-609a-4602-8cf0-5d92880ede85)"
+        let document = try NoteDocument(NoteDocument("Packing").settingPerson(.createdBy, reference: author))
+        let assigned = try NoteDocument(document.settingPerson(.assignedTo, reference: assignee))
+        let cleared = try NoteDocument(assigned.settingPerson(.assignedTo, reference: nil))
+
+        XCTAssertEqual(assigned.assignedTo, assignee)
+        XCTAssertEqual(cleared.createdBy, author)
+        XCTAssertNil(cleared.assignedTo)
+        XCTAssertTrue(cleared.customProperties.isEmpty)
+        XCTAssertEqual(cleared.body, "Packing")
+    }
+
+    func testUnsupportedBuiltInValueIsPreserved() throws {
+        let source = "---\nAssigned to: [Marina, Jordan]\n---\nPacking"
+        let document = NoteDocument(source)
+        XCTAssertFalse(document.canEditPerson(.assignedTo))
+        XCTAssertThrowsError(try document.settingPerson(.assignedTo, reference: nil)) {
+            XCTAssertEqual($0 as? NoteDocument.EditError, .unsupportedProperty)
+        }
+        XCTAssertTrue(try document.settingProperty(key: "Saved", value: "")
+            .contains("Assigned to: [Marina, Jordan]\n"))
+    }
+}

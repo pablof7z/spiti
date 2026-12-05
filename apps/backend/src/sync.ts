@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { transaction } from './db.ts';
 import { approvedInstallation } from './installations.ts';
-import { merge } from './merge.ts';
+import { rosterFor } from './household-members.ts';
+import { mergeNote } from './note-document.ts';
 import { SyncError, type Exchange, type Mutation, type Note, type Receipt, type Write } from './sync-contract.ts';
 
 type Head = { noteID: string; revision: number; body: string };
@@ -66,9 +67,9 @@ export function applyQueuedEdits(db: DatabaseSync): void {
     const finish = db.prepare('UPDATE review SET resolved_revision = ? WHERE id = ?');
     for (const edit of queued) {
       const current = headFor(db, edit.noteID)!;
-      const recovered = merge(edit.base, edit.submitted, edit.shared);
+      const recovered = mergeNote(edit.base, edit.submitted, edit.shared);
       // Rebase the recovered portion onto the current note, giving newer text priority.
-      const body = merge(edit.partial, current.body, recovered);
+      const body = mergeNote(edit.partial, current.body, recovered);
       const revision = body === current.body ? current.revision : saveRevision(db, edit.noteID, current, body);
       finish.run(revision, edit.id);
     }
@@ -89,7 +90,7 @@ function apply(db: DatabaseSync, installation: string, mutation: Mutation): { re
 
   const head = headFor(db, mutation.noteID);
   const base = resolveBase(db, installation, mutation, head);
-  const body = merge(base, mutation.body, head?.body ?? '');
+  const body = mergeNote(base, mutation.body, head?.body ?? '');
   const revision = saveRevision(db, mutation.noteID, head, body);
   db.prepare(`INSERT INTO receipt (installation_id, mutation_id, request_digest, note_id, version, submitted_body, review_ids)
     VALUES (?, ?, ?, ?, ?, ?, '[]')`).run(installation, mutation.mutationID, digest, mutation.noteID, revision, mutation.body);
@@ -101,12 +102,12 @@ function apply(db: DatabaseSync, installation: string, mutation: Mutation): { re
 
 export function exchange(db: DatabaseSync, token: string, mutation?: Mutation,
                          didCommit?: (edit: CommittedEdit) => void): Exchange {
-  const { write, snapshot } = transaction(db, mutation ? 'write' : 'read', () => {
+  const { write, snapshot, roster } = transaction(db, mutation ? 'write' : 'read', () => {
     const installation = approvedInstallation(db, token);
     if (!installation) throw new SyncError('approval_required');
     const write = mutation ? apply(db, installation, mutation) : undefined;
-    return { write, snapshot: notes(db) };
+    return { write, snapshot: notes(db), roster: rosterFor(db, installation) };
   });
   if (write?.committed) didCommit?.(write.committed);
-  return { receipt: write?.receipt ?? null, notes: snapshot };
+  return { receipt: write?.receipt ?? null, notes: snapshot, roster };
 }

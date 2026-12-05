@@ -32,6 +32,37 @@ enum LiveCursor {
         return project(range.start..<range.end, from: shared, to: displayed)
     }
 
+    static func visibleBodyRange(_ range: LiveRange, revision: Int?, shared: NoteDocument,
+                                 displayed: NoteDocument) -> Range<Int>? {
+        guard range.revision == revision, range.start >= 0, range.end >= range.start,
+              let bodyRange = bodyRange(range.start..<range.end, in: shared) else { return nil }
+        return project(bodyRange, from: shared.body, to: displayed.body)
+    }
+
+    static func sharedDocumentRange(_ range: Range<Int>, displayedBody: String,
+                                    shared: NoteDocument) -> Range<Int>? {
+        guard let projected = project(range, from: displayedBody, to: shared.body,
+                                      collapseInsertedCaret: true) else { return nil }
+        let offset = shared.bodyOffset
+        return (projected.lowerBound + offset)..<(projected.upperBound + offset)
+    }
+
+    static func visibleBodyHighlights(_ highlights: [AuthoredRange], shared: NoteDocument,
+                                      displayed: NoteDocument) -> [AuthoredRange] {
+        let bodyHighlights = highlights.compactMap { highlight -> AuthoredRange? in
+            guard let range = bodyRange(highlight.range, in: shared), !range.isEmpty else { return nil }
+            return AuthoredRange(author: highlight.author, range: range)
+        }
+        return projectHighlights(bodyHighlights, from: shared.body, to: displayed.body)
+    }
+
+    private static func bodyRange(_ range: Range<Int>, in document: NoteDocument) -> Range<Int>? {
+        let offset = document.bodyOffset
+        guard range.upperBound >= offset,
+              range.upperBound - offset <= document.body.utf16.count else { return nil }
+        return (max(range.lowerBound, offset) - offset)..<(range.upperBound - offset)
+    }
+
     static func boundary(atOrBefore offset: Int, in text: String) -> Int {
         boundaries(in: text).last(where: { $0 <= offset }) ?? 0
     }

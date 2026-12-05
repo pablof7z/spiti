@@ -104,17 +104,21 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
     let onComposition: (Bool) -> Void
     let onSelection: (String, Bool, Range<Int>?) -> Void
     let onFocusChange: (Bool) -> Void
+    var roster: HouseholdRoster? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> Surface {
         let surface = Surface()
-        surface.textView.delegate = context.coordinator
+        let coordinator = context.coordinator
+        surface.textView.delegate = coordinator
         surface.textView.text = text
         surface.shouldAutoFocus = autoFocus
         surface.updatePlaceholder()
-        context.coordinator.deliveredText = text
-        context.coordinator.lastDismissTrigger = dismissFocusTrigger
+        coordinator.deliveredText = text
+        coordinator.lastDismissTrigger = dismissFocusTrigger
+        coordinator.connect(surface)
+        coordinator.refresh(surface.textView)
         return surface
     }
 
@@ -132,6 +136,7 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
                 surface.textView.resignFirstResponder()
             }
         }
+        coordinator.refresh(surface.textView)
         coordinator.scheduleSelection(surface.textView)
     }
 
@@ -142,10 +147,92 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
         private var applying = false
         private var composing = false
         private var didFocus = false
+        private var suppressedMention: NoteMarkdown.MentionQuery?
         private var scheduledInput: Task<Void, Never>?
         private var scheduledSelection: Task<Void, Never>?
 
         init(_ parent: CollaborativeNoteEditor) { self.parent = parent }
+
+        func connect(_ surface: Surface) {
+            let view = surface.textView
+            let bold: () -> Void = { [weak self, weak view] in
+                guard let self, let view else { return }
+                self.perform(NoteMarkdown(view.text).boldEdit(at: view.selectedRange), in: view, name: "Bold")
+            }
+            let bullets: () -> Void = { [weak self, weak view] in
+                guard let self, let view else { return }
+                self.perform(NoteMarkdown(view.text).listEdit(.bullet, at: view.selectedRange), in: view, name: "Bulleted List")
+            }
+            let checklist: () -> Void = { [weak self, weak view] in
+                guard let self, let view else { return }
+                self.perform(NoteMarkdown(view.text).listEdit(.checklist(false), at: view.selectedRange), in: view, name: "Checklist")
+            }
+            view.boldCommand = bold
+            view.bulletCommand = bullets
+            view.checklistCommand = checklist
+            surface.keyboard.onBold = bold
+            surface.keyboard.onBullet = bullets
+            surface.keyboard.onChecklist = checklist
+            surface.keyboard.onMention = { [weak self, weak view] member in
+                guard let self, let view, let roster = self.parent.roster,
+                      roster.members.contains(member), member.active else { return }
+                let markdown = NoteMarkdown(view.text)
+                let range = markdown.mentionQuery(at: view.selectedRange)?.range ?? view.selectedRange
+                let reference = member.reference(in: roster) + " "
+                self.perform(MarkdownEdit(range: range, replacement: reference,
+                    selection: NSRange(location: range.location + reference.utf16.count, length: 0)), in: view, name: "Mention")
+            }
+            surface.keyboard.onDismissSuggestions = { [weak self, weak view] in
+                guard let self, let view else { return }
+                self.suppressedMention = NoteMarkdown(view.text).mentionQuery(at: view.selectedRange)
+                self.refresh(view)
+            }
+            surface.gutter.onToggle = { [weak self, weak view] marker in
+                guard let self, let view else { return }
+                let edit = NoteMarkdown(view.text).checklistEdit(marker: marker, selection: view.selectedRange)
+                self.perform(edit, in: view, name: "Checklist")
+            }
+        }
+
+        func refresh(_ view: UITextView) {
+            guard !applying, view.markedTextRange == nil, let surface = view.superview as? Surface else { return }
+            applying = true
+            defer { applying = false }
+            surface.refreshMarkdown()
+            let query = surface.presentation.document.mentionQuery(at: view.selectedRange)
+            if query != suppressedMention { suppressedMention = nil }
+            surface.keyboard.update(roster: parent.roster, query: query == suppressedMention ? nil : query?.text)
+        }
+
+        private func perform(_ edit: MarkdownEdit?, in view: UITextView, name: String) {
+            guard let edit, view.markedTextRange == nil, edit.range.location != NSNotFound,
+                  NSMaxRange(edit.range) <= view.textStorage.length else { return }
+            let old = (view.text as NSString).substring(with: edit.range)
+            guard !old.utf16.elementsEqual(edit.replacement.utf16) else { return }
+            let oldSelection = view.selectedRange
+            applying = true
+            view.textStorage.replaceCharacters(in: edit.range, with: edit.replacement)
+            let result = view.text ?? ""
+            let selection = edit.selection.location == NSNotFound
+                ? NSRange(location: edit.range.location, length: 0) : edit.selection
+            let start = LiveCursor.boundary(atOrBefore: max(0, selection.location), in: result)
+            let end = LiveCursor.boundary(atOrBefore: NSMaxRange(selection), in: result)
+            view.selectedRange = NSRange(location: start, length: max(0, end - start))
+            applying = false
+
+            let replacementRange = edit.range.location..<(edit.range.location + edit.replacement.utf16.count)
+            view.undoManager?.registerUndo(withTarget: self) { [weak view] coordinator in
+                guard let view, let range = LiveCursor.project(replacementRange, from: result, to: view.text) else { return }
+                let projected = NSRange(location: range.lowerBound, length: range.count)
+                let shift = range.lowerBound - replacementRange.lowerBound
+                let selection = oldSelection.location == NSNotFound
+                    ? NSRange(location: range.lowerBound, length: 0)
+                    : NSRange(location: max(0, oldSelection.location + shift), length: oldSelection.length)
+                coordinator.perform(MarkdownEdit(range: projected, replacement: old, selection: selection), in: view, name: name)
+            }
+            view.undoManager?.setActionName(name)
+            inputChanged(view)
+        }
 
         func apply(_ text: String, to view: UITextView) {
             guard view.markedTextRange == nil, !composing, !view.text.utf16.elementsEqual(text.utf16) else { return }
@@ -169,6 +256,7 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
                     view.selectedRange = NSRange(location: LiveCursor.boundary(atOrBefore: selection.location, in: text), length: 0)
                 }
             }
+            (view.superview as? Surface)?.presentation.update(view)
             view.layoutIfNeeded()
             var restored = offset
             if let mappedTop, let topY, let position = view.position(from: view.beginningOfDocument, offset: mappedTop) {
@@ -197,7 +285,9 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            (scrollView.superview as? Surface)?.overlay.setNeedsDisplay()
+            guard let surface = scrollView.superview as? Surface else { return }
+            surface.overlay.setNeedsDisplay()
+            surface.setNeedsLayout()
         }
 
         private func inputChanged(_ view: UITextView) {
@@ -232,6 +322,7 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
             scheduledSelection?.cancel()
             scheduledSelection = Task { @MainActor [weak self, weak view] in
                 guard !Task.isCancelled, let self, let view else { return }
+                self.refresh(view)
                 let selection = view.selectedRange
                 let range = self.didFocus && view.markedTextRange == nil && selection.location != NSNotFound
                     ? selection.location..<(selection.location + selection.length) : nil
@@ -241,14 +332,26 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
     }
 
     final class Surface: UIView {
-        let textView = UITextView()
+        let textView: MarkdownTextView
+        let presentation = MarkdownPresentation()
+        let keyboard = MarkdownKeyboard()
+        let gutter = MarkdownGutter()
         private let placeholderLabel = UILabel()
         lazy var overlay = MarkerOverlay(textView: textView)
         var shouldAutoFocus = false
         private var didAutoFocus = false
 
         init() {
+            let storage = NSTextStorage()
+            let layout = NSLayoutManager()
+            let container = NSTextContainer(size: .zero)
+            storage.addLayoutManager(layout)
+            layout.addTextContainer(container)
+            container.widthTracksTextView = true
+            textView = MarkdownTextView(frame: .zero, textContainer: container)
             super.init(frame: .zero)
+            textView.inputAccessoryView = keyboard
+            layout.delegate = presentation
             textView.font = .preferredFont(forTextStyle: .body)
             textView.adjustsFontForContentSizeCategory = true
             textView.backgroundColor = .clear
@@ -269,6 +372,10 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
             addSubview(textView)
             addSubview(placeholderLabel)
             addSubview(overlay)
+            addSubview(gutter)
+            registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (surface: Surface, _: UITraitCollection) in
+                surface.refreshMarkdown()
+            }
         }
 
         required init?(coder: NSCoder) { fatalError("Use init()") }
@@ -296,7 +403,18 @@ struct CollaborativeNoteEditor: UIViewRepresentable {
             let size = placeholderLabel.sizeThatFits(CGSize(width: maxWidth, height: .greatestFiniteMagnitude))
             placeholderLabel.frame = CGRect(x: inset.left + padding, y: inset.top, width: maxWidth, height: size.height)
             overlay.frame = bounds
+            gutter.frame = bounds
+            refreshGutter()
             overlay.setNeedsDisplay()
+        }
+
+        func refreshMarkdown() {
+            presentation.update(textView)
+            refreshGutter()
+        }
+
+        func refreshGutter() {
+            gutter.update(presentation.document.listItems, in: textView)
         }
     }
 

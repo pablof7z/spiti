@@ -7,6 +7,9 @@ struct ShareInviteView: View {
     let credential: InstallationCredential
     var overrideToken: String? = nil
     @State private var name = ""
+    @State private var link: URL?
+    @State private var issuing = false
+    @State private var problem: String?
     @FocusState private var isNameFocused: Bool
 
     private var trimmedName: String {
@@ -36,6 +39,16 @@ struct ShareInviteView: View {
                     .focused($isNameFocused)
                     .onSubmit { isNameFocused = false }
                     .accessibilityLabel("Recipient’s display name")
+                    .disabled(issuing)
+                if link == nil {
+                    Button(problem == nil ? "Create invite" : "Retry") {
+                        isNameFocused = false
+                        Task { await issueInvite() }
+                    }
+                    .disabled(issuing || trimmedName.isEmpty || nameTooLong || activeToken == nil)
+                    if issuing { ProgressView("Creating invite…") }
+                    if let problem { Text(problem).foregroundStyle(.secondary) }
+                }
             } footer: {
                 if nameTooLong {
                     Text("Name is too long for an invite link. Shorten it to continue.")
@@ -49,7 +62,7 @@ struct ShareInviteView: View {
                 }
             }
 
-            if let token = activeToken, let link = NotesInvite(name: name, credential: token)?.link {
+            if let link {
                 Section {
                     InviteQRCode(link: link, recipientName: trimmedName)
                         .frame(maxWidth: .infinity)
@@ -68,8 +81,36 @@ struct ShareInviteView: View {
                 }
             }
         }
+        .onChange(of: name) { _, _ in
+            link = nil
+            problem = nil
+        }
         .navigationTitle("Invite someone")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @MainActor
+    private func issueInvite() async {
+        guard !issuing else { return }
+        issuing = true
+        problem = nil
+        defer { issuing = false }
+        do {
+            try Task.checkCancellation()
+            let issued: String
+            if let overrideToken {
+                issued = overrideToken
+            } else {
+                guard let token = try credential.read() else { throw SyncFailure.approvalRequired }
+                issued = try await SyncClient(origin: NotesInvite.stagingOrigin).issueInvite(token: token)
+            }
+            guard let invite = NotesInvite(name: trimmedName, credential: issued) else { throw SyncFailure.invalidRequest }
+            link = invite.link
+        } catch SyncFailure.approvalRequired {
+            problem = "This device needs approval before it can create an invite."
+        } catch {
+            problem = "Couldn’t create the invite. Check your connection and try again."
+        }
     }
 }
 
