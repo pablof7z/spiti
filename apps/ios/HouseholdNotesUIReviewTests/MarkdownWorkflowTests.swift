@@ -17,11 +17,10 @@ final class MarkdownWorkflowTests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         editor.tap()
         editor.typeText("Packing list\n")
-        let format = app.buttons["Format"]
-        XCTAssertTrue(format.waitForExistence(timeout: 5))
-        format.tap()
         let bulletedList = app.buttons["Bulleted List"]
         XCTAssertTrue(bulletedList.waitForExistence(timeout: 5))
+        let bold = app.buttons["Bold"]
+        XCTAssertTrue(bold.isHittable)
         bulletedList.tap()
         editor.typeText("Light jacket\n")
         let checklist = app.buttons["Checklist"]
@@ -43,8 +42,6 @@ final class MarkdownWorkflowTests: XCTestCase {
         XCTAssertEqual(item.value as? String, "Completed")
         XCTAssertTrue((editor.value as? String)?.contains("Alex (Garden)") == true)
         editor.typeText("\n")
-        format.tap()
-        let bold = app.buttons["Bold"]
         XCTAssertTrue(bold.waitForExistence(timeout: 5))
         bold.tap()
         editor.typeText("Important")

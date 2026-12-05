@@ -209,17 +209,20 @@ final class MarkdownKeyboard: UIInputView {
         super.init(frame: CGRect(x: 0, y: 0, width: 0, height: 44), inputViewStyle: .keyboard)
         translatesAutoresizingMaskIntoConstraints = true
         autoresizingMask = [.flexibleWidth]
-        let format = UIBarButtonItem(image: UIImage(systemName: "textformat"), menu: UIMenu(children: [
-            UIAction(title: "Bold", image: UIImage(systemName: "bold")) { [weak self] _ in self?.onBold?() },
-            UIAction(title: "Bulleted List", image: UIImage(systemName: "list.bullet")) { [weak self] _ in self?.onBullet?() },
-        ]))
-        format.accessibilityLabel = "Format"
+        let bold = UIBarButtonItem(image: UIImage(systemName: "bold"), primaryAction:
+            UIAction { [weak self] _ in self?.onBold?() }
+        )
+        bold.accessibilityLabel = "Bold"
+        let bullets = UIBarButtonItem(image: UIImage(systemName: "list.bullet"), primaryAction:
+            UIAction { [weak self] _ in self?.onBullet?() }
+        )
+        bullets.accessibilityLabel = "Bulleted List"
         let checklist = UIBarButtonItem(image: UIImage(systemName: "checklist"), primaryAction:
             UIAction { [weak self] _ in self?.onChecklist?() }
         )
         checklist.accessibilityLabel = "Checklist"
         mentionItem.accessibilityLabel = "Mention"
-        toolbar.items = [format, .flexibleSpace(), checklist, .flexibleSpace(), mentionItem]
+        toolbar.items = [bold, .flexibleSpace(), bullets, .flexibleSpace(), checklist, .flexibleSpace(), mentionItem]
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         suggestions.translatesAutoresizingMaskIntoConstraints = false
         choices.translatesAutoresizingMaskIntoConstraints = false

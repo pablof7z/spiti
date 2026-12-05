@@ -78,7 +78,7 @@ Two members update a note offline. One edits its body while the other updates it
 
 ### Functional Requirements
 
-- **FR-001** While the member edits a note, the app MUST show keyboard-adjacent formatting controls. **Format** MUST expose bold and bulleted lists. **Checklist** MUST be directly available. The member MUST be able to apply or remove formatting, toggle a checklist item from the open note, and undo the toggle.
+- **FR-001** While the member edits a note, the keyboard toolbar MUST provide separate **Bold**, **Bulleted List**, and **Checklist** buttons. The member MUST be able to apply or remove formatting with one tap, toggle a checklist item from the open note, and undo the toggle.
 - **FR-002** The app MUST display and edit the supported Markdown subset in existing and new notes, keeping note text readable in plain-text form and preserving unsupported syntax or unrelated content.
 - **FR-003** Every open note MUST have a top-right **Properties** action reachable with or without the keyboard. It MUST open a dedicated form for the current note. Standard Back navigation MUST preserve the note’s draft and reading position.
 - **FR-004** The Properties form MUST let a member view, add, rename, edit, and delete custom frontmatter properties. Custom keys MUST be nonblank, single-line freeform text. Custom values MUST be freeform text, including empty and multiline values. Key comparison MUST ignore surrounding whitespace and case. A rejected edit MUST retain user input and explain the issue.
