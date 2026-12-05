@@ -274,7 +274,7 @@ final class MarkdownKeyboard: UIInputView {
                 || $0.detail?.localizedCaseInsensitiveContains(query) == true
         }
         let menuMembers = largeText ? matches : eligible
-        let status = roster == nil ? "People unavailable" : "No matching people"
+        let status = roster == nil ? "Connect to load household members" : "No matching people"
         let actions = roster.map { roster in
             menuMembers.map { member in
                 UIAction(title: member.choiceLabel(in: roster)) { [weak self] _ in self?.onMention?(member) }
@@ -303,7 +303,7 @@ final class MarkdownKeyboard: UIInputView {
             label.font = .preferredFont(forTextStyle: .subheadline)
             label.adjustsFontForContentSizeCategory = true
             label.textColor = .secondaryLabel
-            label.text = eligible.isEmpty ? emptyStatus : "No matching people"
+            label.text = status
             choices.addArrangedSubview(label)
         }
         suggestions.setContentOffset(.zero, animated: false)

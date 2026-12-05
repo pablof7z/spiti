@@ -36,7 +36,7 @@ All paths are relative to the repository root. [Plan](plan.md) · [Validation](q
 
 ## Integration and Verification
 
-- [ ] T015 Regenerate `apps/ios/HouseholdNotes.xcodeproj/project.pbxproj` and pass backend typecheck/tests and the `HouseholdNotes` test scheme.
+- [x] T015 Regenerate `apps/ios/HouseholdNotes.xcodeproj/project.pbxproj` and pass backend typecheck/tests and the `HouseholdNotes` test scheme.
 - [ ] T016 Exercise the normal entry points with synthetic data, inspect screenshots, and record actual coverage in `specs/005-markdown-and-properties/quickstart.md`. Cover SC-001–SC-005 using `apps/ios/HouseholdNotesUIReviewTests/NotesWorkflowTests.swift` and the isolated service or a controlled staging rollout where available.
 
 ## Dependency Order
