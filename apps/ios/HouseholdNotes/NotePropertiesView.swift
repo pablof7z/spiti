@@ -64,13 +64,11 @@ struct NotePropertiesView: View {
         Section {
             person(.createdBy, reference: document.createdBy, editable: document.canEditPerson(.createdBy))
             person(.assignedTo, reference: document.assignedTo, editable: document.canEditPerson(.assignedTo))
-        } header: {
-            Text("People")
         } footer: {
             if roster == nil {
-                Text("Connect to sync the household member list.")
+                Text("Connect to sync the household member list.").foregroundStyle(Color(.label))
             } else if roster?.choices.isEmpty == true {
-                Text("There are no household members available to select.")
+                Text("No household members are available to select.").foregroundStyle(Color(.label))
             }
         }
     }
@@ -104,7 +102,7 @@ struct NotePropertiesView: View {
             } label: {
                 LabeledContent(field.rawValue) {
                     HStack(spacing: 6) {
-                        Text(label)
+                        Text(label).foregroundStyle(Color(.label))
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.caption2.weight(.semibold))
                             .accessibilityHidden(true)
@@ -141,7 +139,8 @@ struct NotePropertiesView: View {
                             .foregroundStyle(.primary)
                         if !property.value.isEmpty {
                             Text(property.value)
-                                .foregroundStyle(.secondary)
+                                .font(.subheadline)
+                                .foregroundStyle(Color(.label))
                                 .lineLimit(2)
                         }
                     }
@@ -160,11 +159,11 @@ struct NotePropertiesView: View {
             } label: {
                 Label("Add Property", systemImage: "plus")
             }
-        } header: {
-            Text("Custom Properties")
+            .tint(.primary)
         } footer: {
             if document.hasUnsupportedProperties {
                 Text("The note also contains properties in another format. Their original text is preserved.")
+                    .foregroundStyle(Color(.label))
             }
         }
     }
@@ -193,14 +192,18 @@ private struct PropertyEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Key") {
+                Section {
                     TextField("Property name", text: $key)
                         .accessibilityIdentifier("property-key")
+                } header: {
+                    Text("Key").foregroundStyle(Color(.label))
                 }
-                Section("Value") {
+                Section {
                     TextField("Property value", text: $value, axis: .vertical)
                         .lineLimit(2...8)
                         .accessibilityIdentifier("property-value")
+                } header: {
+                    Text("Value").foregroundStyle(Color(.label))
                 }
                 if let property {
                     Button("Delete Property", role: .destructive) {
