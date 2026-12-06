@@ -18,8 +18,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertEqual(app.staticTexts["current-notes-folder"].label, "App storage")
         capture("Notes folder in Settings", in: app)
         choose.tap()
+        XCTAssertTrue(app.buttons["Open"].firstMatch.waitForExistence(timeout: 10))
         let cancel = app.buttons["Cancel"].firstMatch
-        XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+        if !cancel.exists {
+            // Files can reopen inside the last browsed directory on compact screens.
+            app.tabBars.buttons["Recents"].tap()
+        }
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), app.debugDescription)
         capture("System folder picker", in: app)
         cancel.tap()
         XCTAssertTrue(choose.waitForExistence(timeout: 5))
@@ -43,19 +48,19 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.tap()
         app.buttons["Choose folder…"].tap()
-        let browse = app.buttons["Browse"].firstMatch
+        let browse = app.tabBars.buttons["Browse"].firstMatch
         XCTAssertTrue(browse.waitForExistence(timeout: 10))
-        browse.tap()
-        let onDevice = app.staticTexts["On My iPhone"].firstMatch
-        if onDevice.waitForExistence(timeout: 3) { onDevice.tap() }
-        let folder = app.cells["\(folderName), Folder"].firstMatch
-        XCTAssertTrue(folder.waitForExistence(timeout: 5), app.debugDescription)
-        folder.images.firstMatch.tap()
-        capture("Selected folder in system picker", in: app)
-        let openedFolder = app.otherElements.matching(NSPredicate(
-            format: "identifier ENDSWITH %@", "Title: \(folderName)"
-        )).firstMatch
+        if !browse.isSelected { browse.tap() }
+        let openedFolder = app.buttons["\(folderName), Actions Menu"].firstMatch
+        if !openedFolder.waitForExistence(timeout: 3) {
+            let onDevice = app.staticTexts["On My iPhone"].firstMatch
+            if onDevice.waitForExistence(timeout: 3) { onDevice.tap() }
+            let folder = app.cells["\(folderName), Folder"].firstMatch
+            XCTAssertTrue(folder.waitForExistence(timeout: 5), app.debugDescription)
+            folder.images.firstMatch.tap()
+        }
         XCTAssertTrue(openedFolder.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Selected folder in system picker", in: app)
         let open = app.buttons["Open"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 5))
         open.tap()
