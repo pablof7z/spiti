@@ -1,9 +1,14 @@
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::{Result, bail, ensure};
 use loro::{ExportMode, VersionVector};
 use notes_peer::{
+    LocalNotes,
     checkpoint::{CheckpointStore, FileProjection, RoomCheckpoint, RoomStore},
+    group::{PEOPLE_ROOM, People, PeopleFile},
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::WorkspacePath,
 };
@@ -11,27 +16,54 @@ use uuid::Uuid;
 
 use crate::markdown::{MarkdownRoot, ProjectionOutcome};
 
-/// Stores peer checkpoints and projects accepted notes to the editable directory.
-pub struct Kind2Workspace {
-    store: CheckpointStore,
+/// The editable folder for an ordinary notes peer.
+pub struct FolderWorkspace {
+    store: Arc<Mutex<CheckpointStore>>,
     files: MarkdownRoot,
 }
 
-impl Kind2Workspace {
+struct Projection<'a> {
+    store: &'a mut CheckpointStore,
+    files: &'a MarkdownRoot,
+}
+
+impl FolderWorkspace {
     pub fn open(state: &Path, notes: &Path) -> Result<Self> {
         Ok(Self {
-            store: CheckpointStore::open(state)?,
+            store: Arc::new(Mutex::new(CheckpointStore::open(state)?)),
             files: MarkdownRoot::open(notes)?,
         })
     }
 
-    pub fn serves(&self, room: &str) -> Result<bool> {
-        if room == CATALOG_ROOM {
-            return Ok(true);
-        }
-        self.note_path(room).map(|path| path.is_some())
+    pub fn peer(&self) -> Result<LocalNotes> {
+        LocalNotes::from_store(self.store.clone())
     }
 
+    fn with_projection<T>(&self, work: impl FnOnce(&mut Projection<'_>) -> Result<T>) -> Result<T> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not open folder checkpoints"))?;
+        work(&mut Projection {
+            store: &mut store,
+            files: &self.files,
+        })
+    }
+
+    pub fn reconcile_files(&self) -> Result<()> {
+        self.with_projection(|projection| {
+            let notes = projection.reconcile_files();
+            let people = projection.reconcile_people();
+            notes.and(people)
+        })
+    }
+
+    pub fn reconcile_external(&self, path: &WorkspacePath) -> Result<()> {
+        self.with_projection(|projection| projection.reconcile_external(path))
+    }
+}
+
+impl Projection<'_> {
     pub fn reconcile_files(&mut self) -> Result<()> {
         let mut paths = self.files.list()?;
         let catalog = Catalog::load(&self.store.load(CATALOG_ROOM)?.document)?;
@@ -51,8 +83,42 @@ impl Kind2Workspace {
         Ok(())
     }
 
-    pub fn people_file(&self) -> Result<Option<String>> {
-        self.files.people_file()
+    fn reconcile_people(&mut self) -> Result<()> {
+        if !self.store.contains(PEOPLE_ROOM)? {
+            return Ok(());
+        }
+        let checkpoint = self.store.load(PEOPLE_ROOM)?;
+        let current = People::load(&checkpoint.document)?;
+        let observed = self.files.people_file()?;
+        let previous = self.store.setting("projected-people")?;
+        if let Some(text) = &observed
+            && let Some(base) = &previous
+            && text.as_bytes() != base
+        {
+            current.apply_file_changes(
+                &checkpoint.document,
+                serde_json::from_slice::<PeopleFile>(base)?,
+                serde_json::from_str::<PeopleFile>(text)?,
+            )?;
+            self.store.save(PEOPLE_ROOM, &checkpoint)?;
+        } else if observed.is_some() && previous.is_none() {
+            ensure!(
+                serde_json::from_str::<PeopleFile>(observed.as_deref().unwrap())? == current.file(),
+                "folder already has a different .household.json"
+            );
+        }
+        let latest = People::load(&checkpoint.document)?;
+        let desired = serde_json::to_string_pretty(&latest.file())? + "\n";
+        if observed.as_deref() != Some(&desired) {
+            let hash = observed.as_ref().map(|text| blake3::hash(text.as_bytes()));
+            let outcome = self.files.project_people(Uuid::new_v4(), hash, &desired)?;
+            ensure!(
+                matches!(outcome, ProjectionOutcome::Complete),
+                "people file changed during projection"
+            );
+        }
+        self.store
+            .set_setting("projected-people", desired.as_bytes())
     }
 
     /// Incorporates one observed on-disk path. Editors work against the version
@@ -102,7 +168,6 @@ impl Kind2Workspace {
         let checkpoint = self.store.load(&room)?;
         let projection = self.store.projection(&room)?;
         let Some(mut text) = contents else {
-            // Absence on a peer that has yet to materialize the note is normal.
             if let Some(mut job) = projection {
                 if job.expected.is_some() {
                     catalog.delete(&catalog_doc.document, entry.document)?;
@@ -113,6 +178,8 @@ impl Kind2Workspace {
                 } else if job.pending {
                     self.finish_projection(job, &checkpoint)?;
                 }
+            } else if !checkpoint.document.oplog_vv().is_empty() {
+                self.persist_room(&room, &checkpoint)?;
             }
             return Ok(());
         };
@@ -122,6 +189,9 @@ impl Kind2Workspace {
             if previous.expected.as_ref() == Some(&observed) {
                 if previous.pending {
                     return self.finish_projection(previous.clone(), &checkpoint);
+                }
+                if previous.expected_version != checkpoint.document.oplog_vv().encode() {
+                    return self.persist_room(&room, &checkpoint);
                 }
                 return Ok(());
             }
@@ -221,7 +291,17 @@ impl Kind2Workspace {
     }
 }
 
-impl RoomStore for Kind2Workspace {
+impl RoomStore for FolderWorkspace {
+    fn load_room(&mut self, room: &str) -> Result<RoomCheckpoint> {
+        self.with_projection(|projection| projection.load_room(room))
+    }
+
+    fn persist_room(&mut self, room: &str, checkpoint: &RoomCheckpoint) -> Result<()> {
+        self.with_projection(|projection| projection.persist_room(room, checkpoint))
+    }
+}
+
+impl RoomStore for Projection<'_> {
     fn load_room(&mut self, room: &str) -> Result<RoomCheckpoint> {
         let checkpoint = self.store.load(room)?;
         if let Some(job) = self.store.projection(room)?.filter(|job| job.pending) {

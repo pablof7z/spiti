@@ -27,7 +27,7 @@ xcodebuildmcp simulator test --scheme HouseholdNotesUIReview --configuration Deb
   --simulator-id "$NOTES_SIMULATOR_ID" --derived-data-path build/notes-ui-review
 ```
 
-The review uses fresh local checkpoints and synthetic text. The standard tests exercise the workspace, linked notes, checklists, search, the welcome screen, and local save-failure recovery. The [trusted peer fixture](../../specs/007-peer-workspace-sync/quickstart.md#trusted-simulator-handoff) exercises the real invite and sync flows. Accessibility audits run on settled screens. The test saves screenshots in the printed `.xcresult`. Open the bundle in Xcode to inspect the screen captures and any audit findings, or export the attachments to an ignored directory. [Apple accessibility audits](https://developer.apple.com/documentation/accessibility/performing-accessibility-audits-for-your-app)
+The review uses fresh local checkpoints and synthetic text. The standard tests exercise the workspace, linked notes, checklists, search, the welcome screen, and local save-failure recovery. The [phone-created groups checks](../../specs/008-phone-created-groups/quickstart.md) exercises the real invite and sync flows. Accessibility audits run on settled screens. The test saves screenshots in the printed `.xcresult`. Open the bundle in Xcode to inspect the screen captures and any audit findings, or export the attachments to an ignored directory. [Apple accessibility audits](https://developer.apple.com/documentation/accessibility/performing-accessibility-audits-for-your-app)
 
 ```sh
 xcrun xcresulttool export attachments --path "$NOTES_XCRESULT" \

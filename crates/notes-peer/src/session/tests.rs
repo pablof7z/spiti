@@ -1,15 +1,13 @@
-mod support;
-
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
-use iroh::{EndpointAddr, RelayMode, SecretKey};
-use loro_protocol::Permission;
-use notes_peer::{
+use crate::{
     checkpoint::CheckpointStore,
-    session::{exchange_room, receive_room},
+    session::{accept_join, exchange as exchange_room, receive_document},
     transport::ALPN,
 };
+use anyhow::{Result, anyhow};
+use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey, endpoint::presets};
+use loro_protocol::Permission;
 use tempfile::tempdir;
 use tokio::time::timeout;
 
@@ -43,8 +41,8 @@ async fn exchange(relay: bool, large: bool) -> Result<()> {
         .map_or(RelayMode::Disabled, |(map, _, _)| {
             RelayMode::Custom(map.clone())
         });
-    let phone = support::endpoint(phone_key.clone(), relay_mode.clone()).await?;
-    let kind2 = support::endpoint(kind2_key.clone(), relay_mode).await?;
+    let phone = endpoint(phone_key.clone(), relay_mode.clone()).await?;
+    let kind2 = endpoint(kind2_key.clone(), relay_mode).await?;
     let relay_url = match relay_backend.as_ref() {
         Some((_, url, _)) => {
             tokio::join!(kind2.online(), phone.online());
@@ -52,8 +50,6 @@ async fn exchange(relay: bool, large: bool) -> Result<()> {
         }
         None => "https://relay.example.invalid".parse()?,
     };
-    let (workspace, roster) = support::roster(&kind2_key, &phone_key, relay_url.clone())?;
-
     let directory = tempdir()?;
     let phone_path = directory.path().join("phone.sqlite");
     let kind2_path = directory.path().join("kind2.sqlite");
@@ -104,17 +100,21 @@ async fn exchange(relay: bool, large: bool) -> Result<()> {
         accepted,
     )?;
     tokio::try_join!(
-        exchange_room(&client, ROOM, &roster, &mut phone_store),
-        receive_room(&server, &workspace, 1, &mut kind2_store, |room| (room
-            == ROOM)
-            .then_some(Permission::Write),),
+        exchange_room(&client, ROOM, b"test group", true, &mut phone_store),
+        async {
+            let incoming = accept_join(&server).await?;
+            receive_document(incoming, &mut kind2_store, |_, room, auth| {
+                Ok((room == ROOM && auth == b"test group").then_some(Permission::Write))
+            })
+            .await
+        },
     )?;
     drop((client, server));
     tokio::join!(kind2.close(), phone.close());
 
     let confirmed = phone_store.load(ROOM)?;
     assert_eq!(
-        confirmed.kind2_coverage,
+        confirmed.confirmed_coverage,
         Some(confirmed.document.oplog_vv())
     );
     let phone_text = phone_store
@@ -132,4 +132,18 @@ async fn exchange(relay: bool, large: bool) -> Result<()> {
     assert!(kind2_text.contains("Apples\n"));
     assert!(kind2_text.contains("Oat milk\n"));
     Ok(())
+}
+
+async fn endpoint(key: SecretKey, relay: RelayMode) -> Result<Endpoint> {
+    let mut builder = Endpoint::builder(presets::Minimal)
+        .clear_ip_transports()
+        .alpns(vec![ALPN.to_vec()])
+        .secret_key(key);
+    if matches!(relay, RelayMode::Disabled) {
+        builder = builder.bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    } else {
+        // The upstream fixture uses a temporary self-signed loopback relay.
+        builder = builder.ca_tls_config(iroh_relay::tls::CaTlsConfig::insecure_skip_verify());
+    }
+    Ok(builder.relay_mode(relay).bind().await?)
 }

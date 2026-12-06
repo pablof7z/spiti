@@ -36,15 +36,7 @@ struct HouseholdNotesApp: App {
     @Environment(\.scenePhase) private var phase
     @State private var loadState: AppLoadState = .loading
     @State private var incomingURL: URL?
-    private var sharingEnabled: Bool {
-        #if HOUSEHOLD_STAGING
-        true
-        #elseif DEBUG && targetEnvironment(simulator)
-        ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_PEER_REVIEW"] == "1"
-        #else
-        false
-        #endif
-    }
+    private let sharingEnabled = true
 
     #if DEBUG && targetEnvironment(simulator)
     private var reviewScenario: UIReviewScenario? {
@@ -87,7 +79,16 @@ struct HouseholdNotesApp: App {
             ProgressView("Opening notes…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .ready(let sync):
-            HouseholdNotesRoot(sync: sync, incomingURL: $incomingURL)
+            HouseholdNotesRoot(
+                sync: sync,
+                incomingURL: $incomingURL,
+                join: { invite in try await join(invite, from: sync) },
+                create: { name, displayName in
+                    try createGroup(name: name, displayName: displayName)
+                },
+                unlink: { try await unlink(sync) }
+            )
+            .id(ObjectIdentifier(sync))
         case .failed:
             ContentUnavailableView {
                 Label("Notes unavailable", systemImage: "exclamationmark.triangle")
@@ -103,9 +104,9 @@ struct HouseholdNotesApp: App {
         }
     }
 
-    private func openNotes() {
+    private var storageDirectory: URL {
         var directory = URL.applicationSupportDirectory
-            .appendingPathComponent("HouseholdNotesPeer", isDirectory: true)
+            .appendingPathComponent("HouseholdNotes", isDirectory: true)
         #if DEBUG && targetEnvironment(simulator)
         if let value = ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_ID"],
            let reviewID = UUID(uuidString: value) {
@@ -115,8 +116,31 @@ struct HouseholdNotesApp: App {
         }
         #endif
 
-        let store: WorkspaceStore
+        return directory
+    }
+
+    private var selectionFile: URL {
+        storageDirectory.appendingPathComponent("active-workspace")
+    }
+
+    private func workspaceDirectory(_ id: UUID) -> URL {
+        storageDirectory.appendingPathComponent("workspaces", isDirectory: true)
+            .appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+
+    private func openNotes() {
         do {
+            let directory: URL
+            do {
+                let selection = try String(contentsOf: selectionFile, encoding: .utf8)
+                guard let id = UUID(uuidString: selection) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                directory = workspaceDirectory(id)
+            } catch CocoaError.fileReadNoSuchFile {
+                directory = storageDirectory
+            }
+            let store: WorkspaceStore
             #if DEBUG && targetEnvironment(simulator)
             if reviewScenario == .saveFailure {
                 let fault = SimulatedWorkspaceSaveFault()
@@ -142,14 +166,55 @@ struct HouseholdNotesApp: App {
             #else
             store = try WorkspaceStore(rootDirectory: directory)
             #endif
+            activate(WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled))
         } catch {
             loadState = .failed
-            return
         }
+    }
 
-        let coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
+    private func activeWorkspace(_ coordinator: WorkspaceSyncCoordinator, id: UUID) throws {
+        try Data(id.uuidString.utf8).write(to: selectionFile, options: [.atomic, .completeFileProtection])
+        activate(coordinator)
+    }
+
+    private func activate(_ coordinator: WorkspaceSyncCoordinator) {
         loadState = .ready(coordinator)
         coordinator.setActive(phase == .active)
+    }
+
+    private func createGroup(name: String, displayName: String) throws {
+        let id = UUID()
+        let store = try WorkspaceStore(rootDirectory: workspaceDirectory(id))
+        let coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
+        try coordinator.createGroup(name: name, displayName: displayName)
+        try activeWorkspace(coordinator, id: id)
+    }
+
+    private func join(_ invite: NotesInvite, from current: WorkspaceSyncCoordinator) async throws {
+        let id = UUID()
+        let store = try WorkspaceStore(rootDirectory: workspaceDirectory(id))
+        let coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
+        try await coordinator.enroll(invite)
+        await current.stopSharing()
+        do {
+            try activeWorkspace(coordinator, id: id)
+        } catch {
+            current.setActive(phase == .active)
+            throw error
+        }
+    }
+
+    private func unlink(_ current: WorkspaceSyncCoordinator) async throws {
+        let id = UUID()
+        let store = try WorkspaceStore(rootDirectory: workspaceDirectory(id))
+        await current.stopSharing()
+        do {
+            try current.store.copyNotesForOfflineUse(to: store)
+            try activeWorkspace(WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled), id: id)
+        } catch {
+            current.setActive(phase == .active)
+            throw error
+        }
     }
 
     #if DEBUG && targetEnvironment(simulator)
@@ -167,25 +232,24 @@ struct HouseholdNotesApp: App {
 private struct HouseholdNotesRoot: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @Binding var incomingURL: URL?
-    @State private var needsFirstInvite = true
+    let join: (NotesInvite) async throws -> Void
+    let create: (String, String) throws -> Void
+    let unlink: () async throws -> Void
     @State private var showingNewInvite = false
     @State private var joining = false
     @State private var message: String?
 
     var body: some View {
-        Group {
-            if sync.sharingEnabled && needsFirstInvite {
-                inviteScreen(rejected: false)
-            } else {
-                WorkspaceRootView(store: sync.store, sync: sync) {
-                    showingNewInvite = true
-                }
-            }
-        }
-        .onAppear { needsFirstInvite = sync.store.roster?.currentMember == nil }
+        WorkspaceRootView(
+            store: sync.store,
+            sync: sync,
+            joinGroup: { showingNewInvite = true },
+            createGroup: create,
+            unlink: unlink
+        )
         .sheet(isPresented: $showingNewInvite) {
             NavigationStack {
-                inviteScreen(rejected: true)
+                inviteScreen
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Cancel") { showingNewInvite = false }
@@ -209,14 +273,14 @@ private struct HouseholdNotesRoot: View {
         }
     }
 
-    private func inviteScreen(rejected: Bool) -> some View {
-        InviteWelcomeView(rejected: rejected, accept: accept, onInvalidPaste: {
+    private var inviteScreen: some View {
+        InviteWelcomeView(accept: accept, onInvalidPaste: {
             message = "Clipboard doesn’t contain a Household Notes invite link."
         })
         .disabled(joining)
         .safeAreaInset(edge: .bottom) {
             if joining {
-                ProgressView("Joining household…")
+                ProgressView("Joining group…")
                     .padding()
             }
         }
@@ -229,23 +293,23 @@ private struct HouseholdNotesRoot: View {
             message = "This code or link isn’t a Household Notes invite."
             return false
         }
-        guard needsFirstInvite || sync.status == .approvalRequired else {
-            message = "This device is already set up."
+        guard !sync.isLinked else {
+            message = "Unlink this iPhone in Settings before joining another group."
             return false
         }
+        showingNewInvite = true
         joining = true
         Task {
             defer { joining = false }
             do {
-                try await sync.enroll(invite)
-                needsFirstInvite = false
+                try await join(invite)
                 showingNewInvite = false
             } catch WorkspaceError.InvalidInvite {
                 message = "This invite is for a different workspace."
             } catch WorkspaceError.ApprovalRequired {
-                message = "This invite may have expired or already been used. Ask for a new invite."
+                message = "This invite may have been removed from the group. Try again when a group member is online."
             } catch {
-                message = "Couldn’t reach the household. Check your connection and open the invite again."
+                message = "Couldn’t reach a peer in this group. Try again when a member has Household Notes open."
             }
         }
         return true
@@ -255,7 +319,7 @@ private struct HouseholdNotesRoot: View {
 #if DEBUG && targetEnvironment(simulator)
 private struct ReviewInviteWelcomeHost: View {
     var body: some View {
-        InviteWelcomeView(rejected: false, accept: { NotesInvite(url: $0) != nil })
+        InviteWelcomeView(accept: { NotesInvite(url: $0) != nil })
     }
 }
 

@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey,
+    Endpoint, RelayMode, SecretKey,
     endpoint::{RecvStream, SendStream, presets},
 };
 use loro_protocol::{MAX_MESSAGE_SIZE, ProtocolMessage, decode, encode};
@@ -17,38 +17,24 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Clone)]
 pub enum PeerNetwork {
     Loopback,
-    Relay(RelayUrl),
+    Public,
 }
 
 impl PeerNetwork {
     pub async fn bind(&self, key: SecretKey, port: u16) -> Result<Endpoint> {
-        let builder = Endpoint::builder(presets::Minimal)
-            .secret_key(key)
-            .alpns(vec![ALPN.to_vec()]);
         let builder = match self {
-            Self::Loopback => builder
+            Self::Loopback => Endpoint::builder(presets::Minimal)
                 .clear_ip_transports()
                 .bind_addr((Ipv4Addr::LOCALHOST, port))?
                 .relay_mode(RelayMode::Disabled),
-            Self::Relay(url) => {
-                require_bounded_decoder()?;
-                builder.relay_mode(RelayMode::custom([url.clone()]))
-            }
+            Self::Public => Endpoint::builder(presets::N0),
         };
-        Ok(builder.bind().await?)
+        Ok(builder
+            .secret_key(key)
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await?)
     }
-
-    pub fn route(&self, peer: EndpointId) -> Option<EndpointAddr> {
-        match self {
-            Self::Loopback => None,
-            Self::Relay(relay) => Some(EndpointAddr::new(peer).with_relay_url(relay.clone())),
-        }
-    }
-}
-
-fn require_bounded_decoder() -> Result<()> {
-    // T023 removes this gate after the upstream decoder passes bounded-input tests.
-    anyhow::bail!("network staging requires the reviewed upstream decoder")
 }
 
 /// One ordered Iroh stream, carrying upstream Loro Protocol messages.

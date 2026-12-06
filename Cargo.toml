@@ -5,3 +5,7 @@ resolver = "3"
 [workspace.package]
 edition = "2024"
 rust-version = "1.96"
+
+[patch.crates-io]
+# Use the upstream bounded decoder while the fix awaits a crates.io release.
+loro-protocol = { git = "https://github.com/loro-dev/protocol", rev = "f9efdbaf56625b42bbdeeb86576bf9ce813269b5" }

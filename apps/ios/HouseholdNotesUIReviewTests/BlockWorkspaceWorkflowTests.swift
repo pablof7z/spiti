@@ -7,7 +7,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         continueAfterFailure = false
         let environment = ProcessInfo.processInfo.environment
         guard let invite = environment["NOTES_PEER_REVIEW_INVITE"] else {
-            throw XCTSkip("No isolated Kind2 fixture configured")
+            throw XCTSkip("No isolated group peer fixture configured")
         }
         let reviewID = try XCTUnwrap(environment["NOTES_PEER_REVIEW_ID"])
         let app = XCUIApplication()
@@ -15,14 +15,17 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["HOUSEHOLD_NOTES_PEER_REVIEW"] = "1"
         app.launch()
 
-        XCTAssertTrue(app.staticTexts["Join Household Notes"].waitForExistence(timeout: 10))
-        capture("Fresh enrollment", in: app)
+        let settings = app.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        app.buttons["Join a Group"].tap()
+        XCTAssertTrue(app.buttons["Scan invite QR code"].waitForExistence(timeout: 5))
+        capture("Join a group", in: app)
         let inviteURL = try XCTUnwrap(URL(string: invite))
         UIPasteboard.general.url = inviteURL
         let paste = app.buttons["Paste invite link"]
         XCTAssertTrue(paste.waitForExistence(timeout: 5))
         paste.tap()
-        let settings = app.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 15))
 
         if let text = environment["NOTES_PEER_REVIEW_WRITE"] {
@@ -139,7 +142,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "invite-welcome"
         app.launch()
 
-        XCTAssertTrue(app.staticTexts["Join Household Notes"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Join a Group"].waitForExistence(timeout: 10))
         try audit(app)
 
         app.terminate()
@@ -158,6 +161,74 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         try audit(app)
         retry.tap()
         XCTAssertTrue(retry.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testCreateInviteUnlinkAndReopenNotes() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["HOUSEHOLD_NOTES_PEER_REVIEW"] = "1"
+        app.launch()
+
+        let settings = app.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        let create = app.buttons["Create a Group"]
+        XCTAssertTrue(create.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Join a Group"].exists)
+        capture("Unlinked Settings", in: app)
+        create.tap()
+        let name = app.textFields["Group name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Collaboration")
+        let person = app.textFields["Your name"]
+        person.tap()
+        person.typeText("Casey")
+        capture("Create a group", in: app)
+        app.buttons["Create Group"].tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        editor.typeText("Private after unlink")
+        if app.buttons["Dismiss keyboard"].exists {
+            app.buttons["Dismiss keyboard"].tap()
+        }
+        settings.tap()
+        let share = app.buttons["Invite someone"]
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        capture("Linked Settings", in: app)
+        share.tap()
+        let recipient = app.textFields["Recipient’s display name"]
+        XCTAssertTrue(recipient.waitForExistence(timeout: 5))
+        recipient.tap()
+        recipient.typeText("Jordan")
+        app.buttons["Create invite"].tap()
+        XCTAssertTrue(app.images["invite-qr-code"].waitForExistence(timeout: 5))
+        capture("Invite QR code", in: app)
+        app.navigationBars["Invite someone"].buttons["Settings"].tap()
+
+        let unlink = app.buttons["Unlink This iPhone"]
+        XCTAssertTrue(unlink.waitForExistence(timeout: 5))
+        unlink.tap()
+        let confirmation = app.sheets.buttons["Unlink This iPhone"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        capture("Unlink confirmation", in: app)
+        confirmation.tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Private after unlink"))
+            .firstMatch.waitForExistence(timeout: 10))
+        settings.tap()
+        XCTAssertTrue(create.waitForExistence(timeout: 5))
+        app.buttons["Join a Group"].tap()
+        XCTAssertTrue(app.buttons["Scan invite QR code"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Paste invite link"].exists)
+        capture("Join a group", in: app)
     }
 
     @MainActor

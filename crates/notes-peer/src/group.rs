@@ -1,0 +1,371 @@
+//! Membership shared by the peers of one notes group.
+
+use std::{collections::BTreeMap, net::SocketAddr};
+
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use iroh::{EndpointAddr, EndpointId, SecretKey};
+use loro::{LoroDoc, LoroValue, ValueOrContainer};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::checkpoint::CheckpointStore;
+
+pub const PEOPLE_ROOM: &str = ".household.json";
+const GROUP: &str = "group";
+const IDENTITY: &str = "identity";
+const PEOPLE: &str = "people";
+const PEERS: &str = "peers";
+const MAX_INVITE: usize = 2048;
+pub fn create(
+    store: &mut CheckpointStore,
+    name: &str,
+    environment: Environment,
+    endpoint: EndpointId,
+    display_name: &str,
+) -> Result<Group> {
+    let group = Group {
+        id: Uuid::new_v4(),
+        name: label(name)?.to_owned(),
+        environment,
+    };
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    People::initialize(&checkpoint.document, &group)?;
+    let person = GroupPerson {
+        id: Uuid::new_v4(),
+        name: label(display_name)?.to_owned(),
+        detail: None,
+    };
+    People::put_person(&checkpoint.document, &person)?;
+    People::put_peer(
+        &checkpoint.document,
+        &GroupPeer {
+            endpoint,
+            person: Some(person.id),
+        },
+    )?;
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(group)
+}
+
+pub fn issue(
+    store: &mut CheckpointStore,
+    issuer: EndpointId,
+    name: Option<&str>,
+) -> Result<GroupInvite> {
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    let inviting_peer = roster
+        .peers
+        .get(&issuer)
+        .context("only a group member can invite")?;
+    let person = name
+        .map(|value| {
+            label(value).map(|name| GroupPerson {
+                id: Uuid::new_v4(),
+                name: name.to_owned(),
+                detail: None,
+            })
+        })
+        .transpose()?;
+    if let Some(person) = person.as_ref() {
+        People::put_person(&checkpoint.document, person)?;
+    }
+    let key = SecretKey::generate();
+    People::put_peer(
+        &checkpoint.document,
+        &GroupPeer {
+            endpoint: key.public(),
+            person: person.map(|entry| entry.id),
+        },
+    )?;
+    let invite = GroupInvite {
+        group: roster.group,
+        key: key.to_bytes(),
+        contact: std::iter::once(inviting_peer)
+            .chain(roster.peers.values().filter(|peer| peer.endpoint != issuer))
+            .take(8)
+            .map(|peer| peer.endpoint)
+            .collect(),
+        loopback: None,
+    };
+    invite.encode()?;
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(invite)
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Environment {
+    Staging,
+    Production,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Group {
+    pub id: Uuid,
+    pub name: String,
+    pub environment: Environment,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GroupPerson {
+    pub id: Uuid,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GroupPeer {
+    pub endpoint: EndpointId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeopleFile {
+    pub people: Vec<GroupPerson>,
+    pub peers: Vec<GroupPeer>,
+}
+
+pub struct People {
+    pub group: Group,
+    pub people: BTreeMap<Uuid, GroupPerson>,
+    pub peers: BTreeMap<EndpointId, GroupPeer>,
+}
+
+impl People {
+    pub fn initialize(document: &LoroDoc, group: &Group) -> Result<()> {
+        ensure!(
+            read::<Group>(document, GROUP, IDENTITY)?.is_none(),
+            "group is already initialized"
+        );
+        label(&group.name)?;
+        write(document, GROUP, IDENTITY, group)
+    }
+
+    pub fn load(document: &LoroDoc) -> Result<Self> {
+        let group: Group = read(document, GROUP, IDENTITY)?.context("missing group identity")?;
+        let file = PeopleFile {
+            people: entries(document, PEOPLE)?,
+            peers: entries(document, PEERS)?,
+        };
+        Self::from_file(group, file)
+    }
+
+    pub fn from_file(group: Group, file: PeopleFile) -> Result<Self> {
+        label(&group.name)?;
+        let mut people = BTreeMap::new();
+        for person in file.people {
+            label(&person.name)?;
+            if let Some(detail) = &person.detail {
+                label(detail)?;
+            }
+            ensure!(
+                people.insert(person.id, person).is_none(),
+                "duplicate person"
+            );
+        }
+        let mut peers = BTreeMap::new();
+        for peer in file.peers {
+            ensure!(
+                peer.person.is_none_or(|id| people.contains_key(&id)),
+                "unknown person"
+            );
+            ensure!(
+                peers.insert(peer.endpoint, peer).is_none(),
+                "duplicate peer"
+            );
+        }
+        Ok(Self {
+            group,
+            people,
+            peers,
+        })
+    }
+
+    pub fn file(&self) -> PeopleFile {
+        PeopleFile {
+            people: self.people.values().cloned().collect(),
+            peers: self.peers.values().cloned().collect(),
+        }
+    }
+
+    pub fn put_person(document: &LoroDoc, person: &GroupPerson) -> Result<()> {
+        label(&person.name)?;
+        if let Some(detail) = &person.detail {
+            label(detail)?;
+        }
+        write(document, PEOPLE, &person.id.to_string(), person)
+    }
+
+    pub fn put_peer(document: &LoroDoc, peer: &GroupPeer) -> Result<()> {
+        if let Some(id) = peer.person {
+            ensure!(
+                read::<GroupPerson>(document, PEOPLE, &id.to_string())?.is_some(),
+                "unknown person"
+            );
+        }
+        write(document, PEERS, &peer.endpoint.to_string(), peer)
+    }
+
+    pub fn replace_file(&self, document: &LoroDoc, file: PeopleFile) -> Result<()> {
+        self.apply_file_changes(document, self.file(), file)
+    }
+
+    pub fn apply_file_changes(
+        &self,
+        document: &LoroDoc,
+        base: PeopleFile,
+        file: PeopleFile,
+    ) -> Result<()> {
+        let previous = Self::from_file(self.group.clone(), base)?;
+        let next = Self::from_file(self.group.clone(), file)?;
+        for (id, person) in &next.people {
+            if previous.people.get(id) != Some(person) {
+                Self::put_person(document, person)?;
+            }
+        }
+        for (endpoint, peer) in &next.peers {
+            if previous.peers.get(endpoint) != Some(peer) {
+                Self::put_peer(document, peer)?;
+            }
+        }
+        for endpoint in previous
+            .peers
+            .keys()
+            .filter(|key| !next.peers.contains_key(*key))
+        {
+            document.get_map(PEERS).delete(&endpoint.to_string())?;
+        }
+        for id in previous
+            .people
+            .keys()
+            .filter(|key| !next.people.contains_key(*key))
+        {
+            document.get_map(PEOPLE).delete(&id.to_string())?;
+        }
+        Self::load(document)?;
+        document.commit();
+        Ok(())
+    }
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GroupInvite {
+    pub group: Group,
+    key: [u8; 32],
+    contact: Vec<EndpointId>,
+    pub loopback: Option<SocketAddr>,
+}
+
+impl GroupInvite {
+    pub fn encode(&self) -> Result<String> {
+        let token = URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?);
+        ensure!(token.len() <= MAX_INVITE, "invite is too long");
+        Ok(token)
+    }
+
+    pub fn decode(token: &str) -> Result<Self> {
+        ensure!(token.len() <= MAX_INVITE, "invite is too long");
+        let invite: Self = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token)?)?;
+        label(&invite.group.name)?;
+        ensure!(
+            !invite.contact.is_empty() && invite.contact.len() <= 8,
+            "invalid invite contacts"
+        );
+        ensure!(
+            invite
+                .loopback
+                .is_none_or(|address| address.ip().is_loopback() && address.port() != 0),
+            "invalid local fixture address"
+        );
+        Ok(invite)
+    }
+
+    pub fn secret(&self) -> SecretKey {
+        SecretKey::from_bytes(&self.key)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contact_for_test(&mut self, peer: EndpointId) {
+        self.contact = vec![peer];
+    }
+
+    pub fn addresses(&self) -> impl Iterator<Item = EndpointAddr> + '_ {
+        self.contact.iter().map(|&id| {
+            let mut address = EndpointAddr::new(id);
+            if let Some(local) = self.loopback {
+                address = address.with_ip_addr(local);
+            }
+            address
+        })
+    }
+}
+
+pub fn label(raw: &str) -> Result<&str> {
+    let name = raw.trim();
+    ensure!(
+        !name.is_empty()
+            && name.len() <= 120
+            && !name
+                .chars()
+                .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')),
+        "invalid group label"
+    );
+    Ok(name)
+}
+
+fn read<T: for<'a> Deserialize<'a>>(document: &LoroDoc, map: &str, key: &str) -> Result<Option<T>> {
+    match document.get_map(map).get(key) {
+        Some(ValueOrContainer::Value(LoroValue::String(value))) => {
+            Ok(Some(serde_json::from_str(&value)?))
+        }
+        None => Ok(None),
+        _ => anyhow::bail!("invalid group record"),
+    }
+}
+
+fn entries<T: for<'a> Deserialize<'a> + GroupRecord>(
+    document: &LoroDoc,
+    map: &str,
+) -> Result<Vec<T>> {
+    let LoroValue::Map(records) = document.get_map(map).get_deep_value() else {
+        anyhow::bail!("invalid group table");
+    };
+    records
+        .iter()
+        .map(|(key, value)| {
+            let LoroValue::String(value) = value else {
+                anyhow::bail!("invalid group record")
+            };
+            let row: T = serde_json::from_str(value)?;
+            ensure!(row.key() == *key, "group record has the wrong key");
+            Ok(row)
+        })
+        .collect()
+}
+
+trait GroupRecord {
+    fn key(&self) -> String;
+}
+impl GroupRecord for GroupPerson {
+    fn key(&self) -> String {
+        self.id.to_string()
+    }
+}
+impl GroupRecord for GroupPeer {
+    fn key(&self) -> String {
+        self.endpoint.to_string()
+    }
+}
+
+fn write(document: &LoroDoc, map: &str, key: &str, value: &impl Serialize) -> Result<()> {
+    document
+        .get_map(map)
+        .insert(key, serde_json::to_string(value)?)?;
+    document.commit();
+    Ok(())
+}

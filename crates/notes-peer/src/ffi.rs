@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 use crate::{
     checkpoint::CheckpointStore,
-    mobile::MobilePeer,
+    group::{PEOPLE_ROOM, People, PeopleFile},
+    group_mobile::GroupMobile,
     presence::PeerPresence,
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::WorkspacePath,
@@ -55,7 +56,7 @@ pub struct PeerRoster {
 #[derive(uniffi::Object)]
 pub struct LocalNotes {
     store: Arc<Mutex<CheckpointStore>>,
-    peer: MobilePeer,
+    peer: GroupMobile,
 }
 
 #[uniffi::export]
@@ -71,11 +72,28 @@ impl LocalNotes {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Self, WorkspaceError> {
         let store = CheckpointStore::open(Path::new(&path)).map_err(|_| WorkspaceError::Open)?;
-        let peer = MobilePeer::new(&store).map_err(|_| WorkspaceError::Open)?;
-        Ok(Self {
-            store: Arc::new(Mutex::new(store)),
-            peer,
-        })
+        Self::from_store(Arc::new(Mutex::new(store))).map_err(|_| WorkspaceError::Open)
+    }
+
+    pub fn group_name(&self) -> Result<Option<String>, WorkspaceError> {
+        let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        Ok(GroupMobile::people(&store)
+            .map_err(|_| WorkspaceError::Read)?
+            .map(|people| people.group.name))
+    }
+
+    pub fn create_group(
+        &self,
+        name: String,
+        display_name: String,
+        staging: bool,
+        local_fixture: bool,
+    ) -> Result<(), WorkspaceError> {
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        self.peer
+            .create(&mut store, &name, &display_name, staging, local_fixture)
+            .map(|_| ())
+            .map_err(|_| WorkspaceError::Save)
     }
 
     pub fn endpoint_id(&self) -> String {
@@ -84,20 +102,19 @@ impl LocalNotes {
 
     pub fn roster(&self) -> Result<Option<PeerRoster>, WorkspaceError> {
         let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
-        let roster = MobilePeer::roster(&store).map_err(|_| WorkspaceError::Read)?;
+        let roster = GroupMobile::people(&store).map_err(|_| WorkspaceError::Read)?;
         Ok(roster.map(|roster| {
             let current_member_id = roster
-                .devices
-                .iter()
-                .find(|grant| grant.endpoint == self.peer.endpoint_id())
-                .and_then(|grant| grant.person)
+                .peers
+                .get(&self.peer.endpoint_id())
+                .and_then(|peer| peer.person)
                 .map(|id| id.to_string());
             let members = roster
                 .people
-                .into_iter()
-                .map(|(id, person)| PeerPerson {
-                    id: id.to_string(),
-                    name: person.display_name,
+                .into_values()
+                .map(|person| PeerPerson {
+                    id: person.id.to_string(),
+                    name: person.name,
                     detail: person.detail,
                     active: true,
                 })
@@ -110,9 +127,9 @@ impl LocalNotes {
     }
 
     pub fn issue_invite(&self, name: String) -> Result<String, WorkspaceError> {
-        let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
         self.peer
-            .issue(&store, name)
+            .issue(&mut store, Some(&name))
             .map_err(|_| WorkspaceError::ApprovalRequired)
     }
 
@@ -166,6 +183,42 @@ impl LocalNotes {
 }
 
 impl LocalNotes {
+    pub fn from_store(store: Arc<Mutex<CheckpointStore>>) -> Result<Self> {
+        let peer = {
+            let checkpoint = store
+                .lock()
+                .map_err(|_| anyhow::anyhow!("could not open notes"))?;
+            GroupMobile::new(&checkpoint)?
+        };
+        Ok(Self { store, peer })
+    }
+
+    pub fn issue_folder_invite(&self) -> Result<String> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not open notes"))?;
+        self.peer.issue(&mut store, None)
+    }
+
+    pub fn people_file(&self) -> Result<Option<PeopleFile>> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not open notes"))?;
+        Ok(GroupMobile::people(&store)?.map(|people| people.file()))
+    }
+
+    pub fn replace_people_file(&self, file: PeopleFile) -> Result<()> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not open notes"))?;
+        let checkpoint = store.load(PEOPLE_ROOM)?;
+        People::load(&checkpoint.document)?.replace_file(&checkpoint.document, file)?;
+        store.save(PEOPLE_ROOM, &checkpoint)
+    }
+
     fn note_room(&self, path: &str) -> Result<Option<String>> {
         let store = self
             .store
@@ -193,9 +246,12 @@ impl LocalNotes {
                 available.push(PeerNote {
                     path: entry.path.as_str().to_owned(),
                     markdown: checkpoint.document.get_text("content").to_string(),
-                    pending: checkpoint.kind2_coverage.as_ref().is_none_or(|version| {
-                        !version.includes_vv(&checkpoint.document.oplog_vv())
-                    }),
+                    pending: checkpoint
+                        .confirmed_coverage
+                        .as_ref()
+                        .is_none_or(|version| {
+                            !version.includes_vv(&checkpoint.document.oplog_vv())
+                        }),
                 });
             }
         }

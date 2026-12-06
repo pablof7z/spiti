@@ -3,13 +3,18 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    let replaceApproval: () -> Void
+    let joinGroup: () -> Void
+    let createGroup: (String, String) throws -> Void
+    let unlink: () async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var message: String?
     @State private var isError = false
     @State private var saveSuccessTrigger = 0
     @State private var saveErrorTrigger = 0
+    @State private var confirmingUnlink = false
+    @State private var unlinking = false
+    @State private var unlinkFailed = false
     @FocusState private var isNameFocused: Bool
 
     private var trimmedName: String {
@@ -50,30 +55,52 @@ struct SettingsView: View {
                     }
                 }
 
-                if sync.canIssueInvite {
+                if sync.sharingEnabled {
                     Section {
-                        NavigationLink {
-                            ShareInviteView(issue: sync.issueInvite)
-                        } label: {
-                            Label("Invite someone", systemImage: "person.badge.plus")
+                        if sync.canIssueInvite {
+                            NavigationLink {
+                                ShareInviteView(issue: sync.issueInvite)
+                            } label: {
+                                Text("Invite someone")
+                            }
                         }
-                    }
-                } else if sync.status == .approvalRequired {
-                    Section {
-                        Button {
-                            dismiss()
-                            replaceApproval()
-                        } label: {
-                            Label("Open a new invite", systemImage: "person.badge.key")
+                        if !sync.isLinked {
+                            NavigationLink("Create a Group") {
+                                CreateGroupView(displayName: store.displayName, create: createGroup)
+                            }
+                            Button("Join a Group") {
+                                dismiss()
+                                joinGroup()
+                            }
                         }
-                    } footer: {
-                        Text("You can keep editing saved notes while sharing is paused.")
+                        if sync.isLinked {
+                            Button("Unlink This iPhone", role: .destructive) {
+                                confirmingUnlink = true
+                            }
+                        }
+                    } header: {
+                        Text(store.groupName ?? "Group")
                     }
                 }
             }
+            .disabled(unlinking)
+            .interactiveDismissDisabled(unlinking)
+            .confirmationDialog("Unlink this iPhone?", isPresented: $confirmingUnlink, titleVisibility: .visible) {
+                Button("Unlink This iPhone", role: .destructive) {
+                    Task { await unlinkGroup() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This iPhone will stop sharing with the group and keep a private copy of its notes.")
+            }
+            .alert("Couldn’t unlink this iPhone", isPresented: $unlinkFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Try again after checking that this iPhone has enough free storage.")
+            }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
+            .toolbar { Button("Done") { dismiss() }.disabled(unlinking) }
             .onAppear {
                 name = store.displayName
                 message = nil
@@ -89,6 +116,17 @@ struct SettingsView: View {
         }
     }
 
+    private func unlinkGroup() async {
+        unlinking = true
+        defer { unlinking = false }
+        do {
+            try await unlink()
+            dismiss()
+        } catch {
+            unlinkFailed = true
+        }
+    }
+
     private func saveName() {
         do {
             try store.setDisplayName(name)
@@ -101,6 +139,40 @@ struct SettingsView: View {
             isError = true
             message = "Enter a display name and try saving again."
             saveErrorTrigger += 1
+        }
+    }
+}
+
+private struct CreateGroupView: View {
+    @State private var name = ""
+    @State var displayName: String
+    let create: (String, String) throws -> Void
+    @State private var failed = false
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Group name", text: $name)
+                    .textInputAutocapitalization(.words)
+                TextField("Your name", text: $displayName)
+                    .textContentType(.name)
+                    .textInputAutocapitalization(.words)
+            }
+            Button("Create Group") {
+                do {
+                    try create(name, displayName)
+                } catch {
+                    failed = true
+                }
+            }
+            .disabled([name, displayName].contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        }
+        .navigationTitle("Create a Group")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("Couldn’t create the group", isPresented: $failed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Check the group name and your name, then try again.")
         }
     }
 }

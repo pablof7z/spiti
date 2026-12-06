@@ -78,7 +78,7 @@ fn never_follows_a_symlink_in_the_markdown_tree() -> Result<()> {
 
 #[test]
 fn kind2_handoff_is_on_disk_and_survives_reopen() -> Result<()> {
-    use notes_kind2::workspace_peer::Kind2Workspace;
+    use notes_kind2::workspace_peer::FolderWorkspace;
     use notes_peer::{
         checkpoint::RoomStore,
         workspace::{CATALOG_ROOM, Catalog},
@@ -88,7 +88,7 @@ fn kind2_handoff_is_on_disk_and_survives_reopen() -> Result<()> {
     let markdown = directory.path().join("notes");
     fs::create_dir(&markdown)?;
     let checkpoint = directory.path().join("checkpoint.sqlite");
-    let mut store = Kind2Workspace::open(&checkpoint, &markdown)?;
+    let mut store = FolderWorkspace::open(&checkpoint, &markdown)?;
     let id = Uuid::new_v4();
     let catalog = store.load_room(CATALOG_ROOM)?;
     Catalog::load(&catalog.document)?.insert(
@@ -104,7 +104,7 @@ fn kind2_handoff_is_on_disk_and_survives_reopen() -> Result<()> {
     assert_eq!(fs::read_to_string(markdown.join("README.md"))?, "Oat milk");
 
     drop(store);
-    let mut store = Kind2Workspace::open(&checkpoint, &markdown)?;
+    let mut store = FolderWorkspace::open(&checkpoint, &markdown)?;
     let note = store.load_room(&room)?;
     assert_eq!(note.document.get_text("content").to_string(), "Oat milk");
     fs::write(markdown.join("README.md"), "External editor")?;
@@ -112,7 +112,7 @@ fn kind2_handoff_is_on_disk_and_survives_reopen() -> Result<()> {
     assert!(store.persist_room(&room, &note).is_err());
     drop(store);
 
-    let mut store = Kind2Workspace::open(&checkpoint, &markdown)?;
+    let mut store = FolderWorkspace::open(&checkpoint, &markdown)?;
     assert!(store.load_room(&room).is_err());
     assert_eq!(
         fs::read_to_string(markdown.join("README.md"))?,
@@ -129,7 +129,7 @@ fn kind2_handoff_is_on_disk_and_survives_reopen() -> Result<()> {
 
 #[test]
 fn external_delete_and_recreation_never_reuse_the_old_note() -> Result<()> {
-    use notes_kind2::workspace_peer::Kind2Workspace;
+    use notes_kind2::workspace_peer::FolderWorkspace;
     use notes_peer::{
         checkpoint::RoomStore,
         workspace::{CATALOG_ROOM, Catalog},
@@ -141,7 +141,7 @@ fn external_delete_and_recreation_never_reuse_the_old_note() -> Result<()> {
     fs::create_dir(&markdown)?;
     let file = markdown.join("notes.md");
     let path = WorkspacePath::parse("notes.md")?;
-    let mut store = Kind2Workspace::open(&state, &markdown)?;
+    let mut store = FolderWorkspace::open(&state, &markdown)?;
 
     fs::write(&file, "First external note")?;
     store.reconcile_external(&path)?;
@@ -173,7 +173,7 @@ fn external_delete_and_recreation_never_reuse_the_old_note() -> Result<()> {
 
 #[test]
 fn recovers_an_external_save_displaced_by_projection() -> Result<()> {
-    use notes_kind2::workspace_peer::Kind2Workspace;
+    use notes_kind2::workspace_peer::FolderWorkspace;
     use notes_peer::{
         checkpoint::{CheckpointStore, RoomStore},
         workspace::{CATALOG_ROOM, Catalog},
@@ -187,7 +187,7 @@ fn recovers_an_external_save_displaced_by_projection() -> Result<()> {
     let path = WorkspacePath::parse("README.md")?;
 
     fs::write(&file, "Before\nSecond line\n")?;
-    let mut store = Kind2Workspace::open(&checkpoint_path, &markdown)?;
+    let mut store = FolderWorkspace::open(&checkpoint_path, &markdown)?;
     store.reconcile_external(&path)?;
     let catalog = store.load_room(CATALOG_ROOM)?;
     let id = Catalog::load(&catalog.document)?
@@ -212,7 +212,7 @@ fn recovers_an_external_save_displaced_by_projection() -> Result<()> {
     fs::write(&file, note.document.get_text("content").to_string())?;
     drop(store);
 
-    let mut store = Kind2Workspace::open(&checkpoint_path, &markdown)?;
+    let mut store = FolderWorkspace::open(&checkpoint_path, &markdown)?;
     store.reconcile_files()?;
     let text = fs::read_to_string(&file)?;
     assert!(text.contains("Phone edit"));
@@ -225,6 +225,40 @@ fn recovers_an_external_save_displaced_by_projection() -> Result<()> {
             .get_text("content")
             .to_string(),
         text
+    );
+    Ok(())
+}
+
+#[test]
+fn projects_the_shared_people_file_and_merges_external_changes() -> Result<()> {
+    use notes_kind2::workspace_peer::FolderWorkspace;
+    use notes_peer::group::PeopleFile;
+
+    let fixture = tempdir()?;
+    let folder_path = fixture.path().join("notes");
+    fs::create_dir(&folder_path)?;
+    let folder = FolderWorkspace::open(&fixture.path().join("peer.sqlite"), &folder_path)?;
+    let peer = folder.peer()?;
+    peer.create_group("Household".into(), "Sam".into(), true, false)?;
+    folder.reconcile_files()?;
+
+    let metadata = folder_path.join(".household.json");
+    let mut file: PeopleFile = serde_json::from_slice(&fs::read(&metadata)?)?;
+    assert_eq!(file.people.len(), 1);
+    file.people[0].name = "Samantha".into();
+    fs::write(&metadata, serde_json::to_vec(&file)?)?;
+
+    peer.issue_invite("Jordan".into())?;
+    peer.save_note("README.md".into(), "Shared notes".into())?;
+    folder.reconcile_files()?;
+
+    let file: PeopleFile = serde_json::from_slice(&fs::read(metadata)?)?;
+    assert!(file.people.iter().any(|person| person.name == "Samantha"));
+    assert!(file.people.iter().any(|person| person.name == "Jordan"));
+    assert_eq!(file.peers.len(), 2);
+    assert_eq!(
+        fs::read_to_string(folder_path.join("README.md"))?,
+        "Shared notes"
     );
     Ok(())
 }

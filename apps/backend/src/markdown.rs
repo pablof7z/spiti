@@ -80,59 +80,17 @@ impl MarkdownRoot {
         expected: Option<Hash>,
         markdown: &str,
     ) -> Result<ProjectionOutcome> {
-        ensure!(
-            markdown.len() <= MAX_MARKDOWN_BYTES,
-            "Markdown exceeds the workspace limit"
-        );
         let (parent, name) = self.parent(path, true)?;
-        let sibling = staged_name(id);
-        let desired = blake3::hash(markdown.as_bytes());
-        let current = fingerprint(&parent, name)?;
-        let displaced = fingerprint(&parent, &sibling)?;
+        project_file(&parent, name, id, expected, markdown)
+    }
 
-        if current == Some(desired) {
-            let fd = fs::openat(
-                &parent,
-                name,
-                OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )?;
-            File::from(fd).sync_all()?;
-            parent.sync_all()?;
-            return finish_projection(&parent, sibling, displaced, expected, desired);
-        }
-        if current != expected {
-            return Ok(ProjectionOutcome::ExternalEdit);
-        }
-        if displaced.is_some() && displaced != Some(desired) {
-            return Ok(ProjectionOutcome::DisplacedExternalEdit { sibling });
-        }
-        if displaced.is_none() {
-            let fd = fs::openat(
-                &parent,
-                &sibling,
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )?;
-            let mut staged = File::from(fd);
-            staged.write_all(markdown.as_bytes())?;
-            staged.sync_all()?;
-            parent.sync_all()?;
-        }
-
-        let flags = if expected.is_some() {
-            RenameFlags::EXCHANGE
-        } else {
-            RenameFlags::NOREPLACE
-        };
-        match fs::renameat_with(&parent, &sibling, &parent, name, flags) {
-            Ok(()) => {}
-            Err(Errno::EXIST | Errno::NOENT) => return Ok(ProjectionOutcome::ExternalEdit),
-            Err(error) => return Err(error.into()),
-        }
-        parent.sync_all()?;
-        let displaced = fingerprint(&parent, &sibling)?;
-        finish_projection(&parent, sibling, displaced, expected, desired)
+    pub fn project_people(
+        &self,
+        id: Uuid,
+        expected: Option<Hash>,
+        text: &str,
+    ) -> Result<ProjectionOutcome> {
+        project_file(&self.directory, ".household.json", id, expected, text)
     }
 
     fn parent<'a>(&self, path: &'a WorkspacePath, create: bool) -> Result<(File, &'a str)> {
@@ -163,6 +121,66 @@ impl MarkdownRoot {
     }
 }
 
+fn project_file(
+    parent: &File,
+    name: &str,
+    id: Uuid,
+    expected: Option<Hash>,
+    markdown: &str,
+) -> Result<ProjectionOutcome> {
+    ensure!(
+        markdown.len() <= MAX_MARKDOWN_BYTES,
+        "file exceeds the workspace limit"
+    );
+    let sibling = staged_name(id);
+    let desired = blake3::hash(markdown.as_bytes());
+    let current = fingerprint(parent, name)?;
+    let displaced = fingerprint(parent, &sibling)?;
+
+    if current == Some(desired) {
+        let fd = fs::openat(
+            parent,
+            name,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        File::from(fd).sync_all()?;
+        parent.sync_all()?;
+        return finish_projection(parent, sibling, displaced, expected, desired);
+    }
+    if current != expected {
+        return Ok(ProjectionOutcome::ExternalEdit);
+    }
+    if displaced.is_some() && displaced != Some(desired) {
+        return Ok(ProjectionOutcome::DisplacedExternalEdit { sibling });
+    }
+    if displaced.is_none() {
+        let fd = fs::openat(
+            parent,
+            &sibling,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?;
+        let mut staged = File::from(fd);
+        staged.write_all(markdown.as_bytes())?;
+        staged.sync_all()?;
+        parent.sync_all()?;
+    }
+
+    let flags = if expected.is_some() {
+        RenameFlags::EXCHANGE
+    } else {
+        RenameFlags::NOREPLACE
+    };
+    match fs::renameat_with(parent, &sibling, parent, name, flags) {
+        Ok(()) => {}
+        Err(Errno::EXIST | Errno::NOENT) => return Ok(ProjectionOutcome::ExternalEdit),
+        Err(error) => return Err(error.into()),
+    }
+    parent.sync_all()?;
+    let displaced = fingerprint(parent, &sibling)?;
+    finish_projection(parent, sibling, displaced, expected, desired)
+}
 fn staged_name(id: Uuid) -> String {
     format!(".household-write-{id}")
 }

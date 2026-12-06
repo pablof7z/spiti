@@ -29,18 +29,41 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         sharingEnabled && status != .approvalRequired && store.roster?.currentMember != nil
     }
 
+    var isLinked: Bool {
+        store.groupName != nil
+    }
+
+    func stopSharing() async {
+        active = false
+        restart()
+        collaborators = []
+        await store.notes.pause()
+    }
+
+    private var staging: Bool {
+        #if HOUSEHOLD_STAGING || (DEBUG && targetEnvironment(simulator))
+        true
+        #else
+        false
+        #endif
+    }
+
+    private var localFixture: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_PEER_REVIEW"] == "1"
+        #else
+        false
+        #endif
+    }
+
+    func createGroup(name: String, displayName: String) throws {
+        try store.setDisplayName(displayName)
+        try store.notes.createGroup(name: name, displayName: store.displayName, staging: staging, localFixture: localFixture)
+        try store.reload()
+    }
+
     func enroll(_ invite: NotesInvite) async throws {
         guard sharingEnabled else { throw WorkspaceError.InvalidInvite }
-        #if HOUSEHOLD_STAGING || (DEBUG && targetEnvironment(simulator))
-        let staging = true
-        #else
-        let staging = false
-        #endif
-        #if DEBUG && targetEnvironment(simulator)
-        let localFixture = true
-        #else
-        let localFixture = false
-        #endif
         try await store.notes.enroll(token: invite.token, staging: staging, localFixture: localFixture)
         try store.reload()
         if store.displayName.isEmpty, let name = store.roster?.currentMember?.name {
@@ -50,7 +73,10 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     func issueInvite(name: String) throws -> URL {
-        try NotesInvite(token: store.notes.issueInvite(name: name)).link
+        let invite = try NotesInvite(token: store.notes.issueInvite(name: name))
+        try store.reload()
+        wakeup?.yield(())
+        return invite.link
     }
 
     func setActive(_ active: Bool) {

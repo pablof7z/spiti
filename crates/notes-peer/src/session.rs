@@ -1,4 +1,4 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::Connection;
@@ -11,9 +11,6 @@ use uuid::Uuid;
 
 use crate::{
     checkpoint::RoomStore,
-    membership::{
-        MEMBERSHIP_ROOM, VerifiedRoster, WorkspaceIdentity, roster_proof, roster_sequence,
-    },
     transport::PeerStream,
     workspace::{CATALOG_ROOM, Catalog},
 };
@@ -26,77 +23,11 @@ const BATCH_TIMEOUT: Duration = Duration::from_secs(30);
 #[error("peer declined the room")]
 pub struct RoomDeclined(pub JoinErrorCode);
 
-/// Exchanges one durable document room using the requester role.
-pub async fn exchange_room(
-    connection: &Connection,
-    room: &str,
-    roster: &VerifiedRoster,
-    store: &mut impl RoomStore,
-) -> Result<()> {
-    ensure!(
-        roster.grant(connection.remote_id(), now()?).is_some(),
-        "peer lacks approval"
-    );
-    exchange(
-        connection,
-        room,
-        roster.proof(),
-        Some(roster.kind2()),
-        store,
-    )
-    .await
-}
-
-pub async fn request_membership(
-    connection: &Connection,
-    workspace: &WorkspaceIdentity,
-    local_endpoint: iroh::EndpointId,
-    invite: &[u8],
-    store: &mut impl RoomStore,
-) -> Result<VerifiedRoster> {
-    ensure!(
-        connection.remote_id() == workspace.kind2,
-        "wrong workspace authority peer"
-    );
-    // Read into a scratch document and verify its signed record before storing it.
-    let checkpoint = store.load_room(MEMBERSHIP_ROOM)?;
-    let minimum = roster_proof(&checkpoint.document)?
-        .map(|bytes| roster_sequence(&bytes, workspace))
-        .transpose()?
-        .unwrap_or(1);
-    let mut candidate = MembershipCheckpoint(checkpoint);
-    exchange(connection, MEMBERSHIP_ROOM, invite, None, &mut candidate).await?;
-    let timestamp = now()?;
-    let proof = roster_proof(&candidate.0.document)?.context("missing workspace roster")?;
-    let roster = VerifiedRoster::verify(&proof, workspace, timestamp, minimum)?;
-    ensure!(
-        roster.grant(local_endpoint, timestamp).is_some(),
-        "installation was not approved"
-    );
-    store.persist_room(MEMBERSHIP_ROOM, &candidate.0)?;
-    Ok(roster)
-}
-
-struct MembershipCheckpoint(crate::checkpoint::RoomCheckpoint);
-
-impl RoomStore for MembershipCheckpoint {
-    fn load_room(&mut self, _: &str) -> Result<crate::checkpoint::RoomCheckpoint> {
-        Ok(crate::checkpoint::RoomCheckpoint {
-            document: self.0.document.clone(),
-            kind2_coverage: None,
-        })
-    }
-
-    fn persist_room(&mut self, _: &str, _: &crate::checkpoint::RoomCheckpoint) -> Result<()> {
-        Ok(())
-    }
-}
-
-async fn exchange(
+pub(crate) async fn exchange(
     connection: &Connection,
     room: &str,
     auth: &[u8],
-    kind2: Option<iroh::EndpointId>,
+    confirm: bool,
     store: &mut impl RoomStore,
 ) -> Result<()> {
     let (send, recv) = connection.open_bi().await?;
@@ -128,10 +59,6 @@ async fn exchange(
         bail!("peer declined the room");
     };
     ensure!(room_id == room, "unexpected room response");
-    ensure!(
-        room != MEMBERSHIP_ROOM || permission == Permission::Read,
-        "expected a read-only roster room"
-    );
     let remote = VersionVector::decode(&version)?;
     if !local.includes_vv(&remote) {
         let (batch_id, updates) = receive_batch(&mut stream, room).await?;
@@ -181,8 +108,8 @@ async fn exchange(
         );
         coverage = checkpoint.document.oplog_vv();
     }
-    if Some(connection.remote_id()) == kind2 {
-        checkpoint.kind2_coverage = Some(coverage);
+    if confirm {
+        checkpoint.confirmed_coverage = Some(coverage);
         store.persist_room(room, &checkpoint)?;
     }
     stream
@@ -192,33 +119,6 @@ async fn exchange(
         })
         .await?;
     Ok(())
-}
-
-/// Handles one approved persistent room. The store owns what local durability
-/// means, including Markdown materialization for a Kind2 note.
-pub async fn receive_room(
-    connection: &Connection,
-    workspace: &WorkspaceIdentity,
-    minimum_sequence: u64,
-    store: &mut impl RoomStore,
-    room_permission: impl FnOnce(&str) -> Option<Permission>,
-) -> Result<()> {
-    receive_room_with(connection, store, |_, room, auth| {
-        let timestamp = now()?;
-        let verified = VerifiedRoster::verify(auth, workspace, timestamp, minimum_sequence)?;
-        Ok(verified
-            .grant(connection.remote_id(), timestamp)
-            .and_then(|_| room_permission(room)))
-    })
-    .await
-}
-
-pub async fn receive_room_with<S: RoomStore>(
-    connection: &Connection,
-    store: &mut S,
-    authorize: impl FnOnce(&mut S, &str, &[u8]) -> Result<Option<Permission>>,
-) -> Result<()> {
-    receive_document(accept_join(connection).await?, store, authorize).await
 }
 
 pub(crate) struct IncomingRoom {
@@ -270,7 +170,7 @@ pub(crate) async fn receive_document<S: RoomStore>(
                 crdt: CrdtType::Loro,
                 room_id,
                 code: JoinErrorCode::AuthFailed,
-                message: "Workspace approval required".to_owned(),
+                message: "Group membership required".to_owned(),
                 receiver_version: None,
                 app_code: None,
             })
@@ -278,7 +178,7 @@ pub(crate) async fn receive_document<S: RoomStore>(
         return Ok(());
     };
 
-    let checkpoint = match store.load_room(&room_id) {
+    let mut checkpoint = match store.load_room(&room_id) {
         Ok(checkpoint) => checkpoint,
         Err(_) => {
             stream
@@ -328,6 +228,9 @@ pub(crate) async fn receive_document<S: RoomStore>(
         let status = match import_batch(&room_id, &checkpoint.document, &updates) {
             Err(_) => UpdateStatusCode::InvalidUpdate,
             Ok(imported) => {
+                if room_id != crate::group::PEOPLE_ROOM {
+                    checkpoint.confirmed_coverage = Some(remote.clone());
+                }
                 let durable = store.persist_room(&room_id, &checkpoint);
                 if durable.is_err()
                     || !checkpoint.document.oplog_vv().includes_vv(&remote)
@@ -364,10 +267,6 @@ pub(crate) async fn receive_document<S: RoomStore>(
 }
 
 const FRAME_WINDOW: Duration = Duration::from_secs(30);
-
-pub(crate) fn now() -> Result<u64> {
-    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
-}
 
 pub(crate) async fn next(stream: &mut PeerStream) -> Result<ProtocolMessage> {
     stream.receive().await?.context("peer closed the room")
@@ -484,3 +383,6 @@ async fn receive_batch(stream: &mut PeerStream, room: &str) -> Result<(BatchId, 
     })
     .await?
 }
+
+#[cfg(test)]
+mod tests;

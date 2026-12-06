@@ -7,6 +7,8 @@
 
 This supersedes the Kind2-only network destination in [002](../002-collaborative-ios-notes/spec.md) and the request and live transports used by [006](../006-markdown-workspace-and-block-editor/spec.md). Keep the Markdown workspace, offline editing, people and approval, and live collaboration from [002](../002-collaborative-ios-notes/spec.md), [003](../003-live-note-collaboration/spec.md), and [006](../006-markdown-workspace-and-block-editor/spec.md).
 
+> [Phone-created groups](../008-phone-created-groups/spec.md) supersedes this spec’s membership, enrollment, and confirmation rules.
+
 ## User scenarios
 
 ### US1 · Sync with Kind2 at different times

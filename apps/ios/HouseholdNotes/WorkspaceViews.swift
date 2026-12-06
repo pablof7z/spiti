@@ -18,7 +18,9 @@ enum WorkspaceDestination: Hashable {
 struct WorkspaceRootView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    let replaceApproval: () -> Void
+    let joinGroup: () -> Void
+    let createGroup: (String, String) throws -> Void
+    let unlink: () async throws -> Void
 
     @State private var navPath: [WorkspaceDestination] = []
     @State private var showingSettings = false
@@ -77,10 +79,16 @@ struct WorkspaceRootView: View {
         .sheet(isPresented: $showingSettings, onDismiss: {
             if reopenInviteAfterSettings {
                 reopenInviteAfterSettings = false
-                replaceApproval()
+                joinGroup()
             }
         }) {
-            SettingsView(store: store, sync: sync, replaceApproval: { reopenInviteAfterSettings = true })
+            SettingsView(
+                store: store,
+                sync: sync,
+                joinGroup: { reopenInviteAfterSettings = true },
+                createGroup: createGroup,
+                unlink: unlink
+            )
         }
         .sheet(isPresented: $showingSearch) {
             WorkspaceSearchSheet(store: store) { selectedPath in
@@ -169,7 +177,7 @@ private struct WorkspaceDocumentScreen: View {
             if saveFailed {
                 saveFailureBanner
             } else if isRoot && sync.status == .approvalRequired {
-                Label("Sharing paused. Open a new invite in Settings.", systemImage: "exclamationmark.triangle.fill")
+                Label("Sharing paused. Unlink this iPhone in Settings to join again.", systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote)
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)

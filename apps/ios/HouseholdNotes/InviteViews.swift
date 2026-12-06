@@ -34,7 +34,8 @@ struct ShareInviteView: View {
                     .focused($isNameFocused)
                     .onSubmit { isNameFocused = false }
                     .accessibilityLabel("Recipient’s display name")
-                    if link == nil {
+                    .disabled(link != nil)
+                if link == nil {
                     Button(problem == nil ? "Create invite" : "Retry") {
                         isNameFocused = false
                         issueInvite()
@@ -49,6 +50,8 @@ struct ShareInviteView: View {
                 } else if trimmedName.isEmpty {
                     Text("Enter a display name to generate a QR code and shareable invite link.")
                         .foregroundStyle(.primary)
+                } else if link != nil {
+                    Text("Share this invite only with \(trimmedName). Anyone with the code can join as them.")
                 }
             }
 
@@ -84,7 +87,7 @@ struct ShareInviteView: View {
         do {
             link = try issue(trimmedName)
         } catch {
-            problem = "Couldn’t create the invite. Reconnect to Household Notes and try again."
+            problem = "Couldn’t save the invite. Try again."
         }
     }
 }
@@ -116,7 +119,6 @@ private struct InviteQRCode: View {
 }
 
 struct InviteWelcomeView: View {
-    let rejected: Bool
     let accept: (URL) -> Bool
     var onInvalidPaste: () -> Void = {}
     @State private var scanning = false
@@ -134,13 +136,12 @@ struct InviteWelcomeView: View {
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
                 }
-                Text("Join Household Notes")
+                Text("Join a Group")
                     .font(.title2.weight(.bold))
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(rejected ? "Ask someone in your household for a new invite."
-                              : "Open, paste, or scan an invite from your household.")
+                Text("Scan the QR code or paste the link a group member sent you.")
                     .font(.subheadline)
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)

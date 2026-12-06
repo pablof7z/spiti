@@ -1,10 +1,9 @@
 pub mod checkpoint;
 mod ffi;
+pub mod group;
+mod group_mobile;
 pub use ffi::{LocalNotes, WorkspaceError};
-pub mod membership;
-mod mobile;
 mod presence;
-pub mod provisioning;
 pub mod session;
 pub mod transport;
 uniffi::setup_scaffolding!();

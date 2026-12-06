@@ -11,7 +11,7 @@ pub struct CheckpointStore {
 
 pub struct RoomCheckpoint {
     pub document: LoroDoc,
-    pub kind2_coverage: Option<VersionVector>,
+    pub confirmed_coverage: Option<VersionVector>,
 }
 
 pub trait RoomStore {
@@ -59,7 +59,7 @@ impl CheckpointStore {
                  snapshot BLOB NOT NULL,
                  pending BLOB,
                  applied_version BLOB NOT NULL,
-                 kind2_coverage BLOB
+                 confirmed_coverage BLOB
              ) STRICT;
              CREATE TABLE IF NOT EXISTS file_projection (
                  room TEXT PRIMARY KEY NOT NULL,
@@ -92,7 +92,7 @@ impl CheckpointStore {
         )?)
     }
 
-    pub(crate) fn setting(&self, name: &str) -> Result<Option<Vec<u8>>> {
+    pub fn setting(&self, name: &str) -> Result<Option<Vec<u8>>> {
         Ok(self
             .db
             .query_row(
@@ -111,7 +111,7 @@ impl CheckpointStore {
         self.setting(name)?.context("missing local setting")
     }
 
-    pub(crate) fn set_setting(&self, name: &str, value: &[u8]) -> Result<()> {
+    pub fn set_setting(&self, name: &str, value: &[u8]) -> Result<()> {
         self.db.execute(
             "INSERT INTO peer_setting VALUES (?1, ?2)
              ON CONFLICT(name) DO UPDATE SET value = excluded.value",
@@ -124,7 +124,7 @@ impl CheckpointStore {
         let record = self
             .db
             .query_row(
-                "SELECT snapshot, pending, applied_version, kind2_coverage
+                "SELECT snapshot, pending, applied_version, confirmed_coverage
                  FROM room_checkpoint WHERE room = ?",
                 [room],
                 |row| {
@@ -139,24 +139,25 @@ impl CheckpointStore {
             .optional()?;
         let document = LoroDoc::new();
         document.set_peer_id(self.author)?;
-        let kind2_coverage = if let Some((snapshot, pending, applied_version, coverage)) = record {
-            document.import(&snapshot)?;
-            ensure!(
-                document.oplog_vv() == VersionVector::decode(&applied_version)?,
-                "checkpoint version does not match snapshot"
-            );
-            if let Some(pending) = pending {
-                document.import(&pending)?;
-            }
-            coverage
-                .map(|bytes| VersionVector::decode(&bytes))
-                .transpose()?
-        } else {
-            None
-        };
+        let confirmed_coverage =
+            if let Some((snapshot, pending, applied_version, coverage)) = record {
+                document.import(&snapshot)?;
+                ensure!(
+                    document.oplog_vv() == VersionVector::decode(&applied_version)?,
+                    "checkpoint version does not match snapshot"
+                );
+                if let Some(pending) = pending {
+                    document.import(&pending)?;
+                }
+                coverage
+                    .map(|bytes| VersionVector::decode(&bytes))
+                    .transpose()?
+            } else {
+                None
+            };
         Ok(RoomCheckpoint {
             document,
-            kind2_coverage,
+            confirmed_coverage,
         })
     }
 
@@ -200,32 +201,56 @@ impl CheckpointStore {
         checkpoints: &[(&str, &RoomCheckpoint)],
         projection: Option<&FileProjection>,
     ) -> Result<()> {
+        self.commit(checkpoints, projection, &[])
+    }
+
+    pub(crate) fn save_with_settings(
+        &mut self,
+        checkpoints: &[(&str, &RoomCheckpoint)],
+        settings: &[(&str, &[u8])],
+    ) -> Result<()> {
+        self.commit(checkpoints, None, settings)
+    }
+
+    fn commit(
+        &mut self,
+        checkpoints: &[(&str, &RoomCheckpoint)],
+        projection: Option<&FileProjection>,
+        settings: &[(&str, &[u8])],
+    ) -> Result<()> {
         let transaction = self.db.transaction()?;
+        for (name, value) in settings {
+            transaction.execute(
+                "INSERT INTO peer_setting VALUES (?1, ?2)
+                 ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                params![name, value],
+            )?;
+        }
         for (room, checkpoint) in checkpoints {
             let document = &checkpoint.document;
             let snapshot = document.export(ExportMode::Snapshot)?;
             let pending = document.export_pending_updates()?;
             let applied = document.oplog_vv();
-            if let Some(coverage) = &checkpoint.kind2_coverage {
+            if let Some(coverage) = &checkpoint.confirmed_coverage {
                 ensure!(
                     applied.includes_vv(coverage),
                     "confirmed coverage exceeds the local checkpoint"
                 );
             }
             transaction.execute(
-                "INSERT INTO room_checkpoint (room, snapshot, pending, applied_version, kind2_coverage)
+                "INSERT INTO room_checkpoint (room, snapshot, pending, applied_version, confirmed_coverage)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(room) DO UPDATE SET
                      snapshot = excluded.snapshot,
                      pending = excluded.pending,
                      applied_version = excluded.applied_version,
-                     kind2_coverage = excluded.kind2_coverage",
+                     confirmed_coverage = excluded.confirmed_coverage",
                 params![
                     room,
                     snapshot,
                     pending,
                     applied.encode(),
-                    checkpoint.kind2_coverage.as_ref().map(VersionVector::encode)
+                    checkpoint.confirmed_coverage.as_ref().map(VersionVector::encode)
                 ],
             )?;
         }

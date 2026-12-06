@@ -26,6 +26,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var revisionTick = 0
     @Published private(set) var displayName = ""
     @Published private(set) var roster: HouseholdRoster?
+    @Published private(set) var groupName: String?
     @Published private(set) var pendingPaths: Set<String> = []
 
     let notes: LocalNotes
@@ -68,7 +69,23 @@ final class WorkspaceStore: ObservableObject {
             revisionTick += 1
         }
         if pendingPaths != pending { pendingPaths = pending }
+        let name = try notes.groupName()
+        if groupName != name { groupName = name }
         if let remoteRoster, roster != remoteRoster { roster = remoteRoster }
+    }
+
+    func copyNotesForOfflineUse(to local: WorkspaceStore) throws {
+        let drafts = failedDrafts
+        let saved = try notes.notes()
+        for note in saved {
+            try local.notes.saveNote(path: note.path, markdown: drafts[note.path] ?? note.markdown)
+        }
+        let savedPaths = Set(saved.map(\.path))
+        for (path, draft) in drafts where !savedPaths.contains(path) {
+            try local.notes.saveNote(path: path, markdown: draft)
+        }
+        if !displayName.isEmpty { try local.setDisplayName(displayName) }
+        try local.reload()
     }
 
     func exists(_ rawPath: String) -> Bool {
