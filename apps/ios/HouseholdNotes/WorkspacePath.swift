@@ -1,25 +1,10 @@
 import Foundation
+import NotesPeer
 
 enum WorkspacePath {
     static let rootReadme = "README.md"
-    static let maxLength = 240
-
     static func normalize(_ input: String) -> String? {
-        guard !input.isEmpty, input.count <= maxLength else { return nil }
-        if input.contains("\\") || input.contains("\0") { return nil }
-        if input.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) { return nil }
-
-        let stripped = input.drop(while: { $0 == "/" })
-        guard !stripped.isEmpty, !stripped.hasSuffix("/") else { return nil }
-        let segments = stripped.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        for segment in segments {
-            if segment.isEmpty || segment == "." || segment == ".." || segment.hasPrefix(".") || segment.contains(":") {
-                return nil
-            }
-        }
-        let joined = segments.joined(separator: "/")
-        guard joined.lowercased().hasSuffix(".md") else { return nil }
-        return joined
+        normalizeNotePath(path: input)
     }
 
     static func isReadme(_ path: String) -> Bool {

@@ -2,8 +2,8 @@ import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var store: WorkspaceStore
-    let credential: InstallationCredential
-    let showsApproval: Bool
+    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let replaceApproval: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var message: String?
@@ -50,13 +50,24 @@ struct SettingsView: View {
                     }
                 }
 
-                if showsApproval {
+                if sync.canIssueInvite {
                     Section {
                         NavigationLink {
-                            ShareInviteView(credential: credential)
+                            ShareInviteView(issue: sync.issueInvite)
                         } label: {
                             Label("Invite someone", systemImage: "person.badge.plus")
                         }
+                    }
+                } else if sync.status == .approvalRequired {
+                    Section {
+                        Button {
+                            dismiss()
+                            replaceApproval()
+                        } label: {
+                            Label("Open a new invite", systemImage: "person.badge.key")
+                        }
+                    } footer: {
+                        Text("You can keep editing saved notes while sharing is paused.")
                     }
                 }
             }

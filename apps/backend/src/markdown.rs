@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs::File,
     io::{Read, Write},
     path::Path,
@@ -45,6 +46,31 @@ impl MarkdownRoot {
         }
     }
 
+    pub fn people_file(&self) -> Result<Option<String>> {
+        read_file(&self.directory, ".household.json")
+    }
+
+    pub fn displaced(&self, path: &WorkspacePath, job: Uuid) -> Result<Option<String>> {
+        let (parent, _) = self.parent(path, false)?;
+        read_file(&parent, &staged_name(job))
+    }
+
+    pub fn remove_displaced(&self, path: &WorkspacePath, job: Uuid, expected: Hash) -> Result<()> {
+        let (parent, _) = self.parent(path, false)?;
+        let name = staged_name(job);
+        if fingerprint(&parent, &name)? == Some(expected) {
+            fs::unlinkat(&parent, &name, fs::AtFlags::empty())?;
+            parent.sync_all()?;
+        }
+        Ok(())
+    }
+
+    pub fn list(&self) -> Result<BTreeSet<String>> {
+        let mut paths = BTreeSet::new();
+        list_markdown(&self.directory, "", &mut paths)?;
+        Ok(paths)
+    }
+
     /// The caller records a stable job ID and previous fingerprint before
     /// attempting projection. Retrying that job after a restart is safe.
     pub fn project(
@@ -59,7 +85,7 @@ impl MarkdownRoot {
             "Markdown exceeds the workspace limit"
         );
         let (parent, name) = self.parent(path, true)?;
-        let sibling = format!(".household-write-{id}");
+        let sibling = staged_name(id);
         let desired = blake3::hash(markdown.as_bytes());
         let current = fingerprint(&parent, name)?;
         let displaced = fingerprint(&parent, &sibling)?;
@@ -135,6 +161,45 @@ impl MarkdownRoot {
         }
         Ok((current, name))
     }
+}
+
+fn staged_name(id: Uuid) -> String {
+    format!(".household-write-{id}")
+}
+
+fn list_markdown(directory: &File, prefix: &str, paths: &mut BTreeSet<String>) -> Result<()> {
+    for entry in fs::Dir::read_from(directory)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = format!("{prefix}{name}");
+        if path.len() > 1024 {
+            continue;
+        }
+        let stat = match fs::statat(directory, name, fs::AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        match fs::FileType::from_raw_mode(stat.st_mode) {
+            fs::FileType::Directory => {
+                match fs::openat(directory, name, directory_flags(), Mode::empty()) {
+                    Ok(fd) => list_markdown(&File::from(fd), &format!("{path}/"), paths)?,
+                    Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            fs::FileType::RegularFile if WorkspacePath::parse(&path).is_ok() => {
+                paths.insert(path);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn directory_flags() -> OFlags {

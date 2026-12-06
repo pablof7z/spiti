@@ -22,6 +22,10 @@ const FRAGMENT_SIZE: usize = 240 * 1024;
 const MAX_BATCH_SIZE: usize = 8 * 1024 * 1024;
 const BATCH_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[derive(Debug, thiserror::Error)]
+#[error("peer declined the room")]
+pub struct RoomDeclined(pub JoinErrorCode);
+
 /// Exchanges one durable document room using the requester role.
 pub async fn exchange_room(
     connection: &Connection,
@@ -108,13 +112,18 @@ async fn exchange(
         })
         .await?;
 
+    let response = next(&mut stream).await?;
+    if let ProtocolMessage::JoinError { room_id, code, .. } = &response {
+        ensure!(room_id == room, "unexpected room response");
+        return Err(RoomDeclined(*code).into());
+    }
     let ProtocolMessage::JoinResponseOk {
         crdt: CrdtType::Loro,
         room_id,
         version,
         permission,
         ..
-    } = next(&mut stream).await?
+    } = response
     else {
         bail!("peer declined the room");
     };
@@ -125,13 +134,28 @@ async fn exchange(
     );
     let remote = VersionVector::decode(&version)?;
     if !local.includes_vv(&remote) {
-        let (_, updates) = receive_batch(&mut stream, room).await?;
-        import_batch(room, &checkpoint.document, &updates)?;
-        store.persist_room(room, &checkpoint)?;
-        ensure!(
-            checkpoint.document.oplog_vv().includes_vv(&remote),
-            "peer batch needs dependencies"
-        );
+        let (batch_id, updates) = receive_batch(&mut stream, room).await?;
+        let imported = import_batch(room, &checkpoint.document, &updates);
+        let status = if imported.is_err() {
+            UpdateStatusCode::InvalidUpdate
+        } else if store.persist_room(room, &checkpoint).is_err()
+            || !checkpoint.document.oplog_vv().includes_vv(&remote)
+        {
+            UpdateStatusCode::AppError
+        } else {
+            UpdateStatusCode::Ok
+        };
+        if status != UpdateStatusCode::Ok {
+            stream
+                .send(&ProtocolMessage::Ack {
+                    crdt: CrdtType::Loro,
+                    room_id: room.to_owned(),
+                    ref_id: batch_id,
+                    status,
+                })
+                .await?;
+            bail!("could not integrate the peer batch");
+        }
     }
 
     let mut coverage = remote.clone();
@@ -194,10 +218,22 @@ pub async fn receive_room_with<S: RoomStore>(
     store: &mut S,
     authorize: impl FnOnce(&mut S, &str, &[u8]) -> Result<Option<Permission>>,
 ) -> Result<()> {
+    receive_document(accept_join(connection).await?, store, authorize).await
+}
+
+pub(crate) struct IncomingRoom {
+    pub stream: PeerStream,
+    pub crdt: CrdtType,
+    pub room_id: String,
+    pub auth: Vec<u8>,
+    pub version: Vec<u8>,
+}
+
+pub(crate) async fn accept_join(connection: &Connection) -> Result<IncomingRoom> {
     let (send, recv) = timeout(FRAME_WINDOW, connection.accept_bi()).await??;
     let mut stream = PeerStream::new(send, recv);
     let ProtocolMessage::JoinRequest {
-        crdt: CrdtType::Loro,
+        crdt,
         room_id,
         auth,
         version,
@@ -205,7 +241,28 @@ pub async fn receive_room_with<S: RoomStore>(
     else {
         bail!("room join required");
     };
+    Ok(IncomingRoom {
+        stream,
+        crdt,
+        room_id,
+        auth,
+        version,
+    })
+}
 
+pub(crate) async fn receive_document<S: RoomStore>(
+    joined: IncomingRoom,
+    store: &mut S,
+    authorize: impl FnOnce(&mut S, &str, &[u8]) -> Result<Option<Permission>>,
+) -> Result<()> {
+    let IncomingRoom {
+        mut stream,
+        crdt,
+        room_id,
+        auth,
+        version,
+    } = joined;
+    ensure!(crdt == CrdtType::Loro, "unexpected room type");
     let permitted = authorize(store, &room_id, &auth).unwrap_or(None);
     let Some(permission) = permitted else {
         stream
@@ -308,11 +365,11 @@ pub async fn receive_room_with<S: RoomStore>(
 
 const FRAME_WINDOW: Duration = Duration::from_secs(30);
 
-fn now() -> Result<u64> {
+pub(crate) fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
-async fn next(stream: &mut PeerStream) -> Result<ProtocolMessage> {
+pub(crate) async fn next(stream: &mut PeerStream) -> Result<ProtocolMessage> {
     stream.receive().await?.context("peer closed the room")
 }
 

@@ -144,22 +144,24 @@ impl WorkspaceAuthority {
     ) -> Result<Vec<u8>> {
         let proof = self.refresh(self.workspace.kind2, now)?;
         let roster = VerifiedRoster::verify(&proof, &self.workspace, now, 1)?;
-        let invite = Invite {
-            id: uuid::Uuid::new_v4(),
-            workspace: self.workspace.id,
-            environment: self.workspace.environment,
-            issuer: self.workspace.kind2,
-            person: uuid::Uuid::new_v4(),
-            display_name,
-            issued_at: now,
-            expires_at: now
-                .checked_add(15 * 60)
-                .context("invalid invite timestamp")?
-                .min(roster.expires_at()),
+        Invite::issue(&self.workspace, &roster, endpoint_key, display_name, now)
+    }
+
+    pub fn publish_people(&mut self, input: &str, now: u64) -> Result<()> {
+        let people = crate::people::parse(input)?;
+        let transaction = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut roster = load_roster(&transaction, &self.workspace)?;
+        if people
+            .iter()
+            .any(|(id, person)| roster.people.get(id) != Some(person))
+        {
+            roster.people.extend(people);
+            advance_roster(&transaction, &self.signing_key, &mut roster, now)?;
         }
-        .sign(endpoint_key)?;
-        Invite::verify(&invite, &self.workspace, &roster, now)?;
-        Ok(invite)
+        transaction.commit()?;
+        Ok(())
     }
 
     pub fn revoke(&mut self, endpoint: EndpointId, now: u64) -> Result<Vec<u8>> {

@@ -18,11 +18,11 @@ enum WorkspaceDestination: Hashable {
 struct WorkspaceRootView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    let credential: InstallationCredential
-    let showsApproval: Bool
+    let replaceApproval: () -> Void
 
     @State private var navPath: [WorkspaceDestination] = []
     @State private var showingSettings = false
+    @State private var reopenInviteAfterSettings = false
     @State private var showingSearch = false
 
     var body: some View {
@@ -34,7 +34,6 @@ struct WorkspaceRootView: View {
                 pendingSubNote: nil,
                 store: store,
                 sync: sync,
-                showsApproval: showsApproval,
                 onNavigate: { navPath.append($0) },
                 onShowSettings: { showingSettings = true },
                 onShowSearch: { showingSearch = true },
@@ -50,7 +49,6 @@ struct WorkspaceRootView: View {
                         pendingSubNote: nil,
                         store: store,
                         sync: sync,
-                        showsApproval: showsApproval,
                         onNavigate: { navPath.append($0) },
                         onShowSettings: { showingSettings = true },
                         onShowSearch: { showingSearch = true },
@@ -66,7 +64,6 @@ struct WorkspaceRootView: View {
                         pendingSubNote: pending,
                         store: store,
                         sync: sync,
-                        showsApproval: showsApproval,
                         onNavigate: { navPath.append($0) },
                         onShowSettings: { showingSettings = true },
                         onShowSearch: { showingSearch = true },
@@ -77,8 +74,13 @@ struct WorkspaceRootView: View {
                 }
             }
         }
-        .sheet(isPresented: $showingSettings) {
-            SettingsView(store: store, credential: credential, showsApproval: showsApproval)
+        .sheet(isPresented: $showingSettings, onDismiss: {
+            if reopenInviteAfterSettings {
+                reopenInviteAfterSettings = false
+                replaceApproval()
+            }
+        }) {
+            SettingsView(store: store, sync: sync, replaceApproval: { reopenInviteAfterSettings = true })
         }
         .sheet(isPresented: $showingSearch) {
             WorkspaceSearchSheet(store: store) { selectedPath in
@@ -103,7 +105,6 @@ private struct WorkspaceDocumentScreen: View {
     let pendingSubNote: PendingSubNote?
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    let showsApproval: Bool
     let onNavigate: (WorkspaceDestination) -> Void
     let onShowSettings: () -> Void
     let onShowSearch: () -> Void
@@ -128,16 +129,6 @@ private struct WorkspaceDocumentScreen: View {
         isPendingUnpromoted ? ephemeralBody : store.text(for: path)
     }
 
-    private var showsActionableSyncProblem: Bool {
-        guard showsApproval else { return false }
-        switch sync.status {
-        case .requestTooLarge, .invalidRequest, .incompatibleState:
-            return true
-        case .waiting, .synced, .approvalRequired, .localOnly:
-            return false
-        }
-    }
-
     private func navTitle(for summary: NoteSummary) -> String {
         if !summary.isUntitled {
             return summary.title.count > 24 ? String(summary.title.prefix(23)) + "…" : summary.title
@@ -155,7 +146,6 @@ private struct WorkspaceDocumentScreen: View {
         let titleText = navTitle(for: summary)
         let unlinked = isPendingUnpromoted ? [] : store.unlinkedEntries(for: path)
         let saveFailed = store.didFailSave(path)
-        let peers = sync.livePeers
 
         BlockNoteEditor(
             path: path,
@@ -170,13 +160,16 @@ private struct WorkspaceDocumentScreen: View {
             onOpenDirectoryEntry: { entry in
                 onNavigate(.file(path: entry.path, autoFocus: false))
             },
-            onFocusChange: { isEditorFocused = $0 }
+            onFocusChange: {
+                isEditorFocused = $0
+                if !isPendingUnpromoted { sync.showNote(path, editing: $0) }
+            }
         )
         .safeAreaInset(edge: .top, spacing: 0) {
             if saveFailed {
                 saveFailureBanner
-            } else if showsActionableSyncProblem {
-                Label(sync.status.label, systemImage: "exclamationmark.triangle.fill")
+            } else if isRoot && sync.status == .approvalRequired {
+                Label("Sharing paused. Open a new invite in Settings.", systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote)
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -198,25 +191,29 @@ private struct WorkspaceDocumentScreen: View {
                     .keyboardShortcut(",", modifiers: .command)
                 }
             }
-            if peers.isEmpty {
-                ToolbarItem(placement: .principal) {
-                    Button {
-                        focusTitleTrigger += 1
-                    } label: {
-                        Text(titleText)
-                            .font(.headline)
-                            .foregroundStyle(Color(.label))
-                            .lineLimit(1)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(titleText)
-                    .accessibilityHint("Edits the note title")
-                    .accessibilityIdentifier("note-title-button")
+            ToolbarItem(placement: .principal) {
+                Button {
+                    focusTitleTrigger += 1
+                } label: {
+                    Text(titleText)
+                        .font(.headline)
+                        .foregroundStyle(Color(.label))
+                        .lineLimit(1)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(titleText)
+                .accessibilityHint("Edits the note title")
+                .accessibilityIdentifier("note-title-button")
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if !peers.isEmpty {
-                    peopleMenu(peers: peers)
+                if sync.sharingEnabled && store.isPending(path) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Saved on this iPhone. Waiting to share.")
+                        .accessibilityIdentifier("waiting-to-share")
+                }
+                if !sync.collaborators.isEmpty && !isPendingUnpromoted {
+                    peopleMenu
                 }
                 if isRoot {
                     Button(action: onShowSearch) {
@@ -249,10 +246,9 @@ private struct WorkspaceDocumentScreen: View {
             }
         }
         .onAppear {
-            if !isPendingUnpromoted {
-                sync.subscribeLive(path: path)
-            }
+            if !isPendingUnpromoted { sync.showNote(path, editing: isEditorFocused) }
         }
+        .onDisappear { sync.hideNote(path) }
         .onChange(of: saveFailed) { oldValue, newValue in
             if newValue && !oldValue { saveErrorTrigger += 1 }
             else if !newValue && oldValue { saveRecoveredTrigger += 1 }
@@ -292,7 +288,7 @@ private struct WorkspaceDocumentScreen: View {
             targetPath: pending.targetPath,
             initialText: source
         )
-        sync.subscribeLive(path: path)
+        if store.exists(path) { sync.showNote(path, editing: true) }
     }
 
     private func handleOpenSubNote(_ block: MarkdownBlock) {
@@ -366,38 +362,26 @@ private struct WorkspaceDocumentScreen: View {
         .accessibilityIdentifier("save-failure-banner")
     }
 
-    private func peopleMenu(peers: [Collaborator]) -> some View {
-        let localName = LiveJoin.presentationName(store.displayName)
-        let visibleNames = [localName] + peers.prefix(2).map { $0.peer.name }
-        let overflowCount = max(0, peers.count - 2)
+    private var peopleMenu: some View {
+        let peers = sync.collaborators
+        let names = peers.prefix(2).map(\.name)
         return Menu {
-            Button {} label: {
+            ForEach(peers, id: \.endpoint) { peer in
                 Label {
-                    Text("\(localName) (you)")
+                    Text(peer.editing ? "\(peer.name), editing" : peer.name)
                 } icon: {
-                    Image(uiImage: CollaboratorColor.swatchImage(for: localName, colorScheme: colorScheme))
-                }
-            }
-            ForEach(peers) { peer in
-                Button {} label: {
-                    Label {
-                        Text(peer.peer.name)
-                    } icon: {
-                        Image(uiImage: CollaboratorColor.swatchImage(for: peer.peer.name, colorScheme: colorScheme))
-                    }
+                    Image(uiImage: CollaboratorColor.swatchImage(for: peer.name, colorScheme: colorScheme))
                 }
             }
         } label: {
             Image(uiImage: CollaboratorColor.avatarStripImage(
-                names: visibleNames,
-                overflow: overflowCount,
-                colorScheme: colorScheme
+                names: names, overflow: max(0, peers.count - names.count), colorScheme: colorScheme
             ))
-            .accessibilityHidden(true)
         }
-        .accessibilityLabel("People in note")
-        .accessibilityValue((["\(localName), you"] + peers.map { $0.peer.name }).joined(separator: ". "))
+        .accessibilityLabel("People in this note")
     }
+
+
 }
 
 private struct WorkspaceSearchSheet: View {

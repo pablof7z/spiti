@@ -3,24 +3,26 @@ import NotesPeer
 import XCTest
 
 final class NotesPeerTests: XCTestCase {
-    func testNativePeerStoreRecoversSavedMarkdown() throws {
+    func testNativePeerStoreRecoversSavedMarkdownAndIdentity() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let database = directory.appendingPathComponent("notes.sqlite").path
 
-        func writeNote() throws -> NoteEntry {
+        func writeNote() throws -> String {
             let notes = try LocalNotes.open(path: database)
-            let note = try notes.createNote(parent: "Kitchen.md", label: "Groceries", markdown: "- [ ] Oats")
-            try notes.saveNote(documentId: note.id, markdown: "- [x] Oats")
-            return note
+            try notes.saveNote(path: "Kitchen/Groceries.md", markdown: "- [ ] Oats")
+            try notes.saveNote(path: "Kitchen/Groceries.md", markdown: "- [x] Oats")
+            return notes.endpointId()
         }
 
-        let note = try writeNote()
+        let endpoint = try writeNote()
         let reopened = try LocalNotes.open(path: database)
-        XCTAssertEqual(try reopened.notes().map(\.id), [note.id])
-        XCTAssertTrue(note.path.hasPrefix("Kitchen/"))
-        XCTAssertEqual(try reopened.loadNote(documentId: note.id), "- [x] Oats")
+        let note = try XCTUnwrap(reopened.notes().first)
+        XCTAssertEqual(note.path, "Kitchen/Groceries.md")
+        XCTAssertEqual(note.markdown, "- [x] Oats")
+        XCTAssertTrue(note.pending)
+        XCTAssertEqual(reopened.endpointId(), endpoint)
     }
 }

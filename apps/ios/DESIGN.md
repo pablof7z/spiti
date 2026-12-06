@@ -1,6 +1,6 @@
 # Household Notes interface
 
-Make it quick for a household member to open or start a plain-text note and keep writing while offline. After writing, they should be able to tell whether their text was saved locally and whether sharing needs attention. Use the [feature spec](../../specs/002-collaborative-ios-notes/spec.md) for acceptance scenarios and the [staging quickstart](../../specs/002-collaborative-ios-notes/quickstart.md#staging-acceptance) for device-to-device verification.
+Make it quick for a household member to open or start a plain-text note and keep writing while offline. After writing, they should be able to tell whether their text was saved locally and whether sharing needs attention. Use the [feature spec](../../specs/002-collaborative-ios-notes/spec.md) for the editor baseline and the [peer sync quickstart](../../specs/007-peer-workspace-sync/quickstart.md) for device-to-device verification.
 
 ## Patterns
 
@@ -22,12 +22,12 @@ The repository includes Wondelai's UX Heuristics 1.6.0 and iOS HIG Design 1.5.1,
 From the repository root, use a dedicated simulator for review. Choose an installed compact iPhone and use its UUID. Include an iPad for changes that affect layout or navigation there.
 
 ```sh
-xcodebuildmcp simulator-management list
+xcodebuildmcp simulator list
 xcodebuildmcp simulator test --scheme HouseholdNotesUIReview --configuration Debug \
   --simulator-id "$NOTES_SIMULATOR_ID" --derived-data-path build/notes-ui-review
 ```
 
-The review test uses a fresh local checkpoint and synthetic text. It exercises solo note creation, search, editing, relaunching, reopening, local save-failure recovery (`HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO=save-failure`), live collaboration with multiple peers (`HOUSEHOLD_NOTES_UI_REVIEW_LIVE=1`, `HOUSEHOLD_NOTES_UI_REVIEW_PEERS=3`), invite onboarding (`invite-welcome`), invite sharing (`share-invite`), and display-name settings. Accessibility audits run on settled screens. The test saves screenshots in the printed `.xcresult`. Open the bundle in Xcode to inspect the screen captures and any audit findings, or export the attachments to an ignored directory. [Apple accessibility audits](https://developer.apple.com/documentation/accessibility/performing-accessibility-audits-for-your-app)
+The review uses fresh local checkpoints and synthetic text. The standard tests exercise the workspace, linked notes, checklists, search, the welcome screen, and local save-failure recovery. The [trusted peer fixture](../../specs/007-peer-workspace-sync/quickstart.md#trusted-simulator-handoff) exercises the real invite and sync flows. Accessibility audits run on settled screens. The test saves screenshots in the printed `.xcresult`. Open the bundle in Xcode to inspect the screen captures and any audit findings, or export the attachments to an ignored directory. [Apple accessibility audits](https://developer.apple.com/documentation/accessibility/performing-accessibility-audits-for-your-app)
 
 ```sh
 xcrun xcresulttool export attachments --path "$NOTES_XCRESULT" \

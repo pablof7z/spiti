@@ -1,6 +1,45 @@
+import UIKit
 import XCTest
 
 final class BlockWorkspaceWorkflowTests: XCTestCase {
+    @MainActor
+    func testFreshPeerInviteAndNoteHandoff() throws {
+        continueAfterFailure = false
+        let environment = ProcessInfo.processInfo.environment
+        guard let invite = environment["NOTES_PEER_REVIEW_INVITE"] else {
+            throw XCTSkip("No isolated Kind2 fixture configured")
+        }
+        let reviewID = try XCTUnwrap(environment["NOTES_PEER_REVIEW_ID"])
+        let app = XCUIApplication()
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = reviewID
+        app.launchEnvironment["HOUSEHOLD_NOTES_PEER_REVIEW"] = "1"
+        app.launch()
+
+        XCTAssertTrue(app.staticTexts["Join Household Notes"].waitForExistence(timeout: 10))
+        capture("Fresh enrollment", in: app)
+        let inviteURL = try XCTUnwrap(URL(string: invite))
+        UIPasteboard.general.url = inviteURL
+        let paste = app.buttons["Paste invite link"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        let settings = app.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+
+        if let text = environment["NOTES_PEER_REVIEW_WRITE"] {
+            let editor = app.textViews.firstMatch
+            XCTAssertTrue(editor.waitForExistence(timeout: 5))
+            editor.tap()
+            editor.typeText(text)
+            XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", text))
+                .firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.images["waiting-to-share"].waitForNonExistence(timeout: 15))
+        } else if let text = environment["NOTES_PEER_REVIEW_EXPECT"] {
+            XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", text))
+                .firstMatch.waitForExistence(timeout: 15))
+        }
+        capture("Enrolled workspace", in: app)
+    }
+
     @MainActor
     func testReadmeUnlinkedAppendixSwipeDrillInAndCheckboxToggling() throws {
         continueAfterFailure = false

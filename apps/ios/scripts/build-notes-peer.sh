@@ -41,7 +41,10 @@ let package = Package(
         .target(
             name: "NotesPeer",
             dependencies: ["notes_peerFFI"],
-            linkerSettings: [.linkedFramework("Network"), .linkedFramework("SystemConfiguration")]
+            linkerSettings: [
+                .linkedFramework("Network"), .linkedFramework("SystemConfiguration"),
+                .linkedLibrary("resolv")
+            ]
         )
     ]
 )

@@ -15,6 +15,7 @@ iroh = "=1.6.0"
 loro = "=1.20.0"
 notes-peer = { path = "../../crates/notes-peer" }
 rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rustix = { version = "1", features = ["fs"] }
 tokio = { version = "1", features = ["macros", "rt", "signal", "time"] }

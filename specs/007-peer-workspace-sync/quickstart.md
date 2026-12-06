@@ -29,6 +29,15 @@ xcodebuildmcp simulator test --scheme HouseholdNotesUIReview --configuration Deb
 
 The Kind2 service test starts the Rust executable with a new state directory and Markdown root. It bootstraps the authority, issues and redeems an invite over the Loro membership room, and hands an edit from one fixture client to another across a Kind2 process restart. It also checks invite reuse and revocation. The executable currently binds loopback and accepts only explicitly named fixture identities. Use synthetic data.
 
+### Trusted simulator handoff
+
+For a separate local fixture, bootstrap a new state directory with `notes-kind2 bootstrap STATE` and create an empty Markdown directory. Launch each Debug simulator app with `HOUSEHOLD_NOTES_PEER_REVIEW=1` and its own UUID in `HOUSEHOLD_NOTES_UI_REVIEW_ID`. Read the public endpoint IDs with `notes-kind2 fixture-id PHONE_DATABASE`, using each app sandbox’s `tmp/HouseholdNotesUIReview/UUID/workspace.sqlite`. Start `notes-kind2 serve-local STATE MARKDOWN PORT ENDPOINT_A ENDPOINT_B`. Issue each invite with `notes-kind2 invite STATE "Synthetic member" INVITE_FILE PORT`. The app link is `household-notes://invite#peer.<invite-file-content>`.
+
+Exercise the native Paste action, write a synthetic note, and wait for confirmation. Close the first app and restart Kind2 with the same state and port. Enroll the second app and open the note. The targeted simulator test `BlockWorkspaceWorkflowTests/testFreshPeerInviteAndNoteHandoff` accepts this fixture through `NOTES_PEER_REVIEW_ID`, `NOTES_PEER_REVIEW_INVITE`, and either `NOTES_PEER_REVIEW_WRITE` or `NOTES_PEER_REVIEW_EXPECT` in the test runner environment. Use the iPhone app’s own Settings screen to create member invites; the operator command prepares fresh fixtures and initial enrollment.
+
+Kind2 reads the optional root `.household.json` with a `people` array of entries with `id` (UUID), `name`, and optional `detail`. It validates each file before updating the signed roster.
+
+
 Expect local tests for the real Iroh binding, upstream binary fixtures, frame bounds, room admission, replay, out-of-order imports, backpressure, paths and interrupted writes. Include engine restarts after each durable write boundary and before ACK. Confirm the shared core links on a device and simulator at the declared deployment floor.
 
 ## Real-device scenarios

@@ -24,7 +24,7 @@ pub enum Environment {
     Production,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WorkspaceIdentity {
     pub id: Uuid,
     pub environment: Environment,
@@ -33,7 +33,7 @@ pub struct WorkspaceIdentity {
     pub relay: RelayUrl,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Person {
     pub display_name: String,
     pub detail: Option<String>,
@@ -125,6 +125,10 @@ impl VerifiedRoster {
             .find(|grant| grant.endpoint == endpoint)
     }
 
+    pub fn endpoints(&self) -> impl Iterator<Item = EndpointId> + '_ {
+        self.roster.devices.iter().map(|grant| grant.endpoint)
+    }
+
     pub fn kind2(&self) -> EndpointId {
         self.kind2
     }
@@ -146,7 +150,7 @@ pub fn roster_sequence(proof: &[u8], workspace: &WorkspaceIdentity) -> Result<u6
     Ok(signed_roster(proof, workspace)?.sequence)
 }
 
-fn signed_roster(proof: &[u8], workspace: &WorkspaceIdentity) -> Result<Roster> {
+pub(crate) fn signed_roster(proof: &[u8], workspace: &WorkspaceIdentity) -> Result<Roster> {
     ensure!(
         proof.len() <= MAX_ROSTER_BYTES,
         "roster exceeds the join limit"
@@ -195,6 +199,31 @@ pub struct Invite {
 }
 
 impl Invite {
+    pub fn issue(
+        workspace: &WorkspaceIdentity,
+        roster: &VerifiedRoster,
+        issuer: &SecretKey,
+        display_name: String,
+        now: u64,
+    ) -> Result<Vec<u8>> {
+        let invite = Self {
+            id: Uuid::new_v4(),
+            workspace: workspace.id,
+            environment: workspace.environment,
+            issuer: issuer.public(),
+            person: Uuid::new_v4(),
+            display_name,
+            issued_at: now,
+            expires_at: now
+                .checked_add(INVITE_LIFETIME)
+                .context("invalid invite timestamp")?
+                .min(roster.expires_at()),
+        }
+        .sign(issuer)?;
+        Self::verify(&invite, workspace, roster, now)?;
+        Ok(invite)
+    }
+
     pub fn sign(&self, issuer: &SecretKey) -> Result<Vec<u8>> {
         ensure!(
             self.issuer == issuer.public(),

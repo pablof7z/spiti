@@ -1,7 +1,7 @@
 "use strict";
 
 const fragment = window.location.hash;
-if (/^#v1\.[A-Za-z0-9_-]{1,2048}$/.test(fragment)) {
+if (/^#peer\.[A-Za-z0-9_-]{1,2048}$/.test(fragment)) {
   const button = document.getElementById("open-invite");
   button.href = "household-notes://invite" + fragment;
   button.hidden = false;

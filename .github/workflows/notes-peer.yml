@@ -10,9 +10,12 @@ on:
       - apps/backend/Cargo.toml
       - apps/backend/src/**/*.rs
       - apps/backend/tests/**
+      - apps/backend/deploy/**
+      - apps/ios/HouseholdNotes/**
+      - apps/ios/HouseholdNotesTests/**
+      - apps/ios/HouseholdNotes.xcodeproj/**
       - apps/ios/scripts/build-notes-peer.sh
       - apps/ios/project.yml
-      - apps/ios/HouseholdNotesTests/NotesPeerTests.swift
       - .github/workflows/notes-peer.yml
   workflow_dispatch:
 

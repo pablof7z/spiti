@@ -1,7 +1,6 @@
 import Combine
-import CryptoKit
 import Foundation
-import Loro
+import NotesPeer
 
 struct DirectoryEntry: Equatable, Identifiable, Hashable {
     let path: String
@@ -21,91 +20,65 @@ struct WorkspaceSearchResult: Equatable, Identifiable, Hashable {
     var id: String { path }
 }
 
-struct WorkspaceClientFileSync: Codable, Equatable {
-    let path: String
-    let version: String?
-    let update: String?
-}
-
-struct WorkspaceServerFileSync: Codable, Equatable {
-    let path: String
-    let version: String
-    let update: String?
-}
-
-struct WorkspaceServerSyncResponse: Codable {
-    let files: [WorkspaceServerFileSync]
-    let deletedPaths: [String]
-    let roster: HouseholdRoster?
-}
-
-private struct WorkspaceMeta: Codable {
-    var displayName = ""
-    var roster: HouseholdRoster?
-    var serverVersions: [String: Data] = [:]
-    var pendingPaths: Set<String> = []
-}
-
 @MainActor
 final class WorkspaceStore: ObservableObject {
     @Published private(set) var paths: [String] = []
     @Published private(set) var revisionTick = 0
     @Published private(set) var displayName = ""
     @Published private(set) var roster: HouseholdRoster?
-    @Published private(set) var failedDrafts: [String: String] = [:]
     @Published private(set) var pendingPaths: Set<String> = []
 
-    let notesDirectory: URL
-    let loroDirectory: URL
-    private let metaURL: URL
-    private var meta: WorkspaceMeta
-    private var docs: [String: LoroDoc] = [:]
-    private let writeFile: (Data, URL) throws -> Void
+    let notes: LocalNotes
+    private let nameURL: URL
+    private let beforeSave: ((String) throws -> Void)?
+    private var markdown: [String: String] = [:]
+    private var failedDrafts: [String: String] = [:]
+    private var failedLinkSaves: [String: (String) -> Void] = [:]
 
     var didSave: (() -> Void)?
-    var onLocalDelta: ((String, Data) -> Void)?
 
-    init(
-        rootDirectory: URL,
-        writeFile: ((Data, URL) throws -> Void)? = nil
-    ) throws {
-        self.notesDirectory = rootDirectory.appendingPathComponent("notes", isDirectory: true)
-        self.loroDirectory = rootDirectory.appendingPathComponent("loro", isDirectory: true)
-        self.metaURL = rootDirectory.appendingPathComponent("workspace-meta.json")
-        self.writeFile = writeFile ?? { data, url in
-            var dir = url.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try? dir.setResourceValues(values)
-            try data.write(to: url, options: [.atomic, .completeFileProtection])
+    init(rootDirectory: URL, beforeSave: ((String) throws -> Void)? = nil) throws {
+        try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true,
+                                                attributes: [.protectionKey: FileProtectionType.complete])
+        var directory = rootDirectory
+        var resources = URLResourceValues()
+        resources.isExcludedFromBackup = true
+        try directory.setResourceValues(resources)
+        self.nameURL = directory.appendingPathComponent("display-name")
+        self.notes = try LocalNotes.open(path: directory.appendingPathComponent("workspace.sqlite").path)
+        self.beforeSave = beforeSave
+        self.displayName = (try? String(contentsOf: nameURL, encoding: .utf8)) ?? ""
+        try reload()
+    }
+
+    func reload() throws {
+        let saved = try notes.notes()
+        let files = Dictionary(saved.map { ($0.path, $0.markdown) }, uniquingKeysWith: { first, _ in first })
+        let pending = Set(saved.filter(\.pending).map(\.path))
+        let remoteRoster = try notes.roster().map { replica in
+            HouseholdRoster(currentMemberID: replica.currentMemberId.flatMap(UUID.init(uuidString:)),
+                            members: replica.members.compactMap { person in
+                guard let id = UUID(uuidString: person.id) else { return nil }
+                return HouseholdMember(id: id, name: person.name, detail: person.detail, active: person.active)
+            })
         }
-
-        try FileManager.default.createDirectory(at: notesDirectory, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: loroDirectory, withIntermediateDirectories: true)
-
-        if let data = try? Data(contentsOf: metaURL),
-           let decoded = try? JSONDecoder().decode(WorkspaceMeta.self, from: data) {
-            self.meta = decoded
-        } else {
-            self.meta = WorkspaceMeta()
+        if markdown != files {
+            markdown = files
+            paths = files.keys.sorted()
+            revisionTick += 1
         }
-        self.displayName = meta.displayName
-        self.roster = meta.roster
-        self.pendingPaths = meta.pendingPaths
-
-        loadExistingFilesFromDisk()
+        if pendingPaths != pending { pendingPaths = pending }
+        if let remoteRoster, roster != remoteRoster { roster = remoteRoster }
     }
 
     func exists(_ rawPath: String) -> Bool {
         guard let path = WorkspacePath.normalize(rawPath) else { return false }
-        return docs[path] != nil
+        return markdown[path] != nil
     }
 
     func text(for rawPath: String) -> String {
         guard let path = WorkspacePath.normalize(rawPath) else { return "" }
-        if let failed = failedDrafts[path] { return failed }
-        return docs[path]?.getText(id: "content").toString() ?? ""
+        return failedDrafts[path] ?? markdown[path] ?? ""
     }
 
     func isPending(_ rawPath: String) -> Bool {
@@ -122,64 +95,47 @@ final class WorkspaceStore: ObservableObject {
         !pendingPaths.isEmpty
     }
 
-    func setDisplayName(_ name: String, replacingCredential: Bool = false) throws {
+    func setDisplayName(_ name: String) throws {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw SyncFailure.invalidRequest }
-        var next = meta
-        next.displayName = trimmed
-        if replacingCredential { next.roster = nil }
-        try persistMeta(next)
-        displayName = next.displayName
-        roster = next.roster
+        guard !trimmed.isEmpty else { throw CocoaError(.validationMissingMandatoryProperty) }
+        try Data(trimmed.utf8).write(to: nameURL, options: [.atomic, .completeFileProtection])
+        displayName = trimmed
     }
 
-    func setRoster(_ newRoster: HouseholdRoster?) {
-        var next = meta
-        next.roster = newRoster
-        try? persistMeta(next)
-        roster = newRoster
+    #if DEBUG && targetEnvironment(simulator)
+    func setReviewRoster(_ roster: HouseholdRoster) {
+        self.roster = roster
     }
+    #endif
 
     func edit(_ rawPath: String, text newText: String) {
         guard let path = WorkspacePath.normalize(rawPath) else { return }
-        let doc = docs[path] ?? LoroDoc()
-        let isNew = docs[path] == nil
-        let beforeVV = doc.oplogVv()
-        let current = doc.getText(id: "content").toString()
-
-        if !isNew && current == newText && failedDrafts[path] == nil {
+        guard markdown[path] != newText || failedDrafts[path] != nil else { return }
+        if let retryLink = failedLinkSaves[path] {
+            failedDrafts[path] = newText
+            retryLink(newText)
             return
         }
-
         do {
-            if current != newText {
-                let textContainer = doc.getText(id: "content")
-                try textContainer.update(s: newText, options: UpdateOptions(timeoutMs: nil, useRefinedDiff: true))
-                doc.commit()
-            }
-            let snapshot = try doc.export(mode: .snapshot)
-            let delta = isNew ? snapshot : try doc.export(mode: .updates(from: beforeVV))
-
-            try writeMarkdownAndSnapshot(path: path, markdown: newText, snapshot: snapshot)
-
-            docs[path] = doc
-            failedDrafts.removeValue(forKey: path)
-
-            var nextMeta = meta
-            nextMeta.pendingPaths.insert(path)
-            try persistMeta(nextMeta)
-            pendingPaths = nextMeta.pendingPaths
-            refreshPaths()
-            revisionTick += 1
-
-            if !delta.isEmpty {
-                onLocalDelta?(path, delta)
-            }
-            didSave?()
+            try beforeSave?(newText)
+            try notes.saveNote(path: path, markdown: newText)
+            didWrite([path: newText])
         } catch {
             failedDrafts[path] = newText
             revisionTick += 1
         }
+    }
+
+    private func didWrite(_ updates: [String: String]) {
+        for (path, text) in updates {
+            markdown[path] = text
+            failedDrafts.removeValue(forKey: path)
+            failedLinkSaves.removeValue(forKey: path)
+            pendingPaths.insert(path)
+        }
+        paths = markdown.keys.sorted()
+        revisionTick += 1
+        didSave?()
     }
 
     func retrySave(_ rawPath: String) {
@@ -223,8 +179,6 @@ final class WorkspaceStore: ObservableObject {
                 childContent = withCreator
             }
         }
-        edit(targetPath, text: childContent)
-
         let parentSource = text(for: parentPath)
         let parentDoc = NoteDocument(parentSource)
         let currentBlocks = MarkdownBlocks.parse(parentDoc.body)
@@ -236,8 +190,18 @@ final class WorkspaceStore: ObservableObject {
         let relLink = WorkspacePath.relativeLink(from: parentPath, to: targetPath)
         let updatedBody = MarkdownBlocks.promoteItemToLink(in: parentDoc.body, block: matchingBlock, relativeLink: relLink)
         let updatedParent = parentDoc.replacingBody(with: updatedBody)
-        if updatedParent != parentSource {
-            edit(parentPath, text: updatedParent)
+        do {
+            try beforeSave?(childContent)
+            try notes.saveLinkedNote(parent: parentPath, parentMarkdown: updatedParent,
+                                     child: targetPath, childMarkdown: childContent)
+            didWrite([targetPath: childContent, parentPath: updatedParent])
+        } catch {
+            failedDrafts[targetPath] = childContent
+            failedLinkSaves[targetPath] = { [weak self] draft in
+                self?.promotePendingSubNote(parentPath: parentPath, block: block,
+                                            targetPath: targetPath, initialText: draft)
+            }
+            revisionTick += 1
         }
     }
 
@@ -314,149 +278,4 @@ final class WorkspaceStore: ObservableObject {
         return results
     }
 
-    // MARK: - Loro Sync
-
-    func prepareSyncPayload() -> [WorkspaceClientFileSync] {
-        var payload: [WorkspaceClientFileSync] = []
-        for path in paths {
-            guard let doc = docs[path] else { continue }
-            let currentVVData = doc.oplogVv().encode()
-            let versionB64 = currentVVData.base64EncodedString()
-            var updateB64: String?
-
-            if pendingPaths.contains(path) || meta.serverVersions[path] == nil {
-                if let lastServerData = meta.serverVersions[path],
-                   let lastServerVV = try? VersionVector.decode(bytes: lastServerData),
-                   let diff = try? doc.export(mode: .updates(from: lastServerVV)),
-                   !diff.isEmpty {
-                    updateB64 = diff.base64EncodedString()
-                } else if let snap = try? doc.export(mode: .snapshot), !snap.isEmpty {
-                    updateB64 = snap.base64EncodedString()
-                }
-            }
-
-            payload.append(WorkspaceClientFileSync(path: path, version: versionB64, update: updateB64))
-        }
-        return payload
-    }
-
-    func applySyncResponse(_ response: WorkspaceServerSyncResponse) throws {
-        guard failedDrafts.isEmpty else { throw CocoaError(.fileWriteOutOfSpace) }
-        var nextMeta = meta
-        if let newRoster = response.roster {
-            nextMeta.roster = newRoster
-        }
-
-        for deleted in response.deletedPaths {
-            guard let path = WorkspacePath.normalize(deleted) else { continue }
-            if !nextMeta.pendingPaths.contains(path) {
-                docs.removeValue(forKey: path)
-                nextMeta.serverVersions.removeValue(forKey: path)
-                try? FileManager.default.removeItem(at: markdownURL(for: path))
-                try? FileManager.default.removeItem(at: snapshotURL(for: path))
-            }
-        }
-
-        for file in response.files {
-            guard let path = WorkspacePath.normalize(file.path) else { continue }
-            let doc = docs[path] ?? LoroDoc()
-            if let updateB64 = file.update, let bytes = Data(base64Encoded: updateB64), !bytes.isEmpty {
-                _ = try doc.import(bytes: bytes)
-                doc.commit()
-            }
-            let markdown = doc.getText(id: "content").toString()
-            let snapshot = try doc.export(mode: .snapshot)
-            try writeMarkdownAndSnapshot(path: path, markdown: markdown, snapshot: snapshot)
-            docs[path] = doc
-
-            if let serverVV = Data(base64Encoded: file.version) {
-                nextMeta.serverVersions[path] = serverVV
-                if doc.oplogVv().encode() == serverVV {
-                    nextMeta.pendingPaths.remove(path)
-                }
-            } else {
-                nextMeta.pendingPaths.remove(path)
-            }
-        }
-
-        try persistMeta(nextMeta)
-        roster = nextMeta.roster
-        pendingPaths = nextMeta.pendingPaths
-        refreshPaths()
-        revisionTick += 1
-    }
-
-    func applyLiveDelta(path rawPath: String, bytes: Data) {
-        guard let path = WorkspacePath.normalize(rawPath), !bytes.isEmpty else { return }
-        let doc = docs[path] ?? LoroDoc()
-        do {
-            _ = try doc.import(bytes: bytes)
-            doc.commit()
-            let markdown = doc.getText(id: "content").toString()
-            let snapshot = try doc.export(mode: .snapshot)
-            try writeMarkdownAndSnapshot(path: path, markdown: markdown, snapshot: snapshot)
-            docs[path] = doc
-            refreshPaths()
-            revisionTick += 1
-        } catch {
-            // Leave existing local state intact on malformed delta.
-        }
-    }
-
-    // MARK: - Disk Persistence
-
-    private func loadExistingFilesFromDisk() {
-        guard let enumerator = FileManager.default.enumerator(
-            at: notesDirectory,
-            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
-            options: [.skipsHiddenFiles]
-        ) else { return }
-
-        let rootPath = notesDirectory.standardizedFileURL.path
-        for case let fileURL as URL in enumerator {
-            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
-                  values.isRegularFile == true, values.isSymbolicLink != true else { continue }
-            let full = fileURL.standardizedFileURL.path
-            guard full.hasPrefix(rootPath + "/") else { continue }
-            let rel = String(full.dropFirst(rootPath.count + 1))
-            guard let normalized = WorkspacePath.normalize(rel) else { continue }
-
-            let doc = LoroDoc()
-            if let snapData = try? Data(contentsOf: snapshotURL(for: normalized)), !snapData.isEmpty {
-                _ = try? doc.import(bytes: snapData)
-            }
-            if let diskText = try? String(contentsOf: fileURL, encoding: .utf8) {
-                let current = doc.getText(id: "content").toString()
-                if current != diskText {
-                    try? doc.getText(id: "content").update(s: diskText, options: UpdateOptions(timeoutMs: nil, useRefinedDiff: true))
-                    doc.commit()
-                }
-            }
-            docs[normalized] = doc
-        }
-        refreshPaths()
-    }
-
-    private func refreshPaths() {
-        paths = docs.keys.sorted()
-    }
-
-    private func markdownURL(for path: String) -> URL {
-        notesDirectory.appendingPathComponent(path)
-    }
-
-    private func snapshotURL(for path: String) -> URL {
-        let digest = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
-        return loroDirectory.appendingPathComponent("\(digest).loro")
-    }
-
-    private func writeMarkdownAndSnapshot(path: String, markdown: String, snapshot: Data) throws {
-        try writeFile(Data(markdown.utf8), markdownURL(for: path))
-        try writeFile(snapshot, snapshotURL(for: path))
-    }
-
-    private func persistMeta(_ next: WorkspaceMeta) throws {
-        try writeFile(try JSONEncoder().encode(next), metaURL)
-        meta = next
-    }
 }

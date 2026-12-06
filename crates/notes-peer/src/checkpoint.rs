@@ -50,6 +50,10 @@ impl CheckpointStore {
                  peer_id BLOB NOT NULL CHECK (length(peer_id) = 8)
              ) STRICT;
              INSERT OR IGNORE INTO local_author VALUES (1, randomblob(8));
+             CREATE TABLE IF NOT EXISTS peer_setting (
+                 name TEXT PRIMARY KEY NOT NULL,
+                 value BLOB NOT NULL
+             ) STRICT;
              CREATE TABLE IF NOT EXISTS room_checkpoint (
                  room TEXT PRIMARY KEY NOT NULL,
                  snapshot BLOB NOT NULL,
@@ -86,6 +90,34 @@ impl CheckpointStore {
             [room],
             |row| row.get(0),
         )?)
+    }
+
+    pub(crate) fn setting(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT value FROM peer_setting WHERE name = ?",
+                [name],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn insert_setting(&self, name: &str, value: &[u8]) -> Result<Vec<u8>> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO peer_setting VALUES (?, ?)",
+            params![name, value],
+        )?;
+        self.setting(name)?.context("missing local setting")
+    }
+
+    pub(crate) fn set_setting(&self, name: &str, value: &[u8]) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO peer_setting VALUES (?1, ?2)
+             ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+            params![name, value],
+        )?;
+        Ok(())
     }
 
     pub fn load(&self, room: &str) -> Result<RoomCheckpoint> {

@@ -1,3 +1,4 @@
+import NotesPeer
 import SwiftUI
 
 private enum AppLoadState {
@@ -18,23 +19,14 @@ private final class SimulatedWorkspaceSaveFault {
     private var lastFailedContent: String?
     private var recovered = false
 
-    func write(_ data: Data, to url: URL) throws {
-        if url.pathExtension == "md", !recovered,
-           let text = String(data: data, encoding: .utf8),
-           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if text == lastFailedContent {
-                recovered = true
-            } else {
-                lastFailedContent = text
-                throw CocoaError(.fileWriteOutOfSpace)
-            }
+    func check(_ text: String) throws {
+        guard !recovered, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if text == lastFailedContent {
+            recovered = true
+        } else {
+            lastFailedContent = text
+            throw CocoaError(.fileWriteOutOfSpace)
         }
-        var directory = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var properties = URLResourceValues()
-        properties.isExcludedFromBackup = true
-        try? directory.setResourceValues(properties)
-        try data.write(to: url, options: [.atomic, .completeFileProtection])
     }
 }
 #endif
@@ -44,13 +36,13 @@ struct HouseholdNotesApp: App {
     @Environment(\.scenePhase) private var phase
     @State private var loadState: AppLoadState = .loading
     @State private var incomingURL: URL?
-    private let credential = InstallationCredential()
-
-    private var origin: URL? {
+    private var sharingEnabled: Bool {
         #if HOUSEHOLD_STAGING
-        NotesInvite.stagingOrigin
+        true
+        #elseif DEBUG && targetEnvironment(simulator)
+        ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_PEER_REVIEW"] == "1"
         #else
-        nil
+        false
         #endif
     }
 
@@ -95,8 +87,7 @@ struct HouseholdNotesApp: App {
             ProgressView("Opening notes…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .ready(let sync):
-            HouseholdNotesRoot(sync: sync, credential: credential,
-                               inviteEnabled: origin != nil, incomingURL: $incomingURL)
+            HouseholdNotesRoot(sync: sync, incomingURL: $incomingURL)
         case .failed:
             ContentUnavailableView {
                 Label("Notes unavailable", systemImage: "exclamationmark.triangle")
@@ -114,7 +105,7 @@ struct HouseholdNotesApp: App {
 
     private func openNotes() {
         var directory = URL.applicationSupportDirectory
-            .appendingPathComponent("HouseholdNotesWorkspace", isDirectory: true)
+            .appendingPathComponent("HouseholdNotesPeer", isDirectory: true)
         #if DEBUG && targetEnvironment(simulator)
         if let value = ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_ID"],
            let reviewID = UUID(uuidString: value) {
@@ -129,14 +120,12 @@ struct HouseholdNotesApp: App {
             #if DEBUG && targetEnvironment(simulator)
             if reviewScenario == .saveFailure {
                 let fault = SimulatedWorkspaceSaveFault()
-                store = try WorkspaceStore(rootDirectory: directory) { data, url in
-                    try fault.write(data, to: url)
-                }
+                store = try WorkspaceStore(rootDirectory: directory, beforeSave: fault.check)
             } else {
                 store = try WorkspaceStore(rootDirectory: directory)
             }
             if ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_ROSTER"] == "1" {
-                store.setRoster(Self.reviewRoster)
+                store.setReviewRoster(Self.reviewRoster)
             }
             if reviewScenario == .sampleWorkspace, store.paths.isEmpty {
                 store.edit("README.md", text: """
@@ -158,7 +147,7 @@ struct HouseholdNotesApp: App {
             return
         }
 
-        let coordinator = WorkspaceSyncCoordinator(store: store, origin: origin, credential: credential)
+        let coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
         loadState = .ready(coordinator)
         coordinator.setActive(phase == .active)
     }
@@ -177,28 +166,34 @@ struct HouseholdNotesApp: App {
 
 private struct HouseholdNotesRoot: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    let credential: InstallationCredential
-    let inviteEnabled: Bool
     @Binding var incomingURL: URL?
-    @State private var hasCredential: Bool
+    @State private var needsFirstInvite = true
+    @State private var showingNewInvite = false
+    @State private var joining = false
     @State private var message: String?
-
-    init(sync: WorkspaceSyncCoordinator, credential: InstallationCredential, inviteEnabled: Bool,
-         incomingURL: Binding<URL?>) {
-        self.sync = sync
-        self.credential = credential
-        self.inviteEnabled = inviteEnabled
-        _incomingURL = incomingURL
-        _hasCredential = State(initialValue: inviteEnabled && (try? credential.read()) != nil)
-    }
 
     var body: some View {
         Group {
-            if needsInvite {
-                InviteWelcomeView(rejected: hasCredential, accept: accept, onInvalidPaste: invalidPaste)
+            if sync.sharingEnabled && needsFirstInvite {
+                inviteScreen(rejected: false)
             } else {
-                WorkspaceRootView(store: sync.store, sync: sync, credential: credential, showsApproval: inviteEnabled)
+                WorkspaceRootView(store: sync.store, sync: sync) {
+                    showingNewInvite = true
+                }
             }
+        }
+        .onAppear { needsFirstInvite = sync.store.roster?.currentMember == nil }
+        .sheet(isPresented: $showingNewInvite) {
+            NavigationStack {
+                inviteScreen(rejected: true)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { showingNewInvite = false }
+                                .disabled(joining)
+                        }
+                    }
+            }
+            .interactiveDismissDisabled(joining)
         }
         .onChange(of: incomingURL, initial: true) { _, url in
             guard let url else { return }
@@ -214,69 +209,60 @@ private struct HouseholdNotesRoot: View {
         }
     }
 
-    private var needsInvite: Bool {
-        inviteEnabled && (!hasCredential || sync.status == .approvalRequired)
-    }
-
-    private func invalidPaste() {
-        message = "Clipboard doesn’t contain a Household Notes invite link. Copy an invite link and try again."
+    private func inviteScreen(rejected: Bool) -> some View {
+        InviteWelcomeView(rejected: rejected, accept: accept, onInvalidPaste: {
+            message = "Clipboard doesn’t contain a Household Notes invite link."
+        })
+        .disabled(joining)
+        .safeAreaInset(edge: .bottom) {
+            if joining {
+                ProgressView("Joining household…")
+                    .padding()
+            }
+        }
     }
 
     @discardableResult
     private func accept(_ url: URL) -> Bool {
-        guard inviteEnabled, let invite = NotesInvite(url: url) else {
+        guard !joining else { return false }
+        guard sync.sharingEnabled, let invite = NotesInvite(url: url) else {
             message = "This code or link isn’t a Household Notes invite."
             return false
         }
-        guard needsInvite else {
+        guard needsFirstInvite || sync.status == .approvalRequired else {
             message = "This device is already set up."
             return false
         }
-        do {
-            try sync.store.setDisplayName(invite.name, replacingCredential: true)
-            try credential.save(invite.credential)
-            hasCredential = true
-            sync.credentialChanged()
-            return true
-        } catch {
-            message = "Couldn’t save the invite. Try opening it again."
-            return false
+        joining = true
+        Task {
+            defer { joining = false }
+            do {
+                try await sync.enroll(invite)
+                needsFirstInvite = false
+                showingNewInvite = false
+            } catch WorkspaceError.InvalidInvite {
+                message = "This invite is for a different workspace."
+            } catch WorkspaceError.ApprovalRequired {
+                message = "This invite may have expired or already been used. Ask for a new invite."
+            } catch {
+                message = "Couldn’t reach the household. Check your connection and open the invite again."
+            }
         }
+        return true
     }
 }
 
 #if DEBUG && targetEnvironment(simulator)
 private struct ReviewInviteWelcomeHost: View {
-    @State private var message: String?
-
     var body: some View {
-        InviteWelcomeView(rejected: false, accept: { url in
-            if let invite = NotesInvite(url: url) {
-                message = "Accepted invite for \(invite.name)."
-                return true
-            }
-            message = "This code or link isn’t a Household Notes invite."
-            return false
-        }, onInvalidPaste: {
-            message = "Clipboard doesn’t contain a Household Notes invite link. Copy an invite link and try again."
-        })
-        .alert("Household Notes invite", isPresented: Binding(
-            get: { message != nil }, set: { if !$0 { message = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(message ?? "")
-        }
+        InviteWelcomeView(rejected: false, accept: { NotesInvite(url: $0) != nil })
     }
 }
 
 private struct ReviewShareInviteHost: View {
-    private let syntheticToken = String(repeating: "A", count: 43)
-
     var body: some View {
         NavigationStack {
-            ShareInviteView(credential: InstallationCredential(service: "HouseholdNotesUIReview.Synthetic"),
-                            overrideToken: syntheticToken)
+            ShareInviteView(issue: { _ in try NotesInvite(token: "synthetic-peer-invite").link })
         }
     }
 }

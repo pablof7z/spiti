@@ -32,6 +32,29 @@ impl Kind2Workspace {
         self.note_path(room).map(|path| path.is_some())
     }
 
+    pub fn reconcile_files(&mut self) -> Result<()> {
+        let mut paths = self.files.list()?;
+        let catalog = Catalog::load(&self.store.load(CATALOG_ROOM)?.document)?;
+        paths.extend(
+            catalog
+                .entries()
+                .map(|entry| entry.path.as_str().to_owned()),
+        );
+        for path in paths {
+            if self
+                .reconcile_external(&WorkspacePath::parse(&path)?)
+                .is_err()
+            {
+                eprintln!("Markdown reconciliation deferred");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn people_file(&self) -> Result<Option<String>> {
+        self.files.people_file()
+    }
+
     /// Incorporates one observed on-disk path. Editors work against the version
     /// last projected there, so their edits branch from that version.
     pub fn reconcile_external(&mut self, path: &WorkspacePath) -> Result<()> {
@@ -50,6 +73,10 @@ impl Kind2Workspace {
                 catalog.insert(&catalog_doc.document, id, path)?;
                 let room = format!("note/{id}");
                 let checkpoint = self.store.load(&room)?;
+                checkpoint
+                    .document
+                    .get_map("note")
+                    .insert("created", true)?;
                 checkpoint.document.get_text("content").insert(0, &text)?;
                 checkpoint.document.commit();
                 let projection = FileProjection {
@@ -74,18 +101,23 @@ impl Kind2Workspace {
         let room = format!("note/{}", entry.document);
         let checkpoint = self.store.load(&room)?;
         let projection = self.store.projection(&room)?;
-        let Some(text) = contents else {
+        let Some(mut text) = contents else {
             // Absence on a peer that has yet to materialize the note is normal.
-            if let Some(mut job) = projection.filter(|job| job.expected.is_some()) {
-                catalog.delete(&catalog_doc.document, entry.document)?;
-                job.expected = None;
-                job.pending = false;
-                self.store
-                    .save_with_projection(&[(CATALOG_ROOM, &catalog_doc)], Some(&job))?;
+            if let Some(mut job) = projection {
+                if job.expected.is_some() {
+                    catalog.delete(&catalog_doc.document, entry.document)?;
+                    job.expected = None;
+                    job.pending = false;
+                    self.store
+                        .save_with_projection(&[(CATALOG_ROOM, &catalog_doc)], Some(&job))?;
+                } else if job.pending {
+                    self.finish_projection(job, &checkpoint)?;
+                }
             }
             return Ok(());
         };
         let observed = blake3::hash(text.as_bytes()).to_hex().to_string();
+        let mut displaced_edit = None;
         if let Some(previous) = projection.as_ref() {
             if previous.expected.as_ref() == Some(&observed) {
                 if previous.pending {
@@ -94,7 +126,20 @@ impl Kind2Workspace {
                 return Ok(());
             }
             if previous.pending && checkpoint.document.get_text("content").to_string() == text {
-                return self.finish_projection(previous.clone(), &checkpoint);
+                if let Some(displaced) = self.files.displaced(path, previous.job)? {
+                    let hash = blake3::hash(displaced.as_bytes());
+                    let matching_expected = previous
+                        .expected
+                        .as_ref()
+                        .is_some_and(|expected| expected == &hash.to_hex().to_string());
+                    if !matching_expected && displaced != text {
+                        displaced_edit = Some((previous.job, hash));
+                        text = displaced;
+                    }
+                }
+                if displaced_edit.is_none() {
+                    return self.finish_projection(previous.clone(), &checkpoint);
+                }
             }
         }
         let base = projection
@@ -126,7 +171,11 @@ impl Kind2Workspace {
         };
         self.store
             .save_with_projection(&[(&job.room, &checkpoint)], Some(&job))?;
-        self.finish_projection(job, &checkpoint)
+        self.finish_projection(job, &checkpoint)?;
+        if let Some((id, hash)) = displaced_edit {
+            self.files.remove_displaced(path, id, hash)?;
+        }
+        Ok(())
     }
 
     fn note_path(&self, room: &str) -> Result<Option<WorkspacePath>> {

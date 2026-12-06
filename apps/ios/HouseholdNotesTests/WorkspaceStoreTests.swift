@@ -1,4 +1,3 @@
-import Loro
 import XCTest
 @testable import HouseholdNotes
 
@@ -58,38 +57,21 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(store.unlinkedEntries(for: "project1.md").map(\.path), ["project1/extra.md"])
     }
 
-    func testLoroOfflineEditsMergeWithoutConflict() throws {
-        let dirA = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let dirB = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer {
-            try? FileManager.default.removeItem(at: dirA)
-            try? FileManager.default.removeItem(at: dirB)
+    func testFailedSaveKeepsDraftAndRetryPersistsIt() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var storageFull = true
+        let store = try WorkspaceStore(rootDirectory: directory) { _ in
+            if storageFull { throw CocoaError(.fileWriteOutOfSpace) }
         }
-
-        let storeA = try WorkspaceStore(rootDirectory: dirA)
-        let storeB = try WorkspaceStore(rootDirectory: dirB)
-
-        storeA.edit("README.md", text: "List\n- [ ] Shampoo\n- [ ] Flight ticket")
-        let initialPayload = storeA.prepareSyncPayload()
-        let initialBytes = Data(base64Encoded: initialPayload[0].update!)!
-        storeB.applyLiveDelta(path: "README.md", bytes: initialBytes)
-        XCTAssertEqual(storeB.text(for: "README.md"), "List\n- [ ] Shampoo\n- [ ] Flight ticket")
-
-        // Both edit independently offline
-        var deltaA = Data()
-        storeA.onLocalDelta = { _, bytes in deltaA = bytes }
-        storeA.edit("README.md", text: "List\n- [x] Shampoo\n- [ ] Flight ticket")
-
-        var deltaB = Data()
-        storeB.onLocalDelta = { _, bytes in deltaB = bytes }
-        storeB.edit("README.md", text: "List\n- [ ] Shampoo\n- [ ] Flight ticket\n* project1")
-
-        // Exchange Loro deltas
-        storeA.applyLiveDelta(path: "README.md", bytes: deltaB)
-        storeB.applyLiveDelta(path: "README.md", bytes: deltaA)
-
-        XCTAssertEqual(storeA.text(for: "README.md"), storeB.text(for: "README.md"))
-        XCTAssertTrue(storeA.text(for: "README.md").contains("- [x] Shampoo"))
-        XCTAssertTrue(storeA.text(for: "README.md").contains("* project1"))
+        store.edit("README.md", text: "Offline draft")
+        XCTAssertTrue(store.didFailSave("README.md"))
+        XCTAssertEqual(store.text(for: "README.md"), "Offline draft")
+        XCTAssertFalse(try WorkspaceStore(rootDirectory: directory).exists("README.md"))
+        storageFull = false
+        store.retrySave("README.md")
+        let reopened = try WorkspaceStore(rootDirectory: directory)
+        XCTAssertEqual(reopened.text(for: "README.md"), "Offline draft")
+        XCTAssertTrue(reopened.isPending("README.md"))
     }
 }

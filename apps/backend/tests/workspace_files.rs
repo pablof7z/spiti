@@ -170,3 +170,61 @@ fn external_delete_and_recreation_never_reuse_the_old_note() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn recovers_an_external_save_displaced_by_projection() -> Result<()> {
+    use notes_kind2::workspace_peer::Kind2Workspace;
+    use notes_peer::{
+        checkpoint::{CheckpointStore, RoomStore},
+        workspace::{CATALOG_ROOM, Catalog},
+    };
+
+    let directory = tempdir()?;
+    let markdown = directory.path().join("notes");
+    fs::create_dir(&markdown)?;
+    let checkpoint_path = directory.path().join("checkpoint.sqlite");
+    let file = markdown.join("README.md");
+    let path = WorkspacePath::parse("README.md")?;
+
+    fs::write(&file, "Before\nSecond line\n")?;
+    let mut store = Kind2Workspace::open(&checkpoint_path, &markdown)?;
+    store.reconcile_external(&path)?;
+    let catalog = store.load_room(CATALOG_ROOM)?;
+    let id = Catalog::load(&catalog.document)?
+        .entries()
+        .next()
+        .unwrap()
+        .document;
+    let room = format!("note/{id}");
+    let note = store.load_room(&room)?;
+    note.document
+        .get_text("content")
+        .insert(0, "Phone edit\n")?;
+    fs::write(&file, "Before\nFilesystem edit\n")?;
+    assert!(store.persist_room(&room, &note).is_err());
+    let saved = CheckpointStore::open(&checkpoint_path)?
+        .projection(&room)?
+        .unwrap();
+
+    // Reconstruct the durable state after an atomic exchange displaced an editor's save.
+    let sibling = markdown.join(format!(".household-write-{}", saved.job));
+    fs::rename(&file, &sibling)?;
+    fs::write(&file, note.document.get_text("content").to_string())?;
+    drop(store);
+
+    let mut store = Kind2Workspace::open(&checkpoint_path, &markdown)?;
+    store.reconcile_files()?;
+    let text = fs::read_to_string(&file)?;
+    assert!(text.contains("Phone edit"));
+    assert!(text.contains("Filesystem edit"));
+    assert!(!sibling.exists());
+    assert_eq!(
+        store
+            .load_room(&room)?
+            .document
+            .get_text("content")
+            .to_string(),
+        text
+    );
+    Ok(())
+}

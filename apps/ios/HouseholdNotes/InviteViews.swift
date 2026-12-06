@@ -1,14 +1,13 @@
 import AVFoundation
 import CoreImage.CIFilterBuiltins
+import CoreTransferable
 import SwiftUI
 import VisionKit
 
 struct ShareInviteView: View {
-    let credential: InstallationCredential
-    var overrideToken: String? = nil
+    let issue: (String) throws -> URL
     @State private var name = ""
     @State private var link: URL?
-    @State private var issuing = false
     @State private var problem: String?
     @FocusState private var isNameFocused: Bool
 
@@ -18,10 +17,6 @@ struct ShareInviteView: View {
 
     private var nameTooLong: Bool {
         trimmedName.utf8.count > NotesInvite.maxNameUTF8Bytes
-    }
-
-    private var activeToken: String? {
-        overrideToken ?? (try? credential.read())
     }
 
     var body: some View {
@@ -39,14 +34,12 @@ struct ShareInviteView: View {
                     .focused($isNameFocused)
                     .onSubmit { isNameFocused = false }
                     .accessibilityLabel("Recipient’s display name")
-                    .disabled(issuing)
-                if link == nil {
+                    if link == nil {
                     Button(problem == nil ? "Create invite" : "Retry") {
                         isNameFocused = false
-                        Task { await issueInvite() }
+                        issueInvite()
                     }
-                    .disabled(issuing || trimmedName.isEmpty || nameTooLong || activeToken == nil)
-                    if issuing { ProgressView("Creating invite…") }
+                    .disabled(trimmedName.isEmpty || nameTooLong)
                     if let problem { Text(problem).foregroundStyle(.secondary) }
                 }
             } footer: {
@@ -56,9 +49,6 @@ struct ShareInviteView: View {
                 } else if trimmedName.isEmpty {
                     Text("Enter a display name to generate a QR code and shareable invite link.")
                         .foregroundStyle(.primary)
-                } else if activeToken == nil {
-                    Text("This device doesn’t have an active invite credential yet.")
-                        .foregroundStyle(.red)
                 }
             }
 
@@ -89,27 +79,12 @@ struct ShareInviteView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    @MainActor
-    private func issueInvite() async {
-        guard !issuing else { return }
-        issuing = true
+    private func issueInvite() {
         problem = nil
-        defer { issuing = false }
         do {
-            try Task.checkCancellation()
-            let issued: String
-            if let overrideToken {
-                issued = overrideToken
-            } else {
-                guard let token = try credential.read() else { throw SyncFailure.approvalRequired }
-                issued = try await SyncClient(origin: NotesInvite.stagingOrigin).issueInvite(token: token)
-            }
-            guard let invite = NotesInvite(name: trimmedName, credential: issued) else { throw SyncFailure.invalidRequest }
-            link = invite.link
-        } catch SyncFailure.approvalRequired {
-            problem = "This device needs approval before it can create an invite."
+            link = try issue(trimmedName)
         } catch {
-            problem = "Couldn’t create the invite. Check your connection and try again."
+            problem = "Couldn’t create the invite. Reconnect to Household Notes and try again."
         }
     }
 }
@@ -148,21 +123,24 @@ struct InviteWelcomeView: View {
     @State private var problem: String?
     @State private var canOpenSettings = false
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                Image(systemName: "person.crop.circle.badge.plus")
-                    .font(.system(.largeTitle))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
+                if !typeSize.isAccessibilitySize {
+                    Image(systemName: "person.crop.circle.badge.plus")
+                        .font(.system(.largeTitle))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
                 Text("Join Household Notes")
                     .font(.title2.weight(.bold))
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(rejected ? "This invite can no longer sync. Ask someone for a new one."
-                              : "Ask someone in your household for an invite, then scan their QR code or open their link.")
+                Text(rejected ? "Ask someone in your household for a new invite."
+                              : "Open, paste, or scan an invite from your household.")
                     .font(.subheadline)
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
@@ -175,9 +153,8 @@ struct InviteWelcomeView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(HighContrastTint.accent)
                 .padding(.top, 4)
-                PasteButton(payloadType: String.self) { values in
-                    guard let value = values.first,
-                          let url = NotesInvite.extract(from: value) else {
+                PasteButton(payloadType: PastedInvite.self) { values in
+                    guard let url = values.lazy.compactMap({ NotesInvite.extract(from: $0.text) }).first else {
                         onInvalidPaste()
                         return
                     }
@@ -240,6 +217,15 @@ struct InviteWelcomeView: View {
             return
         }
         scanning = true
+    }
+}
+
+private struct PastedInvite: Transferable {
+    let text: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        ProxyRepresentation(importing: { (url: URL) in PastedInvite(text: url.absoluteString) })
+        ProxyRepresentation(importing: { (text: String) in PastedInvite(text: text) })
     }
 }
 
