@@ -12,6 +12,6 @@ notes-kind2 serve "$HOME/.local/state/household" "$HOME/Sync/household"
 
 Leave `serve` running to keep the notes reachable while the iPhones are offline. The folder contains the synced Markdown and `.household.json`. Changes to Markdown and the people file are incorporated into the replica. An enrolled folder peer can create an additional invite with `notes-kind2 invite STATE OUTPUT DISPLAY_NAME`.
 
-Run the Rust workspace checks with `cargo test --locked --workspace`. To exercise public Iroh discovery with disposable groups, also run `cargo test --locked -p notes-peer an_ordinary_peer_remains_available_over_public_iroh -- --ignored`.
+Run the Rust workspace checks with `cargo test --locked --workspace`. To verify that the folder peer keeps serving after a restart with the creator offline, run `cargo test --locked -p notes-kind2 --test peer_service -- --ignored`. This check uses disposable data and public Iroh discovery.
 
 On an iPhone simulator, use the `HouseholdNotesUIReview` scheme to exercise Settings, create and join entry points, invite generation, and unlink. The test `testCreateInviteUnlinkAndReopenNotes` captures the changed screens.
