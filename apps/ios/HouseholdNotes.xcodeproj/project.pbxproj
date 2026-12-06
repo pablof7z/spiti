@@ -10,6 +10,7 @@
 		08407BFEA82C4AA7608BDE09 /* WorkspaceStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18940B7D63F4B3A869153799 /* WorkspaceStoreTests.swift */; };
 		0E417C5C7F282147486D8F5F /* WorkspacePathTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA2DEEB4F366E4105E7B000B /* WorkspacePathTests.swift */; };
 		173008B9AEC8AD739C726133 /* NotesPeer in Frameworks */ = {isa = PBXBuildFile; productRef = F26963CA7E8ECDB9EE83F7E7 /* NotesPeer */; };
+		232179075D28CB396E41A986 /* NotesFolder.swift in Sources */ = {isa = PBXBuildFile; fileRef = F865F5B6B6146D19650C735D /* NotesFolder.swift */; };
 		23250D0883C688A223A2094F /* MarkdownBlocksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3813A828237A1F06073BC806 /* MarkdownBlocksTests.swift */; };
 		25A734F113CA8F3EFB97E9B9 /* NoteMarkdownTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BA90B44C62B3F0C26EFF404 /* NoteMarkdownTests.swift */; };
 		3EC536DCC175336CFB5ED852 /* CollaboratorColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A4262B59A68404228565E13 /* CollaboratorColor.swift */; };
@@ -87,6 +88,7 @@
 		E4B1F875C1D5C3D605737966 /* WorkspaceSyncCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSyncCoordinator.swift; sourceTree = "<group>"; };
 		E8D92A962FFFC40F178AA361 /* BlockWorkspaceWorkflowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlockWorkspaceWorkflowTests.swift; sourceTree = "<group>"; };
 		EDA970102C7D5A8A15913E4D /* WorkspaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceViews.swift; sourceTree = "<group>"; };
+		F865F5B6B6146D19650C735D /* NotesFolder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesFolder.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -175,6 +177,7 @@
 				9371159C12EE3CBF5A55A659 /* NoteDocument.swift */,
 				3C2A4DECB88FCEABC1C98CCB /* NoteMarkdown.swift */,
 				1A7B509E46D62C7A08B014EA /* NotePropertiesView.swift */,
+				F865F5B6B6146D19650C735D /* NotesFolder.swift */,
 				72D8BDFB0AA33B048940540E /* NotesInvite.swift */,
 				5ACE170AC44F768D4FA25396 /* NoteSummary.swift */,
 				9D54BB992BF458B9441DDD93 /* SettingsView.swift */,
@@ -308,6 +311,7 @@
 				CDD1E410AA77D41B34231214 /* NoteMarkdown.swift in Sources */,
 				BE3AF00A17CF74FC4FBC075A /* NotePropertiesView.swift in Sources */,
 				54DA1A0A56576B2AC5843A7C /* NoteSummary.swift in Sources */,
+				232179075D28CB396E41A986 /* NotesFolder.swift in Sources */,
 				CC242611CBFD93E274081B81 /* NotesInvite.swift in Sources */,
 				D13EA8A54D85DCD21FA115AC /* SettingsView.swift in Sources */,
 				A87FC6877CA9697C01C38AE5 /* WorkspacePath.swift in Sources */,

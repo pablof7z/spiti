@@ -18,6 +18,7 @@ enum WorkspaceDestination: Hashable {
 struct WorkspaceRootView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    let changeFolder: (URL?) throws -> Void
     let replaceApproval: () -> Void
 
     @State private var navPath: [WorkspaceDestination] = []
@@ -80,7 +81,8 @@ struct WorkspaceRootView: View {
                 replaceApproval()
             }
         }) {
-            SettingsView(store: store, sync: sync, replaceApproval: { reopenInviteAfterSettings = true })
+            SettingsView(store: store, sync: sync, changeFolder: changeFolder,
+                         replaceApproval: { reopenInviteAfterSettings = true })
         }
         .sheet(isPresented: $showingSearch) {
             WorkspaceSearchSheet(store: store) { selectedPath in
@@ -168,8 +170,11 @@ private struct WorkspaceDocumentScreen: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             if saveFailed {
                 saveFailureBanner
-            } else if isRoot && sync.status == .approvalRequired {
-                Label("Sharing paused. Open a new invite in Settings.", systemImage: "exclamationmark.triangle.fill")
+            } else if isRoot && (store.folderUnavailable || sync.status == .approvalRequired) {
+                Label(store.folderUnavailable
+                      ? "Notes folder unavailable. Reconnect it or choose a folder in Settings."
+                      : "Sharing paused. Open a new invite in Settings.",
+                      systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote)
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -314,21 +319,24 @@ private struct WorkspaceDocumentScreen: View {
     }
 
     private var saveFailureBanner: some View {
+        let fileConflict = store.hasFileConflict(path)
         let showDetailLine = !(typeSize.isAccessibilitySize && isEditorFocused)
         let message = VStack(alignment: .leading, spacing: 4) {
             Label("Couldn’t save changes", systemImage: "exclamationmark.triangle.fill")
                 .font(typeSize.isAccessibilitySize ? .footnote.weight(.semibold) : .subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
-            if showDetailLine {
-                Text("Your text is still here. Retry to save it to this device.")
+            if showDetailLine || fileConflict {
+                Text(fileConflict
+                     ? "This file changed outside Household Notes. Save your edits in a copy."
+                     : "Your text is still here. Retry to save it to this device.")
                     .font(.footnote)
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        let retryButton = Button("Retry") {
-            store.retrySave(path)
+        let retryButton = Button(fileConflict ? "Save a copy" : "Retry") {
+            if fileConflict { store.saveDraftCopy(path) } else { store.retrySave(path) }
         }
         .buttonStyle(.borderedProminent)
         .tint(HighContrastTint.accent)

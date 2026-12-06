@@ -36,6 +36,19 @@ struct HouseholdNotesApp: App {
     @Environment(\.scenePhase) private var phase
     @State private var loadState: AppLoadState = .loading
     @State private var incomingURL: URL?
+    @State private var folderError: String?
+    private let bookmarkKey = "notes-folder-bookmark"
+
+    private var preferences: UserDefaults {
+        #if DEBUG && targetEnvironment(simulator)
+        if let id = ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_ID"],
+           let defaults = UserDefaults(suiteName: "HouseholdNotesUIReview.\(id)") {
+            return defaults
+        }
+        #endif
+        return .standard
+    }
+
     private var sharingEnabled: Bool {
         #if HOUSEHOLD_STAGING
         true
@@ -74,6 +87,7 @@ struct HouseholdNotesApp: App {
             .onOpenURL { incomingURL = $0 }
             .onChange(of: phase) { _, phase in
                 if case .ready(let sync) = loadState {
+                    if phase == .active { sync.store.refreshFolder() }
                     sync.setActive(phase == .active)
                 }
             }
@@ -87,23 +101,71 @@ struct HouseholdNotesApp: App {
             ProgressView("Opening notes…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .ready(let sync):
-            HouseholdNotesRoot(sync: sync, incomingURL: $incomingURL)
+            HouseholdNotesRoot(sync: sync, incomingURL: $incomingURL, changeFolder: changeFolder)
+                .id(ObjectIdentifier(sync))
         case .failed:
+            let hasFolder = preferences.data(forKey: bookmarkKey) != nil
             ContentUnavailableView {
-                Label("Notes unavailable", systemImage: "exclamationmark.triangle")
+                Label(hasFolder ? "Notes folder unavailable" : "Notes unavailable",
+                      systemImage: "exclamationmark.triangle")
             } description: {
-                Text("Couldn’t open local notes storage on this device.")
+                Text(folderError ?? (hasFolder
+                    ? "Reconnect the folder or choose another one."
+                    : "Couldn’t open local notes storage on this device."))
             } actions: {
-                Button("Try again") {
-                    loadState = .loading
-                    openNotes()
+                Button("Try again", action: openNotes)
+                    .buttonStyle(.borderedProminent)
+                ChooseNotesFolderButton { result in
+                    recoverFolder(result)
                 }
-                .buttonStyle(.borderedProminent)
+                if hasFolder {
+                    Button("Use app storage") { recoverFolder(.success(nil)) }
+                }
             }
         }
     }
 
     private func openNotes() {
+        folderError = nil
+        do {
+            let data = preferences.data(forKey: bookmarkKey)
+            var stale = false
+            let folder = try data.map {
+                let url = try URL(resolvingBookmarkData: $0, options: [.withoutUI],
+                                  relativeTo: nil, bookmarkDataIsStale: &stale)
+                return try NotesFolder(url: url)
+            }
+            let store = try makeStore(folder: folder)
+            if stale, let folder, let updated = try? folder.bookmark() {
+                preferences.set(updated, forKey: bookmarkKey)
+            }
+            show(store)
+        } catch {
+            loadState = .failed
+        }
+    }
+
+    private func changeFolder(_ url: URL?) throws {
+        if case .ready(let sync) = loadState, sync.store.hasUnsavedDrafts {
+            throw NotesFolderError.unsavedDraft
+        }
+        let folder = try url.map { try NotesFolder(url: $0) }
+        let bookmark = try folder?.bookmark()
+        let store = try makeStore(folder: folder)
+        preferences.set(bookmark, forKey: bookmarkKey)
+        show(store)
+    }
+
+    private func recoverFolder(_ result: Result<URL?, Error>) {
+        do {
+            try changeFolder(result.get())
+        } catch {
+            folderError = (error as? NotesFolderError)?.errorDescription
+                ?? NotesFolderError.unavailable.errorDescription
+        }
+    }
+
+    private func makeStore(folder: NotesFolder?) throws -> WorkspaceStore {
         var directory = URL.applicationSupportDirectory
             .appendingPathComponent("HouseholdNotesPeer", isDirectory: true)
         #if DEBUG && targetEnvironment(simulator)
@@ -115,9 +177,9 @@ struct HouseholdNotesApp: App {
         }
         #endif
 
-        let store: WorkspaceStore
-        do {
-            #if DEBUG && targetEnvironment(simulator)
+        #if DEBUG && targetEnvironment(simulator)
+        if folder == nil {
+            let store: WorkspaceStore
             if reviewScenario == .saveFailure {
                 let fault = SimulatedWorkspaceSaveFault()
                 store = try WorkspaceStore(rootDirectory: directory, beforeSave: fault.check)
@@ -139,14 +201,14 @@ struct HouseholdNotesApp: App {
                 """)
                 store.edit("3.md", text: "Loose note dropped in folder\nAppears automatically below README.")
             }
-            #else
-            store = try WorkspaceStore(rootDirectory: directory)
-            #endif
-        } catch {
-            loadState = .failed
-            return
+            return store
         }
+        #endif
+        return try WorkspaceStore(rootDirectory: directory, folder: folder)
+    }
 
+    private func show(_ store: WorkspaceStore) {
+        if case .ready(let previous) = loadState { previous.setActive(false) }
         let coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
         loadState = .ready(coordinator)
         coordinator.setActive(phase == .active)
@@ -167,6 +229,7 @@ struct HouseholdNotesApp: App {
 private struct HouseholdNotesRoot: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @Binding var incomingURL: URL?
+    let changeFolder: (URL?) throws -> Void
     @State private var needsFirstInvite = true
     @State private var showingNewInvite = false
     @State private var joining = false
@@ -177,7 +240,7 @@ private struct HouseholdNotesRoot: View {
             if sync.sharingEnabled && needsFirstInvite {
                 inviteScreen(rejected: false)
             } else {
-                WorkspaceRootView(store: sync.store, sync: sync) {
+                WorkspaceRootView(store: sync.store, sync: sync, changeFolder: changeFolder) {
                     showingNewInvite = true
                 }
             }
