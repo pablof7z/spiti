@@ -258,6 +258,9 @@
 					1CB45A47EBD786D8A0A1AFB6 = {
 						TestTargetID = CF0ADC7CBCB35239C59AC5A7;
 					};
+					CF0ADC7CBCB35239C59AC5A7 = {
+						DevelopmentTeam = 456SHKPP26;
+					};
 				};
 			};
 			buildConfigurationList = F5A3523C95836CDBE464F892 /* Build configuration list for PBXProject "HouseholdNotes" */;
@@ -353,14 +356,16 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = AssociatedDomains.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				DEVELOPMENT_TEAM = 456SHKPP26;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = HouseholdNotes/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.pfer.household.notes.dev;
+				PRODUCT_BUNDLE_IDENTIFIER = app.pfer.household.notes.staging;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -433,14 +438,16 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = AssociatedDomains.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				DEVELOPMENT_TEAM = 456SHKPP26;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = HouseholdNotes/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.pfer.household.notes.dev;
+				PRODUCT_BUNDLE_IDENTIFIER = app.pfer.household.notes.staging;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -568,7 +575,6 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = app.pfer.household.notes.staging;
 				SDKROOT = iphoneos;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = HOUSEHOLD_STAGING;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Staging;

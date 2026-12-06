@@ -33,14 +33,10 @@ targets:
         UILaunchScreen: {}
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes.dev
+        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes.staging
         GENERATE_INFOPLIST_FILE: YES
-      configs:
-        Staging:
-          CODE_SIGN_ENTITLEMENTS: AssociatedDomains.entitlements
-          DEVELOPMENT_TEAM: 456SHKPP26
-          PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes.staging
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: HOUSEHOLD_STAGING
+        CODE_SIGN_ENTITLEMENTS: AssociatedDomains.entitlements
+        DEVELOPMENT_TEAM: 456SHKPP26
   HouseholdNotesTests:
     type: bundle.unit-test
     platform: iOS

@@ -40,14 +40,6 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         await store.notes.pause()
     }
 
-    private var staging: Bool {
-        #if HOUSEHOLD_STAGING || (DEBUG && targetEnvironment(simulator))
-        true
-        #else
-        false
-        #endif
-    }
-
     private var localFixture: Bool {
         #if DEBUG && targetEnvironment(simulator)
         ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_PEER_REVIEW"] == "1"
@@ -58,13 +50,13 @@ final class WorkspaceSyncCoordinator: ObservableObject {
 
     func createGroup(name: String, displayName: String) throws {
         try store.setDisplayName(displayName)
-        try store.notes.createGroup(name: name, displayName: store.displayName, staging: staging, localFixture: localFixture)
+        try store.notes.createGroup(name: name, displayName: store.displayName, staging: true, localFixture: localFixture)
         try store.reload()
     }
 
     func enroll(_ invite: NotesInvite) async throws {
         guard sharingEnabled else { throw WorkspaceError.InvalidInvite }
-        try await store.notes.enroll(token: invite.token, staging: staging, localFixture: localFixture)
+        try await store.notes.enroll(token: invite.token, staging: true, localFixture: localFixture)
         try store.reload()
         if store.displayName.isEmpty, let name = store.roster?.currentMember?.name {
             try? store.setDisplayName(name)
