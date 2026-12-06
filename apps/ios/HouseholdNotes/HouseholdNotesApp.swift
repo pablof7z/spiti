@@ -36,6 +36,19 @@ struct HouseholdNotesApp: App {
     @Environment(\.scenePhase) private var phase
     @State private var loadState: AppLoadState = .loading
     @State private var incomingURL: URL?
+    @State private var folderError: String?
+    private let bookmarkKey = "notes-folder-bookmark"
+
+    private var preferences: UserDefaults {
+        #if DEBUG && targetEnvironment(simulator)
+        if let id = ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_ID"],
+           let defaults = UserDefaults(suiteName: "HouseholdNotesUIReview.\(id)") {
+            return defaults
+        }
+        #endif
+        return .standard
+    }
+
     private let sharingEnabled = true
 
     #if DEBUG && targetEnvironment(simulator)
@@ -66,6 +79,7 @@ struct HouseholdNotesApp: App {
             .onOpenURL { incomingURL = $0 }
             .onChange(of: phase) { _, phase in
                 if case .ready(let sync) = loadState {
+                    if phase == .active { sync.store.refreshFolder() }
                     sync.setActive(phase == .active)
                 }
             }
@@ -82,6 +96,7 @@ struct HouseholdNotesApp: App {
             HouseholdNotesRoot(
                 sync: sync,
                 incomingURL: $incomingURL,
+                changeFolder: changeFolder,
                 join: { invite in try await join(invite, from: sync) },
                 create: { name, displayName in
                     try createGroup(name: name, displayName: displayName)
@@ -90,16 +105,23 @@ struct HouseholdNotesApp: App {
             )
             .id(ObjectIdentifier(sync))
         case .failed:
+            let hasFolder = preferences.data(forKey: bookmarkKey) != nil
             ContentUnavailableView {
-                Label("Notes unavailable", systemImage: "exclamationmark.triangle")
+                Label(hasFolder ? "Notes folder unavailable" : "Notes unavailable",
+                      systemImage: "exclamationmark.triangle")
             } description: {
-                Text("Couldn’t open local notes storage on this device.")
+                Text(folderError ?? (hasFolder
+                    ? "Reconnect the folder or choose another one."
+                    : "Couldn’t open local notes storage on this device."))
             } actions: {
-                Button("Try again") {
-                    loadState = .loading
-                    openNotes()
+                Button("Try again", action: openNotes)
+                    .buttonStyle(.borderedProminent)
+                ChooseNotesFolderButton { result in
+                    recoverFolder(result)
                 }
-                .buttonStyle(.borderedProminent)
+                if hasFolder {
+                    Button("Use app storage") { recoverFolder(.success(nil)) }
+                }
             }
         }
     }
@@ -128,20 +150,61 @@ struct HouseholdNotesApp: App {
             .appendingPathComponent(id.uuidString, isDirectory: true)
     }
 
-    private func openNotes() {
+    private func selectedDirectory() throws -> URL {
         do {
-            let directory: URL
-            do {
-                let selection = try String(contentsOf: selectionFile, encoding: .utf8)
-                guard let id = UUID(uuidString: selection) else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
-                directory = workspaceDirectory(id)
-            } catch CocoaError.fileReadNoSuchFile {
-                directory = storageDirectory
+            let selection = try String(contentsOf: selectionFile, encoding: .utf8)
+            guard let id = UUID(uuidString: selection) else { throw CocoaError(.fileReadCorruptFile) }
+            return workspaceDirectory(id)
+        } catch CocoaError.fileReadNoSuchFile {
+            return storageDirectory
+        }
+    }
+
+    private func openNotes() {
+        folderError = nil
+        do {
+            let data = preferences.data(forKey: bookmarkKey)
+            var stale = false
+            let folder = try data.map {
+                let url = try URL(resolvingBookmarkData: $0, options: [.withoutUI],
+                                  relativeTo: nil, bookmarkDataIsStale: &stale)
+                return try NotesFolder(url: url)
             }
+            let store = try makeStore(folder: folder)
+            if stale, let folder, let updated = try? folder.bookmark() {
+                preferences.set(updated, forKey: bookmarkKey)
+            }
+            activate(WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled))
+        } catch {
+            loadState = .failed
+        }
+    }
+
+    private func changeFolder(_ url: URL?) throws {
+        if case .ready(let sync) = loadState, sync.store.hasUnsavedDrafts {
+            throw NotesFolderError.unsavedDraft
+        }
+        let folder = try url.map { try NotesFolder(url: $0) }
+        let bookmark = try folder?.bookmark()
+        let store = try makeStore(folder: folder)
+        preferences.set(bookmark, forKey: bookmarkKey)
+        activate(WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled))
+    }
+
+    private func recoverFolder(_ result: Result<URL?, Error>) {
+        do {
+            try changeFolder(result.get())
+        } catch {
+            folderError = (error as? NotesFolderError)?.errorDescription
+                ?? NotesFolderError.unavailable.errorDescription
+        }
+    }
+
+    private func makeStore(folder: NotesFolder?) throws -> WorkspaceStore {
+        let directory = try selectedDirectory()
+        #if DEBUG && targetEnvironment(simulator)
+        if folder == nil {
             let store: WorkspaceStore
-            #if DEBUG && targetEnvironment(simulator)
             if reviewScenario == .saveFailure {
                 let fault = SimulatedWorkspaceSaveFault()
                 store = try WorkspaceStore(rootDirectory: directory, beforeSave: fault.check)
@@ -163,21 +226,20 @@ struct HouseholdNotesApp: App {
                 """)
                 store.edit("3.md", text: "Loose note dropped in folder\nAppears automatically below README.")
             }
-            #else
-            store = try WorkspaceStore(rootDirectory: directory)
-            #endif
-            activate(WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled))
-        } catch {
-            loadState = .failed
+            return store
         }
+        #endif
+        return try WorkspaceStore(rootDirectory: directory, folder: folder)
     }
 
     private func activeWorkspace(_ coordinator: WorkspaceSyncCoordinator, id: UUID) throws {
         try Data(id.uuidString.utf8).write(to: selectionFile, options: [.atomic, .completeFileProtection])
+        preferences.removeObject(forKey: bookmarkKey)
         activate(coordinator)
     }
 
     private func activate(_ coordinator: WorkspaceSyncCoordinator) {
+        if case .ready(let previous) = loadState { previous.setActive(false) }
         loadState = .ready(coordinator)
         coordinator.setActive(phase == .active)
     }
@@ -232,6 +294,7 @@ struct HouseholdNotesApp: App {
 private struct HouseholdNotesRoot: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @Binding var incomingURL: URL?
+    let changeFolder: (URL?) throws -> Void
     let join: (NotesInvite) async throws -> Void
     let create: (String, String) throws -> Void
     let unlink: () async throws -> Void
@@ -243,6 +306,7 @@ private struct HouseholdNotesRoot: View {
         WorkspaceRootView(
             store: sync.store,
             sync: sync,
+            changeFolder: changeFolder,
             joinGroup: { showingNewInvite = true },
             createGroup: create,
             unlink: unlink

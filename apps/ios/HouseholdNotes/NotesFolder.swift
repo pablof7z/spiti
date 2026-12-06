@@ -1,0 +1,133 @@
+import Foundation
+
+enum NotesFolderError: LocalizedError {
+    case unavailable, unsavedDraft, changedOnDisk
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: "Couldn’t open this folder. Choose a folder you can edit."
+        case .unsavedDraft: "Retry saving your unsaved note before switching folders."
+        case .changedOnDisk: "This file changed outside Household Notes."
+        }
+    }
+}
+
+/// Keeps the system's access grant for as long as this folder is open.
+final class NotesFolder {
+    let url: URL
+    private let hasSecurityAccess: Bool
+    private var fileURLs: [String: URL] = [:]
+    private let manager = FileManager.default
+
+    init(url: URL, requiresSecurityAccess: Bool = true) throws {
+        self.url = url
+        let started = url.startAccessingSecurityScopedResource()
+        guard started || !requiresSecurityAccess else { throw NotesFolderError.unavailable }
+        hasSecurityAccess = started
+    }
+
+    deinit {
+        if hasSecurityAccess { url.stopAccessingSecurityScopedResource() }
+    }
+
+    func bookmark() throws -> Data {
+        try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+    }
+
+    func read() throws -> [String: String] {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+        let urls: [String: URL] = try coordinatedRead(url) { root in
+            guard try root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
+                  manager.isWritableFile(atPath: root.path) else { throw NotesFolderError.unavailable }
+            var enumerationError: Error?
+            guard let enumerator = manager.enumerator(
+                at: root,
+                includingPropertiesForKeys: Array(keys),
+                options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                errorHandler: { _, error in
+                    enumerationError = error
+                    return false
+                }
+            ) else { throw NotesFolderError.unavailable }
+
+            let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+            var files: [String: URL] = [:]
+            for case let file as URL in enumerator {
+                let resources = try file.resourceValues(forKeys: keys)
+                if resources.isSymbolicLink == true {
+                    enumerator.skipDescendants()
+                    continue
+                }
+                guard resources.isRegularFile == true, file.pathExtension.lowercased() == "md",
+                      file.path.hasPrefix(prefix),
+                      let path = WorkspacePath.normalize(String(file.path.dropFirst(prefix.count)))
+                else { continue }
+                files[path] = file
+            }
+            if let enumerationError { throw enumerationError }
+            return files
+        }
+        let markdown = try urls.mapValues { file in
+            try coordinatedRead(file) { readable in
+                try validatePath(readable)
+                return try String(contentsOf: readable, encoding: .utf8)
+            }
+        }
+        fileURLs = urls
+        return markdown
+    }
+
+    func write(_ text: String, to path: String, replacing previous: String?) throws {
+        let destination = fileURLs[path] ?? url.appendingPathComponent(path, isDirectory: false)
+        try validatePath(destination)
+        let parent = destination.deletingLastPathComponent()
+        if !manager.fileExists(atPath: parent.path) {
+            try manager.createDirectory(at: parent, withIntermediateDirectories: true)
+        }
+        var coordinationError: NSError?
+        var result: Result<Void, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: destination, options: .forReplacing,
+                                       error: &coordinationError) { writable in
+            result = Result {
+                try self.validatePath(writable)
+                if self.manager.fileExists(atPath: writable.path) {
+                    let current = try String(contentsOf: writable, encoding: .utf8)
+                    if current == text { return }
+                    guard current == previous else { throw NotesFolderError.changedOnDisk }
+                } else if previous != nil {
+                    throw NotesFolderError.changedOnDisk
+                }
+                try Data(text.utf8).write(to: writable, options: .atomic)
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw NotesFolderError.unavailable }
+        try result.get()
+        fileURLs[path] = destination
+    }
+
+    private func validatePath(_ file: URL) throws {
+        let root = url.standardizedFileURL.path
+        var item = file.standardizedFileURL
+        guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
+              item.path.hasPrefix(root == "/" ? root : root + "/")
+        else { throw NotesFolderError.unavailable }
+        while item.path != root {
+            if (try? item.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+                throw NotesFolderError.unavailable
+            }
+            item.deleteLastPathComponent()
+        }
+    }
+
+    private func coordinatedRead<Value>(_ url: URL, _ read: (URL) throws -> Value) throws -> Value {
+        var coordinationError: NSError?
+        var result: Result<Value, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) {
+            readable in result = Result { try read(readable) }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw NotesFolderError.unavailable }
+        return try result.get()
+    }
+}

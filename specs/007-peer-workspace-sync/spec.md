@@ -3,7 +3,7 @@
 - **Branch** `master`
 - **Created** 2026-12-06
 - **Status** Draft
-- **Input** Use one peer-to-peer sync transport on iPhones and Kind2. Kind2 is an always-on peer. Reuse Loro Protocol over Iroh. Start with an empty workspace and enroll devices from scratch.
+- **Input** Use one peer-to-peer sync transport on iPhones, Mac desktop folder peers, and Kind2. Kind2 is an always-on peer. Reuse Loro Protocol over Iroh using Iroh's default public relays. Start with an empty workspace and enroll devices from scratch. Keep real Markdown files on Kind2 and on desktop folder peers (such as `~/Sync/household` on macOS for Obsidian). Keep `.household.json` strictly as a people list with no permissions.
 
 This supersedes the Kind2-only network destination in [002](../002-collaborative-ios-notes/spec.md) and the request and live transports used by [006](../006-markdown-workspace-and-block-editor/spec.md). Keep the Markdown workspace, offline editing, people and approval, and live collaboration from [002](../002-collaborative-ios-notes/spec.md), [003](../003-live-note-collaboration/spec.md), and [006](../006-markdown-workspace-and-block-editor/spec.md).
 
@@ -27,7 +27,7 @@ This supersedes the Kind2-only network destination in [002](../002-collaborative
 
 ### US3 · Work in the same Markdown folder
 
-1. A member saves an edit in a normal editor on Kind2. A connected phone sees it, and an independent phone edit appears in that same Markdown file.
+1. A member saves an edit in a normal editor on Kind2 or in a synced desktop folder peer (for example `~/Sync/household` opened in Obsidian on macOS). Connected phones and Kind2 see the edit, and an independent phone edit appears in those same Markdown files.
 2. Concurrent additions and edits converge without dropping either document's work. Delete-versus-edit and path collisions retain the affected work for recovery.
 3. From a new workspace, a member opens a directory at its `README.md` followed by unlinked files. A sub-note stays a flat Markdown file. Its children live in its companion directory, and existing relative links keep working.
 
@@ -40,15 +40,15 @@ This supersedes the Kind2-only network destination in [002](../002-collaborative
 
 ## Functional requirements
 
-- **FR-001** Every notes sync connection among approved phones and Kind2 MUST use Iroh and the same Loro Protocol v1 binding. Use the same connection policy for live editing, catch-up, and relay fallback.
-- **FR-002** Every peer MUST exchange missing Loro changes for notes and the workspace catalog. Kind2 MUST persist accepted edits and make them available independently of other participants. Live presence MUST expire and remain ephemeral.
+- **FR-001** Every notes sync connection among approved phones, desktop folder peers, and Kind2 MUST use Iroh (with Iroh's default public relays and optional custom relay override) and the same Loro Protocol v1 binding. Use the same connection policy for live editing, catch-up, and relay fallback.
+- **FR-002** Every peer MUST exchange missing Loro changes for notes and the workspace catalog. Kind2 MUST persist accepted edits and make them available independently of other participants. Desktop folder peers MUST project accepted edits into a real local Markdown directory and reconcile external editor edits back into Loro. Live presence MUST expire and remain ephemeral.
 - **FR-003** A successful handoff MUST survive a Kind2 process restart. Retry MUST converge without duplicate logical effects. Interrupted, out-of-order, and unconfirmed work MUST remain recoverable.
-- **FR-004** Markdown on Kind2 MUST remain normal readable and editable files. Relative links, external edits, and safe workspace paths MUST continue to work. A deletion, move, or conflicting path MUST preserve work required for recovery.
+- **FR-004** Markdown on Kind2 and on desktop folder peers MUST remain normal readable and editable files (usable from editors such as Obsidian). Relative links, external edits, and safe workspace paths MUST continue to work. A deletion, move, or conflicting path MUST preserve work required for recovery.
 - **FR-005** A device MUST authenticate with its own peer identity and current workspace membership. A display name, peer address, or relay MUST grant no authority. Denied peers MUST receive no catalog, note, or presence bytes.
 - **FR-006** Staging MUST use separate identities, records, credentials, and Markdown roots. Operator logs MUST omit note bodies, note paths, device secrets, invite material, and presence.
 - **FR-007** Launch MUST initialize a fresh workspace, empty Markdown root and new enrollment. Retire the previous notes sync routes and old clients' server access at launch.
 - **FR-008** Foreground catch-up MUST start after activation and recover after transport loss. Offline editing and last confirmed state MUST remain usable with connectivity or approval unavailable.
-- **FR-009** The roster MUST replicate to approved devices and remain available locally for mentions and note properties. Only workspace authority can change access. The first release applies authorization at the workspace level.
+- **FR-009** The roster MUST replicate to approved devices and remain available locally for mentions and note properties. Root `.household.json` holds people metadata only with no permission fields or folder-level permission gating. Only workspace authority can change membership.
 - **FR-010** Preserve the Option A path layout and native linked-note, checklist and directory workflows from [006](../006-markdown-workspace-and-block-editor/spec.md). Keep successful sync quiet and present actionable waiting or failure states without obstructing the editor or search.
 
 ## Key entities

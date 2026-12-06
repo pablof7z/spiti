@@ -8,9 +8,9 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 apps/ios/scripts/build-notes-peer.sh
 ```
 
-The framework build writes a local Swift package under `build/notes-peer/NotesPeer`. Use trusted loopback fixtures until the [upstream decoder gate](tasks.md#phase-7--release-gates-and-clean-launch) passes.
+The framework build writes a local Swift package under `build/notes-peer/NotesPeer`.
 
-For staging after implementation, use a separate Kind2 state directory and Markdown root, an approved relay independent of Kind2, two signed-off iPhones on separate networks and synthetic data. Pick an isolated workspace ID, identity and roster for each fixture. Export evidence with paths, note bodies, invite URLs and secrets removed.
+For staging, run Kind2 with a fresh Linux state directory and Markdown root using Iroh's default public relays (`presets::N0`), enroll the Mac desktop folder peer pointed at `~/Sync/household`, and enroll your iPhone (`Staging` build). Verify live edits round-trip across Mac (Obsidian) ↔ Kind2 ↔ iPhone.
 
 ## Build and local tests
 
@@ -40,6 +40,19 @@ Kind2 reads the optional root `.household.json` with a `people` array of entries
 
 Expect local tests for the real Iroh binding, upstream binary fixtures, frame bounds, room admission, replay, out-of-order imports, backpressure, paths and interrupted writes. Include engine restarts after each durable write boundary and before ACK. Confirm the shared core links on a device and simulator at the declared deployment floor.
 
+### Desktop / Mac Markdown folder peer (`~/Sync/household`)
+
+```sh
+# 1. On Kind2: issue a single-use invite for the Mac
+notes-kind2 invite /var/lib/household-notes-staging "Pablo Mac" /tmp/mac.invite
+
+# 2. On macOS: enroll and start syncing ~/Sync/household
+notes-kind2 join ~/.local/share/household-notes-mac "$(cat /tmp/mac.invite)"
+notes-kind2 sync ~/.local/share/household-notes-mac ~/Sync/household
+```
+
+Verify that editing or creating a `.md` file inside `~/Sync/household` (for example in Obsidian) propagates to Kind2's Markdown directory and to the enrolled iPhone, and that edits on the iPhone appear atomically inside `~/Sync/household`.
+
 ## Real-device scenarios
 
 | Scenario | Exercise | Expected result |
@@ -61,3 +74,11 @@ Use the [native UI review](../../apps/ios/DESIGN.md#review-a-running-build) with
 4. After writing synthetic edits on the new peer, pause it and recover from its verified checkpoint. Confirm the restored peer serves those edits through the same sync path.
 
 Record the staging source revision, exact dependency pins, iOS floor, test environments, relay ownership, and all observed failures. Release approval depends on the [plan's gates](plan.md#release-decisions).
+
+## Staging rollout record (2026-12-06)
+
+- **Rust suite:** `cargo clippy --locked --workspace --all-targets -- -D warnings` (0 warnings) and `cargo test --locked --workspace` (20/20 passed, including `bounded_decoder_rejects_oversized_doc_update_count` and `desktop_folder_peer_round_trips_markdown_edits_with_kind2_and_phone`).
+- **iOS verification:** Rebuilt `NotesPeerFFI.xcframework` (`aarch64-apple-ios` + `aarch64-apple-ios-sim`, iOS 17.5 floor); passed all `HouseholdNotes` unit tests and `HouseholdNotesUIReview` (`testReadmeUnlinkedAppendixSwipeDrillInAndCheckboxToggling` + `testSettingsInviteAndSaveFailureRecovery`) on disposable iPhone 16 Pro (`iOS 26.5`, Light / Standard) with screenshots inspected and 0 accessibility audit issues.
+- **Kind2 deployment:** Built Linux release `notes-kind2` on `kind2` (`x86_64`), bootstrapped fresh staging workspace at `/var/lib/household-notes-staging/peer` + `/var/lib/household-notes-staging/markdown` using Iroh's default public relays (`presets::N0`), updated `household-notes-staging.service`, and retired legacy HTTP/WS sync routes in `/etc/caddy/Caddyfile` (`POST /v2/workspace/sync` → `404`, `GET /invite` → `200`).
+- **Mac desktop folder peer:** Installed `~/.local/bin/notes-kind2`, enrolled against Kind2 over Iroh default public relays, verified live bidirectional Markdown round-trip (`~/Sync/household/README.md` ↔ Kind2), and started LaunchAgent `app.pfer.household.notes.peer`.
+- **iPhone Staging app:** Built, installed, and launched `app.pfer.household.notes.staging` on `Pablo’s iPhone`; fresh single-use invite link copied to clipboard for 1-tap enrollment.

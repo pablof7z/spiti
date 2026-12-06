@@ -4,8 +4,8 @@ The [upstream v1 specification](https://github.com/loro-dev/protocol/blob/177630
 
 ## Transport binding
 
-- Advertise one ALPN for Household's binding of Loro Protocol v1. Endpoints connect via authenticated Iroh using the relay configured for that workspace. Each endpoint can dial and accept. A relayed connection uses the same stream and room semantics.
-- Carry each unmodified binary Loro Protocol v1 message as a Tokio length-delimited frame on an ordered bidirectional stream. Use a big-endian unsigned 32-bit payload length and a 256 KiB payload cap. Use upstream fragment messages for larger logical updates. Bound reassembly, time, stream count and in-flight work before taking input. Pin a bounded upstream decoder.
+- Advertise one ALPN for Household's binding of Loro Protocol v1. Endpoints connect via authenticated Iroh using Iroh's default public relays (`presets::N0` / `RelayMode::Default`) unless a workspace pins a custom relay URL or loopback fixture port. Each endpoint can dial and accept. A relayed connection uses the same stream and room semantics.
+- Carry each unmodified binary Loro Protocol v1 message as a Tokio length-delimited frame on an ordered bidirectional stream. Use a big-endian unsigned 32-bit payload length and a 256 KiB payload cap. Use upstream fragment messages for larger logical updates. Validate frame headers and `DocUpdate` element counts against remaining frame bytes before calling `loro_protocol::decode()`, bounding allocations deterministically against malformed input.
 - The opener is requester for that stream. Its peer is receiver. Each side can open a requester stream on the same connection for the outgoing updates it needs acknowledged. Apply the upstream receiver-push acknowledgement rules. Use QUIC liveness and reconnect to restore sessions.
 - Use current v1 messages and status codes. Unexpected disconnect discards transient session state. Rejoin using the durable local version, recover missing changes and resend outstanding work idempotently. Honor explicit eviction and the upstream rejoin rule.
 
@@ -36,4 +36,6 @@ Provisioning data selects the workspace before rooms open. UUID room identifiers
 
 ## Local boundaries
 
-Swift submits workspace content, edits, invite actions and activation to the peer engine and receives document and UI-ready status changes. It owns editor rendering, selection and navigation. The Kind2 executable provides local administrative commands for bootstrap, invite issuance, roster revocation, and maintenance. Those commands act on the peer store locally and run under the authorized service account.
+Swift submits workspace content, edits, invite actions and activation to the peer engine and receives document and UI-ready status changes. It owns editor rendering, selection and navigation. The Rust desktop/server binary (`notes-kind2`) supports two roles:
+- **Authority peer (Kind2):** `bootstrap`, `invite`, `revoke`, `serve <state> <markdown-dir>` — owns `authority.key`, signs the roster from root `.household.json`, serves peers, and projects/watches Kind2's Markdown directory.
+- **Desktop folder peer (macOS / Linux, e.g. `~/Sync/household`):** `join <state> <invite>` and `sync <state> <markdown-dir>` — enrolls as an ordinary approved member peer (no `authority.key`), exchanges catalog/notes with Kind2 and sibling peers over Iroh, projects accepted notes to real `.md` files, and reconciles external edits (such as Obsidian) back into Loro.

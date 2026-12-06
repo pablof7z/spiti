@@ -18,6 +18,7 @@ const USAGE: &str = "Usage:
   notes-kind2 join STATE
   notes-kind2 invite STATE OUTPUT [DISPLAY_NAME]
   notes-kind2 serve STATE MARKDOWN
+  notes-kind2 sync-once STATE MARKDOWN
 
 Pass the invite link or token to join on standard input.";
 
@@ -61,13 +62,23 @@ async fn main() -> Result<()> {
             file.sync_all()?;
             Ok(())
         }
-        [command, state, notes] if command == "serve" => {
+        [command, state, notes]
+            if command == "serve" || command == "sync" || command == "sync-once" =>
+        {
             let root = Path::new(notes);
             let state = Path::new(state);
             ensure!(state.is_dir(), "join a group before serving");
             let folder = FolderWorkspace::open(&state.join("workspace.sqlite"), root)?;
             let peer = folder.peer()?;
             ensure!(peer.group_name()?.is_some(), "join a group before serving");
+
+            if command == "sync-once" {
+                folder.reconcile_files()?;
+                peer.synchronize().await?;
+                folder.reconcile_files()?;
+                peer.pause().await;
+                return Ok(());
+            }
 
             let mut poll = interval(Duration::from_secs(2));
             let shutdown = tokio::signal::ctrl_c();

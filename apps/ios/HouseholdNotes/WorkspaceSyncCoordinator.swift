@@ -37,7 +37,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         active = false
         restart()
         collaborators = []
-        await store.notes.pause()
+        await store.notes?.pause()
     }
 
     private var localFixture: Bool {
@@ -49,14 +49,15 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     func createGroup(name: String, displayName: String) throws {
+        guard let notes = store.notes else { throw WorkspaceError.Save }
         try store.setDisplayName(displayName)
-        try store.notes.createGroup(name: name, displayName: store.displayName, staging: true, localFixture: localFixture)
+        try notes.createGroup(name: name, displayName: store.displayName, staging: true, localFixture: localFixture)
         try store.reload()
     }
 
     func enroll(_ invite: NotesInvite) async throws {
-        guard sharingEnabled else { throw WorkspaceError.InvalidInvite }
-        try await store.notes.enroll(token: invite.token, staging: true, localFixture: localFixture)
+        guard sharingEnabled, let notes = store.notes else { throw WorkspaceError.InvalidInvite }
+        try await notes.enroll(token: invite.token, staging: true, localFixture: localFixture)
         try store.reload()
         if store.displayName.isEmpty, let name = store.roster?.currentMember?.name {
             try? store.setDisplayName(name)
@@ -65,7 +66,8 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     func issueInvite(name: String) throws -> URL {
-        let invite = try NotesInvite(token: store.notes.issueInvite(name: name))
+        guard let notes = store.notes else { throw WorkspaceError.ApprovalRequired }
+        let invite = try NotesInvite(token: notes.issueInvite(name: name))
         try store.reload()
         wakeup?.yield(())
         return invite.link
@@ -79,7 +81,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
             collaborators = []
             Task { [weak self] in
                 guard let self, !self.active else { return }
-                await self.store.notes.pause()
+                await self.store.notes?.pause()
             }
         }
     }
@@ -99,14 +101,14 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     private func refreshActivity() {
-        store.notes.setOpenNote(path: active ? openPath : nil, name: store.displayName, editing: editing)
+        store.notes?.setOpenNote(path: active ? openPath : nil, name: store.displayName, editing: editing)
     }
 
     private func restart() {
         running?.cancel()
         wakeup?.finish()
         refreshActivity()
-        guard sharingEnabled, active, store.roster?.currentMember != nil else { return }
+        guard sharingEnabled, active, let notes = store.notes, store.roster?.currentMember != nil else { return }
         let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         wakeup = continuation
         running = Task { [weak self] in
@@ -122,7 +124,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 guard let self, !Task.isCancelled else { break }
                 self.refreshActivity()
                 do {
-                    try await self.store.notes.synchronize()
+                    try await notes.synchronize()
                     try Task.checkCancellation()
                     try self.store.reload()
                     self.status = self.store.hasPendingChanges ? .waiting : .synced
@@ -135,7 +137,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                     try? self.store.reload()
                     self.status = .waiting
                 }
-                let peers = self.store.notes.collaborators()
+                let peers = notes.collaborators()
                 if self.collaborators != peers { self.collaborators = peers }
             }
         }

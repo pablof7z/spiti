@@ -3,6 +3,85 @@ import XCTest
 
 final class BlockWorkspaceWorkflowTests: XCTestCase {
     @MainActor
+    func testNotesFolderSettingsAndPickerCancellation() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launch()
+
+        let settings = app.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        let choose = app.buttons["Choose folder…"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["current-notes-folder"].label, "App storage")
+        capture("Notes folder in Settings", in: app)
+        choose.tap()
+        XCTAssertTrue(app.buttons["Open"].firstMatch.waitForExistence(timeout: 10))
+        let cancel = app.buttons["Cancel"].firstMatch
+        if !cancel.exists {
+            // Files can reopen inside the last browsed directory on compact screens.
+            app.tabBars.buttons["Recents"].tap()
+        }
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), app.debugDescription)
+        capture("System folder picker", in: app)
+        cancel.tap()
+        XCTAssertTrue(choose.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["current-notes-folder"].label, "App storage")
+        app.navigationBars["Settings"].buttons["Done"].tap()
+        XCTAssertTrue(app.cells["unlinked-entry-3.md"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testOpenExistingFolderAndReopenAfterEditing() throws {
+        continueAfterFailure = false
+        guard let folderName = ProcessInfo.processInfo.environment["NOTES_FOLDER_REVIEW_FIXTURE"] else {
+            throw XCTSkip("No Markdown folder fixture in local Files storage")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launch()
+
+        let settings = app.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        app.buttons["Choose folder…"].tap()
+        let browse = app.tabBars.buttons["Browse"].firstMatch
+        XCTAssertTrue(browse.waitForExistence(timeout: 10))
+        if !browse.isSelected { browse.tap() }
+        let openedFolder = app.buttons["\(folderName), Actions Menu"].firstMatch
+        if !openedFolder.waitForExistence(timeout: 3) {
+            let onDevice = app.staticTexts["On My iPhone"].firstMatch
+            if onDevice.waitForExistence(timeout: 3) { onDevice.tap() }
+            let folder = app.cells["\(folderName), Folder"].firstMatch
+            XCTAssertTrue(folder.waitForExistence(timeout: 5), app.debugDescription)
+            folder.images.firstMatch.tap()
+        }
+        XCTAssertTrue(openedFolder.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Selected folder in system picker", in: app)
+        let open = app.buttons["Open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+
+        let checklist = app.buttons["checklist-row-Pack snacks"]
+        XCTAssertTrue(checklist.waitForExistence(timeout: 5), app.debugDescription)
+        checklist.tap()
+        let check = app.buttons.matching(NSPredicate(format: "label == %@", "Pack snacks")).firstMatch
+        XCTAssertEqual(check.value as? String, "Completed")
+        capture("Existing folder after editing", in: app)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(check.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(check.value as? String, "Completed")
+        settings.tap()
+        XCTAssertEqual(app.staticTexts["current-notes-folder"].label, folderName)
+        app.buttons["Use app storage"].tap()
+        XCTAssertTrue(app.cells["unlinked-entry-3.md"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testFreshPeerInviteAndNoteHandoff() throws {
         continueAfterFailure = false
         let environment = ProcessInfo.processInfo.environment
