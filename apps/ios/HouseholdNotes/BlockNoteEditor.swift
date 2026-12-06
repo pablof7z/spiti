@@ -792,10 +792,12 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
         let firstLineCenterY = round(bodyFont.lineHeight / 2)
         checkboxCenterYConstraint.constant = firstLineCenterY
         bulletCenterYConstraint.constant = firstLineCenterY
-        let bulletPointSize = min(18, max(7, round(bodyFont.pointSize * 0.42)))
+        let bulletPointSize = min(22, max(10, round(bodyFont.pointSize * 0.58)))
         let bulletConfig = UIImage.SymbolConfiguration(pointSize: bulletPointSize, weight: .regular)
         bulletImageView.image = UIImage(systemName: "circle.fill", withConfiguration: bulletConfig)
-        bulletCenterXConstraint.constant = -max(12, round(bulletPointSize * 0.95))
+        let listTextLeading = 8 + indent + 44 + (bodyFont.pointSize > 24 ? 6 : 0)
+        // Center bullet on the exact same axis as the checkbox circle (8 + indent + 22).
+        bulletCenterXConstraint.constant = (8 + indent + 22) - listTextLeading
         let isLinked = block.linkTarget != nil && !isEditingLinked
 
         checkboxButton.isHidden = !block.isChecklist
@@ -839,7 +841,7 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
 
         case .bullet:
             font = bodyFont
-            textLeadingConstraint.constant = 20 + indent + max(22, round(bulletPointSize * 1.9))
+            textLeadingConstraint.constant = listTextLeading
             topConstraint.constant = 15
             bottomConstraint.constant = 15
             minHeightConstraint.constant = 52
@@ -849,7 +851,7 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
         case .checklist(let checked, _):
             font = bodyFont
             leadingConstraint.constant = 8 + indent
-            textLeadingConstraint.constant = 8 + indent + 44 + (bodyFont.pointSize > 24 ? 6 : 0)
+            textLeadingConstraint.constant = listTextLeading
             topConstraint.constant = 15
             bottomConstraint.constant = 15
             minHeightConstraint.constant = 52
