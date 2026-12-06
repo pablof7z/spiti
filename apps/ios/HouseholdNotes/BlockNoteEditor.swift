@@ -34,7 +34,6 @@ final class BlockNoteEditorController: UIViewController, UICollectionViewDelegat
 
     private enum Item: Hashable {
         case block(Int)
-        case unlinkedHeader
         case unlinkedFile(DirectoryEntry)
     }
 
@@ -67,21 +66,41 @@ final class BlockNoteEditorController: UIViewController, UICollectionViewDelegat
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
 
-        var listConfig = UICollectionLayoutListConfiguration(appearance: .plain)
-        listConfig.showsSeparators = false
-        listConfig.backgroundColor = .systemBackground
-        listConfig.leadingSwipeActionsConfigurationProvider = { [weak self] indexPath in
-            self?.leadingSwipe(for: indexPath)
-        }
-        listConfig.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in
-            self?.trailingSwipe(for: indexPath)
-        }
-
-        let layout = UICollectionViewCompositionalLayout { sectionIndex, layoutEnvironment in
-            var sectionConfig = listConfig
-            if sectionIndex == Section.unlinked.rawValue {
-                sectionConfig.showsSeparators = true
+        let layout = UICollectionViewCompositionalLayout { [weak self] sectionIndex, layoutEnvironment in
+            var sectionConfig = UICollectionLayoutListConfiguration(appearance: .plain)
+            sectionConfig.backgroundColor = .systemBackground
+            sectionConfig.showsSeparators = true
+            sectionConfig.leadingSwipeActionsConfigurationProvider = { [weak self] indexPath in
+                self?.leadingSwipe(for: indexPath)
             }
+            sectionConfig.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in
+                self?.trailingSwipe(for: indexPath)
+            }
+
+            if sectionIndex == Section.unlinked.rawValue {
+                sectionConfig.headerMode = .supplementary
+            } else {
+                sectionConfig.itemSeparatorHandler = { [weak self] indexPath, separatorConfig in
+                    var config = separatorConfig
+                    guard let self, self.blocks.indices.contains(indexPath.item) else {
+                        config.topSeparatorVisibility = .hidden
+                        config.bottomSeparatorVisibility = .hidden
+                        return config
+                    }
+                    let block = self.blocks[indexPath.item]
+                    let prevIsList = indexPath.item > 0 && self.blocks[indexPath.item - 1].isListItem
+                    let nextIsList = indexPath.item + 1 < self.blocks.count && self.blocks[indexPath.item + 1].isListItem
+                    if block.isListItem {
+                        config.topSeparatorVisibility = prevIsList ? .visible : .hidden
+                        config.bottomSeparatorVisibility = nextIsList ? .visible : .visible
+                    } else {
+                        config.topSeparatorVisibility = .hidden
+                        config.bottomSeparatorVisibility = .hidden
+                    }
+                    return config
+                }
+            }
+
             return NSCollectionLayoutSection.list(using: sectionConfig, layoutEnvironment: layoutEnvironment)
         }
 
@@ -148,8 +167,12 @@ final class BlockNoteEditorController: UIViewController, UICollectionViewDelegat
             )
         }
 
-        let headerReg = UICollectionView.CellRegistration<UnlinkedHeaderCell, Void> { cell, _, _ in
-            cell.configure(title: "Also in this folder")
+        let headerReg = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
+            elementKind: UICollectionView.elementKindSectionHeader
+        ) { headerView, _, _ in
+            var config = UIListContentConfiguration.plainHeader()
+            config.text = "Also in this folder"
+            headerView.contentConfiguration = config
         }
 
         let entryReg = UICollectionView.CellRegistration<UnlinkedEntryCell, DirectoryEntry> { cell, _, entry in
@@ -160,11 +183,12 @@ final class BlockNoteEditorController: UIViewController, UICollectionViewDelegat
             switch item {
             case .block(let index):
                 return collectionView.dequeueConfiguredReusableCell(using: blockReg, for: indexPath, item: index)
-            case .unlinkedHeader:
-                return collectionView.dequeueConfiguredReusableCell(using: headerReg, for: indexPath, item: ())
             case .unlinkedFile(let entry):
                 return collectionView.dequeueConfiguredReusableCell(using: entryReg, for: indexPath, item: entry)
             }
+        }
+        dataSource.supplementaryViewProvider = { collectionView, _, indexPath in
+            collectionView.dequeueConfiguredReusableSupplementary(using: headerReg, for: indexPath)
         }
 
         wireKeyboardActions()
@@ -265,7 +289,7 @@ final class BlockNoteEditorController: UIViewController, UICollectionViewDelegat
 
         if !unlinkedEntries.isEmpty {
             snapshot.appendSections([.unlinked])
-            snapshot.appendItems([.unlinkedHeader] + unlinkedEntries.map { Item.unlinkedFile($0) }, toSection: .unlinked)
+            snapshot.appendItems(unlinkedEntries.map { Item.unlinkedFile($0) }, toSection: .unlinked)
         }
 
         dataSource.apply(snapshot, animatingDifferences: false)
@@ -464,7 +488,7 @@ final class BlockNoteEditorController: UIViewController, UICollectionViewDelegat
             done(true)
         }
         action.backgroundColor = block.isChecked ? .systemOrange : .systemGreen
-        action.image = UIImage(systemName: block.isChecked ? "arrow.uturn.backward.circle" : "checkmark.circle.fill")
+        action.image = UIImage(systemName: block.isChecked ? "arrow.uturn.backward" : "checkmark")
         let config = UISwipeActionsConfiguration(actions: [action])
         config.performsFirstActionWithFullSwipe = true
         return config
@@ -490,8 +514,8 @@ final class BlockNoteEditorController: UIViewController, UICollectionViewDelegat
                 self?.openSubNote(at: indexPath.item)
                 done(true)
             }
-            openAction.backgroundColor = UIColor(red: 0.22, green: 0.20, blue: 0.68, alpha: 1)
-            openAction.image = UIImage(systemName: "arrow.right.circle.fill")
+            openAction.backgroundColor = .systemBlue
+            openAction.image = UIImage(systemName: "arrow.right")
             actions.append(openAction)
 
             if block.isChecklist {
@@ -510,6 +534,20 @@ final class BlockNoteEditorController: UIViewController, UICollectionViewDelegat
         return config
     }
 
+    func collectionView(_ collectionView: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool {
+        guard let item = dataSource.itemIdentifier(for: indexPath) else { return false }
+        switch item {
+        case .unlinkedFile:
+            return true
+        case .block(let index):
+            guard blocks.indices.contains(index) else { return false }
+            let block = blocks[index]
+            let isLinked = block.linkTarget != nil && editingLinkedBlockIndex != index
+            let isBrowsingChecklist = block.isChecklist && focusedBlockIndex == nil
+            return isLinked || isBrowsingChecklist
+        }
+    }
+
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: true)
         guard let item = dataSource.itemIdentifier(for: indexPath) else { return }
@@ -519,8 +557,6 @@ final class BlockNoteEditorController: UIViewController, UICollectionViewDelegat
         case .unlinkedFile(let entry):
             view.endEditing(true)
             onOpenDirectoryEntry?(entry)
-        case .unlinkedHeader:
-            break
         }
     }
 
@@ -547,6 +583,18 @@ final class BlockNoteEditorController: UIViewController, UICollectionViewDelegat
 private final class BlockTextView: UITextView {
     var onBackspaceAtStart: (() -> Void)?
 
+    override var intrinsicContentSize: CGSize {
+        let superSize = super.intrinsicContentSize
+        let lineHeight = font?.lineHeight ?? 0
+        let insets = textContainerInset.top + textContainerInset.bottom
+        let minHeight = ceil(lineHeight + insets)
+        if bounds.width > 0 {
+            let fitted = sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude))
+            return CGSize(width: UIView.noIntrinsicMetric, height: ceil(max(superSize.height, fitted.height, minHeight)))
+        }
+        return CGSize(width: superSize.width, height: ceil(max(superSize.height, minHeight)))
+    }
+
     override func deleteBackward() {
         if selectedRange.location == 0 && selectedRange.length == 0 && markedTextRange == nil {
             onBackspaceAtStart?()
@@ -556,23 +604,39 @@ private final class BlockTextView: UITextView {
     }
 }
 
+private final class AccessibleRowProxyView: UIView {
+    var onActivate: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func accessibilityActivate() -> Bool {
+        onActivate?()
+        return true
+    }
+}
+
 @MainActor
 private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDelegate {
     let textView = BlockTextView()
     private let checkboxButton = UIButton(type: .system)
-    private let bulletDot = UIView()
+    private let bulletLabel = UILabel()
     private let orderedLabel = UILabel()
-    private let chevronView = UIImageView(image: UIImage(systemName: "chevron.right"))
     private let placeholderLabel = UILabel()
-    private let tapOverlay = UIButton(type: .custom)
+    private let rowAccessibilityProxy = AccessibleRowProxyView()
 
     private var leadingConstraint: NSLayoutConstraint!
     private var textLeadingConstraint: NSLayoutConstraint!
     private var textTrailingConstraint: NSLayoutConstraint!
     private var topConstraint: NSLayoutConstraint!
     private var bottomConstraint: NSLayoutConstraint!
+    private var minHeightConstraint: NSLayoutConstraint!
     private var checkboxCenterYConstraint: NSLayoutConstraint!
-    private var bulletCenterYConstraint: NSLayoutConstraint!
 
     private var currentBlock: MarkdownBlock?
     private var isEditingLinked = false
@@ -595,7 +659,7 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundConfiguration = UIBackgroundConfiguration.clear()
+        automaticallyUpdatesBackgroundConfiguration = true
         contentView.backgroundColor = .clear
 
         checkboxButton.translatesAutoresizingMaskIntoConstraints = false
@@ -603,15 +667,19 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
             self?.onToggleChecklist?()
         }, for: .touchUpInside)
 
-        bulletDot.translatesAutoresizingMaskIntoConstraints = false
-        bulletDot.backgroundColor = .label
-        bulletDot.layer.cornerRadius = 3
-        bulletDot.isUserInteractionEnabled = false
+        bulletLabel.translatesAutoresizingMaskIntoConstraints = false
+        bulletLabel.text = "•"
+        bulletLabel.font = .preferredFont(forTextStyle: .body)
+        bulletLabel.adjustsFontForContentSizeCategory = true
+        bulletLabel.textColor = .label
+        bulletLabel.isUserInteractionEnabled = false
+        bulletLabel.isAccessibilityElement = false
 
         orderedLabel.translatesAutoresizingMaskIntoConstraints = false
         orderedLabel.font = .monospacedDigitSystemFont(ofSize: 17, weight: .regular)
         orderedLabel.textColor = .secondaryLabel
         orderedLabel.isUserInteractionEnabled = false
+        orderedLabel.isAccessibilityElement = false
 
         textView.translatesAutoresizingMaskIntoConstraints = false
         textView.isScrollEnabled = false
@@ -629,33 +697,29 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
         placeholderLabel.isUserInteractionEnabled = false
         placeholderLabel.isAccessibilityElement = false
 
-        chevronView.translatesAutoresizingMaskIntoConstraints = false
-        chevronView.tintColor = .tertiaryLabel
-        chevronView.contentMode = .scaleAspectFit
-        chevronView.isUserInteractionEnabled = false
-
-        tapOverlay.translatesAutoresizingMaskIntoConstraints = false
-        tapOverlay.backgroundColor = .clear
-        tapOverlay.addAction(UIAction { [weak self] _ in
+        rowAccessibilityProxy.translatesAutoresizingMaskIntoConstraints = false
+        rowAccessibilityProxy.onActivate = { [weak self] in
             self?.onTapRow?()
-        }, for: .touchUpInside)
+        }
 
         contentView.addSubview(checkboxButton)
-        contentView.addSubview(bulletDot)
+        contentView.addSubview(bulletLabel)
         contentView.addSubview(orderedLabel)
         contentView.addSubview(textView)
         contentView.addSubview(placeholderLabel)
-        contentView.addSubview(chevronView)
-        contentView.addSubview(tapOverlay)
+        contentView.addSubview(rowAccessibilityProxy)
 
-        leadingConstraint = checkboxButton.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 6)
-        textLeadingConstraint = textView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 18)
-        textTrailingConstraint = textView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18)
-        topConstraint = textView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4)
-        bottomConstraint = textView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
+        leadingConstraint = checkboxButton.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8)
+        textLeadingConstraint = textView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20)
+        textTrailingConstraint = textView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
+        topConstraint = textView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 15)
+        bottomConstraint = contentView.bottomAnchor.constraint(equalTo: textView.bottomAnchor, constant: 15)
         bottomConstraint.priority = UILayoutPriority(999)
+        minHeightConstraint = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 52)
+        minHeightConstraint.priority = UILayoutPriority(998)
         checkboxCenterYConstraint = checkboxButton.centerYAnchor.constraint(equalTo: textView.topAnchor, constant: 11)
-        bulletCenterYConstraint = bulletDot.centerYAnchor.constraint(equalTo: textView.topAnchor, constant: 11)
+        let separatorLeading = separatorLayoutGuide.leadingAnchor.constraint(equalTo: textView.leadingAnchor)
+        separatorLeading.priority = UILayoutPriority(999)
 
         NSLayoutConstraint.activate([
             leadingConstraint,
@@ -663,10 +727,8 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
             checkboxButton.heightAnchor.constraint(equalToConstant: 44),
             checkboxCenterYConstraint,
 
-            bulletDot.widthAnchor.constraint(equalToConstant: 6),
-            bulletDot.heightAnchor.constraint(equalToConstant: 6),
-            bulletDot.centerXAnchor.constraint(equalTo: textView.leadingAnchor, constant: -12),
-            bulletCenterYConstraint,
+            bulletLabel.centerXAnchor.constraint(equalTo: textView.leadingAnchor, constant: -12),
+            bulletLabel.firstBaselineAnchor.constraint(equalTo: textView.firstBaselineAnchor),
 
             orderedLabel.trailingAnchor.constraint(equalTo: textView.leadingAnchor, constant: -6),
             orderedLabel.firstBaselineAnchor.constraint(equalTo: textView.firstBaselineAnchor),
@@ -675,19 +737,16 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
             textTrailingConstraint,
             topConstraint,
             bottomConstraint,
+            minHeightConstraint,
+            separatorLeading,
 
             placeholderLabel.leadingAnchor.constraint(equalTo: textView.leadingAnchor),
             placeholderLabel.topAnchor.constraint(equalTo: textView.topAnchor),
 
-            chevronView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            chevronView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            chevronView.widthAnchor.constraint(equalToConstant: 12),
-            chevronView.heightAnchor.constraint(equalToConstant: 14),
-
-            tapOverlay.leadingAnchor.constraint(equalTo: textView.leadingAnchor),
-            tapOverlay.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            tapOverlay.topAnchor.constraint(equalTo: contentView.topAnchor),
-            tapOverlay.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            rowAccessibilityProxy.leadingAnchor.constraint(equalTo: textView.leadingAnchor),
+            rowAccessibilityProxy.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            rowAccessibilityProxy.topAnchor.constraint(equalTo: contentView.topAnchor),
+            rowAccessibilityProxy.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
         ])
     }
 
@@ -730,18 +789,21 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
         let bodyFont = UIFont.preferredFont(forTextStyle: .body)
         let firstLineCenterY = round(bodyFont.lineHeight / 2)
         checkboxCenterYConstraint.constant = firstLineCenterY
-        bulletCenterYConstraint.constant = firstLineCenterY
+        bulletLabel.font = bodyFont
         let isLinked = block.linkTarget != nil && !isEditingLinked
 
         checkboxButton.isHidden = !block.isChecklist
-        bulletDot.isHidden = { if case .bullet = block.kind { return false }; return true }()
+        bulletLabel.isHidden = { if case .bullet = block.kind { return false }; return true }()
         orderedLabel.isHidden = { if case .ordered = block.kind { return false }; return true }()
-        chevronView.isHidden = !isLinked
+        accessories = isLinked ? [.disclosureIndicator()] : []
 
-        // Show tapOverlay on linked rows (to navigate) and on unlinked checkboxes while browsing (to 1-tap toggle).
-        let useTapOverlay = isLinked || (block.isChecklist && !isAnyBlockFocused && !textView.isFirstResponder)
-        tapOverlay.isHidden = !useTapOverlay
-        textView.isUserInteractionEnabled = !useTapOverlay
+        // Let linked rows and browsing checklist rows pass touches through to UICollectionView
+        // for native cell press highlight and selection while exposing a clean button to VoiceOver.
+        let useRowTap = isLinked || (block.isChecklist && !isAnyBlockFocused && !textView.isFirstResponder)
+        rowAccessibilityProxy.isHidden = !useRowTap
+        rowAccessibilityProxy.isAccessibilityElement = useRowTap
+        textView.isUserInteractionEnabled = !useRowTap
+        textView.isAccessibilityElement = !useRowTap
 
         let font: UIFont
         var textColor: UIColor = .label
@@ -753,34 +815,38 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
             let base = UIFont.preferredFont(forTextStyle: style)
             let desc = base.fontDescriptor.withSymbolicTraits(.traitBold) ?? base.fontDescriptor
             font = UIFont(descriptor: desc, size: base.pointSize)
-            textLeadingConstraint.constant = 18
-            topConstraint.constant = 8
+            textLeadingConstraint.constant = 20
+            topConstraint.constant = 10
             bottomConstraint.constant = 6
+            minHeightConstraint.constant = 0
             textView.backgroundColor = .clear
             textView.textContainerInset = .zero
 
         case .paragraph:
             font = bodyFont
-            textLeadingConstraint.constant = 18
+            textLeadingConstraint.constant = 20
             topConstraint.constant = 4
             bottomConstraint.constant = 4
+            minHeightConstraint.constant = 0
             textView.backgroundColor = .clear
             textView.textContainerInset = .zero
 
         case .bullet:
             font = bodyFont
-            textLeadingConstraint.constant = 18 + indent + 20
-            topConstraint.constant = 6
-            bottomConstraint.constant = 6
+            textLeadingConstraint.constant = 20 + indent + 20
+            topConstraint.constant = 15
+            bottomConstraint.constant = 15
+            minHeightConstraint.constant = 52
             textView.backgroundColor = .clear
             textView.textContainerInset = .zero
 
         case .checklist(let checked, _):
             font = bodyFont
-            leadingConstraint.constant = 6 + indent
-            textLeadingConstraint.constant = 6 + indent + 44 + (bodyFont.pointSize > 24 ? 6 : 0)
-            topConstraint.constant = 8
-            bottomConstraint.constant = 8
+            leadingConstraint.constant = 8 + indent
+            textLeadingConstraint.constant = 8 + indent + 44 + (bodyFont.pointSize > 24 ? 6 : 0)
+            topConstraint.constant = 15
+            bottomConstraint.constant = 15
+            minHeightConstraint.constant = 52
             textView.backgroundColor = .clear
             textView.textContainerInset = .zero
             let symConfig = UIImage.SymbolConfiguration(pointSize: min(34, round(bodyFont.pointSize * 1.12)), weight: checked ? .medium : .regular)
@@ -799,29 +865,32 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
             font = bodyFont
             orderedLabel.font = .monospacedDigitSystemFont(ofSize: bodyFont.pointSize, weight: .regular)
             orderedLabel.text = "\(number)."
-            textLeadingConstraint.constant = 18 + indent + 26
-            topConstraint.constant = 6
-            bottomConstraint.constant = 6
+            textLeadingConstraint.constant = 20 + indent + 26
+            topConstraint.constant = 15
+            bottomConstraint.constant = 15
+            minHeightConstraint.constant = 52
             textView.backgroundColor = .clear
             textView.textContainerInset = .zero
 
         case .codeBlock:
             font = UIFont.monospacedSystemFont(ofSize: max(13, bodyFont.pointSize * 0.9), weight: .regular)
-            textLeadingConstraint.constant = 18
-            topConstraint.constant = 6
-            bottomConstraint.constant = 6
+            textLeadingConstraint.constant = 20
+            topConstraint.constant = 8
+            bottomConstraint.constant = 8
+            minHeightConstraint.constant = 0
             textView.backgroundColor = .secondarySystemBackground
             textView.layer.cornerRadius = 8
             textView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         }
 
-        textTrailingConstraint.constant = isLinked ? -38 : -18
+        textTrailingConstraint.constant = -16
         placeholderLabel.font = font
         placeholderLabel.text = isPlaceholderTitle ? "Title" : ""
         placeholderLabel.isHidden = !(isPlaceholderTitle && block.displayText.isEmpty)
 
         if !textView.isFirstResponder || textView.text != block.displayText {
             isProgrammaticUpdate = true
+            textView.font = font
             let attributed = NSMutableAttributedString(string: block.displayText, attributes: [
                 .font: font,
                 .foregroundColor: textColor,
@@ -834,17 +903,18 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
             }
             textView.attributedText = attributed
             textView.typingAttributes = [.font: font, .foregroundColor: textColor]
+            textView.invalidateIntrinsicContentSize()
             isProgrammaticUpdate = false
         }
 
         // Accessibility
         textView.accessibilityLabel = block.isListItem ? block.displayText : "Note text"
         textView.accessibilityIdentifier = block.isListItem ? "block-list-item" : "Note text"
-        tapOverlay.accessibilityLabel = block.displayText.isEmpty ? "List item" : block.displayText
-        tapOverlay.accessibilityValue = block.isChecklist ? (block.isChecked ? "Completed" : "Incomplete") : nil
-        tapOverlay.accessibilityTraits = [.button]
-        tapOverlay.accessibilityHint = isLinked ? "Opens linked note" : "Toggles completion"
-        tapOverlay.accessibilityIdentifier = isLinked ? "linked-item-\(block.displayText)" : "checklist-row-\(block.displayText)"
+        rowAccessibilityProxy.accessibilityLabel = block.displayText.isEmpty ? "List item" : block.displayText
+        rowAccessibilityProxy.accessibilityValue = block.isChecklist ? (block.isChecked ? "Completed" : "Incomplete") : nil
+        rowAccessibilityProxy.accessibilityTraits = [.button]
+        rowAccessibilityProxy.accessibilityHint = isLinked ? "Opens linked note" : "Toggles completion"
+        rowAccessibilityProxy.accessibilityIdentifier = isLinked ? "linked-item-\(block.displayText)" : "checklist-row-\(block.displayText)"
 
         var customActions: [UIAccessibilityCustomAction] = []
         if block.isChecklist {
@@ -871,8 +941,10 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
     }
 
     func focusTextView(selectAll: Bool, atStart: Bool) {
-        tapOverlay.isHidden = true
+        rowAccessibilityProxy.isHidden = true
+        rowAccessibilityProxy.isAccessibilityElement = false
         textView.isUserInteractionEnabled = true
+        textView.isAccessibilityElement = true
         textView.becomeFirstResponder()
         let len = (textView.text as NSString?)?.length ?? 0
         if selectAll {
@@ -926,36 +998,6 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
 // MARK: - Unlinked Sibling Appendix Cells
 
 @MainActor
-private final class UnlinkedHeaderCell: UICollectionViewListCell {
-    private let label = UILabel()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundConfiguration = UIBackgroundConfiguration.clear()
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.font = .preferredFont(forTextStyle: .footnote).withWeight(.semibold)
-        label.adjustsFontForContentSizeCategory = true
-        label.numberOfLines = 0
-        label.textColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark ? UIColor(white: 0.72, alpha: 1) : UIColor(white: 0.36, alpha: 1)
-        }
-        contentView.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 18),
-            label.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18),
-            label.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 20),
-            label.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
-
-    func configure(title: String) {
-        label.text = title.uppercased()
-    }
-}
-
-@MainActor
 private final class UnlinkedEntryCell: UICollectionViewListCell {
     func configure(entry: DirectoryEntry) {
         var config = defaultContentConfiguration()
@@ -977,14 +1019,5 @@ private final class UnlinkedEntryCell: UICollectionViewListCell {
         contentConfiguration = config
         accessories = [.disclosureIndicator()]
         accessibilityIdentifier = "unlinked-entry-\(entry.path)"
-    }
-}
-
-private extension UIFont {
-    func withWeight(_ weight: UIFont.Weight) -> UIFont {
-        let descriptor = fontDescriptor.addingAttributes([
-            .traits: [UIFontDescriptor.TraitKey.weight: weight],
-        ])
-        return UIFont(descriptor: descriptor, size: pointSize)
     }
 }

@@ -138,9 +138,21 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         // 1. Root /README.md opens with its content + unlinked sibling file 3.md listed below
         let unlinkedRow = app.cells.matching(identifier: "unlinked-entry-3.md").firstMatch
-        XCTAssertTrue(unlinkedRow.waitForExistence(timeout: 10))
+        let list = app.collectionViews.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        var scrolledForUnlinked = false
+        for _ in 0..<3 where !unlinkedRow.exists {
+            list.swipeUp()
+            scrolledForUnlinked = true
+        }
+        XCTAssertTrue(unlinkedRow.waitForExistence(timeout: 5))
         capture("Home README with unlinked sibling 3.md", in: app)
         try audit(app)
+        if scrolledForUnlinked {
+            for _ in 0..<3 where !app.buttons["checklist-row-Shampoo"].isHittable {
+                list.swipeDown()
+            }
+        }
 
         // 2. Unlinked checkbox 'Shampoo': 1-tap toggles completion immediately
         let shampooRow = app.buttons["checklist-row-Shampoo"]
@@ -165,7 +177,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Lazy empty sub-note before typing", in: app)
         // Navigate back without typing -> no link created
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(unlinkedRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(project1.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["linked-item-project1"].exists)
 
         // 4. Swipe left on 'project1' again, write content, go back -> promoted to linked item!
