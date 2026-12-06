@@ -35,7 +35,7 @@ pub fn roster(
         environment: Environment::Staging,
         kind2: kind2.public(),
         authority: kind2.public(),
-        relay,
+        relay: Some(relay),
     };
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let person = Uuid::new_v4();

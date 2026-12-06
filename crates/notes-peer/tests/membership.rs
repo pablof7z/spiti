@@ -18,7 +18,7 @@ fn roster_proofs_are_bound_to_authority_workspace_sequence_and_expiry() -> Resul
         environment: Environment::Staging,
         authority: signer.public(),
         kind2: signer.public(),
-        relay: "https://relay.example.invalid".parse()?,
+        relay: None,
     };
     let roster = Roster {
         workspace: workspace.id,

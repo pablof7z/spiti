@@ -227,3 +227,107 @@ async fn service_handoff() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn desktop_folder_peer_round_trips_markdown_edits_with_kind2_and_phone() -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(30), folder_peer_round_trip()).await?
+}
+
+async fn folder_peer_round_trip() -> Result<()> {
+    let fixture = tempdir()?;
+    let kind2_state = fixture.path().join("kind2-state");
+    let kind2_files = fixture.path().join("kind2-md");
+    let mac_state = fixture.path().join("mac-state");
+    let mac_files = fixture.path().join("mac-md");
+    fs::create_dir_all(&kind2_files)?;
+    fs::create_dir_all(&mac_files)?;
+
+    ensure!(
+        Command::new(KIND2)
+            .arg("bootstrap")
+            .arg(&kind2_state)
+            .status()?
+            .success(),
+        "bootstrap failed"
+    );
+
+    let mac_id_output = Command::new(KIND2)
+        .arg("peer-id")
+        .arg(&mac_state)
+        .output()?;
+    ensure!(mac_id_output.status.success(), "peer-id failed");
+    let mac_id = String::from_utf8(mac_id_output.stdout)?.trim().to_owned();
+
+    let phone_db = fixture
+        .path()
+        .join("phone.sqlite")
+        .to_string_lossy()
+        .to_string();
+    let phone = LocalNotes::open(phone_db)?;
+
+    let mut service = tokio::process::Command::new(KIND2)
+        .arg("serve-local")
+        .arg(&kind2_state)
+        .arg(&kind2_files)
+        .arg("0")
+        .arg(phone.endpoint_id())
+        .arg(&mac_id)
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut ready = String::new();
+    let output = service.stdout.take().context("missing service output")?;
+    BufReader::new(output).read_line(&mut ready).await?;
+    let address: SocketAddr = ready.trim().parse()?;
+
+    let phone_invite = issue(&kind2_state, &fixture.path().join("phone.invite"), address.port())?;
+    let mac_invite_path = fixture.path().join("mac.invite");
+    let _ = issue(&kind2_state, &mac_invite_path, address.port())?;
+
+    phone.enroll(phone_invite, true, true).await?;
+    let join_status = tokio::process::Command::new(KIND2)
+        .arg("join")
+        .arg(&mac_state)
+        .arg(&mac_invite_path)
+        .status()
+        .await?;
+    ensure!(join_status.success(), "folder peer join failed");
+
+    // 1. Edit in Obsidian on Mac -> sync -> appears on Kind2 AND on iPhone
+    fs::write(mac_files.join("README.md"), "# Home\n- [ ] Shampoo\n")?;
+    let sync1 = tokio::process::Command::new(KIND2)
+        .arg("sync-once")
+        .arg(&mac_state)
+        .arg(&mac_files)
+        .status()
+        .await?;
+    ensure!(sync1.success(), "folder peer sync1 failed");
+    assert_eq!(
+        fs::read_to_string(kind2_files.join("README.md"))?,
+        "# Home\n- [ ] Shampoo\n"
+    );
+
+    phone.synchronize().await?;
+    let phone_readme = phone
+        .notes()?
+        .into_iter()
+        .find(|note| note.path == "README.md")
+        .context("README missing on phone")?;
+    assert_eq!(phone_readme.markdown, "# Home\n- [ ] Shampoo\n");
+
+    // 2. Check off Shampoo on iPhone -> sync -> appears in Mac ~/Sync/household folder!
+    phone.save_note("README.md".into(), "# Home\n- [x] Shampoo\n- [ ] Milk\n".into())?;
+    phone.synchronize().await?;
+    let sync2 = tokio::process::Command::new(KIND2)
+        .arg("sync-once")
+        .arg(&mac_state)
+        .arg(&mac_files)
+        .status()
+        .await?;
+    ensure!(sync2.success(), "folder peer sync2 failed");
+    assert_eq!(
+        fs::read_to_string(mac_files.join("README.md"))?,
+        "# Home\n- [x] Shampoo\n- [ ] Milk\n"
+    );
+    Ok(())
+}

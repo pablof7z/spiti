@@ -8,18 +8,20 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use iroh::{EndpointId, RelayUrl, SecretKey};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey};
 use loro_protocol::Permission;
 use notes_kind2::{operator::WorkspaceAuthority, workspace_peer::Kind2Workspace};
 use notes_peer::{
     LocalNotes,
     checkpoint::RoomStore,
     membership::{
-        Environment, MEMBERSHIP_ROOM, VerifiedRoster, WorkspaceIdentity, set_roster_proof,
+        Environment, MEMBERSHIP_ROOM, VerifiedRoster, WorkspaceIdentity, roster_proof,
+        set_roster_proof,
     },
-    provisioning::{Provisioning, encode_invite},
-    session::receive_room_with,
-    transport::PeerNetwork,
+    provisioning::{Provisioning, decode_invite, encode_invite},
+    session::{exchange_room, receive_room_with, request_membership},
+    transport::{ALPN, PeerNetwork},
+    workspace::{CATALOG_ROOM, Catalog},
 };
 use tokio::time::{interval, timeout};
 use uuid::Uuid;
@@ -28,9 +30,13 @@ const USAGE: &str = "Usage:
   notes-kind2 bootstrap STATE [RELAY]
   notes-kind2 invite STATE DISPLAY_NAME OUTPUT [LOCAL_PORT]
   notes-kind2 fixture-id PHONE_DATABASE
+  notes-kind2 peer-id STATE
   notes-kind2 revoke STATE ENDPOINT
   notes-kind2 serve STATE MARKDOWN
-  notes-kind2 serve-local STATE MARKDOWN PORT TRUSTED_FIXTURE_ENDPOINT...";
+  notes-kind2 serve-local STATE MARKDOWN PORT TRUSTED_FIXTURE_ENDPOINT...
+  notes-kind2 join STATE INVITE_OR_FILE
+  notes-kind2 sync STATE MARKDOWN
+  notes-kind2 sync-once STATE MARKDOWN";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -39,8 +45,9 @@ async fn main() -> Result<()> {
         [command, state, rest @ ..] if command == "bootstrap" && rest.len() <= 1 => {
             let relay = rest
                 .first()
-                .map_or("https://relay.example.invalid", String::as_str);
-            bootstrap(Path::new(state), relay.parse()?)
+                .map(|url| url.parse::<RelayUrl>())
+                .transpose()?;
+            bootstrap(Path::new(state), relay)
         }
         [command, state, name, output, rest @ ..] if command == "invite" && rest.len() <= 1 => {
             let (workspace, endpoint, mut authority) = open_authority(Path::new(state))?;
@@ -58,6 +65,11 @@ async fn main() -> Result<()> {
         }
         [command, path] if command == "fixture-id" => {
             println!("{}", LocalNotes::open(path.clone())?.endpoint_id());
+            Ok(())
+        }
+        [command, state] if command == "peer-id" => {
+            let secret = ensure_peer_key(Path::new(state))?;
+            println!("{}", secret.public());
             Ok(())
         }
         [command, state, endpoint] if command == "revoke" => {
@@ -84,11 +96,20 @@ async fn main() -> Result<()> {
         [command, state, notes] if command == "serve" => {
             serve(Path::new(state), Path::new(notes), None).await
         }
+        [command, state, invite_input] if command == "join" => {
+            join_folder_peer(Path::new(state), invite_input).await
+        }
+        [command, state, notes] if command == "sync" => {
+            sync_folder_peer(Path::new(state), Path::new(notes), false).await
+        }
+        [command, state, notes] if command == "sync-once" => {
+            sync_folder_peer(Path::new(state), Path::new(notes), true).await
+        }
         _ => bail!("{USAGE}"),
     }
 }
 
-fn bootstrap(state: &Path, relay: RelayUrl) -> Result<()> {
+fn bootstrap(state: &Path, relay: Option<RelayUrl>) -> Result<()> {
     fs::DirBuilder::new().mode(0o700).create(state)?;
     let endpoint = SecretKey::generate();
     let authority = SecretKey::generate();
@@ -131,8 +152,10 @@ async fn serve(
     notes: &Path,
     local_fixture: Option<(u16, BTreeSet<EndpointId>)>,
 ) -> Result<()> {
+    fs::create_dir_all(notes)?;
     let (identity, secret, mut authority) = open_authority(state)?;
     let mut store = Kind2Workspace::open(&state.join("workspace.sqlite"), notes)?;
+    reconcile(&mut store, &mut authority);
     let endpoint = if let Some((port, _)) = &local_fixture {
         let endpoint = PeerNetwork::Loopback.bind(secret, *port).await?;
         let address = endpoint.addr();
@@ -143,9 +166,14 @@ async fn serve(
         println!("{bound}");
         endpoint
     } else {
-        PeerNetwork::Relay(identity.relay.clone())
-            .bind(secret, 0)
-            .await?
+        let network = identity
+            .relay
+            .as_ref()
+            .map_or(PeerNetwork::Public, |url| PeerNetwork::Relay(url.clone()));
+        let endpoint = network.bind(secret, 0).await?;
+        let _ = timeout(Duration::from_secs(5), endpoint.online()).await;
+        eprintln!("Kind2 peer listening as {}", endpoint.id());
+        endpoint
     };
     let mut maintenance = interval(Duration::from_secs(2));
     let shutdown = tokio::signal::ctrl_c();
@@ -161,7 +189,7 @@ async fn serve(
         }) else {
             break;
         };
-        let Ok(Ok(connection)) = timeout(Duration::from_secs(5), incoming).await else {
+        let Ok(Ok(connection)) = timeout(Duration::from_secs(10), incoming).await else {
             continue;
         };
         let remote = connection.remote_id();
@@ -209,6 +237,231 @@ async fn serve(
     Ok(())
 }
 
+// MARK: - Desktop / Mac Markdown Folder Peer
+
+fn ensure_peer_key(state: &Path) -> Result<SecretKey> {
+    if !state.exists() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(state)?;
+    }
+    let key_path = state.join("endpoint.key");
+    if key_path.exists() {
+        return read_key(key_path);
+    }
+    let secret = SecretKey::generate();
+    write_new(&key_path, &secret.to_bytes())?;
+    Ok(secret)
+}
+
+fn extract_invite_token(input: &str) -> Result<String> {
+    let raw = if Path::new(input).is_file() {
+        fs::read_to_string(input)?
+    } else {
+        input.to_owned()
+    };
+    let trimmed = raw.trim();
+    if let Some((_, fragment)) = trimmed.split_once("#peer.") {
+        return Ok(fragment.trim().to_owned());
+    }
+    if let Some(stripped) = trimmed.strip_prefix("peer.") {
+        return Ok(stripped.trim().to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
+async fn join_folder_peer(state: &Path, invite_input: &str) -> Result<()> {
+    let token = extract_invite_token(invite_input)?;
+    let (destination, invite) = decode_invite(&token)?;
+    let secret = ensure_peer_key(state)?;
+    let endpoint_id = secret.public();
+    let scratch_notes = state.join(".join-empty");
+    fs::create_dir_all(&scratch_notes)?;
+    let mut store = Kind2Workspace::open(&state.join("workspace.sqlite"), &scratch_notes)?;
+
+    let endpoint = destination.network().bind(secret, 0).await?;
+    if destination.loopback_port.is_none() {
+        let _ = timeout(Duration::from_secs(5), endpoint.online()).await;
+    }
+    let address = destination.kind2_addr()?;
+    let connection = dial_peer(&endpoint, address).await?;
+    request_membership(
+        &connection,
+        &destination.workspace,
+        endpoint_id,
+        &invite,
+        &mut store,
+    )
+    .await?;
+    drop(connection);
+    endpoint.close().await;
+    let _ = fs::remove_dir(&scratch_notes);
+
+    write_overwrite(
+        &state.join("provisioning.json"),
+        &serde_json::to_vec_pretty(&destination)?,
+    )?;
+    eprintln!("Enrolled folder peer {endpoint_id}");
+    Ok(())
+}
+
+async fn sync_folder_peer(state: &Path, notes: &Path, once: bool) -> Result<()> {
+    fs::create_dir_all(notes)?;
+    let destination: Provisioning =
+        serde_json::from_slice(&fs::read(state.join("provisioning.json"))?)?;
+    let secret = read_key(state.join("endpoint.key"))?;
+    let own_id = secret.public();
+    let mut store = Kind2Workspace::open(&state.join("workspace.sqlite"), notes)?;
+    let endpoint = destination.network().bind(secret, 0).await?;
+    if destination.loopback_port.is_none() {
+        let _ = timeout(Duration::from_secs(5), endpoint.online()).await;
+    }
+    eprintln!("Folder peer {own_id} syncing {}", notes.display());
+
+    if once {
+        let result = sync_folder_cycle(&endpoint, own_id, &destination, &mut store).await;
+        endpoint.close().await;
+        return result;
+    }
+
+    let _ = sync_folder_cycle(&endpoint, own_id, &destination, &mut store).await;
+    let mut ticker = interval(Duration::from_secs(2));
+    let shutdown = tokio::signal::ctrl_c();
+    tokio::pin!(shutdown);
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                if let Err(error) = sync_folder_cycle(&endpoint, own_id, &destination, &mut store).await {
+                    eprintln!("Folder peer sync waiting: {error}");
+                }
+            }
+            incoming = endpoint.accept() => {
+                let Some(incoming) = incoming else { break };
+                let Ok(Ok(connection)) = timeout(Duration::from_secs(10), incoming).await else {
+                    continue;
+                };
+                let _ = serve_folder_peer_connection(&connection, own_id, &destination, &mut store).await;
+                connection.close(0u32.into(), b"room session ended");
+            }
+            _ = &mut shutdown => break,
+        }
+    }
+    endpoint.close().await;
+    Ok(())
+}
+
+async fn sync_folder_cycle(
+    endpoint: &Endpoint,
+    own_id: EndpointId,
+    destination: &Provisioning,
+    store: &mut Kind2Workspace,
+) -> Result<()> {
+    if store.reconcile_files().is_err() {
+        eprintln!("Local Markdown scan deferred");
+    }
+    let kind2_result = sync_with_kind2(endpoint, own_id, destination, store).await;
+    if let Ok(roster) = load_verified_roster(store, destination)
+        && roster.grant(own_id, now()?).is_some()
+    {
+        for peer in roster.endpoints() {
+            if peer == destination.workspace.kind2 || peer == own_id {
+                continue;
+            }
+            if let Some(address) = destination.network().route(peer)
+                && let Ok(connection) = dial_peer(endpoint, address).await
+            {
+                let _ = exchange_all_rooms(&connection, &roster, store).await;
+                connection.close(0u32.into(), b"sync complete");
+            }
+        }
+    }
+    kind2_result
+}
+
+async fn sync_with_kind2(
+    endpoint: &Endpoint,
+    own_id: EndpointId,
+    destination: &Provisioning,
+    store: &mut Kind2Workspace,
+) -> Result<()> {
+    let address = destination.kind2_addr()?;
+    let connection = dial_peer(endpoint, address).await?;
+    let roster = request_membership(&connection, &destination.workspace, own_id, &[], store).await?;
+    exchange_all_rooms(&connection, &roster, store).await?;
+    connection.close(0u32.into(), b"sync complete");
+    Ok(())
+}
+
+async fn exchange_all_rooms(
+    connection: &iroh::endpoint::Connection,
+    roster: &VerifiedRoster,
+    store: &mut Kind2Workspace,
+) -> Result<()> {
+    exchange_room(connection, CATALOG_ROOM, roster, store).await?;
+    let catalog = Catalog::load(&store.load_room(CATALOG_ROOM)?.document)?;
+    for entry in catalog.entries() {
+        exchange_room(
+            connection,
+            &format!("note/{}", entry.document),
+            roster,
+            store,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn serve_folder_peer_connection(
+    connection: &iroh::endpoint::Connection,
+    own_id: EndpointId,
+    destination: &Provisioning,
+    store: &mut Kind2Workspace,
+) -> Result<()> {
+    let remote = connection.remote_id();
+    let timestamp = now()?;
+    let current = load_verified_roster(store, destination)?;
+    ensure!(
+        current.grant(own_id, timestamp).is_some() && current.grant(remote, timestamp).is_some(),
+        "unapproved peer"
+    );
+    loop {
+        let result = receive_room_with(connection, store, |store, room, auth| {
+            let timestamp = now()?;
+            let current = load_verified_roster(store, destination)?;
+            let incoming =
+                VerifiedRoster::verify(auth, &destination.workspace, timestamp, current.sequence())?;
+            if incoming.sequence() > current.sequence() {
+                let checkpoint = store.load_room(MEMBERSHIP_ROOM)?;
+                set_roster_proof(&checkpoint.document, auth)?;
+                store.persist_room(MEMBERSHIP_ROOM, &checkpoint)?;
+            }
+            let allowed = incoming.grant(own_id, timestamp).is_some()
+                && incoming.grant(remote, timestamp).is_some()
+                && store.serves(room)?;
+            Ok(allowed.then_some(Permission::Write))
+        })
+        .await;
+        if result.is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn load_verified_roster(
+    store: &mut Kind2Workspace,
+    destination: &Provisioning,
+) -> Result<VerifiedRoster> {
+    let checkpoint = store.load_room(MEMBERSHIP_ROOM)?;
+    let proof = roster_proof(&checkpoint.document)?.context("missing signed roster")?;
+    VerifiedRoster::verify(&proof, &destination.workspace, now()?, 1)
+}
+
+async fn dial_peer(endpoint: &Endpoint, address: EndpointAddr) -> Result<iroh::endpoint::Connection> {
+    Ok(timeout(Duration::from_secs(12), endpoint.connect(address, ALPN)).await??)
+}
+
 fn reconcile(store: &mut Kind2Workspace, authority: &mut WorkspaceAuthority) {
     if store.reconcile_files().is_err() {
         eprintln!("Markdown scan deferred");
@@ -237,6 +490,19 @@ fn write_new(path: &Path, contents: &[u8]) -> Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn write_overwrite(path: &Path, contents: &[u8]) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
         .mode(0o600)
         .open(path)?;
     file.write_all(contents)?;

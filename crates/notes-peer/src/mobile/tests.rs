@@ -47,7 +47,7 @@ async fn exchange_without_kind2(relayed: bool) -> Result<()> {
             environment: Environment::Staging,
             kind2: authority.public(),
             authority: authority.public(),
-            relay: relay.clone(),
+            relay: Some(relay.clone()),
         },
         loopback_port: None,
     };

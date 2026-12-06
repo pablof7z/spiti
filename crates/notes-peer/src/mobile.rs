@@ -135,6 +135,9 @@ impl MobilePeer {
             .bind(self.key.clone(), 0)
             .await
             .map_err(|_| WorkspaceError::Unavailable)?;
+        if destination.loopback_port.is_none() {
+            let _ = timeout(Duration::from_secs(5), endpoint.online()).await;
+        }
         let result = async {
             let connection = dial(&endpoint, address).await?;
             request_membership(
@@ -238,6 +241,9 @@ impl MobilePeer {
             return Ok(active.endpoint.clone());
         }
         let endpoint = destination.network().bind(self.key.clone(), 0).await?;
+        if destination.loopback_port.is_none() {
+            let _ = timeout(Duration::from_secs(5), endpoint.online()).await;
+        }
         let listener = tokio::spawn(accept_peers(
             endpoint.clone(),
             destination.clone(),
@@ -311,7 +317,7 @@ async fn accept_peers(
                 let store = store.clone();
                 let presence = presence.clone();
                 connections.spawn(async move {
-                    if let Ok(Ok(connection)) = timeout(Duration::from_secs(5), incoming).await {
+                    if let Ok(Ok(connection)) = timeout(Duration::from_secs(10), incoming).await {
                         let _ = serve_peer(connection, own_endpoint, destination, &store, &presence).await;
                     }
                 });
@@ -364,7 +370,7 @@ async fn serve_peer(
 }
 
 async fn dial(endpoint: &Endpoint, address: EndpointAddr) -> Result<iroh::endpoint::Connection> {
-    Ok(timeout(Duration::from_secs(5), endpoint.connect(address, ALPN)).await??)
+    Ok(timeout(Duration::from_secs(12), endpoint.connect(address, ALPN)).await??)
 }
 
 fn peer_error(error: anyhow::Error) -> WorkspaceError {

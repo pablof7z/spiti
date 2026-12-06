@@ -30,7 +30,8 @@ pub struct WorkspaceIdentity {
     pub environment: Environment,
     pub kind2: EndpointId,
     pub authority: PublicKey,
-    pub relay: RelayUrl,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<RelayUrl>,
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]

@@ -17,15 +17,17 @@ pub struct Provisioning {
 }
 
 impl Provisioning {
-    pub(crate) fn network(&self) -> PeerNetwork {
+    pub fn network(&self) -> PeerNetwork {
         if self.loopback_port.is_some() {
             PeerNetwork::Loopback
+        } else if let Some(relay) = &self.workspace.relay {
+            PeerNetwork::Relay(relay.clone())
         } else {
-            PeerNetwork::Relay(self.workspace.relay.clone())
+            PeerNetwork::Public
         }
     }
 
-    pub(crate) fn kind2_addr(&self) -> Result<EndpointAddr> {
+    pub fn kind2_addr(&self) -> Result<EndpointAddr> {
         let address = EndpointAddr::new(self.workspace.kind2);
         match self.loopback_port {
             Some(port) if port != 0 => {

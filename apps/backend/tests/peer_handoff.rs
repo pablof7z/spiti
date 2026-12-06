@@ -102,7 +102,7 @@ async fn handoff() -> Result<()> {
         environment: Environment::Staging,
         authority: authority.public(),
         kind2: authority.public(),
-        relay: "https://relay.example.invalid".parse()?,
+        relay: None,
     };
     let member = Uuid::new_v4();
     let issued_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();

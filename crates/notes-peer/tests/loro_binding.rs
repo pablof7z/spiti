@@ -15,6 +15,26 @@ use tokio::time::timeout;
 
 const ROOM: &str = "note/a79836be-1d3e-454e-9536-fc9e9c9bdf83";
 
+#[test]
+fn bounded_decoder_rejects_oversized_doc_update_count() {
+    // 4-byte CRDT magic (%LOR) + room_id ("a") + DocUpdate tag (0x03) + huge uleb128 count + 8-byte batch id
+    let mut payload = Vec::new();
+    payload.extend_from_slice(b"%LOR");
+    payload.push(1);
+    payload.push(b'a');
+    payload.push(0x03);
+    // uleb128 encoding of u64::MAX (10 bytes)
+    payload.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
+    payload.extend_from_slice(&[0u8; 8]);
+    let error = notes_peer::transport::decode_bounded(&payload).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("DocUpdate count exceeds remaining frame bytes"),
+        "unexpected error: {error}"
+    );
+}
+
 #[tokio::test]
 async fn exchanges_a_document_over_a_direct_iroh_connection() -> Result<()> {
     timeout(Duration::from_secs(30), exchange(false, false)).await?

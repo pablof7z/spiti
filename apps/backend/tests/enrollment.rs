@@ -11,7 +11,7 @@ fn workspace(signer: &SecretKey, id: Uuid) -> Result<WorkspaceIdentity> {
         environment: Environment::Staging,
         authority: signer.public(),
         kind2: signer.public(),
-        relay: "https://relay.example.invalid".parse()?,
+        relay: None,
     })
 }
 
