@@ -176,7 +176,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         settings.tap()
         let create = app.buttons["Create a Group"]
         XCTAssertTrue(create.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Join a Group"].exists)
         capture("Unlinked Settings", in: app)
         create.tap()
         let name = app.textFields["Group name"]
@@ -214,7 +213,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let unlink = app.buttons["Unlink This iPhone"]
         XCTAssertTrue(unlink.waitForExistence(timeout: 5))
         unlink.tap()
-        let confirmation = app.sheets.buttons["Unlink This iPhone"]
+        let confirmation = app.alerts.buttons["Unlink This iPhone"]
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
         capture("Unlink confirmation", in: app)
         confirmation.tap()

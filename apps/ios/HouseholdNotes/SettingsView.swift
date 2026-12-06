@@ -28,33 +28,6 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Text("Display name")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Color(.label))
-                        .listRowSeparator(.hidden)
-
-                    TextField("Name", text: $name)
-                        .textContentType(.name)
-                        .textInputAutocapitalization(.words)
-                        .submitLabel(.done)
-                        .focused($isNameFocused)
-                        .onSubmit {
-                            if canSave { saveName() } else { isNameFocused = false }
-                        }
-                        .accessibilityLabel("Display name")
-
-                    Button("Save name", action: saveName)
-                        .buttonStyle(SaveButtonStyle(isActive: canSave))
-                        .disabled(!canSave)
-                } footer: {
-                    if let message {
-                        Text(message)
-                            .font(.footnote)
-                            .foregroundStyle(isError ? Color.red : Color.primary)
-                    }
-                }
-
                 if sync.sharingEnabled {
                     Section {
                         if sync.canIssueInvite {
@@ -82,10 +55,39 @@ struct SettingsView: View {
                         Text(store.groupName ?? "Group")
                     }
                 }
+
+                Section {
+                    Text("Display name")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color(.label))
+                        .listRowSeparator(.hidden)
+
+                    TextField("Name", text: $name)
+                        .textContentType(.name)
+                        .textInputAutocapitalization(.words)
+                        .submitLabel(.done)
+                        .focused($isNameFocused)
+                        .onSubmit {
+                            if canSave { saveName() } else { isNameFocused = false }
+                        }
+                        .accessibilityLabel("Display name")
+
+                    Button("Save name", action: saveName)
+                        .buttonStyle(SaveButtonStyle(isActive: canSave))
+                        .disabled(!canSave)
+                } footer: {
+                    if let message {
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(isError ? Color.red : Color.primary)
+                    }
+                }
+
+
             }
             .disabled(unlinking)
             .interactiveDismissDisabled(unlinking)
-            .confirmationDialog("Unlink this iPhone?", isPresented: $confirmingUnlink, titleVisibility: .visible) {
+            .alert("Unlink this iPhone?", isPresented: $confirmingUnlink) {
                 Button("Unlink This iPhone", role: .destructive) {
                     Task { await unlinkGroup() }
                 }
