@@ -625,7 +625,7 @@ private final class AccessibleRowProxyView: UIView {
 private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDelegate {
     let textView = BlockTextView()
     private let checkboxButton = UIButton(type: .system)
-    private let bulletLabel = UILabel()
+    private let bulletImageView = UIImageView()
     private let orderedLabel = UILabel()
     private let placeholderLabel = UILabel()
     private let rowAccessibilityProxy = AccessibleRowProxyView()
@@ -637,6 +637,8 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
     private var bottomConstraint: NSLayoutConstraint!
     private var minHeightConstraint: NSLayoutConstraint!
     private var checkboxCenterYConstraint: NSLayoutConstraint!
+    private var bulletCenterXConstraint: NSLayoutConstraint!
+    private var bulletCenterYConstraint: NSLayoutConstraint!
 
     private var currentBlock: MarkdownBlock?
     private var isEditingLinked = false
@@ -667,13 +669,11 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
             self?.onToggleChecklist?()
         }, for: .touchUpInside)
 
-        bulletLabel.translatesAutoresizingMaskIntoConstraints = false
-        bulletLabel.text = "•"
-        bulletLabel.font = .preferredFont(forTextStyle: .body)
-        bulletLabel.adjustsFontForContentSizeCategory = true
-        bulletLabel.textColor = .label
-        bulletLabel.isUserInteractionEnabled = false
-        bulletLabel.isAccessibilityElement = false
+        bulletImageView.translatesAutoresizingMaskIntoConstraints = false
+        bulletImageView.tintColor = .label
+        bulletImageView.contentMode = .scaleAspectFit
+        bulletImageView.isUserInteractionEnabled = false
+        bulletImageView.isAccessibilityElement = false
 
         orderedLabel.translatesAutoresizingMaskIntoConstraints = false
         orderedLabel.font = .monospacedDigitSystemFont(ofSize: 17, weight: .regular)
@@ -703,7 +703,7 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
         }
 
         contentView.addSubview(checkboxButton)
-        contentView.addSubview(bulletLabel)
+        contentView.addSubview(bulletImageView)
         contentView.addSubview(orderedLabel)
         contentView.addSubview(textView)
         contentView.addSubview(placeholderLabel)
@@ -718,6 +718,8 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
         minHeightConstraint = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 52)
         minHeightConstraint.priority = UILayoutPriority(998)
         checkboxCenterYConstraint = checkboxButton.centerYAnchor.constraint(equalTo: textView.topAnchor, constant: 11)
+        bulletCenterXConstraint = bulletImageView.centerXAnchor.constraint(equalTo: textView.leadingAnchor, constant: -12)
+        bulletCenterYConstraint = bulletImageView.centerYAnchor.constraint(equalTo: textView.topAnchor, constant: 11)
         let separatorLeading = separatorLayoutGuide.leadingAnchor.constraint(equalTo: textView.leadingAnchor)
         separatorLeading.priority = UILayoutPriority(999)
 
@@ -727,8 +729,8 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
             checkboxButton.heightAnchor.constraint(equalToConstant: 44),
             checkboxCenterYConstraint,
 
-            bulletLabel.centerXAnchor.constraint(equalTo: textView.leadingAnchor, constant: -12),
-            bulletLabel.firstBaselineAnchor.constraint(equalTo: textView.firstBaselineAnchor),
+            bulletCenterXConstraint,
+            bulletCenterYConstraint,
 
             orderedLabel.trailingAnchor.constraint(equalTo: textView.leadingAnchor, constant: -6),
             orderedLabel.firstBaselineAnchor.constraint(equalTo: textView.firstBaselineAnchor),
@@ -789,11 +791,15 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
         let bodyFont = UIFont.preferredFont(forTextStyle: .body)
         let firstLineCenterY = round(bodyFont.lineHeight / 2)
         checkboxCenterYConstraint.constant = firstLineCenterY
-        bulletLabel.font = bodyFont
+        bulletCenterYConstraint.constant = firstLineCenterY
+        let bulletPointSize = min(18, max(7, round(bodyFont.pointSize * 0.42)))
+        let bulletConfig = UIImage.SymbolConfiguration(pointSize: bulletPointSize, weight: .regular)
+        bulletImageView.image = UIImage(systemName: "circle.fill", withConfiguration: bulletConfig)
+        bulletCenterXConstraint.constant = -max(12, round(bulletPointSize * 0.95))
         let isLinked = block.linkTarget != nil && !isEditingLinked
 
         checkboxButton.isHidden = !block.isChecklist
-        bulletLabel.isHidden = { if case .bullet = block.kind { return false }; return true }()
+        bulletImageView.isHidden = { if case .bullet = block.kind { return false }; return true }()
         orderedLabel.isHidden = { if case .ordered = block.kind { return false }; return true }()
         accessories = isLinked ? [.disclosureIndicator()] : []
 
@@ -833,7 +839,7 @@ private final class MarkdownBlockCell: UICollectionViewListCell, UITextViewDeleg
 
         case .bullet:
             font = bodyFont
-            textLeadingConstraint.constant = 20 + indent + 20
+            textLeadingConstraint.constant = 20 + indent + max(22, round(bulletPointSize * 1.9))
             topConstraint.constant = 15
             bottomConstraint.constant = 15
             minHeightConstraint.constant = 52
