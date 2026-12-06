@@ -104,4 +104,49 @@ final class OutlineProjectionTests: XCTestCase {
         let storeA3 = ExpansionStateStore(defaults: defaultsA)
         XCTAssertFalse(storeA3.isExpanded(childPath: "child.md", in: "README.md"))
     }
+
+    func testOutlineDocumentProjectsMultiFileTextAndRoutesEditsToOwningFiles() {
+        let files: [String: String] = [
+            "README.md": "# Home\n* [child](child.md)\n* sibling",
+            "child.md": "# child\n- [grandchild](child/grandchild.md)",
+            "child/grandchild.md": "# grandchild\n- another level",
+        ]
+        let doc = OutlineDocument.build(
+            rootPath: "README.md",
+            bodyForPath: { files[$0] ?? "" },
+            isExpanded: { child, parent in
+                (parent == "README.md" && child == "child.md")
+                    || (parent == "child.md" && child == "child/grandchild.md")
+            }
+        )
+
+        XCTAssertTrue(doc.isMultiFile)
+        XCTAssertEqual(
+            doc.text,
+            "# Home\n* [child](child.md)\n- [grandchild](child/grandchild.md)\n- another level\n* sibling"
+        )
+        XCTAssertEqual(doc.visibleOwnerPaths, ["README.md", "child.md", "child/grandchild.md"])
+
+        // Edit inside grandchild -> only child/grandchild.md changes, suppressed `# grandchild` heading preserved!
+        let grandchildRange = (doc.text as NSString).range(of: "another level")
+        let grandchildEdits = doc.routeEdit(
+            range: NSRange(location: NSMaxRange(grandchildRange), length: 0),
+            replacement: "\n- second leaf",
+            bodyForPath: { files[$0] ?? "" }
+        )
+        XCTAssertEqual(grandchildEdits.count, 1)
+        XCTAssertEqual(grandchildEdits[0].path, "child/grandchild.md")
+        XCTAssertEqual(grandchildEdits[0].newBody, "# grandchild\n- another level\n- second leaf")
+
+        // Edit in README.md after expanded child -> only README.md changes!
+        let siblingRange = (doc.text as NSString).range(of: "sibling")
+        let readmeEdits = doc.routeEdit(
+            range: NSRange(location: NSMaxRange(siblingRange), length: 0),
+            replacement: " updated",
+            bodyForPath: { files[$0] ?? "" }
+        )
+        XCTAssertEqual(readmeEdits.count, 1)
+        XCTAssertEqual(readmeEdits[0].path, "README.md")
+        XCTAssertEqual(readmeEdits[0].newBody, "# Home\n* [child](child.md)\n* sibling updated")
+    }
 }
