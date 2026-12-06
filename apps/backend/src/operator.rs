@@ -136,6 +136,32 @@ impl WorkspaceAuthority {
         Ok(signed)
     }
 
+    pub fn issue(
+        &mut self,
+        endpoint_key: &SecretKey,
+        display_name: String,
+        now: u64,
+    ) -> Result<Vec<u8>> {
+        let proof = self.refresh(self.workspace.kind2, now)?;
+        let roster = VerifiedRoster::verify(&proof, &self.workspace, now, 1)?;
+        let invite = Invite {
+            id: uuid::Uuid::new_v4(),
+            workspace: self.workspace.id,
+            environment: self.workspace.environment,
+            issuer: self.workspace.kind2,
+            person: uuid::Uuid::new_v4(),
+            display_name,
+            issued_at: now,
+            expires_at: now
+                .checked_add(15 * 60)
+                .context("invalid invite timestamp")?
+                .min(roster.expires_at()),
+        }
+        .sign(endpoint_key)?;
+        Invite::verify(&invite, &self.workspace, &roster, now)?;
+        Ok(invite)
+    }
+
     pub fn revoke(&mut self, endpoint: EndpointId, now: u64) -> Result<Vec<u8>> {
         ensure!(
             endpoint != self.workspace.kind2,

@@ -11,6 +11,8 @@ on:
       - apps/backend/src/**/*.rs
       - apps/backend/tests/**
       - apps/ios/scripts/build-notes-peer.sh
+      - apps/ios/project.yml
+      - apps/ios/HouseholdNotesTests/NotesPeerTests.swift
       - .github/workflows/notes-peer.yml
   workflow_dispatch:
 
@@ -29,3 +31,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
       - run: apps/ios/scripts/build-notes-peer.sh
+      - run: xcodebuild -project apps/ios/HouseholdNotes.xcodeproj -scheme HouseholdNotes -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build

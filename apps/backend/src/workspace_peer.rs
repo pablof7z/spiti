@@ -25,6 +25,13 @@ impl Kind2Workspace {
         })
     }
 
+    pub fn serves(&self, room: &str) -> Result<bool> {
+        if room == CATALOG_ROOM {
+            return Ok(true);
+        }
+        self.note_path(room).map(|path| path.is_some())
+    }
+
     /// Incorporates one observed on-disk path. Editors work against the version
     /// last projected there, so their edits branch from that version.
     pub fn reconcile_external(&mut self, path: &WorkspacePath) -> Result<()> {

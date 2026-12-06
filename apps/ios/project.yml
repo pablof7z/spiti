@@ -1,8 +1,10 @@
 name: HouseholdNotes
 options:
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "17.5"
 packages:
+  NotesPeer:
+    path: ../../build/notes-peer/NotesPeer
   Loro:
     url: https://github.com/loro-dev/loro-swift.git
     from: 1.0.0
@@ -21,6 +23,8 @@ targets:
       - path: HouseholdNotes
         excludes: [Info.plist]
     dependencies:
+      - package: NotesPeer
+        product: NotesPeer
       - package: Loro
         product: Loro
     info:
@@ -48,6 +52,8 @@ targets:
     sources: [HouseholdNotesTests]
     dependencies:
       - target: HouseholdNotes
+      - package: NotesPeer
+        product: NotesPeer
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

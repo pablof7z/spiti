@@ -18,13 +18,16 @@ From the repository root, run the shared crate and the existing simulator suites
 
 ```sh
 cargo test --locked -p notes-peer
+cargo test --locked -p notes-kind2 --test peer_service
 xcodegen generate --spec apps/ios/project.yml
-xcodebuildmcp simulator-management list
+xcodebuildmcp simulator list
 xcodebuildmcp simulator test --scheme HouseholdNotes --configuration Debug \
   --simulator-id "$NOTES_SIMULATOR_ID" --derived-data-path build/notes-peer-tests
 xcodebuildmcp simulator test --scheme HouseholdNotesUIReview --configuration Debug \
   --simulator-id "$NOTES_SIMULATOR_ID" --derived-data-path build/notes-peer-review
 ```
+
+The Kind2 service test starts the Rust executable with a new state directory and Markdown root. It bootstraps the authority, issues and redeems an invite over the Loro membership room, and hands an edit from one fixture client to another across a Kind2 process restart. It also checks invite reuse and revocation. The executable currently binds loopback and accepts only explicitly named fixture identities. Use synthetic data.
 
 Expect local tests for the real Iroh binding, upstream binary fixtures, frame bounds, room admission, replay, out-of-order imports, backpressure, paths and interrupted writes. Include engine restarts after each durable write boundary and before ACK. Confirm the shared core links on a device and simulator at the declared deployment floor.
 

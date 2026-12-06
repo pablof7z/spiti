@@ -11,7 +11,9 @@ use uuid::Uuid;
 
 use crate::{
     checkpoint::RoomStore,
-    membership::{VerifiedRoster, WorkspaceIdentity},
+    membership::{
+        MEMBERSHIP_ROOM, VerifiedRoster, WorkspaceIdentity, roster_proof, roster_sequence,
+    },
     transport::PeerStream,
     workspace::{CATALOG_ROOM, Catalog},
 };
@@ -27,19 +29,81 @@ pub async fn exchange_room(
     roster: &VerifiedRoster,
     store: &mut impl RoomStore,
 ) -> Result<()> {
-    let (send, recv) = connection.open_bi().await?;
-    let mut stream = PeerStream::new(send, recv);
     ensure!(
         roster.grant(connection.remote_id(), now()?).is_some(),
         "peer lacks approval"
     );
+    exchange(
+        connection,
+        room,
+        roster.proof(),
+        Some(roster.kind2()),
+        store,
+    )
+    .await
+}
+
+pub async fn request_membership(
+    connection: &Connection,
+    workspace: &WorkspaceIdentity,
+    local_endpoint: iroh::EndpointId,
+    invite: &[u8],
+    store: &mut impl RoomStore,
+) -> Result<VerifiedRoster> {
+    ensure!(
+        connection.remote_id() == workspace.kind2,
+        "wrong workspace authority peer"
+    );
+    // Read into a scratch document and verify its signed record before storing it.
+    let checkpoint = store.load_room(MEMBERSHIP_ROOM)?;
+    let minimum = roster_proof(&checkpoint.document)?
+        .map(|bytes| roster_sequence(&bytes, workspace))
+        .transpose()?
+        .unwrap_or(1);
+    let mut candidate = MembershipCheckpoint(checkpoint);
+    exchange(connection, MEMBERSHIP_ROOM, invite, None, &mut candidate).await?;
+    let timestamp = now()?;
+    let proof = roster_proof(&candidate.0.document)?.context("missing workspace roster")?;
+    let roster = VerifiedRoster::verify(&proof, workspace, timestamp, minimum)?;
+    ensure!(
+        roster.grant(local_endpoint, timestamp).is_some(),
+        "installation was not approved"
+    );
+    store.persist_room(MEMBERSHIP_ROOM, &candidate.0)?;
+    Ok(roster)
+}
+
+struct MembershipCheckpoint(crate::checkpoint::RoomCheckpoint);
+
+impl RoomStore for MembershipCheckpoint {
+    fn load_room(&mut self, _: &str) -> Result<crate::checkpoint::RoomCheckpoint> {
+        Ok(crate::checkpoint::RoomCheckpoint {
+            document: self.0.document.clone(),
+            kind2_coverage: None,
+        })
+    }
+
+    fn persist_room(&mut self, _: &str, _: &crate::checkpoint::RoomCheckpoint) -> Result<()> {
+        Ok(())
+    }
+}
+
+async fn exchange(
+    connection: &Connection,
+    room: &str,
+    auth: &[u8],
+    kind2: Option<iroh::EndpointId>,
+    store: &mut impl RoomStore,
+) -> Result<()> {
+    let (send, recv) = connection.open_bi().await?;
+    let mut stream = PeerStream::new(send, recv);
     let mut checkpoint = store.load_room(room)?;
     let local = checkpoint.document.oplog_vv();
     stream
         .send(&ProtocolMessage::JoinRequest {
             crdt: CrdtType::Loro,
             room_id: room.to_owned(),
-            auth: roster.proof().to_vec(),
+            auth: auth.to_vec(),
             version: local.encode(),
         })
         .await?;
@@ -55,6 +119,10 @@ pub async fn exchange_room(
         bail!("peer declined the room");
     };
     ensure!(room_id == room, "unexpected room response");
+    ensure!(
+        room != MEMBERSHIP_ROOM || permission == Permission::Read,
+        "expected a read-only roster room"
+    );
     let remote = VersionVector::decode(&version)?;
     if !local.includes_vv(&remote) {
         let (_, updates) = receive_batch(&mut stream, room).await?;
@@ -89,7 +157,7 @@ pub async fn exchange_room(
         );
         coverage = checkpoint.document.oplog_vv();
     }
-    if connection.remote_id() == roster.kind2() {
+    if Some(connection.remote_id()) == kind2 {
         checkpoint.kind2_coverage = Some(coverage);
         store.persist_room(room, &checkpoint)?;
     }
@@ -111,6 +179,21 @@ pub async fn receive_room(
     store: &mut impl RoomStore,
     room_permission: impl FnOnce(&str) -> Option<Permission>,
 ) -> Result<()> {
+    receive_room_with(connection, store, |_, room, auth| {
+        let timestamp = now()?;
+        let verified = VerifiedRoster::verify(auth, workspace, timestamp, minimum_sequence)?;
+        Ok(verified
+            .grant(connection.remote_id(), timestamp)
+            .and_then(|_| room_permission(room)))
+    })
+    .await
+}
+
+pub async fn receive_room_with<S: RoomStore>(
+    connection: &Connection,
+    store: &mut S,
+    authorize: impl FnOnce(&mut S, &str, &[u8]) -> Result<Option<Permission>>,
+) -> Result<()> {
     let (send, recv) = timeout(FRAME_WINDOW, connection.accept_bi()).await??;
     let mut stream = PeerStream::new(send, recv);
     let ProtocolMessage::JoinRequest {
@@ -123,13 +206,7 @@ pub async fn receive_room(
         bail!("room join required");
     };
 
-    let verified = VerifiedRoster::verify(&auth, workspace, now()?, minimum_sequence);
-    let permitted = match verified {
-        Ok(roster) if roster.grant(connection.remote_id(), now()?).is_some() => {
-            room_permission(&room_id)
-        }
-        _ => None,
-    };
+    let permitted = authorize(store, &room_id, &auth).unwrap_or(None);
     let Some(permission) = permitted else {
         stream
             .send(&ProtocolMessage::JoinError {

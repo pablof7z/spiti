@@ -5,6 +5,7 @@ use coset::{
     CborSerializable, CoseSign1, CoseSign1Builder, HeaderBuilder, RegisteredLabelWithPrivate, iana,
 };
 use iroh::{EndpointId, PublicKey, RelayUrl, SecretKey, Signature};
+use loro::{LoroDoc, LoroValue, ValueOrContainer};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -14,6 +15,7 @@ const INVITE_LIFETIME: u64 = 15 * 60;
 const ROSTER_PURPOSE: &[u8] = b"household/notes/roster/1";
 const MAX_ROSTER_BYTES: usize = 32 * 1024;
 const ROSTER_LIFETIME: u64 = 24 * 60 * 60;
+pub const MEMBERSHIP_ROOM: &str = "membership";
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,6 +24,7 @@ pub enum Environment {
     Production,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
 pub struct WorkspaceIdentity {
     pub id: Uuid,
     pub environment: Environment,
@@ -78,18 +81,7 @@ impl VerifiedRoster {
         now: u64,
         minimum_sequence: u64,
     ) -> Result<Self> {
-        ensure!(
-            proof.len() <= MAX_ROSTER_BYTES,
-            "roster exceeds the join limit"
-        );
-        let signed = read_signed(proof)?;
-        verify_payload(&signed, ROSTER_PURPOSE, workspace.authority)?;
-        let payload = signed.payload.as_ref().context("missing roster payload")?;
-        let roster: Roster = serde_json::from_slice(payload)?;
-        ensure!(
-            roster.workspace == workspace.id && roster.environment == workspace.environment,
-            "roster belongs to another workspace"
-        );
+        let roster = signed_roster(proof, workspace)?;
         ensure!(
             roster.issued_at <= now
                 && roster.expires_at > now
@@ -144,6 +136,50 @@ impl VerifiedRoster {
     pub fn sequence(&self) -> u64 {
         self.roster.sequence
     }
+
+    pub fn expires_at(&self) -> u64 {
+        self.roster.expires_at
+    }
+}
+
+pub fn roster_sequence(proof: &[u8], workspace: &WorkspaceIdentity) -> Result<u64> {
+    Ok(signed_roster(proof, workspace)?.sequence)
+}
+
+fn signed_roster(proof: &[u8], workspace: &WorkspaceIdentity) -> Result<Roster> {
+    ensure!(
+        proof.len() <= MAX_ROSTER_BYTES,
+        "roster exceeds the join limit"
+    );
+    let signed = read_signed(proof)?;
+    verify_payload(&signed, ROSTER_PURPOSE, workspace.authority)?;
+    let payload = signed.payload.as_ref().context("missing roster payload")?;
+    let roster: Roster = serde_json::from_slice(payload)?;
+    ensure!(
+        roster.workspace == workspace.id && roster.environment == workspace.environment,
+        "roster belongs to another workspace"
+    );
+    Ok(roster)
+}
+
+pub fn roster_proof(document: &LoroDoc) -> Result<Option<Vec<u8>>> {
+    match document.get_map("membership").get("roster") {
+        Some(ValueOrContainer::Value(LoroValue::Binary(bytes))) => {
+            Ok(Some(bytes.as_slice().to_vec()))
+        }
+        None => Ok(None),
+        _ => anyhow::bail!("invalid roster record"),
+    }
+}
+
+pub fn set_roster_proof(document: &LoroDoc, proof: &[u8]) -> Result<()> {
+    if roster_proof(document)?.as_deref() != Some(proof) {
+        document
+            .get_map("membership")
+            .insert("roster", LoroValue::from(proof))?;
+        document.commit();
+    }
+    Ok(())
 }
 
 #[derive(Clone, Deserialize, Serialize)]
