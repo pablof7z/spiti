@@ -1,0 +1,70 @@
+# Tasks · Peer workspace sync
+
+**Design** [Spec](spec.md) · [Plan](plan.md) · [Research](research.md) · [Data model](data-model.md) · [Peer contract](contracts/peer-sync.md) · [Verification guide](quickstart.md)
+
+## Phase 1 · Setup
+
+- [X] T001 Set up the Rust workspace, locked dependencies and platform toolchain in `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` and `crates/notes-peer/Cargo.toml`. Treat the current upstream codec as suitable for trusted local fixtures until T023. (FR-001)
+- [X] T002 [P] Create the shared engine library and production Linux and iOS build jobs in `crates/notes-peer/src/lib.rs` and `.github/workflows/notes-peer.yml`. Package one generated UniFFI XCFramework for simulator and device. (FR-001)
+- [X] T003 [P] Add direct and relayed integration fixtures using isolated workspaces, synthetic notes and signed test peers in `crates/notes-peer/tests/support/mod.rs`. Keep fixtures separate from deployed app data and endpoint keys. (FR-001, FR-006)
+
+## Phase 2 · Foundation
+
+- [ ] T004 Implement the Iroh ALPN binding over Tokio framing using the upstream Loro Protocol codec in `crates/notes-peer/src/transport.rs` and `crates/notes-peer/src/session.rs`. Implement bidirectional requester roles on one connection, room/version exchange, fragments, bounds, ACKs and reconnect. Implement `Workspace.approved relay address` from [Identity and enrollment](data-model.md#identity-and-enrollment). (FR-001, FR-002, FR-003)
+- [ ] T005 [P] Implement workspace provisioning and signed membership verification in `crates/notes-peer/src/membership.rs`. Implement `Workspace.UUID`, `Workspace.environment`, `Workspace.pinned Kind2 endpoint ID and authority public key`, `Peer.Iroh keypair and endpoint ID`, `Peer.stable household person ID`, and `Roster.Workspace ID`, `Roster.monotonic sequence`, `Roster.issued and expiry timestamps`, `Roster.people records and authorized endpoint entries` and `Roster.COSE signature` from [Identity and enrollment](data-model.md#identity-and-enrollment). Provide signed fixture admission for local tests and reject room access before serving content. (FR-005, FR-006, FR-009)
+- [X] T006 [P] Implement the SQLite transaction layer in `crates/notes-peer/src/checkpoint.rs` for `Checkpoint.committed Loro snapshot`, `Checkpoint.optional pending causal bytes`, `Checkpoint.applied version` and `Checkpoint.per-room handoff coverage` from [Persistence](data-model.md#persistence-and-progress). Verify restore order and failure/restart boundaries in `crates/notes-peer/tests/checkpoint.rs`. (FR-003, FR-008)
+- [ ] T007 Prove one fresh peer can join and synchronize a synthetic Loro document across Iroh using upstream fixtures in `crates/notes-peer/tests/loro_binding.rs`. Link the same packaged Rust core into `apps/ios/project.yml` at the proposed iOS 17.5 floor and verify an iPhone and simulator artifact before expanding the integration. Regenerate the Xcode project with XcodeGen. (FR-001, FR-002, FR-005)
+
+## Phase 3 · US1 · Sync with Kind2 at different times
+
+**Independent test** — Phone A saves offline, later hands its edit to Kind2 and closes. Restart Kind2 and open phone B. The edit appears once.
+
+- [X] T008 [US1] Implement the catalog and note room store in `crates/notes-peer/src/workspace.rs`. Implement `Workspace catalog.entries`, `Workspace catalog.tombstones`, `Note.immutable document UUID`, `Note.Loro text named content` and `Note.current Markdown` from [Workspace documents](data-model.md#workspace-documents). A discovered note becomes available after its contents are saved. (FR-002, FR-003)
+- [ ] T009 [US1] Implement Kind2's Rust executable, fresh service configuration and durable file handoff in `apps/backend/Cargo.toml`, `apps/backend/src/main.rs` and `apps/backend/src/markdown.rs`. Implement `Kind2 file projection.work queue`, `Kind2 file projection.target path and expected prior checkpoint or fingerprint` and `Kind2 file projection.last applied Markdown revision` from [Persistence](data-model.md#persistence-and-progress). Confirm batches only after integrated state and required file writes are durable. Log outcomes and timings without private fields. (FR-002, FR-003, FR-004, FR-006, FR-007)
+- [ ] T010 [US1] Expose workspace operations, save outcomes and peer progress in `crates/notes-peer/src/ffi.rs` and integrate the iOS workspace facade in `apps/ios/HouseholdNotes/WorkspaceStore.swift`. Implement `Sync progress.saved locally`, `Sync progress.pending Kind2 handoff` and `Sync progress.confirmed Kind2 coverage of a document version` from [Persistence](data-model.md#persistence-and-progress). (FR-003, FR-008)
+- [ ] T011 [US1] Run interrupted acknowledgment, offline relaunch, causal recovery and non-overlapping handoff through Kind2 restart in `crates/notes-peer/tests/handoff.rs` and `apps/ios/HouseholdNotesTests/WorkspaceStoreTests.swift`. Repeat with the sender roles reversed. (SC-001, SC-002)
+
+## Phase 4 · US2 · Sync directly when Kind2 is unreachable
+
+**Independent test** — Two preapproved phones with valid roster access sync with Kind2 stopped, then hand the merged changes to Kind2 when it returns.
+
+- [ ] T012 [US2] Connect phones as both requester and receiver, rejoin reachable approved peers, and drive lifecycle recovery from `crates/notes-peer/src/session.rs` and `apps/ios/HouseholdNotes/HouseholdNotesApp.swift`. Keep peer-to-peer delivery distinct from confirmed Kind2 handoff. (FR-001, FR-002, FR-008)
+- [ ] T013 [US2] Implement ephemeral presence in `crates/notes-peer/src/presence.rs` and feed existing editor indicators in `apps/ios/HouseholdNotes/WorkspaceViews.swift`. Implement `Presence.document UUID`, `Presence.authenticated endpoint`, `Presence.session`, `Presence.display name`, `Presence.editing position/activity` and `Presence.expiry` from [Workspace documents](data-model.md#workspace-documents). (FR-002, FR-008, FR-010)
+- [ ] T014 [US2] Run local direct and relay-only peer scenarios with Kind2 offline, join recovery, and a delayed Kind2 confirmation in `crates/notes-peer/tests/offline_peers.rs`. Record physical-network switch and background/resume results in T025. (SC-001, SC-003)
+
+## Phase 5 · US3 · Work in the same Markdown folder
+
+**Independent test** — Edit the same Markdown file from Kind2 and an iPhone, then create a linked child and confirm the files, links and edits on both.
+
+- [ ] T015 [US3] Implement workspace path validation, stable path allocation, tombstones, directory landing selection and Option A companion paths in `crates/notes-peer/src/workspace_path.rs` and `crates/notes-peer/src/workspace.rs`. Implement `Path claim.catalog UUID and portable path`, `Path claim.comparison key for normalization and case folding`, `Tombstone.document UUID`, `Tombstone.delete operation and recoverable content history` and `Directory landing.canonical README.md` from [Workspace documents](data-model.md#workspace-documents). (FR-002, FR-004, FR-010)
+- [ ] T016 [US3] Integrate external Markdown create, edit, remove and move plus projection recovery in `apps/backend/src/markdown.rs`. Enforce root-contained writes, preserve displaced external work and prevent deleted IDs from reappearing at a recreated path. (FR-003, FR-004)
+- [ ] T017 [US3] Integrate directory landing, unlinked files, linked sub-notes and checklist behavior with the new store in `apps/ios/HouseholdNotes/WorkspaceViews.swift` and `apps/ios/HouseholdNotes/BlockNoteEditor.swift`. Preserve existing layout, navigation and editor actions when applying remote changes. (FR-004, FR-010)
+- [ ] T018 [US3] Exercise safe paths, file conflicts, delete-versus-edit, crash recovery and the editor's Option A workflows in `apps/backend/tests/workspace_files.rs` and `apps/ios/HouseholdNotesUIReviewTests/BlockWorkspaceWorkflowTests.swift`. (SC-002, SC-004)
+
+## Phase 6 · US4 · Control membership
+
+**Independent test** — Enroll a fresh device from an invite, resolve people offline and verify denial for a reused invite or revoked identity.
+
+- [ ] T019 [US4] Implement authority signing, initial and fresh enrollment, revocation and idempotent invite redemption in `crates/notes-peer/src/membership.rs` and `apps/backend/src/operator.rs`. Implement `Invite.workspace ID and Kind2 address`, `Invite.high-entropy invite ID`, `Invite.inviter`, `Invite.proposed person or display name`, `Invite.validity interval` and `Invite.COSE signature` from [Identity and enrollment](data-model.md#identity-and-enrollment). (FR-005, FR-006, FR-007)
+- [ ] T020 [P] [US4] Read and validate Kind2's root `.household.json` in `apps/backend/src/people.rs`. Implement `People file.root .household.json`, `People file.stable person IDs`, `People file.display names` and `People file.optional details` from [Identity and enrollment](data-model.md#identity-and-enrollment). Publish validated people metadata through the Kind2 signing authority and exclude the file from ordinary notes. (FR-004, FR-005, FR-009)
+- [ ] T021 [US4] Switch the existing share sheet, invite URL, QR onboarding and offline roster lookup to the peer engine in `apps/ios/HouseholdNotes/InviteViews.swift`, `apps/ios/HouseholdNotes/NotesInvite.swift` and `apps/ios/HouseholdNotes/HouseholdNotesApp.swift`. Implement `Peer.device-local display name` from [Identity and enrollment](data-model.md#identity-and-enrollment). (FR-005, FR-007, FR-009)
+- [ ] T022 [US4] Verify denied cross-environment and revoked peers, invite reuse, admission refresh, and mention/property resolution after offline relaunch in `crates/notes-peer/tests/membership.rs` and `apps/ios/HouseholdNotesUIReviewTests/BlockWorkspaceWorkflowTests.swift`. (SC-004)
+
+## Phase 7 · Release gates and clean launch
+
+- [ ] T023 Pin a reviewed upstream revision whose Rust decoder rejects unbounded allocation from protocol input, and verify bounded rejection plus existing wire compatibility in `Cargo.lock` and `crates/notes-peer/tests/loro_binding.rs`. This gates network staging. Local implementation with trusted fixtures can proceed while upstream [PR 68](https://github.com/loro-dev/protocol/pull/68) is open. (FR-001, FR-006)
+- [ ] T024 Remove old HTTP and WebSocket notes sync and HTTP invite issuance from `apps/backend/src/http.ts`, `apps/backend/deploy/notes-staging.f7z.io.caddy` `apps/ios/HouseholdNotes/WorkspaceSyncClient.swift` and `apps/ios/HouseholdNotes/SyncClient.swift`. Remove obsolete test and configuration references and duplicate Loro dependencies. Keep static invite handoff where needed. Verify retirement in staging before production routing changes. (FR-001, FR-007)
+- [ ] T025 Obtain approval for the independent relay and its metadata policy. Confirm iOS 17.5 support and run the exact Staging cutover candidate on both phones, including direct and relay paths, Wi-Fi-to-cellular, restart, reapproval and foreground recovery. Pair this with compact iPhone and iPad visual review. Record outcomes against `specs/007-peer-workspace-sync/quickstart.md`. (FR-006, SC-001, SC-002, SC-003, SC-004)
+- [ ] T026 Rehearse bootstrap with an empty workspace, new credentials and no legacy clients. Verify the one peer path from the supported phones and verify recovery from a new checkpoint. Record completion in `specs/007-peer-workspace-sync/quickstart.md` and verify the deployment manifest in `apps/backend/deploy/household-notes-staging.service`. Treat production activation as a separately authorized operation. (FR-006, FR-007, SC-002, SC-004)
+
+## Dependencies and implementation strategy
+
+- T001 precedes T002 and T003. T004, T005 and T006 can proceed independently on the shared crate interfaces. T007 proves the binding and native build before user-story integration.
+- US1 is the first local milestone. US2 and US3 build on the shared store and Kind2 persistence. The membership foundation is required before any user story exercises room admission. US4 completes the user-facing fresh enrollment and local roster workflow.
+- T023 gates network intake. T024 removes old paths in the staged cutover build. T025 and T026 verify that exact build and its fresh workspace launch.
+
+US1 can verify backend durable handoff and iOS offline state independently after T008. US2 can develop presence alongside connection recovery. US3 can develop editor workflow verification while the filesystem integration proceeds. US4 can implement people-file validation independently of invite issuance. Ship all four stories together as one transport and fresh workspace.
+
+## Local verification
+
+The shared core exchanges Loro Protocol frames over direct and isolated relayed Iroh connections, including a fragmented document update. A local Kind2 replica confirms a handoff after its Markdown file reaches disk. A second approved test peer receives the edit after a restart. Fixture tests cover parked causal updates, external Markdown reconciliation, and fresh signed invite redemption and revocation. A standalone Swift probe exercised the Rust store on an iPhone simulator and linked the device framework at the planned iOS 17.5 deployment target. The regular app still needs integration, and network staging remains gated by T023.

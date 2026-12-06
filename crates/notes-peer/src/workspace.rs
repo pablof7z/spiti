@@ -1,0 +1,113 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Context, Result, bail, ensure};
+use loro::{LoroDoc, LoroValue};
+use uuid::Uuid;
+
+use crate::workspace_path::WorkspacePath;
+
+pub const CATALOG_ROOM: &str = "catalog";
+const PATHS: &str = "paths";
+const TOMBSTONES: &str = "tombstones";
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CatalogEntry {
+    pub document: Uuid,
+    pub path: WorkspacePath,
+}
+
+pub struct Catalog {
+    paths: BTreeMap<Uuid, WorkspacePath>,
+    tombstones: BTreeSet<Uuid>,
+}
+
+impl Catalog {
+    pub fn load(document: &LoroDoc) -> Result<Self> {
+        let LoroValue::Map(paths) = document.get_map(PATHS).get_deep_value() else {
+            bail!("invalid workspace catalog");
+        };
+        let LoroValue::Map(tombstones) = document.get_map(TOMBSTONES).get_deep_value() else {
+            bail!("invalid workspace tombstones");
+        };
+        let paths = paths
+            .iter()
+            .map(|(key, value)| {
+                let id = canonical_id(key)?;
+                let LoroValue::String(path) = value else {
+                    bail!("invalid catalog entry");
+                };
+                Ok((id, WorkspacePath::parse(path)?))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let tombstones = tombstones
+            .iter()
+            .map(|(key, value)| {
+                let id = canonical_id(key)?;
+                ensure!(matches!(value, LoroValue::Bool(true)), "invalid tombstone");
+                Ok(id)
+            })
+            .collect::<Result<BTreeSet<_>>>()?;
+        Ok(Self { paths, tombstones })
+    }
+
+    /// Reject changes that try to rewrite a path claim or erase a tombstone.
+    pub fn validate_successor(&self, candidate: &Self) -> Result<()> {
+        ensure!(
+            self.tombstones.is_subset(&candidate.tombstones),
+            "catalog removed a tombstone"
+        );
+        for (id, path) in &self.paths {
+            ensure!(
+                candidate.paths.get(id) == Some(path),
+                "catalog changed an existing path"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn insert(&self, document: &LoroDoc, id: Uuid, path: &WorkspacePath) -> Result<()> {
+        ensure!(
+            !self.paths.contains_key(&id) && !self.tombstones.contains(&id),
+            "document ID is already in use"
+        );
+        document
+            .get_map(PATHS)
+            .insert(&id.to_string(), path.as_str())?;
+        document.commit();
+        Ok(())
+    }
+
+    pub fn delete(&self, document: &LoroDoc, id: Uuid) -> Result<()> {
+        self.paths.get(&id).context("unknown workspace document")?;
+        document.get_map(TOMBSTONES).insert(&id.to_string(), true)?;
+        document.commit();
+        Ok(())
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = CatalogEntry> + '_ {
+        self.paths
+            .iter()
+            .filter(|(id, _)| !self.tombstones.contains(id))
+            .map(|(id, path)| CatalogEntry {
+                document: *id,
+                path: path.clone(),
+            })
+    }
+
+    pub fn claims(&self) -> BTreeMap<String, Vec<CatalogEntry>> {
+        let mut claims = BTreeMap::<String, Vec<CatalogEntry>>::new();
+        for entry in self.entries() {
+            claims
+                .entry(entry.path.comparison_key())
+                .or_default()
+                .push(entry);
+        }
+        claims
+    }
+}
+
+fn canonical_id(value: &str) -> Result<Uuid> {
+    let id = Uuid::parse_str(value)?;
+    ensure!(id.to_string() == value, "noncanonical document ID");
+    Ok(id)
+}

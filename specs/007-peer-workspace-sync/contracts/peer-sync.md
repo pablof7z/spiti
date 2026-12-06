@@ -1,0 +1,39 @@
+# Contract · Loro Protocol v1 over Iroh
+
+The [upstream v1 specification](https://github.com/loro-dev/protocol/blob/1776306b473e2dd618975383c498a282851c1837/protocol.md) governs message encoding and room behavior. Household supplies a transport binding and document schemas. The same binding runs on both iPhones and Kind2.
+
+## Transport binding
+
+- Advertise one ALPN for Household's binding of Loro Protocol v1. Endpoints connect via authenticated Iroh using the relay configured for that workspace. Each endpoint can dial and accept. A relayed connection uses the same stream and room semantics.
+- Carry each unmodified binary Loro Protocol v1 message as a Tokio length-delimited frame on an ordered bidirectional stream. Use a big-endian unsigned 32-bit payload length and a 256 KiB payload cap. Use upstream fragment messages for larger logical updates. Bound reassembly, time, stream count and in-flight work before taking input. Pin a bounded upstream decoder.
+- The opener is requester for that stream. Its peer is receiver. Each side can open a requester stream on the same connection for the outgoing updates it needs acknowledged. Apply the upstream receiver-push acknowledgement rules. Use QUIC liveness and reconnect to restore sessions.
+- Use current v1 messages and status codes. Unexpected disconnect discards transient session state. Rejoin using the durable local version, recover missing changes and resend outstanding work idempotently. Honor explicit eviction and the upstream rejoin rule.
+
+## Room contract
+
+| Room | Loro kind | Admission and purpose |
+| --- | --- | --- |
+| `membership` | `%LOR` | Approved peers may read authority-signed roster records. Kind2 is the writer. Kind2 verifies new enrollment and returning identities against its current membership records before returning the roster. The signed roster includes people IDs, names and details for locally cached mentions and properties. Kind2 validates root `.household.json` before signing updates. Endpoint signing secrets and invite tokens remain private. |
+| `catalog` | `%LOR` | Approved workspace peers read and write the shared file index and tombstones. Catalog validation precedes durable acceptance. |
+| `note/<uuid>` | `%LOR` | Approved workspace peers exchange content for catalog-listed IDs. Subscribe as IDs become known. Observe tombstone and recovery rules before projecting a path. |
+| `note/<uuid>` | `%EPH` | Approved peers editing the note exchange transient presence on a separate room kind and clear it at departure or expiry. |
+
+Provisioning data selects the workspace before rooms open. UUID room identifiers are bounded independently of path length. Each peer uses the same workspace-level verification and room policy. A future restricted directory requires an access-scoped catalog and room policy before it may be shared. Read-only roster updates are accepted as authority data only after signature, freshness, workspace and sequence validation.
+
+## Admission
+
+1. The invite selects the workspace authority, Kind2 endpoint and the relay address. The joining installation creates and retains its own endpoint identity.
+2. The standard Loro join authorization payload carries signed roster proof, or a signed invite for initial enrollment. Kind2 verifies current issuer permission and consumes the invite against the authenticated remote endpoint atomically. A returning approved endpoint may refresh an expired roster in the Kind2 membership room because Kind2 verifies it against current authoritative state. That join gives access only to the roster.
+3. Before granting a regular room, verify both endpoint identities against the latest valid signed roster for the workspace. Treat signed records as workspace data. Reject expired, revoked or cross-workspace access before returning room contents.
+4. Revalidate when the roster changes, membership expires or a peer reconnects. A newer verified roster can travel with normal joins. Phones with expired grants keep their local workspace and reconnect to Kind2 to refresh approval.
+
+## Progress and failures
+
+- A Kind2 requester can pull missing room updates. A phone pushes work awaiting Kind2 confirmation on its requester stream. Before sending a successful update ACK, the receiver verifies its durable integrated coverage. Kind2 completes any corresponding Markdown write before acknowledging that change. A successful ACK for a catalog entry alone cannot confirm its note contents.
+- Save unresolved causal data but leave it unconfirmed. Use the existing application-error acknowledgement and a version-aware rejoin for a batch that needs missing dependencies. On retry ACK only when the exact batch is covered. Successful reconnect can also establish coverage from the receiver's persisted advertised version when required file writes are complete.
+- Return the standard join or update failures for denied access and invalid data. Back off after recoverable connection or storage failures. The binding adds no message types for status, repair or enrollment.
+- Local editor status reflects local write failure, pending Kind2 confirmation and confirmed handoff. Presence is scoped to the active editor. Backgrounding closes foreground subscriptions. Bring them back on activation and recover from stale state.
+
+## Local boundaries
+
+Swift submits workspace content, edits, invite actions and activation to the peer engine and receives document and UI-ready status changes. It owns editor rendering, selection and navigation. The Kind2 executable provides local administrative commands for bootstrap, invite issuance, roster revocation, and maintenance. Those commands act on the peer store locally and run under the authorized service account.

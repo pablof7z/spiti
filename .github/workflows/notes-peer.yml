@@ -1,0 +1,31 @@
+name: Notes peer
+
+on:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - crates/notes-peer/**
+      - apps/backend/Cargo.toml
+      - apps/backend/src/**/*.rs
+      - apps/backend/tests/**
+      - apps/ios/scripts/build-notes-peer.sh
+      - .github/workflows/notes-peer.yml
+  workflow_dispatch:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo fmt --all --check
+      - run: cargo test --locked --workspace
+
+  apple-framework:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - run: apps/ios/scripts/build-notes-peer.sh

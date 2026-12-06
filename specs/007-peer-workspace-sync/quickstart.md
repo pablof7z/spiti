@@ -1,0 +1,51 @@
+# Verification guide · Peer workspace sync
+
+Run the local Rust checks and build the framework before app integration:
+
+```sh
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+apps/ios/scripts/build-notes-peer.sh
+```
+
+The framework build writes a local Swift package under `build/notes-peer/NotesPeer`. Use trusted loopback fixtures until the [upstream decoder gate](tasks.md#phase-7--release-gates-and-clean-launch) passes.
+
+For staging after implementation, use a separate Kind2 state directory and Markdown root, an approved relay independent of Kind2, two signed-off iPhones on separate networks and synthetic data. Pick an isolated workspace ID, identity and roster for each fixture. Export evidence with paths, note bodies, invite URLs and secrets removed.
+
+## Build and local tests
+
+From the repository root, run the shared crate and the existing simulator suites after generating the signed-off Swift package artifact. Use the package build instructions delivered with the peer core. Run native XcodeGen from the repository root after changing package and target membership.
+
+```sh
+cargo test --locked -p notes-peer
+xcodegen generate --spec apps/ios/project.yml
+xcodebuildmcp simulator-management list
+xcodebuildmcp simulator test --scheme HouseholdNotes --configuration Debug \
+  --simulator-id "$NOTES_SIMULATOR_ID" --derived-data-path build/notes-peer-tests
+xcodebuildmcp simulator test --scheme HouseholdNotesUIReview --configuration Debug \
+  --simulator-id "$NOTES_SIMULATOR_ID" --derived-data-path build/notes-peer-review
+```
+
+Expect local tests for the real Iroh binding, upstream binary fixtures, frame bounds, room admission, replay, out-of-order imports, backpressure, paths and interrupted writes. Include engine restarts after each durable write boundary and before ACK. Confirm the shared core links on a device and simulator at the declared deployment floor.
+
+## Real-device scenarios
+
+| Scenario | Exercise | Expected result |
+| --- | --- | --- |
+| Enroll and sync roster | Start with empty stores. Bootstrap the workspace, share the invite, and open it or scan its QR on the second phone. Update a person in Kind2's `.household.json`, then reopen the phone offline. Try reuse and an environment mismatch. | The intended workspace opens. One endpoint redeems the invite. Both phones resolve the synced person in mentions and properties, including offline. Unauthorized installations receive no note or roster contents. |
+| Non-overlapping phones | With B inactive, edit and create a fixture on A. Wait for Kind2 confirmation, close A, restart Kind2, then open B. Repeat with roles reversed and once with a dropped acknowledgement. | Both docs arrive once with correct Markdown. Retried operations settle and show confirmation only from persisted coverage. |
+| Kind2 unavailable | Stop Kind2. On two preapproved phones with fresh roster grants, edit separate lines offline, then bring the phones online. Also add a linked child. Repeat with the approved relay forced by a test network configuration. | Both phones converge without Kind2. The active path is observable as direct or relayed. Changes remain pending for Kind2 until it returns, then reach the Markdown workspace. |
+| Foreground recovery | Switch between Wi-Fi and cellular, background with a note open, reopen, and force-quit and relaunch with unsynced text. Repeat during a relay disconnect. | Local text survives. The active app rejoins and recovers missing edits. Old presence clears and returns only for the active note. |
+| Filesystem | Edit a fixture externally on Kind2 while a phone edits a different line. Create, move, remove and recreate a path. Simulate a failed write and a simultaneous filesystem change. | Both changes survive, external files are discoverable, and removal does not resurrect an old ID. A path conflict preserves both inputs. Confirmation waits for projection. |
+| Access expiry | Revoke a peer at Kind2, distribute the revocation to one connected phone and test an isolated peer with an expired roster. Attempt catalog, note and presence reads and writes. | Known revocation takes effect immediately. After expiry the isolated peer can still edit locally. Sharing resumes for an approved device after it refreshes its roster on Kind2. A revoked device remains denied. Diagnostic evidence contains no household content. |
+
+Use the [native UI review](../../apps/ios/DESIGN.md#review-a-running-build) with synthetic data for existing enrollment, pending/success states, roster and presence. Review actual screenshots in light and dark appearance at standard and accessibility text sizes. Record model, OS, appearance and text size. Verify native screen choices against the [iOS product baseline](../002-collaborative-ios-notes/spec.md).
+
+## Fresh launch rehearsal
+
+1. Start the new staging peer with an empty Markdown root, fresh identities and a fresh roster. Enroll both phones. Check that the deployed configuration exposes only the new notes sync path and that the previous client cannot exchange notes with the new peer.
+2. In the actual Staging app, exercise open/cancel, write/link, tap to navigate back, checklists and search. Confirm the leaf note and its companion directory use Option A, and the landing page shows unlinked files.
+3. With the Staging app connected and later interrupted, inspect the editor with the keyboard open and recheck search. Confirm successful sync stays quiet and waiting or failure feedback appears only when actionable. Compare compact iPhone and iPad screenshots using the native review guide.
+4. After writing synthetic edits on the new peer, pause it and recover from its verified checkpoint. Confirm the restored peer serves those edits through the same sync path.
+
+Record the staging source revision, exact dependency pins, iOS floor, test environments, relay ownership, and all observed failures. Release approval depends on the [plan's gates](plan.md#release-decisions).
