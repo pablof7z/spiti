@@ -32,7 +32,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             editor.typeText(text)
             XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", text))
                 .firstMatch.waitForExistence(timeout: 5))
-            XCTAssertTrue(app.images["waiting-to-share"].waitForNonExistence(timeout: 15))
+            XCTAssertFalse(app.images["waiting-to-share"].exists)
+            if let markdownPath = environment["NOTES_PEER_REVIEW_KIND2_MARKDOWN"] {
+                let handoff = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    (try? String(contentsOfFile: markdownPath, encoding: .utf8))?.contains(text) == true
+                }, object: nil)
+                wait(for: [handoff], timeout: 15)
+            }
         } else if let text = environment["NOTES_PEER_REVIEW_EXPECT"] {
             XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", text))
                 .firstMatch.waitForExistence(timeout: 15))

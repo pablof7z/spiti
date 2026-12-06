@@ -206,12 +206,6 @@ private struct WorkspaceDocumentScreen: View {
                 .accessibilityIdentifier("note-title-button")
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if sync.sharingEnabled && store.isPending(path) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel("Saved on this iPhone. Waiting to share.")
-                        .accessibilityIdentifier("waiting-to-share")
-                }
                 if !sync.collaborators.isEmpty && !isPendingUnpromoted {
                     peopleMenu
                 }
