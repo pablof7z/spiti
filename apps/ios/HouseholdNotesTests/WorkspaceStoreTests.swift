@@ -71,7 +71,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("escape.md").path))
     }
 
-    func testUnlinkedAppendixShowsOrphanedFilesAndHidesLinkedOnes() throws {
+    func testReconcileDirectoryLinksAppendsUnlinkedFilesAndDeduplicates() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -81,13 +81,21 @@ final class WorkspaceStoreTests: XCTestCase {
         store.edit("path1/item2.md", text: "Item 2")
         store.edit("path1/3.md", text: "Third note\nUnlinked body")
 
-        let unlinked = store.unlinkedEntries(for: "path1/README.md")
-        XCTAssertEqual(unlinked.map(\.path), ["path1/3.md"])
-        XCTAssertEqual(unlinked.first?.title, "Third note")
+        XCTAssertTrue(store.reconcileDirectoryLinks(for: "path1/README.md"))
+        XCTAssertEqual(
+            store.text(for: "path1/README.md"),
+            "Read this!\n* [item1.md]\n* [item2.md]\n- [Third note](3.md)\nThank you!"
+        )
+        // Second reconciliation is a no-op
+        XCTAssertFalse(store.reconcileDirectoryLinks(for: "path1/README.md"))
 
-        // Once 3.md is linked inside README.md, it disappears from the unlinked appendix
-        store.edit("path1/README.md", text: "Read this!\n* [item1.md]\n* [item2.md]\n* [Third note](3.md)\nThank you!")
-        XCTAssertTrue(store.unlinkedEntries(for: "path1/README.md").isEmpty)
+        // Duplicate bullet from concurrent offline sync is deduplicated cleanly
+        store.edit("path1/README.md", text: "Read this!\n* [item1.md]\n- [Third note](3.md)\n- [Third note](3.md)")
+        XCTAssertTrue(store.reconcileDirectoryLinks(for: "path1/README.md"))
+        XCTAssertEqual(
+            store.text(for: "path1/README.md"),
+            "Read this!\n* [item1.md]\n- [Third note](3.md)\n- [Item 2](item2.md)"
+        )
     }
 
     func testLazySubNotePromotionAndOptionAChildren() throws {
@@ -120,9 +128,13 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(store.exists("project1/budget.md"))
         XCTAssertEqual(store.text(for: "project1.md"), "Project 1\n* [budget](project1/budget.md)")
 
-        // Unlinked file inside project1/ appears under project1.md
+        // Unlinked file inside project1/ auto-links into project1.md on reconciliation
         store.edit("project1/extra.md", text: "Extra note")
-        XCTAssertEqual(store.unlinkedEntries(for: "project1.md").map(\.path), ["project1/extra.md"])
+        XCTAssertTrue(store.reconcileDirectoryLinks(for: "project1.md"))
+        XCTAssertEqual(
+            store.text(for: "project1.md"),
+            "Project 1\n* [budget](project1/budget.md)\n- [Extra note](project1/extra.md)"
+        )
     }
 
     func testFailedSaveKeepsDraftAndRetryPersistsIt() throws {

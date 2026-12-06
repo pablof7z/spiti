@@ -95,6 +95,7 @@ struct HouseholdNotesApp: App {
         case .ready(let sync):
             HouseholdNotesRoot(
                 sync: sync,
+                expansionStore: ExpansionStateStore(defaults: preferences),
                 incomingURL: $incomingURL,
                 changeFolder: changeFolder,
                 join: { invite in try await join(invite, from: sync) },
@@ -293,6 +294,7 @@ struct HouseholdNotesApp: App {
 
 private struct HouseholdNotesRoot: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    @StateObject var expansionStore: ExpansionStateStore
     @Binding var incomingURL: URL?
     let changeFolder: (URL?) throws -> Void
     let join: (NotesInvite) async throws -> Void
@@ -302,10 +304,29 @@ private struct HouseholdNotesRoot: View {
     @State private var joining = false
     @State private var message: String?
 
+    init(
+        sync: WorkspaceSyncCoordinator,
+        expansionStore: ExpansionStateStore,
+        incomingURL: Binding<URL?>,
+        changeFolder: @escaping (URL?) throws -> Void,
+        join: @escaping (NotesInvite) async throws -> Void,
+        create: @escaping (String, String) throws -> Void,
+        unlink: @escaping () async throws -> Void
+    ) {
+        self.sync = sync
+        _expansionStore = StateObject(wrappedValue: expansionStore)
+        _incomingURL = incomingURL
+        self.changeFolder = changeFolder
+        self.join = join
+        self.create = create
+        self.unlink = unlink
+    }
+
     var body: some View {
         WorkspaceRootView(
             store: sync.store,
             sync: sync,
+            expansionStore: expansionStore,
             changeFolder: changeFolder,
             joinGroup: { showingNewInvite = true },
             createGroup: create,

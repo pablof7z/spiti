@@ -434,6 +434,185 @@ enum MarkdownBlocks {
         }
     }
 
+    static func indentBlock(outdent: Bool, in body: String, blockIndex: Int) -> String {
+        let blocks = parse(body)
+        guard blocks.indices.contains(blockIndex) else { return body }
+        let block = blocks[blockIndex]
+        guard block.isListItem else { return body }
+        let ns = body as NSString
+        let lineStart = block.rawRange.location
+        if outdent {
+            let lineText = block.rawText
+            if lineText.hasPrefix("\t") {
+                return ns.replacingCharacters(in: NSRange(location: lineStart, length: 1), with: "")
+            } else if lineText.hasPrefix("  ") {
+                return ns.replacingCharacters(in: NSRange(location: lineStart, length: 2), with: "")
+            } else if lineText.hasPrefix(" ") {
+                return ns.replacingCharacters(in: NSRange(location: lineStart, length: 1), with: "")
+            }
+            return body
+        } else {
+            return ns.replacingCharacters(in: NSRange(location: lineStart, length: 0), with: "  ")
+        }
+    }
+
+    static func subtreeRange(at index: Int, in blocks: [MarkdownBlock]) -> Range<Int> {
+        guard blocks.indices.contains(index) else { return 0..<0 }
+        guard blocks[index].isListItem else { return index..<(index + 1) }
+        let baseIndent = blocks[index].indentLevel
+        var end = index + 1
+        while end < blocks.count && blocks[end].isListItem && blocks[end].indentLevel > baseIndent {
+            end += 1
+        }
+        return index..<end
+    }
+
+    static func moveSubtree(from sourceIndex: Int, to destinationIndex: Int, in body: String) -> String? {
+        let blocks = parse(body)
+        guard blocks.indices.contains(sourceIndex), blocks[sourceIndex].isListItem else { return nil }
+        let sub = subtreeRange(at: sourceIndex, in: blocks)
+        let hasSyntheticTrailing = body.hasSuffix("\n") && blocks.last?.kind == .paragraph && blocks.last?.rawText.isEmpty == true
+        let contentCount = hasSyntheticTrailing ? blocks.count - 1 : blocks.count
+        guard destinationIndex >= 0, destinationIndex < contentCount else { return nil }
+        guard !sub.contains(destinationIndex) else { return nil }
+
+        let insertBefore: Int
+        if destinationIndex > sub.lowerBound {
+            if blocks[destinationIndex].isListItem {
+                insertBefore = min(contentCount, subtreeRange(at: destinationIndex, in: blocks).upperBound)
+            } else {
+                insertBefore = destinationIndex + 1
+            }
+        } else {
+            insertBefore = destinationIndex
+        }
+
+        if insertBefore == sub.lowerBound || insertBefore == sub.upperBound {
+            return nil
+        }
+
+        var rawBlocks = blocks.prefix(contentCount).map(\.rawText)
+        let moved = Array(rawBlocks[sub])
+        rawBlocks.removeSubrange(sub)
+        let adjustedInsert = insertBefore > sub.lowerBound ? insertBefore - sub.count : insertBefore
+        rawBlocks.insert(contentsOf: moved, at: adjustedInsert)
+        var result = rawBlocks.joined(separator: "\n")
+        if hasSyntheticTrailing {
+            result += "\n"
+        }
+        return result == body ? nil : result
+    }
+
+    static func moveSubtreeByStep(at sourceIndex: Int, delta: Int, in body: String) -> (body: String, newIndex: Int)? {
+        guard delta != 0 else { return nil }
+        let blocks = parse(body)
+        guard blocks.indices.contains(sourceIndex), blocks[sourceIndex].isListItem else { return nil }
+        let sub = subtreeRange(at: sourceIndex, in: blocks)
+        let hasSyntheticTrailing = body.hasSuffix("\n") && blocks.last?.kind == .paragraph && blocks.last?.rawText.isEmpty == true
+        let contentCount = hasSyntheticTrailing ? blocks.count - 1 : blocks.count
+
+        if delta < 0 {
+            guard sourceIndex > 0 else { return nil }
+            let baseIndent = blocks[sourceIndex].indentLevel
+            var target = sourceIndex - 1
+            // Walk back past any deeper children belonging to the preceding sibling.
+            while target > 0 && blocks[target].isListItem && blocks[target].indentLevel > baseIndent {
+                target -= 1
+            }
+            guard blocks[target].isListItem else { return nil }
+            guard let updated = moveSubtree(from: sourceIndex, to: target, in: body) else { return nil }
+            return (updated, target)
+        } else {
+            let nextIndex = sub.upperBound
+            guard nextIndex < contentCount, blocks[nextIndex].isListItem else { return nil }
+            let nextSub = subtreeRange(at: nextIndex, in: blocks)
+            guard let updated = moveSubtree(from: sourceIndex, to: nextIndex, in: body) else { return nil }
+            return (updated, sourceIndex + nextSub.count)
+        }
+    }
+
+    static func reconcileLinks(
+        in body: String,
+        sourcePath: String,
+        missingTargets: [(title: String, targetPath: String)]
+    ) -> String {
+        let blocks = parse(body)
+        let hasSyntheticTrailing = body.hasSuffix("\n") && blocks.last?.kind == .paragraph && blocks.last?.rawText.isEmpty == true
+        let contentBlocks = Array(blocks.prefix(hasSyntheticTrailing ? blocks.count - 1 : blocks.count))
+
+        var seenPaths = Set<String>()
+        var keptBlocks: [MarkdownBlock] = []
+
+        if !body.isEmpty {
+            for (index, block) in contentBlocks.enumerated() {
+                if block.isListItem,
+                   let target = block.linkTarget,
+                   !block.isExternalLink,
+                   let resolved = WorkspacePath.resolveLink(target, from: sourcePath) {
+                    let key = resolved.lowercased()
+                    let hasNestedChildren = (index + 1 < contentBlocks.count)
+                        && contentBlocks[index + 1].isListItem
+                        && contentBlocks[index + 1].indentLevel > block.indentLevel
+                    if seenPaths.contains(key) && !hasNestedChildren {
+                        continue
+                    }
+                    seenPaths.insert(key)
+                    keptBlocks.append(block)
+                } else {
+                    for linked in extractLinkedWorkspacePaths(from: block.rawText, sourcePath: sourcePath) {
+                        seenPaths.insert(linked.lowercased())
+                    }
+                    keptBlocks.append(block)
+                }
+            }
+        }
+
+        var linesToAppend: [String] = []
+        for entry in missingTargets {
+            guard let normalized = WorkspacePath.normalize(entry.targetPath) else { continue }
+            let key = normalized.lowercased()
+            guard seenPaths.insert(key).inserted else { continue }
+            let relLink = WorkspacePath.relativeLink(from: sourcePath, to: normalized)
+            let rawTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let safeTitle = rawTitle.isEmpty ? WorkspacePath.displayName(for: normalized) : rawTitle
+            let escapedTitle = safeTitle
+                .replacingOccurrences(of: "[", with: "\\[")
+                .replacingOccurrences(of: "]", with: "\\]")
+            linesToAppend.append("- [\(escapedTitle)](\(relLink))")
+        }
+
+        let didDeduplicate = !body.isEmpty && keptBlocks.count != contentBlocks.count
+        if !didDeduplicate && linesToAppend.isEmpty {
+            return body
+        }
+
+        if keptBlocks.isEmpty || (keptBlocks.count == 1 && keptBlocks[0].rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+            return linesToAppend.joined(separator: "\n")
+        }
+
+        var rawLines = keptBlocks.map(\.rawText)
+        if !linesToAppend.isEmpty {
+            if let lastBulletIndex = keptBlocks.lastIndex(where: {
+                if case .bullet = $0.kind { return true }
+                return false
+            }) {
+                let insertPos = lastBulletIndex + 1
+                rawLines.insert(contentsOf: linesToAppend, at: insertPos)
+            } else {
+                if let last = rawLines.last, !last.trimmingCharacters(in: .whitespaces).isEmpty {
+                    rawLines.append("")
+                }
+                rawLines.append(contentsOf: linesToAppend)
+            }
+        }
+
+        var result = rawLines.joined(separator: "\n")
+        if hasSyntheticTrailing {
+            result += "\n"
+        }
+        return result
+    }
+
     private static func indentLevel(_ indent: String) -> Int {
         var cols = 0
         for ch in indent { cols += (ch == "\t") ? 2 : 1 }

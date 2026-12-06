@@ -18,6 +18,7 @@ enum WorkspaceDestination: Hashable {
 struct WorkspaceRootView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    @ObservedObject var expansionStore: ExpansionStateStore
     let changeFolder: (URL?) throws -> Void
     let joinGroup: () -> Void
     let createGroup: (String, String) throws -> Void
@@ -26,7 +27,6 @@ struct WorkspaceRootView: View {
     @State private var navPath: [WorkspaceDestination] = []
     @State private var showingSettings = false
     @State private var reopenInviteAfterSettings = false
-    @State private var showingSearch = false
 
     var body: some View {
         NavigationStack(path: $navPath) {
@@ -37,10 +37,9 @@ struct WorkspaceRootView: View {
                 pendingSubNote: nil,
                 store: store,
                 sync: sync,
+                expansionStore: expansionStore,
                 onNavigate: { navPath.append($0) },
-                onShowSettings: { showingSettings = true },
-                onShowSearch: { showingSearch = true },
-                onCreateSiblingNote: { createAndOpenNote(in: "") }
+                onShowSettings: { showingSettings = true }
             )
             .navigationDestination(for: WorkspaceDestination.self) { destination in
                 switch destination {
@@ -52,12 +51,9 @@ struct WorkspaceRootView: View {
                         pendingSubNote: nil,
                         store: store,
                         sync: sync,
+                        expansionStore: expansionStore,
                         onNavigate: { navPath.append($0) },
-                        onShowSettings: { showingSettings = true },
-                        onShowSearch: { showingSearch = true },
-                        onCreateSiblingNote: {
-                            createAndOpenNote(in: WorkspacePath.companionDirectory(for: path))
-                        }
+                        onShowSettings: { showingSettings = true }
                     )
                 case .pendingSubNote(let pending):
                     WorkspaceDocumentScreen(
@@ -67,12 +63,9 @@ struct WorkspaceRootView: View {
                         pendingSubNote: pending,
                         store: store,
                         sync: sync,
+                        expansionStore: expansionStore,
                         onNavigate: { navPath.append($0) },
-                        onShowSettings: { showingSettings = true },
-                        onShowSearch: { showingSearch = true },
-                        onCreateSiblingNote: {
-                            createAndOpenNote(in: WorkspacePath.companionDirectory(for: pending.targetPath))
-                        }
+                        onShowSettings: { showingSettings = true }
                     )
                 }
             }
@@ -92,19 +85,6 @@ struct WorkspaceRootView: View {
                 unlink: unlink
             )
         }
-        .sheet(isPresented: $showingSearch) {
-            WorkspaceSearchSheet(store: store) { selectedPath in
-                showingSearch = false
-                if selectedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame {
-                    navPath.append(.file(path: selectedPath, autoFocus: false))
-                }
-            }
-        }
-    }
-
-    private func createAndOpenNote(in directory: String) {
-        let newPath = store.createNote(inDirectory: directory)
-        navPath.append(.file(path: newPath, autoFocus: true))
     }
 }
 
@@ -115,10 +95,9 @@ private struct WorkspaceDocumentScreen: View {
     let pendingSubNote: PendingSubNote?
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    @ObservedObject var expansionStore: ExpansionStateStore
     let onNavigate: (WorkspaceDestination) -> Void
     let onShowSettings: () -> Void
-    let onShowSearch: () -> Void
-    let onCreateSiblingNote: () -> Void
 
     @State private var promoted = false
     @State private var ephemeralBody = ""
@@ -127,6 +106,7 @@ private struct WorkspaceDocumentScreen: View {
     @State private var showsProperties = false
     @State private var saveErrorTrigger = 0
     @State private var saveRecoveredTrigger = 0
+    @State private var visiblePaths: [String] = []
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -150,34 +130,44 @@ private struct WorkspaceDocumentScreen: View {
     }
 
     var body: some View {
-        let _ = store.revisionTick
+        let rev = store.revisionTick
+        let _ = expansionStore.revision
         let document = NoteDocument(currentSource)
         let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
         let titleText = navTitle(for: summary)
-        let unlinked = isPendingUnpromoted ? [] : store.unlinkedEntries(for: path)
-        let saveFailed = store.didFailSave(path)
+        let monitoredPaths = visiblePaths.isEmpty ? [path] : visiblePaths
+        let failedPath = monitoredPaths.first(where: { store.didFailSave($0) })
+        let saveFailed = failedPath != nil
 
         BlockNoteEditor(
-            path: path,
-            bodyText: document.body,
-            unlinkedEntries: unlinked,
+            rootPath: path,
+            revision: rev,
+            bodyForPath: { targetPath in
+                if targetPath.caseInsensitiveCompare(path) == .orderedSame {
+                    return NoteDocument(currentSource).body
+                }
+                return NoteDocument(store.text(for: targetPath)).body
+            },
+            expansionStore: expansionStore,
             roster: store.roster,
             autoFocus: autoFocus,
             focusTitleTrigger: focusTitleTrigger,
-            onBodyChange: handleBodyEdit,
+            onEditFile: handleFileBodyEdit,
             onOpenSubNote: handleOpenSubNote,
-            onOpenLinkedTarget: handleOpenLinkedTarget,
-            onOpenDirectoryEntry: { entry in
-                onNavigate(.file(path: entry.path, autoFocus: false))
+            onPromoteInlineSubNote: handlePromoteInlineSubNote,
+            onProposeChildPath: { parentPath, label in
+                WorkspacePath.proposeChildPath(for: label, from: parentPath, existingPaths: Set(store.paths))
             },
+            onOpenLinkedTarget: handleOpenLinkedTarget,
+            onVisiblePathsChange: { visiblePaths = $0 },
             onFocusChange: {
                 isEditorFocused = $0
                 if !isPendingUnpromoted { sync.showNote(path, editing: $0) }
             }
         )
         .safeAreaInset(edge: .top, spacing: 0) {
-            if saveFailed {
-                saveFailureBanner
+            if let failedPath {
+                saveFailureBanner(for: failedPath)
             } else if isRoot && (store.folderUnavailable || sync.status == .approvalRequired) {
                 Label(store.folderUnavailable
                       ? "Notes folder unavailable. Reconnect it or choose a folder in Settings."
@@ -218,24 +208,17 @@ private struct WorkspaceDocumentScreen: View {
                 .accessibilityHint("Edits the note title")
                 .accessibilityIdentifier("note-title-button")
             }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if !sync.collaborators.isEmpty && !isPendingUnpromoted {
-                    peopleMenu
-                }
-                if isRoot {
-                    Button(action: onShowSearch) {
-                        Label("Search notes", systemImage: "magnifyingglass")
+            if !isRoot || (!sync.collaborators.isEmpty && !isPendingUnpromoted) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !sync.collaborators.isEmpty && !isPendingUnpromoted {
+                        peopleMenu
                     }
-                    .keyboardShortcut("f", modifiers: .command)
-                    Button(action: onCreateSiblingNote) {
-                        Label("New note", systemImage: "square.and.pencil")
+                    if !isRoot {
+                        Button { showsProperties = true } label: {
+                            Label("Properties", systemImage: "list.bullet.rectangle")
+                        }
+                        .accessibilityIdentifier("note-properties")
                     }
-                    .keyboardShortcut("n", modifiers: .command)
-                } else {
-                    Button { showsProperties = true } label: {
-                        Label("Properties", systemImage: "list.bullet.rectangle")
-                    }
-                    .accessibilityIdentifier("note-properties")
                 }
             }
         }
@@ -253,7 +236,15 @@ private struct WorkspaceDocumentScreen: View {
             }
         }
         .onAppear {
-            if !isPendingUnpromoted { sync.showNote(path, editing: isEditorFocused) }
+            if !isPendingUnpromoted {
+                store.reconcileDirectoryLinks(for: path)
+                sync.showNote(path, editing: isEditorFocused)
+            }
+        }
+        .onChange(of: store.paths) { _, _ in
+            if !isPendingUnpromoted {
+                store.reconcileDirectoryLinks(for: path)
+            }
         }
         .onDisappear { sync.hideNote(path) }
         .onChange(of: saveFailed) { oldValue, newValue in
@@ -264,15 +255,30 @@ private struct WorkspaceDocumentScreen: View {
         .sensoryFeedback(.success, trigger: saveRecoveredTrigger)
     }
 
-    private func handleBodyEdit(_ newBody: String) {
-        if let pending = pendingSubNote, !promoted && !store.exists(path) {
+    private func handleFileBodyEdit(_ targetPath: String, _ newBody: String) {
+        if targetPath.caseInsensitiveCompare(path) == .orderedSame,
+           let pending = pendingSubNote, !promoted && !store.exists(path) {
             ephemeralBody = newBody
             guard !newBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             promotePending(pending, withFullSource: newBody)
             return
         }
-        let doc = NoteDocument(store.text(for: path))
-        store.edit(path, text: doc.replacingBody(with: newBody))
+        let doc = NoteDocument(store.text(for: targetPath))
+        store.edit(targetPath, text: doc.replacingBody(with: newBody))
+    }
+
+    private func handlePromoteInlineSubNote(
+        _ parentPath: String,
+        _ block: MarkdownBlock,
+        _ targetPath: String,
+        _ initialText: String
+    ) {
+        store.promotePendingSubNote(
+            parentPath: parentPath,
+            block: block,
+            targetPath: targetPath,
+            initialText: initialText
+        )
     }
 
     private func promotePending(_ pending: PendingSubNote, withFullSource source: String) {
@@ -298,15 +304,15 @@ private struct WorkspaceDocumentScreen: View {
         if store.exists(path) { sync.showNote(path, editing: true) }
     }
 
-    private func handleOpenSubNote(_ block: MarkdownBlock) {
+    private func handleOpenSubNote(_ parentPath: String, _ block: MarkdownBlock) {
         let label = block.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
         let target = WorkspacePath.proposeChildPath(
             for: label.isEmpty ? "note" : label,
-            from: path,
+            from: parentPath,
             existingPaths: Set(store.paths)
         )
         let pending = PendingSubNote(
-            parentPath: path,
+            parentPath: parentPath,
             blockRawLocation: block.rawRange.location,
             blockRawLength: block.rawRange.length,
             blockRawText: block.rawText,
@@ -317,17 +323,17 @@ private struct WorkspaceDocumentScreen: View {
         onNavigate(.pendingSubNote(pending))
     }
 
-    private func handleOpenLinkedTarget(_ target: String, isExternal: Bool) {
+    private func handleOpenLinkedTarget(_ sourcePath: String, _ target: String, _ isExternal: Bool) {
         if isExternal, let url = URL(string: target) {
             openURL(url)
             return
         }
-        guard let resolved = WorkspacePath.resolveLink(target, from: path) else { return }
+        guard let resolved = WorkspacePath.resolveLink(target, from: sourcePath) else { return }
         onNavigate(.file(path: resolved, autoFocus: !store.exists(resolved)))
     }
 
-    private var saveFailureBanner: some View {
-        let fileConflict = store.hasFileConflict(path)
+    private func saveFailureBanner(for failedPath: String) -> some View {
+        let fileConflict = store.hasFileConflict(failedPath)
         let showDetailLine = !(typeSize.isAccessibilitySize && isEditorFocused)
         let message = VStack(alignment: .leading, spacing: 4) {
             Label("Couldn’t save changes", systemImage: "exclamationmark.triangle.fill")
@@ -344,7 +350,7 @@ private struct WorkspaceDocumentScreen: View {
             }
         }
         let retryButton = Button(fileConflict ? "Save a copy" : "Retry") {
-            if fileConflict { store.saveDraftCopy(path) } else { store.retrySave(path) }
+            if fileConflict { store.saveDraftCopy(failedPath) } else { store.retrySave(failedPath) }
         }
         .buttonStyle(.borderedProminent)
         .tint(HighContrastTint.accent)
@@ -389,73 +395,5 @@ private struct WorkspaceDocumentScreen: View {
             ))
         }
         .accessibilityLabel("People in this note")
-    }
-
-
-}
-
-private struct WorkspaceSearchSheet: View {
-    @ObservedObject var store: WorkspaceStore
-    let onSelect: (String) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-
-    private var results: [WorkspaceSearchResult] {
-        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return store.paths.map { path in
-                let body = NoteDocument(store.text(for: path)).body
-                let summary = NoteSummary(text: body, pending: false, blocked: false, showsApproval: false)
-                let dir = WorkspacePath.parentDirectory(of: path)
-                return WorkspaceSearchResult(
-                    path: path,
-                    title: summary.isUntitled ? WorkspacePath.displayName(for: path) : summary.title,
-                    preview: summary.preview,
-                    directoryLabel: dir.isEmpty ? nil : dir
-                )
-            }
-        }
-        return store.search(query)
-    }
-
-    var body: some View {
-        NavigationStack {
-            List(results) { item in
-                Button {
-                    onSelect(item.path)
-                } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(item.title)
-                            .font(.headline)
-                            .foregroundStyle(Color(.label))
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let preview = item.preview {
-                            Text(preview)
-                                .font(.subheadline)
-                                .foregroundStyle(HighContrastTint.secondaryText)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if let dir = item.directoryLabel {
-                            Text(dir)
-                                .font(.caption)
-                                .foregroundStyle(HighContrastTint.secondaryText)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-                .buttonStyle(.plain)
-            }
-            .listStyle(.plain)
-            .searchable(text: $query, prompt: "Search all notes")
-            .overlay {
-                if results.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                }
-            }
-            .navigationTitle("All Notes")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                Button("Done") { dismiss() }
-            }
-        }
     }
 }

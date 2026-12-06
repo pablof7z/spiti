@@ -30,7 +30,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(choose.waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["current-notes-folder"].label, "App storage")
         app.navigationBars["Settings"].buttons["Done"].tap()
-        XCTAssertTrue(app.cells["unlinked-entry-3.md"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["linked-item-Loose note dropped in folder"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -78,7 +78,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         settings.tap()
         XCTAssertEqual(app.staticTexts["current-notes-folder"].label, folderName)
         app.buttons["Use app storage"].tap()
-        XCTAssertTrue(app.cells["unlinked-entry-3.md"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["linked-item-Loose note dropped in folder"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -131,24 +131,26 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     @MainActor
     func testReadmeUnlinkedAppendixSwipeDrillInAndCheckboxToggling() throws {
         continueAfterFailure = false
+        let reviewID = UUID().uuidString
         let app = XCUIApplication()
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = reviewID
         app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "sample-workspace"
         app.launch()
 
-        // 1. Root /README.md opens with its content + unlinked sibling file 3.md listed below
-        let unlinkedRow = app.cells.matching(identifier: "unlinked-entry-3.md").firstMatch
+        // 1. Root /README.md opens as borderless Markdown with loose 3.md auto-linked as a bullet (no "Also in this folder")
+        let autoLinkedLoose = app.buttons["linked-item-Loose note dropped in folder"]
         let list = app.collectionViews.firstMatch
         XCTAssertTrue(list.waitForExistence(timeout: 10))
-        var scrolledForUnlinked = false
-        for _ in 0..<3 where !unlinkedRow.exists {
+        var scrolled = false
+        for _ in 0..<3 where !autoLinkedLoose.exists {
             list.swipeUp()
-            scrolledForUnlinked = true
+            scrolled = true
         }
-        XCTAssertTrue(unlinkedRow.waitForExistence(timeout: 5))
-        capture("Home README with unlinked sibling 3.md", in: app)
+        XCTAssertTrue(autoLinkedLoose.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Also in this folder"].exists)
+        capture("Home README borderless Markdown with auto-linked 3.md", in: app)
         try audit(app)
-        if scrolledForUnlinked {
+        if scrolled {
             for _ in 0..<3 where !app.buttons["checklist-row-Shampoo"].isHittable {
                 list.swipeDown()
             }
@@ -163,64 +165,71 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertEqual(shampooCheck.value as? String, "Completed")
         capture("Toggled Shampoo checkbox in one tap", in: app)
 
-        // 3. Swipe left on unlinked bullet 'project1' -> lazy sub-note opens -> back without typing leaves no link
+        // 3. Non-swipe linked-note creation on 'project1' -> back without typing leaves no link
         let project1 = app.textViews.matching(NSPredicate(format: "label == %@", "project1")).firstMatch
         XCTAssertTrue(project1.waitForExistence(timeout: 5))
-        project1.swipeLeft()
-        let openAction = app.buttons["Open"]
-        if openAction.waitForExistence(timeout: 2) {
-            openAction.tap()
-        }
-        // Wait for pushed sub-note nav bar (Properties button appears on pushed notes)
+        project1.tap()
+        let createLinkBtn = app.buttons["keyboard-create-linked-note"]
+        XCTAssertTrue(createLinkBtn.waitForExistence(timeout: 5))
+        createLinkBtn.tap()
         let properties = app.buttons["note-properties"]
         XCTAssertTrue(properties.waitForExistence(timeout: 5))
         capture("Lazy empty sub-note before typing", in: app)
-        // Navigate back without typing -> no link created
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(project1.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["linked-item-project1"].exists)
 
-        // 4. Swipe left on 'project1' again, write content, go back -> promoted to linked item!
-        project1.swipeLeft()
-        if openAction.waitForExistence(timeout: 2) {
-            openAction.tap()
-        }
+        // 4. Promote 'project1' again, write content, return -> promoted to linked item
+        project1.tap()
+        XCTAssertTrue(createLinkBtn.waitForExistence(timeout: 5))
+        createLinkBtn.tap()
         XCTAssertTrue(properties.waitForExistence(timeout: 5))
         let editor = app.textViews.firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         if !app.keyboards.firstMatch.exists {
             editor.tap()
         }
-        editor.typeText("Project 1 plan\nDetails inside project 1")
+        editor.typeText("# project1\n- Child task inside project 1")
         if app.buttons["Dismiss keyboard"].exists {
             app.buttons["Dismiss keyboard"].tap()
         }
         capture("Sub-note project1.md with written content", in: app)
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        // Now project1 is a linked navigation item -> single tap pushes straight back into project1.md!
+        // 5. Workflowy-style inline expansion on 'project1' + per-device persistence across relaunch
         let linkedProject1 = app.buttons["linked-item-project1"]
         XCTAssertTrue(linkedProject1.waitForExistence(timeout: 5))
-        capture("Home README after project1 promoted to link", in: app)
+        let expandToggle = app.buttons["expand-toggle-project1"]
+        XCTAssertTrue(expandToggle.waitForExistence(timeout: 5))
+        expandToggle.tap()
+        let inlineChild = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Child task inside project 1")).firstMatch
+        XCTAssertTrue(inlineChild.waitForExistence(timeout: 5))
+        capture("Inline Workflowy expansion of project1 inside README", in: app)
         try audit(app)
+
+        // Relaunch with same reviewID -> per-device expansion state persists
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(inlineChild.waitForExistence(timeout: 10))
+
+        // Collapse hides child without deleting data, and tapping link zooms directly into project1.md
+        XCTAssertTrue(expandToggle.waitForExistence(timeout: 5))
+        expandToggle.tap()
+        XCTAssertTrue(inlineChild.waitForNonExistence(timeout: 5))
 
         linkedProject1.tap()
         XCTAssertTrue(properties.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Project 1 plan")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Child task inside project 1")).firstMatch.waitForExistence(timeout: 5))
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        // 5. Global search finds both README and nested notes
-        let searchBtn = app.buttons["Search notes"]
-        XCTAssertTrue(searchBtn.waitForExistence(timeout: 5))
-        searchBtn.tap()
-        let searchField = app.searchFields["Search all notes"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 5))
-        searchField.tap()
-        searchField.typeText("Loose note")
-        let looseResult = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Loose note")).firstMatch
-        XCTAssertTrue(looseResult.waitForExistence(timeout: 5))
-        capture("Global workspace search", in: app)
-        looseResult.tap()
+        // 6. Auto-linked loose note 3.md opens cleanly on tap (no New note / Search chrome on root note)
+        XCTAssertFalse(app.buttons["New note"].exists)
+        XCTAssertFalse(app.buttons["Search notes"].exists)
+        for _ in 0..<3 where !autoLinkedLoose.exists {
+            list.swipeUp()
+        }
+        XCTAssertTrue(autoLinkedLoose.waitForExistence(timeout: 5))
+        autoLinkedLoose.tap()
         XCTAssertTrue(properties.waitForExistence(timeout: 5))
         XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Appears automatically below README.")).firstMatch.waitForExistence(timeout: 5))
     }
@@ -263,7 +272,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ROSTER"] = "1"
         app.launch()
 
-        let note = app.cells["unlinked-entry-3.md"]
+        let note = app.buttons["linked-item-Loose note dropped in folder"]
         XCTAssertTrue(note.waitForExistence(timeout: 10))
         note.tap()
         let properties = app.buttons["note-properties"]
