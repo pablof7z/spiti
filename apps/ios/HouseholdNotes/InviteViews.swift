@@ -21,68 +21,49 @@ struct ShareInviteView: View {
 
     var body: some View {
         Form {
-            Section {
-                Text("Recipient’s display name")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Color(.label))
-                    .listRowSeparator(.hidden)
-
-                TextField("Name", text: $name)
-                    .textContentType(.name)
-                    .textInputAutocapitalization(.words)
-                    .submitLabel(.done)
-                    .focused($isNameFocused)
-                    .onSubmit { isNameFocused = false }
-                    .accessibilityLabel("Recipient’s display name")
-                    .disabled(link != nil)
-                if link == nil {
-                    Button(problem == nil ? "Create invite" : "Retry") {
-                        isNameFocused = false
-                        issueInvite()
-                    }
-                    .disabled(trimmedName.isEmpty || nameTooLong)
-                    if let problem { Text(problem).foregroundStyle(.secondary) }
-                }
-            } footer: {
-                if nameTooLong {
-                    Text("Name is too long for an invite link. Shorten it to continue.")
-                        .foregroundStyle(.red)
-                } else if trimmedName.isEmpty {
-                    Text("Enter a display name to generate a QR code and shareable invite link.")
-                        .foregroundStyle(.primary)
-                } else if link != nil {
-                    Text("Share this invite only with \(trimmedName). Anyone with the code can join as them.")
-                }
-            }
-
             if let link {
                 Section {
                     InviteQRCode(link: link, recipientName: trimmedName)
                         .frame(maxWidth: .infinity)
-                    ShareLink(item: link) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "square.and.arrow.up")
-                                .accessibilityHidden(true)
-                            Text("Share invite link")
-                                .lineLimit(nil)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(maxWidth: .infinity)
+                    ShareLink("Share invite link", item: link)
+                } footer: {
+                    Text("Anyone with this invite can join as \(trimmedName).")
+                }
+            } else {
+                Section("Recipient") {
+                    TextField("Name", text: $name)
+                        .textContentType(.name)
+                        .textInputAutocapitalization(.words)
+                        .submitLabel(.go)
+                        .focused($isNameFocused)
+                        .onSubmit(createInvite)
+                        .accessibilityLabel("Recipient’s display name")
+                    if nameTooLong {
+                        Text("Shorten the name to create an invite.")
+                            .foregroundStyle(.secondary)
+                    } else if let problem {
+                        Text(problem)
+                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(HighContrastTint.accent)
                 }
             }
         }
-        .onChange(of: name) { _, _ in
-            link = nil
-            problem = nil
-        }
+        .onChange(of: name) { _, _ in problem = nil }
         .navigationTitle("Invite someone")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if link == nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Create Invite", action: createInvite)
+                        .disabled(trimmedName.isEmpty || nameTooLong)
+                }
+            }
+        }
     }
 
-    private func issueInvite() {
+    private func createInvite() {
+        guard !trimmedName.isEmpty, !nameTooLong else { return }
+        isNameFocused = false
         problem = nil
         do {
             link = try issue(trimmedName)
@@ -122,58 +103,67 @@ struct InviteWelcomeView: View {
     let accept: (URL) -> Bool
     var onInvalidPaste: () -> Void = {}
     @State private var scanning = false
+    @State private var manualLink = ""
     @State private var problem: String?
     @State private var canOpenSettings = false
     @Environment(\.openURL) private var openURL
-    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var canScanWithCamera: Bool {
+        DataScannerViewController.isSupported || AVCaptureDevice.default(for: .video) != nil
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                if !typeSize.isAccessibilitySize {
-                    Image(systemName: "person.crop.circle.badge.plus")
-                        .font(.system(.largeTitle))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                }
-                Text("Join a Group")
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("Scan the QR code or paste the link a group member sent you.")
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button {
-                    Task { await startScanner() }
-                } label: {
-                    Label("Scan invite QR code", systemImage: "qrcode.viewfinder")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(HighContrastTint.accent)
-                .padding(.top, 4)
-                PasteButton(payloadType: PastedInvite.self) { values in
-                    guard let url = values.lazy.compactMap({ NotesInvite.extract(from: $0.text) }).first else {
-                        onInvalidPaste()
-                        return
+        Form {
+            if canScanWithCamera {
+                Section {
+                    Button {
+                        Task { await startScanner() }
+                    } label: {
+                        Label("Scan invite QR code", systemImage: "qrcode.viewfinder")
                     }
-                    _ = accept(url)
                 }
-                .accessibilityLabel("Paste invite link")
             }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 32)
+            Section {
+                TextField("Invite link", text: $manualLink)
+                    .textContentType(.URL)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.join)
+                    .onSubmit(submitManualLink)
+                if ProcessInfo.processInfo.isiOSAppOnMac {
+                    Button(action: pasteFromClipboard) {
+                        Label("Paste invite link", systemImage: "document.on.clipboard")
+                    }
+                } else {
+                    PasteButton(payloadType: PastedInvite.self) { values in
+                        acceptLink(values.first?.text ?? "")
+                    }
+                    .accessibilityLabel("Paste invite link")
+                }
+            }
+        }
+        .navigationTitle("Join a Group")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !manualLink.isEmpty {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Join", action: submitManualLink)
+                }
+            }
         }
         .sheet(isPresented: $scanning) {
             NavigationStack {
-                InviteQRScanner { url in
-                    guard NotesInvite(url: url) != nil else { return false }
-                    scanning = false
-                    _ = accept(url)
-                    return true
+                Group {
+                    if DataScannerViewController.isSupported {
+                        InviteQRScanner { url in
+                            handleScanned(url)
+                        }
+                    } else {
+                        CameraQRScanner { url in
+                            handleScanned(url)
+                        }
+                    }
                 }
                 .ignoresSafeArea(edges: .bottom)
                 .navigationTitle("Scan invite")
@@ -194,11 +184,34 @@ struct InviteWelcomeView: View {
         }
     }
 
+    private func handleScanned(_ url: URL) -> Bool {
+        guard NotesInvite(url: url) != nil else { return false }
+        scanning = false
+        _ = accept(url)
+        return true
+    }
+
+    private func pasteFromClipboard() {
+        acceptLink(UIPasteboard.general.url?.absoluteString ?? UIPasteboard.general.string ?? "")
+    }
+
+    private func submitManualLink() {
+        acceptLink(manualLink)
+    }
+
+    private func acceptLink(_ text: String) {
+        guard let url = NotesInvite.extract(from: text) else {
+            onInvalidPaste()
+            return
+        }
+        _ = accept(url)
+    }
+
     @MainActor
     private func startScanner() async {
         canOpenSettings = false
-        guard DataScannerViewController.isSupported else {
-            problem = "Open or paste the invite link on this device to join."
+        guard canScanWithCamera else {
+            problem = "No camera is available. Paste the invite link on this device to join."
             return
         }
         let status = AVCaptureDevice.authorizationStatus(for: .video)
@@ -209,12 +222,15 @@ struct InviteWelcomeView: View {
         if status == .notDetermined {
             _ = await AVCaptureDevice.requestAccess(for: .video)
         }
-        guard DataScannerViewController.isAvailable else {
-            let latest = AVCaptureDevice.authorizationStatus(for: .video)
+        let latest = AVCaptureDevice.authorizationStatus(for: .video)
+        let available = DataScannerViewController.isSupported
+            ? DataScannerViewController.isAvailable
+            : (latest == .authorized && AVCaptureDevice.default(for: .video) != nil)
+        guard available else {
             canOpenSettings = (latest == .denied)
             problem = latest == .restricted
                 ? "Camera access is restricted on this device. Open or paste the invite link instead."
-                : "Allow camera access in Settings, or open the invite link on this device."
+                : "Allow camera access in Settings, or paste the invite link on this device."
             return
         }
         scanning = true
@@ -227,6 +243,101 @@ private struct PastedInvite: Transferable {
     static var transferRepresentation: some TransferRepresentation {
         ProxyRepresentation(importing: { (url: URL) in PastedInvite(text: url.absoluteString) })
         ProxyRepresentation(importing: { (text: String) in PastedInvite(text: text) })
+    }
+}
+
+private struct CameraQRScanner: UIViewControllerRepresentable {
+    let receive: (URL) -> Bool
+
+    func makeUIViewController(context: Context) -> CameraQRScannerController {
+        CameraQRScannerController(receive: receive)
+    }
+
+    func updateUIViewController(_ controller: CameraQRScannerController, context: Context) {}
+}
+
+private final class CameraQRScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+    private let receive: (URL) -> Bool
+    private let session = AVCaptureSession()
+    private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var lastPayload: String?
+
+    init(receive: @escaping (URL) -> Bool) {
+        self.receive = receive
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(receive:)") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+
+        guard let device = AVCaptureDevice.default(for: .video),
+              let input = try? AVCaptureDeviceInput(device: device),
+              session.canAddInput(input) else {
+            return
+        }
+        session.addInput(input)
+
+        let metadata = AVCaptureMetadataOutput()
+        if session.canAddOutput(metadata) {
+            session.addOutput(metadata)
+            metadata.setMetadataObjectsDelegate(self, queue: .main)
+            if metadata.availableMetadataObjectTypes.contains(.qr) {
+                metadata.metadataObjectTypes = [.qr]
+            }
+        }
+
+        let preview = AVCaptureVideoPreviewLayer(session: session)
+        preview.videoGravity = .resizeAspectFill
+        preview.frame = view.bounds
+        view.layer.addSublayer(preview)
+        previewLayer = preview
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        previewLayer?.frame = view.bounds
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        let session = self.session
+        DispatchQueue.global(qos: .userInitiated).async {
+            if !session.isRunning {
+                session.startRunning()
+            }
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        let session = self.session
+        DispatchQueue.global(qos: .userInitiated).async {
+            if session.isRunning {
+                session.stopRunning()
+            }
+        }
+    }
+
+    func metadataOutput(
+        _ output: AVCaptureMetadataOutput,
+        didOutput metadataObjects: [AVMetadataObject],
+        from connection: AVCaptureConnection
+    ) {
+        for case let code as AVMetadataMachineReadableCodeObject in metadataObjects {
+            guard let payload = code.stringValue, payload != lastPayload,
+                  let url = URL(string: payload) else { continue }
+            lastPayload = payload
+            if receive(url) {
+                let session = self.session
+                DispatchQueue.global(qos: .userInitiated).async {
+                    session.stopRunning()
+                }
+                return
+            }
+        }
     }
 }
 

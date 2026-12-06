@@ -383,7 +383,9 @@ private struct HouseholdNotesRoot: View {
 #if DEBUG && targetEnvironment(simulator)
 private struct ReviewInviteWelcomeHost: View {
     var body: some View {
-        InviteWelcomeView(accept: { NotesInvite(url: $0) != nil })
+        NavigationStack {
+            InviteWelcomeView(accept: { NotesInvite(url: $0) != nil })
+        }
     }
 }
 

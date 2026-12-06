@@ -98,7 +98,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.tap()
         app.buttons["Join a Group"].tap()
-        XCTAssertTrue(app.buttons["Scan invite QR code"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Invite link"].waitForExistence(timeout: 5))
         capture("Join a group", in: app)
         let inviteURL = try XCTUnwrap(URL(string: invite))
         UIPasteboard.general.url = inviteURL
@@ -221,7 +221,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "invite-welcome"
         app.launch()
 
-        XCTAssertTrue(app.staticTexts["Join a Group"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Join a Group"].waitForExistence(timeout: 10))
         try audit(app)
 
         app.terminate()
@@ -240,6 +240,74 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         try audit(app)
         retry.tap()
         XCTAssertTrue(retry.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testAssigningAndClearingNoteMemberWithNativePicker() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ROSTER"] = "1"
+        app.launch()
+
+        let note = app.cells["unlinked-entry-3.md"]
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.tap()
+        let properties = app.buttons["note-properties"]
+        XCTAssertTrue(properties.waitForExistence(timeout: 5))
+        properties.tap()
+        let picker = app.descendants(matching: .any)["assigned-to-picker"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        picker.tap()
+        let member = app.buttons["Alex (Garden)"].firstMatch
+        XCTAssertTrue(member.waitForExistence(timeout: 5))
+        member.tap()
+        XCTAssertTrue(picker.label.contains("Alex (Garden)") || picker.value as? String == "Alex (Garden)")
+        capture("Native note assignment picker", in: app)
+        picker.tap()
+        let clear = app.buttons["Not set"].firstMatch
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        clear.tap()
+        XCTAssertTrue(picker.label.contains("Not set") || picker.value as? String == "Not set")
+    }
+
+    @MainActor
+    func testSettingsDoneSavesDisplayNameAndCancelDiscardsChanges() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
+        app.launch()
+
+        let settings = app.buttons["Settings"]
+        let bar = app.navigationBars["Settings"]
+        let name = app.textFields["Display name"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        if !name.isHittable { app.swipeUp() }
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Save name"].exists)
+        name.tap()
+        name.typeText("Casey")
+        capture("Display name with native Done", in: app)
+        bar.buttons["Done"].tap()
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        if !name.isHittable { app.swipeUp() }
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertEqual(name.value as? String, "Casey")
+        name.tap()
+        name.typeText(" Jones")
+        bar.buttons["Cancel"].tap()
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
+        settings.tap()
+        if !name.isHittable { app.swipeUp() }
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertEqual(name.value as? String, "Casey")
     }
 
     @MainActor
@@ -265,7 +333,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         person.tap()
         person.typeText("Casey")
         capture("Create a group", in: app)
-        app.buttons["Create Group"].tap()
+        app.navigationBars["Create a Group"].buttons["Create"].tap()
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
 
         let editor = app.textViews.firstMatch
@@ -284,7 +352,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(recipient.waitForExistence(timeout: 5))
         recipient.tap()
         recipient.typeText("Jordan")
-        app.buttons["Create invite"].tap()
+        app.navigationBars["Invite someone"].buttons["Create Invite"].tap()
         XCTAssertTrue(app.images["invite-qr-code"].waitForExistence(timeout: 5))
         capture("Invite QR code", in: app)
         app.navigationBars["Invite someone"].buttons["Settings"].tap()
@@ -304,7 +372,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         settings.tap()
         XCTAssertTrue(create.waitForExistence(timeout: 5))
         app.buttons["Join a Group"].tap()
-        XCTAssertTrue(app.buttons["Scan invite QR code"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Invite link"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Paste invite link"].exists)
         capture("Join a group", in: app)
     }

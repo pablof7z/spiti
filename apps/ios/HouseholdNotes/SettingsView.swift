@@ -9,23 +9,29 @@ struct SettingsView: View {
     let createGroup: (String, String) throws -> Void
     let unlink: () async throws -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var message: String?
-    @State private var isError = false
-    @State private var saveSuccessTrigger = 0
-    @State private var saveErrorTrigger = 0
+    @State private var draftName: String?
+    @State private var nameError: String?
     @State private var confirmingUnlink = false
     @State private var unlinking = false
     @State private var unlinkFailed = false
     @State private var folderError: String?
     @FocusState private var isNameFocused: Bool
 
-    private var trimmedName: String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var name: Binding<String> {
+        Binding {
+            draftName ?? store.displayName
+        } set: { value in
+            draftName = value
+            nameError = nil
+        }
     }
 
-    private var canSave: Bool {
-        !trimmedName.isEmpty && trimmedName != store.displayName
+    private var trimmedName: String {
+        name.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var hasNameEdits: Bool {
+        trimmedName != store.displayName
     }
 
     private var folderLocation: String {
@@ -50,6 +56,7 @@ struct SettingsView: View {
                                 CreateGroupView(displayName: store.displayName, create: createGroup)
                             }
                             Button("Join a Group") {
+                                guard saveNameIfNeeded() else { return }
                                 dismiss()
                                 joinGroup()
                             }
@@ -78,37 +85,22 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                Section {
-                    Text("Display name")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Color(.label))
-                        .listRowSeparator(.hidden)
-
-                    TextField("Name", text: $name)
+                Section("Display name") {
+                    TextField("Name", text: name)
                         .textContentType(.name)
                         .textInputAutocapitalization(.words)
                         .submitLabel(.done)
                         .focused($isNameFocused)
-                        .onSubmit {
-                            if canSave { saveName() } else { isNameFocused = false }
-                        }
+                        .onSubmit(done)
                         .accessibilityLabel("Display name")
-
-                    Button("Save name", action: saveName)
-                        .buttonStyle(SaveButtonStyle(isActive: canSave))
-                        .disabled(!canSave)
-                } footer: {
-                    if let message {
-                        Text(message)
-                            .font(.footnote)
-                            .foregroundStyle(isError ? Color.red : Color.primary)
+                    if let nameError {
+                        Text(nameError)
+                            .foregroundStyle(.secondary)
                     }
                 }
-
-
             }
             .disabled(unlinking)
-            .interactiveDismissDisabled(unlinking)
+            .interactiveDismissDisabled(unlinking || hasNameEdits)
             .alert("Unlink this iPhone?", isPresented: $confirmingUnlink) {
                 Button("Unlink This iPhone", role: .destructive) {
                     Task { await unlinkGroup() }
@@ -124,23 +116,23 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() }.disabled(unlinking) }
-            .onAppear {
-                name = store.displayName
-                message = nil
-                isError = false
-            }
-            .onChange(of: name) { _, _ in
-                if !isError, message != nil, trimmedName != store.displayName {
-                    message = nil
+            .toolbar {
+                if hasNameEdits {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { dismiss() }
+                            .disabled(unlinking)
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", action: done)
+                        .disabled(unlinking)
                 }
             }
-            .sensoryFeedback(.success, trigger: saveSuccessTrigger)
-            .sensoryFeedback(.error, trigger: saveErrorTrigger)
         }
     }
 
     private func unlinkGroup() async {
+        guard saveNameIfNeeded() else { return }
         unlinking = true
         defer { unlinking = false }
         do {
@@ -153,7 +145,9 @@ struct SettingsView: View {
 
     private func changeNotesFolder(_ result: Result<URL?, Error>) {
         do {
-            try changeFolder(result.get())
+            let folder = try result.get()
+            guard saveNameIfNeeded() else { return }
+            try changeFolder(folder)
             dismiss()
         } catch {
             folderError = (error as? NotesFolderError)?.errorDescription
@@ -161,18 +155,24 @@ struct SettingsView: View {
         }
     }
 
-    private func saveName() {
+    private func done() {
+        guard saveNameIfNeeded() else { return }
+        dismiss()
+    }
+
+    private func saveNameIfNeeded() -> Bool {
+        guard hasNameEdits else { return true }
+        guard !trimmedName.isEmpty else {
+            nameError = "Enter a display name."
+            isNameFocused = true
+            return false
+        }
         do {
-            try store.setDisplayName(name)
-            name = store.displayName
-            isNameFocused = false
-            isError = false
-            message = "Name saved"
-            saveSuccessTrigger += 1
+            try store.setDisplayName(trimmedName)
+            return true
         } catch {
-            isError = true
-            message = "Enter a display name and try saving again."
-            saveErrorTrigger += 1
+            nameError = "Couldn’t save your display name. Try again."
+            return false
         }
     }
 }
@@ -192,17 +192,23 @@ private struct CreateGroupView: View {
                     .textContentType(.name)
                     .textInputAutocapitalization(.words)
             }
-            Button("Create Group") {
-                do {
-                    try create(name, displayName)
-                } catch {
-                    failed = true
-                }
-            }
-            .disabled([name, displayName].contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
         }
         .navigationTitle("Create a Group")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Create") {
+                    do {
+                        try create(name, displayName)
+                    } catch {
+                        failed = true
+                    }
+                }
+                .disabled([name, displayName].contains {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                })
+            }
+        }
         .alert("Couldn’t create the group", isPresented: $failed) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -220,28 +226,5 @@ struct ChooseNotesFolderButton: View {
             .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.folder]) {
                 action($0.map(Optional.some))
             }
-    }
-}
-
-private struct SaveButtonStyle: ButtonStyle {
-    let isActive: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .fontWeight(.semibold)
-            .foregroundStyle(isActive ? Color.white : Color(.label).opacity(0.72))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .background(
-                isActive ? HighContrastTint.accent : Color(.systemBackground),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
-            .overlay {
-                if !isActive {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color(.opaqueSeparator), lineWidth: 1)
-                }
-            }
-            .opacity(configuration.isPressed && isActive ? 0.85 : 1)
     }
 }

@@ -67,9 +67,9 @@ struct NotePropertiesView: View {
             person(.assignedTo, reference: document.assignedTo, editable: document.canEditPerson(.assignedTo))
         } footer: {
             if roster == nil {
-                Text("Connect to sync the household member list.").foregroundStyle(HighContrastTint.secondaryText)
+                Text("Connect to sync the household member list.").foregroundStyle(.secondary)
             } else if roster?.choices.isEmpty == true {
-                Text("No household members are available to select.").foregroundStyle(HighContrastTint.secondaryText)
+                Text("No household members are available to select.").foregroundStyle(.secondary)
             }
         }
     }
@@ -81,47 +81,36 @@ struct NotePropertiesView: View {
         let label = reference.map(personLabel) ?? "Not set"
 
         if !editable {
-            LabeledContent(field.rawValue) {
-                Text("Preserved").foregroundStyle(HighContrastTint.secondaryText)
-            }
+            LabeledContent(field.rawValue, value: "Preserved")
         } else if roster?.choices.isEmpty == false || canClear {
-            Menu {
+            let selected = if let roster, let member, member.active {
+                Optional(member.reference(in: roster))
+            } else {
+                reference
+            }
+            Picker(field.rawValue, selection: Binding(
+                get: { selected },
+                set: { value in
+                    guard value != selected, value != nil || canClear else { return }
+                    apply(.setPerson(field: field, reference: value))
+                }
+            )) {
+                if selected == nil || canClear {
+                    Text("Not set").tag(String?.none)
+                }
+                if let selected, member?.active != true {
+                    Text(label).tag(Optional(selected))
+                }
                 if let roster {
                     ForEach(roster.choices) { choice in
-                        Button {
-                            apply(.setPerson(field: field, reference: choice.reference(in: roster)))
-                        } label: {
-                            if choice.id == member?.id {
-                                Label(choice.choiceLabel(in: roster), systemImage: "checkmark")
-                            } else {
-                                Text(choice.choiceLabel(in: roster))
-                            }
-                        }
+                        Text(choice.choiceLabel(in: roster)).tag(Optional(choice.reference(in: roster)))
                     }
                 }
-                if canClear {
-                    Button("Clear assignment") { apply(.setPerson(field: field, reference: nil)) }
-                }
-            } label: {
-                LabeledContent(field.rawValue) {
-                    HStack(spacing: 6) {
-                        Text(label).foregroundStyle(HighContrastTint.secondaryText)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .foregroundStyle(.primary)
-                .contentShape(Rectangle())
             }
-            .tint(.primary)
-            .accessibilityLabel(field.rawValue)
-            .accessibilityValue(label)
+            .pickerStyle(.menu)
+            .accessibilityIdentifier(field == .createdBy ? "created-by-picker" : "assigned-to-picker")
         } else {
-            LabeledContent(field.rawValue) {
-                Text(label).foregroundStyle(HighContrastTint.secondaryText)
-            }
+            LabeledContent(field.rawValue, value: label)
         }
     }
 
@@ -146,7 +135,7 @@ struct NotePropertiesView: View {
                         if !property.value.isEmpty {
                             Text(property.value)
                                 .font(.subheadline)
-                                .foregroundStyle(HighContrastTint.secondaryText)
+                                .foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
                     }
@@ -164,13 +153,11 @@ struct NotePropertiesView: View {
                 draft = PropertyDraft()
             } label: {
                 Label("Add Property", systemImage: "plus")
-                    .foregroundStyle(HighContrastTint.linkText)
             }
-            .tint(HighContrastTint.linkText)
         } footer: {
             if document.hasUnsupportedProperties {
                 Text("The note also contains properties in another format. Their original text is preserved.")
-                    .foregroundStyle(HighContrastTint.secondaryText)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -208,18 +195,14 @@ private struct PropertyEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
+                Section("Key") {
                     TextField("Property name", text: $key)
                         .accessibilityIdentifier("property-key")
-                } header: {
-                    Text("Key").foregroundStyle(Color(.label))
                 }
-                Section {
+                Section("Value") {
                     TextField("Property value", text: $value, axis: .vertical)
                         .lineLimit(2...8)
                         .accessibilityIdentifier("property-value")
-                } header: {
-                    Text("Value").foregroundStyle(Color(.label))
                 }
                 if let property {
                     Button("Delete Property", role: .destructive) {
