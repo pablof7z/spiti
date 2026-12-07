@@ -16,6 +16,7 @@ private enum UIReviewScenario: String {
     case sidebarShowcase = "sidebar-showcase"
     case onboarding = "onboarding"
     case linkedSettings = "linked-settings"
+    case todosShowcase = "todos-showcase"
 }
 
 private final class SimulatedWorkspaceSaveFault {
@@ -226,7 +227,8 @@ struct SpitiApp: App {
                scenario == .sampleWorkspace
                 || scenario == .sidebarShowcase
                 || scenario == .saveFailure
-                || scenario == .linkedSettings,
+                || scenario == .linkedSettings
+                || scenario == .todosShowcase,
                store.groupName == nil,
                let notes = store.notes {
                 try? store.setDisplayName("Alex")
@@ -238,6 +240,49 @@ struct SpitiApp: App {
             }
             if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_ROSTER"] == "1" {
                 store.setReviewRoster(Self.reviewRoster)
+            }
+            if reviewScenario == .todosShowcase, store.paths.isEmpty {
+                let calendar = Calendar.current
+                let now = Date()
+                let tomorrow = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: now) ?? now)
+                let yesterday = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: -1, to: now) ?? now)
+
+                store.edit("README.md", text: """
+                ---
+                icon: "🏡"
+                ---
+                # Household Home
+                Weekly checklist #home
+                - [ ] Book summer ferry
+                - [x] Pay electricity bill
+                ```
+                - [ ] Ignore code block item
+                ```
+                """)
+                store.edit("projects/kitchen.md", text: """
+                ---
+                due: \(yesterday)
+                ---
+                # Kitchen Remodel
+                Renovation list #home
+                - [ ] Confirm tile delivery
+                - [ ] Pick up grout #errands
+                """)
+                store.edit("crm/maria-garcia.md", text: """
+                ---
+                due: \(tomorrow)
+                "phone": "+1-555-0142"
+                "role": "Plumber"
+                ---
+                # Maria Garcia
+                Sink follow-up #plumber
+                - [ ] Send sink photo
+                """)
+
+                // Distinct recency timestamps: Maria (newest) > README (middle) > Kitchen (oldest)
+                store.setReviewModifiedAt(now.addingTimeInterval(-3600 * 48), for: "projects/kitchen.md")
+                store.setReviewModifiedAt(now.addingTimeInterval(-3600 * 6), for: "README.md")
+                store.setReviewModifiedAt(now.addingTimeInterval(-120), for: "crm/maria-garcia.md")
             }
             if reviewScenario == .sidebarShowcase, store.paths.isEmpty {
                 let calendar = Calendar.current

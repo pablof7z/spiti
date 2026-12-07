@@ -899,8 +899,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    private func audit(_ app: XCUIApplication, region: CGRect? = nil) throws {
-    @MainActor
     func testContactsLongPressImportFromSystemPicker() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -992,6 +990,102 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         try audit(app)
     }
 
+    @MainActor
+    func testTodosViewGroupingFiltersSortingAndToggle() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "todos-showcase"
+        app.launch()
+
+        // 1. Home shows Views section with Todos row (4 open items) — no extra tab added
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.tabBars.buttons.count, 3)
+        let todosRow = app.buttons["home-view-todos"]
+        XCTAssertTrue(todosRow.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Home Views section with Todos", in: app)
+        try audit(app)
+
+        // 2. Open Todos view; verify grouped pages, unchecked items shown, checked & code-block items excluded
+        todosRow.tap()
+        XCTAssertTrue(app.navigationBars["Todos"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["todos-chip-all"].waitForExistence(timeout: 5))
+        capture("Todos grouped by page (Most Recent)", in: app)
+        try audit(app)
+
+        XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-crm/maria-garcia.md"], in: app, maxSwipes: 6))
+        XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-README.md"], in: app, maxSwipes: 6))
+        XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-projects/kitchen.md"], in: app, maxSwipes: 6))
+        XCTAssertFalse(app.staticTexts["Pay electricity bill"].exists)
+        XCTAssertFalse(app.staticTexts["Ignore code block item"].exists)
+
+        // Return to top for recency order check
+        for _ in 0..<4 { app.swipeDown() }
+
+        // 3. Verify default Most Recent ordering (Maria above README when both visible)
+        let mariaHeader = app.buttons["todos-page-header-crm/maria-garcia.md"]
+        let readmeHeader = app.buttons["todos-page-header-README.md"]
+        if mariaHeader.exists && readmeHeader.exists {
+            XCTAssertLessThan(mariaHeader.frame.minY, readmeHeader.frame.minY)
+        }
+
+        // 4. Switch Sort to Oldest First via toolbar Sort menu
+        let sortButton = app.buttons["todos-sort-button"]
+        XCTAssertTrue(sortButton.waitForExistence(timeout: 5))
+        sortButton.tap()
+        let oldestOption = app.buttons["Oldest First"].firstMatch
+        XCTAssertTrue(oldestOption.waitForExistence(timeout: 5), app.debugDescription)
+        oldestOption.tap()
+        let kitchenHeader = app.buttons["todos-page-header-projects/kitchen.md"]
+        XCTAssertTrue(scrollToFind(kitchenHeader, in: app, maxSwipes: 6))
+        capture("Todos sorted by Oldest First", in: app)
+
+        // 5. Filter by #errands tag chip -> only Kitchen Remodel's "Pick up grout" remains
+        for _ in 0..<3 { app.swipeDown() }
+        let errandsChip = app.buttons["todos-chip-tag-errands"]
+        XCTAssertTrue(scrollToFind(errandsChip, in: app, maxSwipes: 4), app.debugDescription)
+        errandsChip.tap()
+        let groutRow = app.buttons["todo-row-projects/kitchen.md-1"]
+        XCTAssertTrue(scrollToFind(groutRow, in: app, maxSwipes: 6))
+        XCTAssertFalse(app.buttons["todos-page-header-README.md"].exists)
+        capture("Todos filtered by #errands", in: app)
+
+        // 6. Tap todo row -> opens source page -> Back returns to filtered Todos
+        if !groutRow.isHittable { app.swipeUp() }
+        groutRow.tap()
+        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
+        app.buttons["nav-back-button"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Todos"].waitForExistence(timeout: 5))
+        XCTAssertTrue(scrollToFind(app.buttons["todo-row-projects/kitchen.md-1"], in: app, maxSwipes: 6))
+
+        // 7. Reset filters via All chip -> all pages return
+        for _ in 0..<4 { app.swipeDown() }
+        let allChip = app.buttons["todos-chip-all"]
+        XCTAssertTrue(allChip.waitForExistence(timeout: 5))
+        allChip.tap()
+        XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-README.md"], in: app, maxSwipes: 6))
+
+        // 8. Complete a todo checkbox -> Undo banner appears -> Undo restores it
+        for _ in 0..<4 { app.swipeDown() }
+        let tileCheckbox = app.buttons["todo-checkbox-projects/kitchen.md-0"]
+        XCTAssertTrue(scrollToFind(tileCheckbox, in: app, maxSwipes: 6))
+        if !tileCheckbox.isHittable {
+            let scrollDown = tileCheckbox.frame.minY < app.frame.midY
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: scrollDown ? 0.45 : 0.65))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: scrollDown ? 0.65 : 0.45))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        XCTAssertTrue(tileCheckbox.waitForExistence(timeout: 5))
+        tileCheckbox.tap()
+        let undoButton = app.buttons["todos-undo-button"]
+        XCTAssertTrue(undoButton.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Todos completed with Undo banner", in: app)
+        undoButton.tap()
+        XCTAssertTrue(scrollToFind(app.buttons["todo-row-projects/kitchen.md-0"], in: app, maxSwipes: 6))
+    }
+
+    @MainActor
+    private func audit(_ app: XCUIApplication, region: CGRect? = nil) throws {
         let navBarFrame = app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame : .zero
         let tabBarFrame = app.tabBars.firstMatch.exists ? app.tabBars.firstMatch.frame : .zero
         try app.performAccessibilityAudit { issue in

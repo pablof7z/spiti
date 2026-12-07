@@ -37,6 +37,7 @@ final class WorkspaceStore: ObservableObject {
     private var cachedIndex = WorkspaceIndex(entries: [], allTags: [], crmTags: [])
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     private var reviewRoster: HouseholdRoster?
+    private var reviewModifiedAtOverrides: [String: Date] = [:]
     #endif
 
     var didSave: (() -> Void)?
@@ -75,6 +76,12 @@ final class WorkspaceStore: ObservableObject {
         let files = Dictionary(saved.map { ($0.path, $0.markdown) }, uniquingKeysWith: { first, _ in first })
         var dates: [String: Date] = [:]
         for note in saved {
+            #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+            if let overrideDate = reviewModifiedAtOverrides[note.path] {
+                dates[note.path] = overrideDate
+                continue
+            }
+            #endif
             if note.updatedAtMs > 0 {
                 dates[note.path] = Date(timeIntervalSince1970: TimeInterval(note.updatedAtMs) / 1000.0)
             } else {
@@ -229,6 +236,7 @@ final class WorkspaceStore: ObservableObject {
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     func setReviewModifiedAt(_ date: Date, for rawPath: String) {
         guard let path = notePath(rawPath) else { return }
+        reviewModifiedAtOverrides[path] = date
         modifiedAtByPath[path] = date
         revisionTick += 1
     }
@@ -663,6 +671,58 @@ final class WorkspaceStore: ObservableObject {
             suffix += 1
         }
         return "\(prefix)\(candidateStem).md"
+    }
+
+    @discardableResult
+    func setTodoChecked(
+        pagePath rawPath: String,
+        lineLocation: Int,
+        expectedRawLine: String,
+        displayText: String,
+        checked targetChecked: Bool
+    ) -> CompletedTodoUndo? {
+        guard let path = notePath(rawPath), exists(path) || failedDrafts[path] != nil else { return nil }
+        let source = text(for: path)
+        let doc = NoteDocument(source)
+        let blocks = MarkdownBlocks.parse(doc.body)
+        let expectedCurrentChecked = !targetChecked
+
+        let matchedBlock = blocks.first(where: { block in
+            guard case .checklist(let isChecked, _) = block.kind,
+                  isChecked == expectedCurrentChecked else { return false }
+            return block.rawRange.location == lineLocation && block.rawText == expectedRawLine
+        }) ?? blocks.first(where: { block in
+            guard case .checklist(let isChecked, _) = block.kind,
+                  isChecked == expectedCurrentChecked else { return false }
+            return block.rawText == expectedRawLine
+        })
+
+        guard let matchedBlock,
+              let result = MarkdownBlocks.toggleAndSortChecklist(in: doc.body, atLineLocation: matchedBlock.rawRange.location) else {
+            return nil
+        }
+
+        let updatedSource = doc.replacingBody(with: result.body)
+        edit(path, text: updatedSource)
+
+        let updatedBlocks = MarkdownBlocks.parse(result.body)
+        let movedRawLine = updatedBlocks.first(where: { $0.rawRange.location == result.movedToLine })?.rawText
+            ?? {
+                if let range = matchedBlock.rawText.range(
+                    of: expectedCurrentChecked ? "[x]" : "[ ]",
+                    options: .caseInsensitive
+                ) {
+                    return matchedBlock.rawText.replacingCharacters(in: range, with: targetChecked ? "[x]" : "[ ]")
+                }
+                return matchedBlock.rawText
+            }()
+
+        return CompletedTodoUndo(
+            pagePath: path,
+            displayText: displayText,
+            checkedRawLine: movedRawLine,
+            movedLineLocation: result.movedToLine
+        )
     }
 
 }

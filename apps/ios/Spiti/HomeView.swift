@@ -1,5 +1,10 @@
 import SwiftUI
 
+enum HomeDestination: Hashable {
+    case todos
+    case workspace(WorkspaceDestination)
+}
+
 struct HomeTabView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
@@ -8,6 +13,9 @@ struct HomeTabView: View {
     let onShowSearch: (String?) -> Void
     let onJumpToNotes: () -> Void
     let onOpenEntry: (String) -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var navPath: [HomeDestination] = []
 
     private var deviceLabel: String {
         DevicePlatform.deviceName
@@ -19,10 +27,11 @@ struct HomeTabView: View {
         let pinned = index.pinnedItems
         let upcoming = index.upcomingDueItems(withinDays: 7).filter { !$0.isPinned }
         let recent = index.recentItems(limit: 25, excludingPinned: true, excludingCRM: true)
+        let openTodoCount = index.todos.totalOpenCount
 
-        NavigationStack {
+        NavigationStack(path: $navPath) {
             Group {
-                if pinned.isEmpty && upcoming.isEmpty && recent.isEmpty {
+                if pinned.isEmpty && upcoming.isEmpty && recent.isEmpty && openTodoCount == 0 {
                     ContentUnavailableView {
                         Label("Welcome Home", systemImage: "house")
                     } description: {
@@ -45,6 +54,57 @@ struct HomeTabView: View {
                                 .foregroundStyle(.primary)
                                 .accessibilityIdentifier("sync-status")
                             }
+                        }
+
+                        Section {
+                            NavigationLink(value: HomeDestination.todos) {
+                                if typeSize.isAccessibilitySize {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "checklist")
+                                                .font(.body.weight(.medium))
+                                                .foregroundStyle(Color.spitiAccent)
+                                                .accessibilityHidden(true)
+
+                                            Text("Todos")
+                                                .font(.body.weight(.medium))
+                                                .foregroundStyle(.primary)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                        Text("\(openTodoCount) open")
+                                            .font(.subheadline)
+                                            .foregroundStyle(HighContrastTint.secondaryText)
+                                    }
+                                    .padding(.vertical, 2)
+                                } else {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: "checklist")
+                                            .font(.body.weight(.medium))
+                                            .foregroundStyle(Color.spitiAccent)
+                                            .accessibilityHidden(true)
+
+                                        Text("Todos")
+                                            .font(.body.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                            .fixedSize(horizontal: false, vertical: true)
+
+                                        Spacer(minLength: 8)
+
+                                        Text("\(openTodoCount)")
+                                            .font(.subheadline)
+                                            .foregroundStyle(HighContrastTint.secondaryText)
+                                    }
+                                    .padding(.vertical, 2)
+                                }
+                            }
+                            .accessibilityLabel("Todos")
+                            .accessibilityValue("\(openTodoCount) open")
+                            .accessibilityHint("Opens all unchecked items grouped by page")
+                            .accessibilityIdentifier("home-view-todos")
+                        } header: {
+                            Text("Views")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(HighContrastTint.secondaryText)
                         }
 
                         if !pinned.isEmpty {
@@ -105,6 +165,45 @@ struct HomeTabView: View {
                 }
             }
             .navigationTitle("Home")
+            .navigationDestination(for: HomeDestination.self) { destination in
+                switch destination {
+                case .todos:
+                    TodosView(
+                        store: store,
+                        sync: sync,
+                        onOpenPage: { path in
+                            navPath.append(.workspace(.file(path: path, autoFocus: false)))
+                        },
+                        onJumpToNotes: onJumpToNotes
+                    )
+                case .workspace(let workspaceDestination):
+                    WorkspaceDestinationRouter(
+                        destination: workspaceDestination,
+                        store: store,
+                        sync: sync,
+                        onNavigate: { navPath.append(.workspace($0)) },
+                        onNavigateBack: {
+                            if !navPath.isEmpty { navPath.removeLast() }
+                        },
+                        onReplaceTop: { replacement in
+                            if !navPath.isEmpty {
+                                navPath[navPath.count - 1] = .workspace(replacement)
+                            } else {
+                                navPath.append(.workspace(replacement))
+                            }
+                        },
+                        onJumpToHierarchy: { target in
+                            switch target {
+                            case .note(let path):
+                                navPath.append(.workspace(.file(path: path, autoFocus: false)))
+                            case .contactsRoot:
+                                onOpenEntry("\(WorkspacePath.crmDirectory)/README.md")
+                            }
+                        },
+                        onOpenTagSearch: { tag in onShowSearch(tag) }
+                    )
+                }
+            }
             .toolbar {
                 if showsTopBarUtilities {
                     ToolbarItemGroup(placement: .topBarTrailing) {

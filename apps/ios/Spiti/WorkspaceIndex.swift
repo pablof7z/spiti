@@ -93,6 +93,19 @@ struct WorkspaceIndex {
     let entries: [WorkspaceEntrySummary]
     let allTags: [WorkspaceTagSummary]
     let crmTags: [WorkspaceTagSummary]
+    let todos: WorkspaceTodoSnapshot
+
+    init(
+        entries: [WorkspaceEntrySummary],
+        allTags: [WorkspaceTagSummary],
+        crmTags: [WorkspaceTagSummary],
+        todos: WorkspaceTodoSnapshot = .empty
+    ) {
+        self.entries = entries
+        self.allTags = allTags
+        self.crmTags = crmTags
+        self.todos = todos
+    }
 
     var iconsByPath: [String: String] {
         Dictionary(entries.compactMap { entry in
@@ -108,6 +121,8 @@ struct WorkspaceIndex {
         var summaries: [WorkspaceEntrySummary] = []
         var globalTagCounts: [String: Int] = [:]
         var crmTagCounts: [String: Int] = [:]
+        var todoGroups: [WorkspaceTodoPageGroup] = []
+        var todoFallbackNames: [UUID: String] = [:]
 
         for path in paths {
             let source = textForPath(path)
@@ -128,7 +143,7 @@ struct WorkspaceIndex {
                 }
             }
 
-            summaries.append(WorkspaceEntrySummary(
+            let summary = WorkspaceEntrySummary(
                 path: path,
                 title: title,
                 preview: preview,
@@ -143,7 +158,15 @@ struct WorkspaceIndex {
                 directoryLabel: dir.isEmpty ? nil : dir,
                 icon: document.icon,
                 isPinned: document.isPinned
-            ))
+            )
+            summaries.append(summary)
+
+            if let extracted = WorkspaceTodoExtractor.extractPageGroup(summary: summary, document: document) {
+                todoGroups.append(extracted.group)
+                for (id, name) in extracted.fallbackNames where todoFallbackNames[id] == nil {
+                    todoFallbackNames[id] = name
+                }
+            }
         }
 
         let allTags = globalTagCounts
@@ -152,8 +175,9 @@ struct WorkspaceIndex {
         let crmTags = crmTagCounts
             .map { WorkspaceTagSummary(tag: $0.key, count: $0.value) }
             .sorted { ($0.count, $1.tag) > ($1.count, $0.tag) }
+        let todos = WorkspaceTodoExtractor.buildSnapshot(groups: todoGroups, fallbackNames: todoFallbackNames)
 
-        return WorkspaceIndex(entries: summaries, allTags: allTags, crmTags: crmTags)
+        return WorkspaceIndex(entries: summaries, allTags: allTags, crmTags: crmTags, todos: todos)
     }
 
     func upcomingDueItems(
@@ -329,7 +353,7 @@ struct WorkspaceIndex {
     }
 }
 
-private struct TypoQuery {
+struct TypoQuery {
     private let words: [[Character]]
     private let allowsTypo: [Bool]
 
