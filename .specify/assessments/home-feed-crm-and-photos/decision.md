@@ -27,6 +27,9 @@
 5. **Notes directory cards & top-right `[+]`**:
    - Under a directory's `README.md` content, display all files in that directory as cards sorted by most recent activity, showing each file's title and first couple of lines.
    - Add a top-right `[+]` button in Notes that starts a new file in the current directory; once the user writes the title, save the file using the sluggified title (e.g., `My Note` → `my-note.md` in the current directory).
+6. **Editor collaboration & checklist polish**:
+   - Restore live remote collaborator cursors and color-coded live edit highlight backgrounds over Iroh presence.
+   - When toggling a checkbox item to checked, automatically re-sort that checklist with a smooth animation so checked items move to the bottom of the list (and unchecking moves it back up cleanly).
 
 ## Verdict & Rationale
 
