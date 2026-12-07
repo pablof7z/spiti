@@ -44,6 +44,39 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testSearchOpensNoteFromMisspelledBodyWord() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launch()
+
+        let search = app.buttons["home-search-button"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("direclty")
+        XCTAssertEqual(field.value as? String, "direclty")
+
+        let result = app.buttons["search-result-3.md"]
+        if !result.isHittable {
+            field.typeText("\n")
+            XCTAssertEqual(field.value as? String, "direclty")
+        }
+        XCTAssertTrue(scrollToFind(result, in: app))
+        if !result.isHittable { app.swipeUp() }
+        capture("Search result for a misspelled note word", in: app)
+        result.tap()
+
+        let editor = app.textViews["Note text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertTrue((editor.value as? String)?.contains("Opens directly from README") == true)
+        capture("Opened note from the search result", in: app)
+    }
+
+    @MainActor
     func testHomeFeedSearchHashtagsAndContactsCRM() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

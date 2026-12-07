@@ -219,44 +219,50 @@ struct WorkspaceIndex {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedTag = selectedTag?.trimmingCharacters(in: CharacterSet(charactersIn: "# ")).lowercased()
         let queryTag = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()).lowercased() : nil
+        let typoQuery = TypoQuery(trimmed)
 
         return entries
-            .filter { entry in
-                if contactsOnly && !entry.isContact { return false }
+            .compactMap { entry -> (entry: WorkspaceEntrySummary, literal: Bool)? in
+                if contactsOnly && !entry.isContact { return nil }
                 if let tag = normalizedTag, !tag.isEmpty, !entry.tags.contains(tag) {
-                    return false
+                    return nil
                 }
                 if trimmed.isEmpty {
-                    return normalizedTag != nil || contactsOnly
+                    return normalizedTag != nil || contactsOnly ? (entry, true) : nil
                 }
-                if let queryTag, !queryTag.isEmpty {
-                    if entry.tags.contains(where: { $0.contains(queryTag) }) {
-                        return true
-                    }
+                if let queryTag, !queryTag.isEmpty, entry.tags.contains(where: { $0.contains(queryTag) }) {
+                    return (entry, true)
                 }
-                if entry.title.localizedCaseInsensitiveContains(trimmed)
-                    || entry.path.localizedCaseInsensitiveContains(trimmed)
-                    || entry.tags.contains(where: { $0.localizedCaseInsensitiveContains(trimmed) })
-                    || (entry.phone?.localizedCaseInsensitiveContains(trimmed) ?? false)
-                    || (entry.email?.localizedCaseInsensitiveContains(trimmed) ?? false)
-                    || (entry.role?.localizedCaseInsensitiveContains(trimmed) ?? false) {
-                    return true
+                let summaryFields = [entry.title, entry.path] + [entry.role, entry.phone, entry.email].compactMap { $0 } + entry.tags
+                if summaryFields.contains(where: { $0.localizedCaseInsensitiveContains(trimmed) }) {
+                    return (entry, true)
                 }
                 let doc = NoteDocument(textForPath(entry.path))
                 if doc.customProperties.contains(where: {
                     $0.key.localizedCaseInsensitiveContains(trimmed) || $0.value.localizedCaseInsensitiveContains(trimmed)
                 }) {
-                    return true
+                    return (entry, true)
                 }
-                return NoteSummary.plainText(from: doc.body).localizedCaseInsensitiveContains(trimmed)
+                let body = NoteSummary.plainText(from: doc.body)
+                if body.localizedCaseInsensitiveContains(trimmed) {
+                    return (entry, true)
+                }
+                if let typoQuery {
+                    let textFields = [entry.title, entry.path, body] + [entry.role].compactMap { $0 }
+                    if textFields.contains(where: typoQuery.matches) {
+                        return (entry, false)
+                    }
+                }
+                return nil
             }
             .sorted { lhs, rhs in
-                if contactsOnly {
-                    return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+                if lhs.literal != rhs.literal { return lhs.literal }
+                if !contactsOnly && lhs.entry.updatedAt != rhs.entry.updatedAt {
+                    return lhs.entry.updatedAt > rhs.entry.updatedAt
                 }
-                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+                return lhs.entry.title.localizedCaseInsensitiveCompare(rhs.entry.title) == .orderedAscending
             }
+            .map(\.entry)
     }
 
     static func twoLinePreview(from body: String, omittingTitle title: String?) -> String? {
@@ -279,5 +285,64 @@ struct WorkspaceIndex {
             if collected.count == 2 { break }
         }
         return collected.isEmpty ? nil : collected.joined(separator: "\n")
+    }
+}
+
+private struct TypoQuery {
+    private let words: [[Character]]
+    private let allowsTypo: [Bool]
+
+    init?(_ query: String) {
+        let words = Self.fold(query).split(whereSeparator: \.isWhitespace)
+        guard words.allSatisfy({ $0.allSatisfy(Self.isWordCharacter) }) else { return nil }
+        let allowsTypo = words.map { $0.count >= 4 && $0.allSatisfy(\.isLetter) }
+        guard allowsTypo.contains(true) else { return nil }
+        self.words = words.map(Array.init)
+        self.allowsTypo = allowsTypo
+    }
+
+    func matches(_ text: String) -> Bool {
+        let candidates = Self.fold(text).split { !Self.isWordCharacter($0) }
+        guard candidates.count >= words.count else { return false }
+        for start in 0...(candidates.count - words.count) {
+            if matches(candidates[start..<(start + words.count)]) { return true }
+        }
+        return false
+    }
+
+    private func matches(_ candidates: ArraySlice<Substring>) -> Bool {
+        var usedTypo = false
+        for (index, candidate) in candidates.enumerated() {
+            let word = words[index]
+            if candidate.elementsEqual(word) { continue }
+            guard !usedTypo, allowsTypo[index], abs(candidate.count - word.count) <= 1,
+                  candidate.allSatisfy(\.isLetter), Self.isOneEditApart(word, Array(candidate))
+            else { return false }
+            usedTypo = true
+        }
+        return true
+    }
+
+    private static func isOneEditApart(_ word: [Character], _ candidate: [Character]) -> Bool {
+        let (shorter, longer) = word.count <= candidate.count ? (word, candidate) : (candidate, word)
+        let prefix = zip(shorter, longer).prefix { $0.0 == $0.1 }.count
+        if shorter.count < longer.count {
+            return shorter.dropFirst(prefix).elementsEqual(longer.dropFirst(prefix + 1))
+        }
+        if shorter.dropFirst(prefix + 1).elementsEqual(longer.dropFirst(prefix + 1)) {
+            return true
+        }
+        return prefix + 1 < shorter.count
+            && shorter[prefix] == longer[prefix + 1]
+            && shorter[prefix + 1] == longer[prefix]
+            && shorter.dropFirst(prefix + 2).elementsEqual(longer.dropFirst(prefix + 2))
+    }
+
+    private static func isWordCharacter(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber
+    }
+
+    private static func fold(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
     }
 }

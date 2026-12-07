@@ -2,7 +2,7 @@ import Combine
 import Foundation
 import NotesPeer
 import XCTest
-@testable import HouseholdNotes
+@testable import Spiti
 
 final class NotesPeerTests: XCTestCase {
     func testNativePeerStoreRecoversSavedMarkdownAndIdentity() throws {

@@ -3,6 +3,37 @@ import XCTest
 
 @MainActor
 final class WorkspaceStoreTests: XCTestCase {
+    func testWorkspaceSearchToleratesOneTypoAndRanksLiteralMatchesFirst() {
+        let files = [
+            "trips/family.md": "Family\nPacking list\nTrain times\n- [ ] Book **Olimpia** tickets #travel",
+            "local.md": "Olympia",
+            "crm/travel-office.md": "---\nrole: Travel agent\n---\nRail office\nOlimpia tickets #travel",
+            "other.md": "Other\nOlympics\nCab",
+        ]
+        let index = WorkspaceIndex.build(
+            paths: files.keys.sorted(),
+            textForPath: { files[$0, default: ""] },
+            modifiedAtForPath: { $0 == "local.md" ? .distantPast : .distantFuture }
+        )
+
+        func search(_ query: String, tag: String? = nil, contactsOnly: Bool = false) -> [String] {
+            index.search(query: query, selectedTag: tag, contactsOnly: contactsOnly) { files[$0, default: ""] }.map(\.path)
+        }
+
+        XCTAssertEqual(search("Olympia"), ["local.md", "trips/family.md", "crm/travel-office.md"])
+        for query in ["Olmpia tickets", "Olimppia tickets", "Olipmia tickets", "Olympia tickets"] {
+            XCTAssertEqual(search(query), ["trips/family.md", "crm/travel-office.md"], query)
+        }
+        XCTAssertEqual(search("Olympia tickets", contactsOnly: true), ["crm/travel-office.md"])
+        XCTAssertEqual(search("trvael agent", contactsOnly: true), ["crm/travel-office.md"])
+        XCTAssertEqual(search("Olympia", tag: "travel"), ["trips/family.md", "crm/travel-office.md"])
+        XCTAssertEqual(search("#trav"), ["trips/family.md", "crm/travel-office.md"])
+        XCTAssertTrue(search("#trvael").isEmpty)
+        XCTAssertTrue(search("Olympia ticktes").isEmpty)
+        XCTAssertTrue(search("Olyx").isEmpty)
+        XCTAssertTrue(search("cba").isEmpty)
+    }
+
     func testExistingFolderReadsAndWritesMarkdownInPlace() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
