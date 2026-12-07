@@ -193,6 +193,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         // 1b. Tapping README.md on Home switches to Notes tab at root (no back button)
         let recentReadme = app.buttons["home-recent-README.md"]
         XCTAssertTrue(scrollToFind(recentReadme, in: app))
+        XCTAssertFalse(app.buttons["home-recent-crm/maria-garcia.md"].exists)
+        XCTAssertFalse(app.buttons["home-recent-crm/dr-patel.md"].exists)
+        capture("Home Recently Modified excludes CRM entries", in: app)
         if !recentReadme.isHittable { app.swipeUp() }
         recentReadme.tap()
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
@@ -1011,9 +1014,12 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
                     navBarFrame.intersects($0.frame) && $0.label == app.navigationBars.firstMatch.identifier
                 } == true
             let tabEdgeFadeZone = tabBarFrame.isEmpty ? .zero : tabBarFrame.insetBy(dx: 0, dy: -44)
-            let isBehindFloatingTabBar = issue.auditType == .contrast
+            let isBehindFloatingTabBar = (issue.auditType == .contrast
                 && !tabEdgeFadeZone.isEmpty
-                && (issue.element.map { !$0.exists || tabEdgeFadeZone.intersects($0.frame) } ?? true)
+                && (issue.element.map { !$0.exists || tabEdgeFadeZone.intersects($0.frame) } ?? true))
+                || (issue.auditType == .dynamicType
+                    && !tabBarFrame.isEmpty
+                    && issue.element.map { tabBarFrame.intersects($0.frame) } == true)
             let isSystemSearchField = issue.auditType == .textClipped
                 && issue.element?.elementType == .searchField
             let isModalBackdropOCR = issue.element == nil

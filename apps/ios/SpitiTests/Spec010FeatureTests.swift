@@ -158,4 +158,30 @@ final class Spec010FeatureTests: XCTestCase {
         try store.saveAsset(path: "assets/test-photo.jpg", data: sampleBytes)
         XCTAssertEqual(store.assetData(for: "assets/test-photo.jpg"), sampleBytes)
     }
+
+    @MainActor
+    func testRecentItemsExcludesCRMEntriesWhenRequested() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("README.md", text: "# Household Home\nOverview")
+        store.edit("notes/roof.md", text: "# Roof repair\nCheck gutters")
+        store.edit("crm/README.md", text: "# Contacts\nDirectory notes")
+        _ = store.createContact(
+            name: "Maria Garcia",
+            phone: "+1-555-0142",
+            email: "maria@example.com",
+            role: "Plumber",
+            notes: "Great work"
+        )
+
+        let index = store.index
+        let recentWithoutCRM = index.recentItems(limit: 25, excludingPinned: true, excludingCRM: true)
+        XCTAssertEqual(Set(recentWithoutCRM.map(\.path)), Set(["README.md", "notes/roof.md"]))
+        XCTAssertFalse(recentWithoutCRM.contains(where: { $0.path.lowercased().hasPrefix("crm/") }))
+
+        let allRecent = index.recentItems(limit: 25, excludingPinned: true)
+        XCTAssertTrue(allRecent.contains(where: { $0.path == "crm/maria-garcia.md" }))
+    }
 }

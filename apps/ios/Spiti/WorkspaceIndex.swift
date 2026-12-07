@@ -184,9 +184,19 @@ struct WorkspaceIndex {
         }
     }
 
-    func recentItems(limit: Int = 30, excludingPinned: Bool = false) -> [WorkspaceEntrySummary] {
+    func recentItems(
+        limit: Int = 30,
+        excludingPinned: Bool = false,
+        excludingCRM: Bool = false
+    ) -> [WorkspaceEntrySummary] {
         entries
-            .filter { !excludingPinned || !$0.isPinned }
+            .filter { entry in
+                if excludingPinned && entry.isPinned { return false }
+                if excludingCRM && (entry.isContact || entry.path.lowercased().hasPrefix("\(WorkspacePath.crmDirectory)/")) {
+                    return false
+                }
+                return true
+            }
             .sorted { lhs, rhs in
                 if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
                 return lhs.path.localizedCaseInsensitiveCompare(rhs.path) == .orderedAscending

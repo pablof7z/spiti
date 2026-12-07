@@ -18,7 +18,7 @@ struct HomeTabView: View {
         let index = store.index
         let pinned = index.pinnedItems
         let upcoming = index.upcomingDueItems(withinDays: 7).filter { !$0.isPinned }
-        let recent = index.recentItems(limit: 25, excludingPinned: true)
+        let recent = index.recentItems(limit: 25, excludingPinned: true, excludingCRM: true)
 
         NavigationStack {
             Group {
@@ -26,7 +26,7 @@ struct HomeTabView: View {
                     ContentUnavailableView {
                         Label("Welcome Home", systemImage: "house")
                     } description: {
-                        Text("Recent notes, contacts, and items due in the next week will appear here.")
+                        Text("Recent notes, pinned items, and items due in the next week will appear here.")
                     } actions: {
                         Button("Open Notes", action: onJumpToNotes)
                             .buttonStyle(.borderedProminent)
