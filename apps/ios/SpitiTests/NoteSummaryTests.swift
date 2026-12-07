@@ -49,4 +49,96 @@ final class NoteSummaryTests: XCTestCase {
         let empty = NoteSummary(text: "   ", pending: false, blocked: false, showsApproval: false)
         XCTAssertTrue(empty.isUntitled)
     }
+
+    func testUnwrapsMarkdownLinksWikilinksBareFilesAndAutolinks() {
+        XCTAssertEqual(
+            NoteSummary.plainLine(from: "- [Buy a white dress for the play.](family/buy-a-white-dress.md)"),
+            "Buy a white dress for the play."
+        )
+        XCTAssertEqual(
+            NoteSummary.plainLine(from: "[Pantelis](crm/pantelis.md) mentioned he might be able to help"),
+            "Pantelis mentioned he might be able to help"
+        )
+        XCTAssertEqual(
+            NoteSummary.plainLine(from: "[Platy Gialos](https://en.wikipedia.org/wiki/Platy_Gialos_(Sifnos)) ferry"),
+            "Platy Gialos ferry"
+        )
+        XCTAssertEqual(
+            NoteSummary.plainLine(from: #"[Check \[draft\] notes](notes/draft.md) and [**Urgent** doc](urgent.md)"#),
+            "Check [draft] notes and Urgent doc"
+        )
+        XCTAssertEqual(
+            NoteSummary.plainLine(from: "See [crm/pantelis.md] and [deliveries-and-errands.md]"),
+            "See Pantelis and Deliveries and errands"
+        )
+        XCTAssertEqual(
+            NoteSummary.plainLine(from: "Compare [[Projects/Kitchen|Kitchen Remodel]] with [[crm/maria-garcia.md]]"),
+            "Compare Kitchen Remodel with Maria garcia"
+        )
+        XCTAssertEqual(
+            NoteSummary.plainLine(from: "Reference [Ferry schedule][ferry] and <https://example.com> or <mailto:alex@example.com>"),
+            "Reference Ferry schedule and https://example.com or alex@example.com"
+        )
+    }
+
+    func testStripsImagesFencesRulesTablesNestedBlocksAndEmphasisVariants() {
+        XCTAssertEqual(NoteSummary.plainLine(from: "![Kitchen](assets/kitchen.jpg)"), "")
+        XCTAssertEqual(NoteSummary.plainLine(from: "- ![Kitchen](assets/kitchen.jpg)"), "")
+        XCTAssertEqual(NoteSummary.plainLine(from: "[![Badge](assets/badge.png)](https://example.com)"), "")
+        XCTAssertEqual(NoteSummary.plainLine(from: "Check ![Kitchen](assets/kitchen.jpg) tomorrow"), "Check tomorrow")
+
+        XCTAssertEqual(NoteSummary.plainLine(from: "```swift"), "")
+        XCTAssertEqual(NoteSummary.plainLine(from: "~~~"), "")
+        XCTAssertEqual(NoteSummary.plainLine(from: "---"), "")
+        XCTAssertEqual(NoteSummary.plainLine(from: "***"), "")
+        XCTAssertEqual(NoteSummary.plainLine(from: "==="), "")
+        XCTAssertEqual(NoteSummary.plainLine(from: "| --- | :---: |"), "")
+        XCTAssertEqual(NoteSummary.plainLine(from: "[ferry]: https://example.com"), "")
+
+        XCTAssertEqual(NoteSummary.plainLine(from: "> - [ ] ***Urgent*** __check__ _soon_ ~~later~~"), "Urgent check soon later")
+        XCTAssertEqual(NoteSummary.plainLine(from: "## Heading ##"), "Heading")
+        XCTAssertEqual(NoteSummary.plainLine(from: "| Paint | €40 |"), "Paint · €40")
+
+        // Preserve identifiers with underscores, arithmetic, and literal markdown inside inline code
+        XCTAssertEqual(NoteSummary.plainLine(from: "Keep snake_case_name and 2 * 3 * 4"), "Keep snake_case_name and 2 * 3 * 4")
+        XCTAssertEqual(
+            NoteSummary.plainLine(from: "Use `foo_bar` and ``[raw](link.md)`` with `a*b*c`"),
+            "Use foo_bar and [raw](link.md) with a*b*c"
+        )
+    }
+
+    func testTwoLinePreviewRendersCleanCardTextWithoutRawMarkdown() {
+        let familyBody = """
+        # Family
+        #family
+        Alana
+        - [Buy a white dress for the play.](family/buy-a-white-dress.md)
+        """
+        XCTAssertEqual(
+            WorkspaceIndex.twoLinePreview(from: familyBody, omittingTitle: "Family"),
+            "Alana\nBuy a white dress for the play."
+        )
+
+        let moveBody = """
+        # Move to Platy Gialos
+        Move date: January 15, 2027. #move
+        [Pantelis](crm/pantelis.md) mentioned he might be able to help with the van.
+        """
+        XCTAssertEqual(
+            WorkspaceIndex.twoLinePreview(from: moveBody, omittingTitle: "Move to Platy Gialos"),
+            "Move date: January 15, 2027. #move\nPantelis mentioned he might be able to help with the van."
+        )
+
+        let fencedBody = """
+        # Wi-Fi
+        ```yaml
+        network: PlatyGialos
+        pass: sunny-day
+        ```
+        """
+        XCTAssertEqual(
+            WorkspaceIndex.twoLinePreview(from: fencedBody, omittingTitle: "Wi-Fi"),
+            "network: PlatyGialos\npass: sunny-day"
+        )
+    }
 }

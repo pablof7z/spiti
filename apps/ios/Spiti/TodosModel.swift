@@ -401,9 +401,6 @@ enum WorkspaceTodoExtractor {
     private static let mentionRegex = try! NSRegularExpression(
         pattern: #"\[@([^\[\]\r\n]+)\]\(household-member:([0-9a-fA-F-]{36})\)"#
     )
-    private static let inlineLinkRegex = try! NSRegularExpression(
-        pattern: #"\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)"#
-    )
 
     static func extractPageGroup(
         summary: WorkspaceEntrySummary,
@@ -557,13 +554,7 @@ enum WorkspaceTodoExtractor {
     }
 
     static func cleanDisplayText(from rawContent: String) -> String {
-        var text = rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return "" }
-        let mentionRange = NSRange(text.startIndex..., in: text)
-        text = mentionRegex.stringByReplacingMatches(in: text, range: mentionRange, withTemplate: "@$1")
-        let linkRange = NSRange(text.startIndex..., in: text)
-        text = inlineLinkRegex.stringByReplacingMatches(in: text, range: linkRange, withTemplate: "$1")
-        return NoteSummary.plainLine(from: Substring(text))
+        NoteSummary.plainLine(from: Substring(rawContent))
     }
 
     private static func extractMentions(from text: String) -> [(id: UUID, name: String)] {

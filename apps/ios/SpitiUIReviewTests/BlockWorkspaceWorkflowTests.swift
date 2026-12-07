@@ -1085,6 +1085,49 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testDirectoryFileCardsRenderCleanMarkdownPreviews() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "file-cards-showcase"
+        app.launch()
+
+        openNotesTab(app)
+        let familyCard = app.buttons["directory-card-family.md"]
+        XCTAssertTrue(scrollToFind(familyCard, in: app, maxSwipes: 4))
+        XCTAssertTrue(familyCard.label.contains("Buy a white dress for the play."), familyCard.label)
+        XCTAssertFalse(familyCard.label.contains("]("), familyCard.label)
+        XCTAssertFalse(familyCard.label.contains("["), familyCard.label)
+
+        let moveCard = app.buttons["directory-card-move-to-platy-gialos.md"]
+        XCTAssertTrue(scrollToFind(moveCard, in: app, maxSwipes: 4))
+        XCTAssertTrue(moveCard.label.contains("Pantelis offered to help with the van."), moveCard.label)
+        XCTAssertTrue(moveCard.label.contains("January 15, 2027"), moveCard.label)
+        XCTAssertFalse(moveCard.label.contains("]("), moveCard.label)
+        XCTAssertFalse(moveCard.label.contains("**"), moveCard.label)
+
+        let errandsCard = app.buttons["directory-card-deliveries-and-errands.md"]
+        XCTAssertTrue(scrollToFind(errandsCard, in: app, maxSwipes: 4))
+        XCTAssertTrue(errandsCard.label.contains("Ask Eleni about package at Post Office"), errandsCard.label)
+        XCTAssertTrue(errandsCard.label.contains("See Pantelis for gate code"), errandsCard.label)
+        XCTAssertFalse(errandsCard.label.contains("]("), errandsCard.label)
+        XCTAssertFalse(errandsCard.label.contains("`"), errandsCard.label)
+        XCTAssertFalse(errandsCard.label.contains(".md"), errandsCard.label)
+
+        capture("Directory file cards with clean Markdown previews", in: app)
+        try audit(app)
+
+        // Verify Home feed rows also show clean previews without raw markdown syntax
+        openHomeTab(app)
+        let homeMoveRow = app.buttons["home-recent-move-to-platy-gialos.md"]
+        XCTAssertTrue(scrollToFind(homeMoveRow, in: app, maxSwipes: 4))
+        XCTAssertTrue(homeMoveRow.label.contains("Pantelis offered to help with the van."), homeMoveRow.label)
+        XCTAssertFalse(homeMoveRow.label.contains("]("), homeMoveRow.label)
+        capture("Home feed rows with clean Markdown previews", in: app)
+        try audit(app)
+    }
+
+    @MainActor
     private func audit(_ app: XCUIApplication, region: CGRect? = nil) throws {
         let navBarFrame = app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame : .zero
         let tabBarFrame = app.tabBars.firstMatch.exists ? app.tabBars.firstMatch.frame : .zero

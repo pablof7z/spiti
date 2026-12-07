@@ -17,6 +17,7 @@ private enum UIReviewScenario: String {
     case onboarding = "onboarding"
     case linkedSettings = "linked-settings"
     case todosShowcase = "todos-showcase"
+    case fileCardsShowcase = "file-cards-showcase"
 }
 
 private final class SimulatedWorkspaceSaveFault {
@@ -228,7 +229,8 @@ struct SpitiApp: App {
                 || scenario == .sidebarShowcase
                 || scenario == .saveFailure
                 || scenario == .linkedSettings
-                || scenario == .todosShowcase,
+                || scenario == .todosShowcase
+                || scenario == .fileCardsShowcase,
                store.groupName == nil,
                let notes = store.notes {
                 try? store.setDisplayName("Alex")
@@ -377,6 +379,49 @@ struct SpitiApp: App {
 
                 Main clinic on Oak Ave. #doctor #family
                 """)
+            }
+            if reviewScenario == .fileCardsShowcase, store.paths.isEmpty {
+                let calendar = Calendar.current
+                let now = Date()
+                let inTenDays = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 10, to: now) ?? now)
+
+                store.edit("README.md", text: """
+                # Household
+                - [Deliveries and errands](deliveries-and-errands.md) · current pickups and shopping
+
+                Use Contacts for the people connected to these notes.
+                """)
+                store.edit("family.md", text: """
+                # Family
+                Alana
+                - [Buy a white dress for the play.](family/buy-a-white-dress.md)
+                #family
+                """)
+                store.edit("move-to-platy-gialos.md", text: """
+                ---
+                due: \(inTenDays)
+                ---
+                # Move to Platy Gialos
+                Move date: **January 15, 2027**. #move
+                [Pantelis](crm/pantelis.md) offered to help with the van.
+                """)
+                store.edit("deliveries-and-errands.md", text: """
+                # Deliveries and errands
+                - [ ] Ask _Eleni_ about `package` at [Post Office](https://example.com)
+                - See [crm/pantelis.md] for gate code
+                #errands
+                """)
+                store.edit("crm/pantelis.md", text: """
+                ---
+                "role": "Mover"
+                ---
+                # Pantelis
+                Has a cargo van available on weekends.
+                """)
+
+                store.setReviewModifiedAt(now.addingTimeInterval(-3600), for: "deliveries-and-errands.md")
+                store.setReviewModifiedAt(now.addingTimeInterval(-1800), for: "move-to-platy-gialos.md")
+                store.setReviewModifiedAt(now.addingTimeInterval(-20), for: "family.md")
             }
             return store
         }

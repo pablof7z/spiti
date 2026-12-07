@@ -331,25 +331,33 @@ struct WorkspaceIndex {
     }
 
     static func twoLinePreview(from body: String, omittingTitle title: String?) -> String? {
-        let lines = body
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
         var collected: [String] = []
         var skippedTitle = false
-        for raw in lines {
-            if raw.hasPrefix("![") && raw.contains("](") { continue }
-            let clean = NoteSummary.plainText(from: raw).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !clean.isEmpty else { continue }
+        for clean in NoteSummary.plainLines(from: body) {
             if !skippedTitle, let title, clean == title {
                 skippedTitle = true
+                continue
+            }
+            if isTagOnlyLine(clean) {
                 continue
             }
             collected.append(clean)
             if collected.count == 2 { break }
         }
         return collected.isEmpty ? nil : collected.joined(separator: "\n")
+    }
+
+    private static func isTagOnlyLine(_ text: String) -> Bool {
+        let spans = WorkspaceHashtags.spans(in: text)
+        guard !spans.isEmpty else { return false }
+        let mutable = NSMutableString(string: text)
+        for (range, _) in spans.reversed() {
+            mutable.replaceCharacters(in: range, with: "")
+        }
+        let remainder = (mutable as String).trimmingCharacters(
+            in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        )
+        return remainder.isEmpty
     }
 }
 

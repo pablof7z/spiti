@@ -867,7 +867,7 @@ private struct DirectoryCardsFooterView: View {
                                 Text(preview)
                                     .font(.subheadline)
                                     .foregroundStyle(HighContrastTint.secondaryText)
-                                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                                    .lineLimit(typeSize >= .xLarge ? nil : 3)
                                     .multilineTextAlignment(.leading)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
