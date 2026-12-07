@@ -35,6 +35,9 @@ final class WorkspaceStore: ObservableObject {
     private var failedLinkSaves: [String: (String) -> Void] = [:]
     private var cachedIndexTick = -1
     private var cachedIndex = WorkspaceIndex(entries: [], allTags: [], crmTags: [])
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+    private var reviewRoster: HouseholdRoster?
+    #endif
 
     var didSave: (() -> Void)?
     var didReloadFromRemote: (([String: String], [String: String]) -> Void)?
@@ -107,7 +110,12 @@ final class WorkspaceStore: ObservableObject {
             }
         }
         if pendingPaths != pending { pendingPaths = pending }
-        if let remoteRoster, roster != remoteRoster { roster = remoteRoster }
+        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+        let visibleRoster = reviewRoster ?? remoteRoster
+        #else
+        let visibleRoster = remoteRoster
+        #endif
+        if let visibleRoster, roster != visibleRoster { roster = visibleRoster }
     }
 
     func copyNotesForOfflineUse(to local: WorkspaceStore) throws {
@@ -272,6 +280,7 @@ final class WorkspaceStore: ObservableObject {
 
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     func setReviewRoster(_ roster: HouseholdRoster) {
+        reviewRoster = roster
         self.roster = roster
     }
     #endif

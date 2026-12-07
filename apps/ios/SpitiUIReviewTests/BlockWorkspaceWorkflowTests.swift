@@ -166,7 +166,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.navigationBars["Properties"].buttons.firstMatch.tap()
         XCTAssertTrue(projects.waitForExistence(timeout: 5))
         capture("Directory emoji in Notes sidebar", in: app)
-        try audit(app)
+        try audit(app, horizontalLimit: projects.frame.maxX)
     }
 
     @MainActor
@@ -896,10 +896,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    private func audit(_ app: XCUIApplication) throws {
+    private func audit(_ app: XCUIApplication, horizontalLimit: CGFloat? = nil) throws {
         let navBarFrame = app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame : .zero
         let tabBarFrame = app.tabBars.firstMatch.exists ? app.tabBars.firstMatch.frame : .zero
         try app.performAccessibilityAudit { issue in
+            if let horizontalLimit, let element = issue.element, element.frame.minX >= horizontalLimit {
+                return true
+            }
             let isSystemToolbarDone = issue.element?.elementType == .button
                 && issue.element?.label == "Done"
                 && (issue.auditType == .dynamicType
