@@ -32,7 +32,7 @@ private final class SimulatedWorkspaceSaveFault {
 #endif
 
 @main
-struct HouseholdNotesApp: App {
+struct SpitiApp: App {
     @Environment(\.scenePhase) private var phase
     @State private var loadState: AppLoadState = .loading
     @State private var incomingURL: URL?
@@ -41,8 +41,8 @@ struct HouseholdNotesApp: App {
 
     private var preferences: UserDefaults {
         #if DEBUG && targetEnvironment(simulator)
-        if let id = ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_ID"],
-           let defaults = UserDefaults(suiteName: "HouseholdNotesUIReview.\(id)") {
+        if let id = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_ID"],
+           let defaults = UserDefaults(suiteName: "SpitiUIReview.\(id)") {
             return defaults
         }
         #endif
@@ -53,7 +53,7 @@ struct HouseholdNotesApp: App {
 
     #if DEBUG && targetEnvironment(simulator)
     private var reviewScenario: UIReviewScenario? {
-        ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"]
+        ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"]
             .flatMap(UIReviewScenario.init(rawValue:))
     }
     #endif
@@ -93,7 +93,7 @@ struct HouseholdNotesApp: App {
             ProgressView("Opening notes…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .ready(let sync):
-            HouseholdNotesRoot(
+            SpitiRoot(
                 sync: sync,
                 incomingURL: $incomingURL,
                 changeFolder: changeFolder,
@@ -128,12 +128,12 @@ struct HouseholdNotesApp: App {
 
     private var storageDirectory: URL {
         var directory = URL.applicationSupportDirectory
-            .appendingPathComponent("HouseholdNotes", isDirectory: true)
+            .appendingPathComponent("Spiti", isDirectory: true)
         #if DEBUG && targetEnvironment(simulator)
-        if let value = ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_ID"],
+        if let value = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_ID"],
            let reviewID = UUID(uuidString: value) {
             directory = URL.temporaryDirectory
-                .appendingPathComponent("HouseholdNotesUIReview", isDirectory: true)
+                .appendingPathComponent("SpitiUIReview", isDirectory: true)
                 .appendingPathComponent(reviewID.uuidString, isDirectory: true)
         }
         #endif
@@ -211,7 +211,7 @@ struct HouseholdNotesApp: App {
             } else {
                 store = try WorkspaceStore(rootDirectory: directory)
             }
-            if ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_ROSTER"] == "1" {
+            if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_ROSTER"] == "1" {
                 store.setReviewRoster(Self.reviewRoster)
             }
             if reviewScenario == .sampleWorkspace, store.paths.isEmpty {
@@ -277,7 +277,7 @@ struct HouseholdNotesApp: App {
     private func activate(_ coordinator: WorkspaceSyncCoordinator) {
         if case .ready(let previous) = loadState { previous.setActive(false) }
         #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_COLLABORATOR"] == "1" {
+        if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_COLLABORATOR"] == "1" {
             let body = NoteDocument(coordinator.store.text(for: WorkspacePath.rootReadme)).body
             let ns = body as NSString
             let target = ns.range(of: "Flight ticket")
@@ -369,7 +369,7 @@ struct HouseholdNotesApp: App {
     #endif
 }
 
-private struct HouseholdNotesRoot: View {
+private struct SpitiRoot: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @Binding var incomingURL: URL?
     let changeFolder: (URL?) throws -> Void
@@ -406,7 +406,7 @@ private struct HouseholdNotesRoot: View {
             incomingURL = nil
             _ = accept(url)
         }
-        .alert("Household Notes invite", isPresented: Binding(
+        .alert("Spiti+ invite", isPresented: Binding(
             get: { message != nil }, set: { if !$0 { message = nil } }
         )) {
             Button("OK", role: .cancel) {}
@@ -417,7 +417,7 @@ private struct HouseholdNotesRoot: View {
 
     private var inviteScreen: some View {
         InviteWelcomeView(accept: accept, onInvalidPaste: {
-            message = "Clipboard doesn’t contain a Household Notes invite link."
+            message = "Clipboard doesn’t contain a Spiti+ invite link."
         })
         .disabled(joining)
         .safeAreaInset(edge: .bottom) {
@@ -432,7 +432,7 @@ private struct HouseholdNotesRoot: View {
     private func accept(_ url: URL) -> Bool {
         guard !joining else { return false }
         guard sync.sharingEnabled, let invite = NotesInvite(url: url) else {
-            message = "This code or link isn’t a Household Notes invite."
+            message = "This code or link isn’t a Spiti+ invite."
             return false
         }
         guard !sync.isLinked else {
@@ -451,7 +451,7 @@ private struct HouseholdNotesRoot: View {
             } catch WorkspaceError.ApprovalRequired {
                 message = "This invite may have been removed from the group. Try again when a group member is online."
             } catch {
-                message = "Couldn’t reach a peer in this group. Try again when a member has Household Notes open."
+                message = "Couldn’t reach a peer in this group. Try again when a member has Spiti+ open."
             }
         }
         return true

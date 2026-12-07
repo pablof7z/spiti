@@ -1,5 +1,5 @@
 import XCTest
-@testable import HouseholdNotes
+@testable import Spiti
 
 @MainActor
 final class SettingsTests: XCTestCase {

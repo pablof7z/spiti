@@ -1,10 +1,10 @@
-# UI Conformance Contract: Household Notes iOS
+# UI Conformance Contract: Spiti+ iOS
 
 **Feature**: `004-ios-native-ui-audit` · **Date**: 2026-12-05
 
-This contract specifies the observable native UI, accessibility, and interaction guarantees for every Household Notes iOS screen on iOS 17+.
+This contract specifies the observable native UI, accessibility, and interaction guarantees for every Spiti+ iOS screen on iOS 17+.
 
-## 1. App Startup (`HouseholdNotesApp`)
+## 1. App Startup (`SpitiApp`)
 
 - On cold start, render `ProgressView("Opening notes…")` while storage initializes; never flash an error view during normal launch.
 - If local storage fails to open, render `ContentUnavailableView` titled `"Notes unavailable"` with plain-language explanation and a `"Try again"` button.

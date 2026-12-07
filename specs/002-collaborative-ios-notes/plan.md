@@ -50,9 +50,9 @@ specs/002-collaborative-ios-notes/
 ```text
 apps/
 ├── ios/
-│   ├── HouseholdNotes.xcodeproj/
-│   ├── HouseholdNotes/
-│   └── HouseholdNotesTests/
+│   ├── Spiti.xcodeproj/
+│   ├── Spiti/
+│   └── SpitiTests/
 └── backend/
     ├── package.json
     ├── src/

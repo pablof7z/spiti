@@ -2,7 +2,7 @@
 
 - **Slug**: markdown-and-properties
 - **Created**: 2026-12-05
-- **Source**: Pasted text in the Household Notes workspace chat
+- **Source**: Pasted text in the Spiti+ workspace chat
 - **Type**: new-capability
 
 ## Idea (as captured)
@@ -11,7 +11,7 @@
 
 ## Restated
 
-Household Notes should support bulleted lists, checklists, bold text, and @mentions of household members, with a review of where iPhone apps place editing controls. Every document should have a top-right toolbar button that switches to a view for viewing, adding, editing, and deleting frontmatter properties, with freeform text keys and values, a built-in **Created by** field filled on note creation, and household-member selection for **Created by** and **Assigned to** where editing is allowed.
+Spiti+ should support bulleted lists, checklists, bold text, and @mentions of household members, with a review of where iPhone apps place editing controls. Every document should have a top-right toolbar button that switches to a view for viewing, adding, editing, and deleting frontmatter properties, with freeform text keys and values, a built-in **Created by** field filled on note creation, and household-member selection for **Created by** and **Assigned to** where editing is allowed.
 
 ## Origin & Context
 

@@ -14,7 +14,7 @@
    - Add Rust integration tests (`cargo test -p notes-peer`) covering `updated_at_ms`, binary asset sync between two peers, and cursor presence exchange.
    - Rebuild UniFFI bindings + `NotesPeerFFI.xcframework` via `apps/ios/scripts/build-notes-peer.sh`.
 
-2. **Swift Data & Sync Layer (`apps/ios/HouseholdNotes/`)**
+2. **Swift Data & Sync Layer (`apps/ios/Spiti/`)**
    - `NoteDocument.swift`: support frontmatter `due: YYYY-MM-DD` (`dueDateString`, `dueDate`, `settingDueDate`), expose helper to read/write common scalar fields cleanly (`phone`, `email`, etc.), add `Due date` native `DatePicker` section in `NotePropertiesView.swift`.
    - `NotesFolder.swift` & `WorkspaceStore.swift`:
      - Track per-path `modifiedAt: [String: Date]` (from disk modification dates + `PeerNote.updatedAtMs`).
@@ -45,6 +45,6 @@
 
 5. **Verification & Delivery**
    - Rust `cargo test -p notes-peer` green.
-   - Swift unit tests (`HouseholdNotes`) covering `NoteDocument` due dates, `#hashtag` extraction, `WorkspaceIndex`, checklist auto-sorting, photo resizing, and `LiveEditHighlights`.
-   - `HouseholdNotesUIReview` updated and expanded to exercise Home feed, due items, Search + `#hashtag` filtering, Contacts CRM create/edit, Notes directory cards + `+` slug creation, photo insertion + inline rendering, live collaborator cursor overlay, and checklist auto-sort — verified in **Light/Standard** AND **Dark/Accessibility-XXXL** with screenshot inspection and `performAccessibilityAudit()`.
+   - Swift unit tests (`Spiti`) covering `NoteDocument` due dates, `#hashtag` extraction, `WorkspaceIndex`, checklist auto-sorting, photo resizing, and `LiveEditHighlights`.
+   - `SpitiUIReview` updated and expanded to exercise Home feed, due items, Search + `#hashtag` filtering, Contacts CRM create/edit, Notes directory cards + `+` slug creation, photo insertion + inline rendering, live collaborator cursor overlay, and checklist auto-sort — verified in **Light/Standard** AND **Dark/Accessibility-XXXL** with screenshot inspection and `performAccessibilityAudit()`.
    - Restore simulator to Light/`large`, commit cleanly on `master`, build + install + launch the signed build on Pablo's iPhone + Mac.

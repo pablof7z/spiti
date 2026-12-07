@@ -6,7 +6,7 @@
 
 ## Problem Statement
 
-Household Notes users trying to organize nested plans and household lists on iPhone and Mac currently face a rigid native-list/swipe editing surface that feels foreign to Markdown writing and forces tedious back-and-forth drill-in whenever viewing or extending multi-level hierarchies. At the same time, unlinked files in a folder appear only in a separate app-only appendix rather than as part of the folder's Markdown `README.md`, splitting navigation between real Markdown content and synthetic app chrome.
+Spiti+ users trying to organize nested plans and household lists on iPhone and Mac currently face a rigid native-list/swipe editing surface that feels foreign to Markdown writing and forces tedious back-and-forth drill-in whenever viewing or extending multi-level hierarchies. At the same time, unlinked files in a folder appear only in a separate app-only appendix rather than as part of the folder's Markdown `README.md`, splitting navigation between real Markdown content and synthetic app chrome.
 
 ## Affected Users & Stakeholders
 
@@ -42,7 +42,7 @@ Household Notes users trying to organize nested plans and household lists on iPh
 
 ## Cost of Inaction
 
-Household Notes remains stuck on a list/swipe UI that the primary user already finds frustrating on both iPhone and Mac, discouraging everyday capture of multi-level household projects and pushing real work back to external tools instead of using the app.
+Spiti+ remains stuck on a list/swipe UI that the primary user already finds frustrating on both iPhone and Mac, discouraging everyday capture of multi-level household projects and pushing real work back to external tools instead of using the app.
 
 ## Open Questions
 

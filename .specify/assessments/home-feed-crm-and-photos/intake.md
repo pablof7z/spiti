@@ -17,7 +17,7 @@
 
 ## Restated
 
-Expand Household Notes from a single root-note workspace into a multi-tab household hub with a Home feed (recently modified entries + items due within 7 days), a Markdown-based people CRM (one `.md` file per person with frontmatter key/values, freeform notes, and hashtags), a Notes tab rooted at `/README.md`, and camera/photo-library image capture and insertion into Markdown documents.
+Expand Spiti+ from a single root-note workspace into a multi-tab household hub with a Home feed (recently modified entries + items due within 7 days), a Markdown-based people CRM (one `.md` file per person with frontmatter key/values, freeform notes, and hashtags), a Notes tab rooted at `/README.md`, and camera/photo-library image capture and insertion into Markdown documents.
 
 ## Origin & Context
 

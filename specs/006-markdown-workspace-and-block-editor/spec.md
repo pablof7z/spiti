@@ -12,7 +12,7 @@
 
 ### User Story 1 - Real Markdown files as the shared source of truth (Priority: P1)
 
-A household member edits a note in Household Notes on their phone, while another member—or the same person on a laptop using another Markdown editor—opens and edits the exact same Markdown file directly on disk. Changes in either place appear cleanly in the other without losing work, breaking formatting, or leaving files trapped inside an opaque database.
+A household member edits a note in Spiti+ on their phone, while another member—or the same person on a laptop using another Markdown editor—opens and edits the exact same Markdown file directly on disk. Changes in either place appear cleanly in the other without losing work, breaking formatting, or leaving files trapped inside an opaque database.
 
 **Why this priority**: Real Markdown files on disk are the foundational source of truth that unlocks external editor interoperability, human-readable backups, and standard relative links between notes.
 

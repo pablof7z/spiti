@@ -1,4 +1,4 @@
-# Research & Technical Decisions: Household Notes Native UI/UX Conformance
+# Research & Technical Decisions: Spiti+ Native UI/UX Conformance
 
 **Feature**: `004-ios-native-ui-audit` · **Date**: 2026-12-05
 
@@ -46,14 +46,14 @@
 
 ## 6. Resilient Invite Paste and Accessible QR Code
 
-- **Decision**: Add `NotesInvite.extract(from: String) -> URL?` to parse either a direct URL or a valid Household Notes invite URL embedded inside pasted message text, and invoke an explicit error callback when pasted clipboard text contains no valid invite link. Replace `Image(decorative: code, scale: 1)` in `InviteQRCode` with `Image(code, scale: 1, label: Text(...))` so VoiceOver reads the QR code. Wrap `InviteWelcomeView` in a `ScrollView` and handle `.restricted` camera authorization distinctly from `.denied`.
+- **Decision**: Add `NotesInvite.extract(from: String) -> URL?` to parse either a direct URL or a valid Spiti+ invite URL embedded inside pasted message text, and invoke an explicit error callback when pasted clipboard text contains no valid invite link. Replace `Image(decorative: code, scale: 1)` in `InviteQRCode` with `Image(code, scale: 1, label: Text(...))` so VoiceOver reads the QR code. Wrap `InviteWelcomeView` in a `ScrollView` and handle `.restricted` camera authorization distinctly from `.denied`.
 - **Rationale**: Eliminates silent paste failures (Severity 3), fixes the contradictory `Image(decorative:)` + `.accessibilityLabel` bug, and prevents button clipping on compact iPhone SE at AXXXL.
 - **Alternatives considered**:
   - Requiring exact bare URL paste only: breaks the common household flow of copying a chat message containing an invite link.
 
 ## 7. Debug-Simulator-Only Review Fixtures
 
-- **Decision**: Extend the existing `#if DEBUG && targetEnvironment(simulator)` launch-environment mechanism (`HOUSEHOLD_NOTES_UI_REVIEW_ID`, `HOUSEHOLD_NOTES_UI_REVIEW_LIVE`) with `HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO` (`invite-welcome`, `share-invite`, `save-failure`) and `HOUSEHOLD_NOTES_UI_REVIEW_PEERS` (optional synthetic collaborator count) to test every screen and recovery state with isolated synthetic data.
-- **Rationale**: Complies with Constitution II & V (synthetic data only, zero exposure of household data) and enables `HouseholdNotesUIReview` to audit Invite Welcome, Share Invite, Save Failure, and Live Collaboration automatically.
+- **Decision**: Extend the existing `#if DEBUG && targetEnvironment(simulator)` launch-environment mechanism (`SPITI_UI_REVIEW_ID`, `SPITI_UI_REVIEW_LIVE`) with `SPITI_UI_REVIEW_SCENARIO` (`invite-welcome`, `share-invite`, `save-failure`) and `SPITI_UI_REVIEW_PEERS` (optional synthetic collaborator count) to test every screen and recovery state with isolated synthetic data.
+- **Rationale**: Complies with Constitution II & V (synthetic data only, zero exposure of household data) and enables `SpitiUIReview` to audit Invite Welcome, Share Invite, Save Failure, and Live Collaboration automatically.
 - **Alternatives considered**:
   - Running UI review against the `Release` build configuration: requires real Keychain credentials and risks touching real household peers or records.

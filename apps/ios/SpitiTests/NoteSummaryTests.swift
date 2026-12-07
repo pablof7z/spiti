@@ -1,5 +1,5 @@
 import XCTest
-@testable import HouseholdNotes
+@testable import Spiti
 
 final class NoteSummaryTests: XCTestCase {
     func testDerivesTrimmedTitleAndPreview() {

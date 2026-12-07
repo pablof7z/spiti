@@ -2,7 +2,7 @@
 
 **Feature** `003-live-note-collaboration` · **Created** 2026-12-04
 
-**Input** Add Google Docs-style editing awareness to the plain-text Household Notes editor on iPhone.
+**Input** Add Google Docs-style editing awareness to the plain-text Spiti+ editor on iPhone.
 
 ## User scenarios
 

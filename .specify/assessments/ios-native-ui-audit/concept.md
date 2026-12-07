@@ -1,4 +1,4 @@
-# Concept: Household Notes iOS Native UI/UX Audit and Remediation
+# Concept: Spiti+ iOS Native UI/UX Audit and Remediation
 
 - **Slug**: ios-native-ui-audit
 - **Created**: 2026-12-05
@@ -13,7 +13,7 @@
 - **Rabbit holes**: Trying to tweak Settings contrast without testing both Light and Dark accessibility audits could re-introduce the earlier contrast warning.
 
 ### Option B — Native UI/UX Conformance and Expanded Simulator Review
-- **Sketch**: Bring every existing Household Notes iOS screen into full conformance with `apps/ios/DESIGN.md`, UX Heuristics, iOS HIG, and the live editor contract using purely native iOS 17+ SwiftUI/UIKit patterns, without altering backend/sync protocols or adding new product features. Upgrade the Notes list (actionable empty state with New Note CTA, trimmed titles with 1-line body preview, local search filtering, distinct blocked/error status with retry, and adaptive iPad two-column navigation), Editor (auto-focus and subtle placeholder for newly created empty notes, visible Done action while editing, clear save-failure recovery banner preserving the draft, clamped collaborator avatars with `+N` overflow, color-keyed People menu, and Dynamic-Type-capped caret tags that remain visible at AXXXL), Settings (always-visible display-name label, distinct high-contrast Save button disabled when blank or unchanged, keyboard submit, and inline feedback that clears on re-edit), Invites (scrollable welcome screen, resilient invite-link paste with clear error feedback, device-agnostic copy, accessible QR code, and contextual share guidance), App startup (clean loading vs. retryable unavailable state), plus subtle native haptics and hardware keyboard shortcuts. Expand `HouseholdNotesUIReview` with synthetic review flags to exercise and accessibility-audit live collaboration, invites, error recovery, and iPad layout on disposable simulators.
+- **Sketch**: Bring every existing Spiti+ iOS screen into full conformance with `apps/ios/DESIGN.md`, UX Heuristics, iOS HIG, and the live editor contract using purely native iOS 17+ SwiftUI/UIKit patterns, without altering backend/sync protocols or adding new product features. Upgrade the Notes list (actionable empty state with New Note CTA, trimmed titles with 1-line body preview, local search filtering, distinct blocked/error status with retry, and adaptive iPad two-column navigation), Editor (auto-focus and subtle placeholder for newly created empty notes, visible Done action while editing, clear save-failure recovery banner preserving the draft, clamped collaborator avatars with `+N` overflow, color-keyed People menu, and Dynamic-Type-capped caret tags that remain visible at AXXXL), Settings (always-visible display-name label, distinct high-contrast Save button disabled when blank or unchanged, keyboard submit, and inline feedback that clears on re-edit), Invites (scrollable welcome screen, resilient invite-link paste with clear error feedback, device-agnostic copy, accessible QR code, and contextual share guidance), App startup (clean loading vs. retryable unavailable state), plus subtle native haptics and hardware keyboard shortcuts. Expand `SpitiUIReview` with synthetic review flags to exercise and accessibility-audit live collaboration, invites, error recovery, and iPad layout on disposable simulators.
 - **Appetite**: small (2–3 days)
 - **Trade-offs**: Achieves ≥9/10 on both UX Heuristics and iOS HIG Design while keeping the app minimal and strictly iOS-only. Requires careful verification of `CollaborativeNoteEditor` focus/selection behavior and UI review tests so live collaboration and offline durability invariants remain untouched.
 - **Rabbit holes**: Over-customizing SwiftUI `Menu` or `UITextView` internals instead of sticking to standard iOS 17 APIs; accidentally coupling review launch flags to release code paths; or breaking existing XCUITest selectors while improving labels/hierarchy.
@@ -34,11 +34,11 @@
 - Any changes to `apps/backend/`, `SyncContract`, `LiveNoteProtocol`, or `NotesInvite` wire/payload formats.
 - Bespoke visual branding or custom AppIcon artwork (deferred to a dedicated owner-directed visual pass).
 - External tooling setup (Apple Docs MCP, Figma Remote MCP, or DigDig OpenAI OAuth re-authentication).
-- Modifying or overwriting the installed build on the paired `Household Notes UI Review` simulator.
+- Modifying or overwriting the installed build on the paired `Spiti+ UI Review` simulator.
 
 ## Assumptions to Validate
 
 - Local in-memory `.searchable` filtering on the Notes list fits the pilot's minimal UX without cluttering empty or small lists (e.g., hidden or unobtrusive when scrolled/empty).
 - Auto-focusing a newly created empty note works reliably with `CollaborativeNoteEditor`'s `UITextView` composition lock and does not disrupt `testWriteAndReopenNote` or `testLiveSelectionWithNativeKeyboard`.
 - Adaptive `NavigationSplitView` on regular-width iPad preserves identical single-column `NavigationStack` behavior on compact iPhone screens without breaking navigation state or UI review assertions.
-- Synthetic `DEBUG && targetEnvironment(simulator)` review launch flags can exercise Invite Welcome, Share Invite, and Save Failure states in `HouseholdNotesUIReview` without leaking into `Release` or `Release` builds.
+- Synthetic `DEBUG && targetEnvironment(simulator)` review launch flags can exercise Invite Welcome, Share Invite, and Save Failure states in `SpitiUIReview` without leaking into `Release` or `Release` builds.

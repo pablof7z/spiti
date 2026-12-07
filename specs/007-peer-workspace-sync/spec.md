@@ -15,7 +15,7 @@ This supersedes the Kind2-only network destination in [002](../002-collaborative
 
 1. An approved member edits offline, closes the app, and reopens it with the edit intact.
 2. With the other phone offline, the first phone connects to Kind2 and receives confirmation only after Kind2 saves the edit.
-3. Kind2 restarts. The second phone opens Household Notes while the first phone is offline and receives the edit and any newly created file exactly once.
+3. Kind2 restarts. The second phone opens Spiti+ while the first phone is offline and receives the edit and any newly created file exactly once.
 4. If the connection drops before confirmation, reopening retries safely. The app distinguishes local saves from confirmed handoff to Kind2.
 
 ### US2 · Sync directly when Kind2 is unreachable

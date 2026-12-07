@@ -1,0 +1,19 @@
+[Unit]
+Description=Spiti+ peer
+After=network.target
+
+[Service]
+Type=simple
+User=spiti
+Group=spiti
+StateDirectory=spiti
+StateDirectoryMode=0700
+WorkingDirectory=/opt/spiti/current
+ExecStart=/opt/spiti/current/bin/notes-kind2 serve /var/lib/spiti/peer /var/lib/spiti/markdown
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

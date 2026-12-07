@@ -7,7 +7,7 @@ enum NotesFolderError: LocalizedError {
         switch self {
         case .unavailable: "Couldn’t open this folder. Choose a folder you can edit."
         case .unsavedDraft: "Retry saving your unsaved note before switching folders."
-        case .changedOnDisk: "This file changed outside Household Notes."
+        case .changedOnDisk: "This file changed outside Spiti+."
         }
     }
 }

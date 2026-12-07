@@ -99,7 +99,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             return url
         }
         var components = URLComponents()
-        components.scheme = "household-note-link"
+        components.scheme = "spiti-note-link"
         components.host = "open"
         components.queryItems = [
             URLQueryItem(name: "source", value: sourcePath),
@@ -109,7 +109,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
     }
 
     static func parseLinkURL(_ url: URL) -> (sourcePath: String, target: String, isExternal: Bool)? {
-        if url.scheme == "household-note-link" {
+        if url.scheme == "spiti-note-link" {
             guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                   let items = components.queryItems,
                   let source = items.first(where: { $0.name == "source" })?.value,
@@ -123,14 +123,14 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
 
     static func makeTagURL(_ tag: String) -> URL? {
         var components = URLComponents()
-        components.scheme = "household-note-tag"
+        components.scheme = "spiti-note-tag"
         components.host = "open"
         components.queryItems = [URLQueryItem(name: "tag", value: tag)]
         return components.url
     }
 
     static func parseURL(_ url: URL) -> ParsedLink? {
-        if url.scheme == "household-note-tag" {
+        if url.scheme == "spiti-note-tag" {
             guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                   let tag = components.queryItems?.first(where: { $0.name == "tag" })?.value,
                   !tag.isEmpty else { return nil }

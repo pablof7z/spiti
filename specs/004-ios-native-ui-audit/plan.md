@@ -1,4 +1,4 @@
-# Implementation Plan: Household Notes Native UI/UX Conformance
+# Implementation Plan: Spiti+ Native UI/UX Conformance
 
 **Branch**: `master` | **Date**: 2026-12-05 | **Spec**: [spec.md](spec.md)
 
@@ -6,7 +6,7 @@
 
 ## Summary
 
-Bring every Household Notes iOS screen into conformance with `apps/ios/DESIGN.md`, the vendored UX Heuristics (`1.6.0`) and iOS HIG Design (`1.5.1`) skills, and `specs/003-live-note-collaboration/contracts/editor.md` using native iOS 17+ SwiftUI and UIKit APIs, while expanding `HouseholdNotesUIReview` to exercise and accessibility-audit solo notes, live collaboration, invite onboarding/sharing, save-failure recovery, and adaptive iPad split navigation on disposable simulators. Zero backend, sync, or wire-protocol changes are required.
+Bring every Spiti+ iOS screen into conformance with `apps/ios/DESIGN.md`, the vendored UX Heuristics (`1.6.0`) and iOS HIG Design (`1.5.1`) skills, and `specs/003-live-note-collaboration/contracts/editor.md` using native iOS 17+ SwiftUI and UIKit APIs, while expanding `SpitiUIReview` to exercise and accessibility-audit solo notes, live collaboration, invite onboarding/sharing, save-failure recovery, and adaptive iPad split navigation on disposable simulators. Zero backend, sync, or wire-protocol changes are required.
 
 ## Technical Context
 
@@ -16,7 +16,7 @@ Bring every Household Notes iOS screen into conformance with `apps/ios/DESIGN.md
 
 **Storage**: Existing local JSON checkpoint (`NoteStore`) and Keychain (`InstallationCredential`); zero schema changes
 
-**Testing**: `XCTest` unit tests (`HouseholdNotesTests`) and `XCUITest` UI review + `XCUIApplication.performAccessibilityAudit()` (`HouseholdNotesUIReviewTests`) via `xcodebuild` on disposable iPhone SE (3rd gen) and iPad simulators
+**Testing**: `XCTest` unit tests (`SpitiTests`) and `XCUITest` UI review + `XCUIApplication.performAccessibilityAudit()` (`SpitiUIReviewTests`) via `xcodebuild` on disposable iPhone SE (3rd gen) and iPad simulators
 
 **Target Platform**: iOS 17.0+ (iPhone compact and iPad regular size classes), verified on iOS 26.5 simulator runtime
 
@@ -24,9 +24,9 @@ Bring every Household Notes iOS screen into conformance with `apps/ios/DESIGN.md
 
 **Performance Goals**: Zero perceptible frame drops during typing, scrolling, or collaborator highlight/caret overlay redraws; UI review suite runs in under ~2 minutes per simulator configuration
 
-**Constraints**: Strictly iOS-only changes; preserve `CollaborativeNoteEditor` marked-text, selection projection, and offline durability invariants; keep synthetic review fixtures compiled strictly behind `#if DEBUG && targetEnvironment(simulator)`; do not modify the paired `Household Notes UI Review` simulator; edit `apps/ios/project.yml` and regenerate with `xcodegen` if source membership changes
+**Constraints**: Strictly iOS-only changes; preserve `CollaborativeNoteEditor` marked-text, selection projection, and offline durability invariants; keep synthetic review fixtures compiled strictly behind `#if DEBUG && targetEnvironment(simulator)`; do not modify the paired `Spiti+ UI Review` simulator; edit `apps/ios/project.yml` and regenerate with `xcodegen` if source membership changes
 
-**Scale/Scope**: 6 existing iOS source files (`HouseholdNotesApp.swift`, `NotesView.swift`, `CollaborativeNoteEditor.swift`, `SettingsView.swift`, `InviteViews.swift`, `NotesInvite.swift`), 1 small presentation helper (`NoteSummary.swift`), `apps/ios/DESIGN.md` updates if needed, unit test additions, and expanded `NotesWorkflowTests.swift`
+**Scale/Scope**: 6 existing iOS source files (`SpitiApp.swift`, `NotesView.swift`, `CollaborativeNoteEditor.swift`, `SettingsView.swift`, `InviteViews.swift`, `NotesInvite.swift`), 1 small presentation helper (`NoteSummary.swift`), `apps/ios/DESIGN.md` updates if needed, unit test additions, and expanded `NotesWorkflowTests.swift`
 
 ## Constitution Check
 
@@ -38,7 +38,7 @@ Bring every Household Notes iOS screen into conformance with `apps/ios/DESIGN.md
 | II. Privacy by Default | Pass — No new telemetry, logging, or external destinations. | Pass — Synthetic review fixtures use dummy tokens/text strictly under `#if DEBUG && targetEnvironment(simulator)` and are compiled out of `Release`. No note bodies or credentials are logged. |
 | III. Clear App Ownership | Pass — All work stays in `apps/ios/` using standard platform controls. | Pass — Zero backend changes, zero third-party dependencies, minimal pure-Swift presentation helpers (`NoteSummary`, `NotesInvite.extract`). |
 | IV. Reliable and Reversible Changes | Pass — Preserves offline checkpoint writes, sync retries, and draft safety. | Pass — Improves recovery visibility for failed local saves, note creation failures, and blocked notes without altering `NoteStore` or `SyncCoordinator` durability semantics. |
-| V. Verification on Real Workflows | Pass — Requires repeatable simulator + accessibility checks. | Pass — Expands `HouseholdNotesUIReview` to audit solo notes, live collaboration, invites, save-failure recovery, and iPad layout with exported screenshot inspection across Light/Standard and Dark/AXXXL. |
+| V. Verification on Real Workflows | Pass — Requires repeatable simulator + accessibility checks. | Pass — Expands `SpitiUIReview` to audit solo notes, live collaboration, invites, save-failure recovery, and iPad layout with exported screenshot inspection across Light/Standard and Dark/AXXXL. |
 
 No constitution violations.
 
@@ -65,22 +65,22 @@ specs/004-ios-native-ui-audit/
 apps/ios/
 ├── DESIGN.md                                        # Native UI guide (keep aligned with new review scenarios)
 ├── project.yml                                      # Source/target manifest (regenerate xcodeproj if needed)
-├── HouseholdNotes/
-│   ├── HouseholdNotesApp.swift                      # Startup loading/retry state, device-agnostic copy, debug review scenarios
+├── Spiti/
+│   ├── SpitiApp.swift                      # Startup loading/retry state, device-agnostic copy, debug review scenarios
 │   ├── NoteSummary.swift                            # New pure presentation helper (title, preview, sync indicator)
 │   ├── NotesInvite.swift                            # Add NotesInvite.extract(from:) and shared maxNameUTF8Bytes
 │   ├── NotesView.swift                              # Adaptive split/stack nav, empty CTA, preview, search, status/retry, clamped avatars & color-keyed People menu
 │   ├── CollaborativeNoteEditor.swift                # Auto-focus, placeholder, dismiss trigger, capped/clamped caret tag, color swatch helper
 │   ├── SettingsView.swift                           # Visible label, prominent Save button with dirty check, keyboard submit, self-clearing status, haptics
 │   └── InviteViews.swift                            # Scrollable welcome, resilient paste + error callback, restricted camera handling, accessible QR, share guidance
-├── HouseholdNotesTests/
+├── SpitiTests/
 │   ├── InviteTests.swift                            # Add NotesInvite.extract(from:) unit tests
 │   └── NoteSummaryTests.swift                       # New unit tests for NoteSummary title/preview/blocked status
-└── HouseholdNotesUIReviewTests/
+└── SpitiUIReviewTests/
     └── NotesWorkflowTests.swift                     # Expanded UI + accessibility audit coverage (solo, search, live collab + 3 peers, invites, save failure, iPad)
 ```
 
-**Structure Decision**: Keep all changes inside the existing `apps/ios/` Xcode project targets (`HouseholdNotes`, `HouseholdNotesTests`, `HouseholdNotesUIReviewTests`). Adding `NoteSummary.swift` and `NoteSummaryTests.swift` under existing folder-synced source groups requires regenerating `HouseholdNotes.xcodeproj` via `xcodegen generate --spec apps/ios/project.yml` per `AGENTS.md`.
+**Structure Decision**: Keep all changes inside the existing `apps/ios/` Xcode project targets (`Spiti`, `SpitiTests`, `SpitiUIReviewTests`). Adding `NoteSummary.swift` and `NoteSummaryTests.swift` under existing folder-synced source groups requires regenerating `Spiti.xcodeproj` via `xcodegen generate --spec apps/ios/project.yml` per `AGENTS.md`.
 
 ## Complexity Tracking
 

@@ -1,4 +1,4 @@
-# Specification Quality Checklist: Household Notes Native UI/UX Conformance
+# Specification Quality Checklist: Spiti+ Native UI/UX Conformance
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
 **Created**: 2026-12-05

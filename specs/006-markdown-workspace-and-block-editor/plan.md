@@ -17,16 +17,16 @@ Replace database-stored note bodies and the single-`UITextView` editor with a un
 
 **Storage**:
 - Backend: Real UTF-8 `.md` files in `--notes-dir` (default `<state-dir>/notes`), hidden Loro binary sidecar snapshots in `<state-dir>/loro/`, SQLite `<state-dir>/notes.sqlite` for device auth, invites, and household roster only.
-- iOS: Local `.md` mirror + `.loro` snapshots in App Support (`HouseholdNotesWorkspace/`), isolated to temp directory during UI Review runs.
+- iOS: Local `.md` mirror + `.loro` snapshots in App Support (`SpitiWorkspace/`), isolated to temp directory during UI Review runs.
 
 **Testing**:
 - Backend: `npm run typecheck` and `npm test` (`node --test`)
-- iOS: `XCTest` (`HouseholdNotesTests`) and `XCUITest` + `performAccessibilityAudit()` (`HouseholdNotesUIReviewTests`) on disposable iPhone and iPad simulators
+- iOS: `XCTest` (`SpitiTests`) and `XCUITest` + `performAccessibilityAudit()` (`SpitiUIReviewTests`) on disposable iPhone and iPad simulators
 
 **Target Platform**: Node.js Linux/macOS server; iOS 17.0+ (iPhone compact & iPad regular), verified on iOS 26.5 simulator and Pablo's physical iPhone 17 Pro Max  
 **Project Type**: Full-stack collaborative workspace (Node backend + native iOS app)  
 **Performance Goals**: External disk edits and mobile edits propagate within <2s; 60–120fps block list scrolling and native swipe actions; zero keystroke lag  
-**Constraints**: Preserve existing device invite/Bearer token auth, Keychain credential storage, and household privacy boundaries; strictly reject path traversal outside `--notes-dir`; keep synthetic review fixtures behind `#if DEBUG && targetEnvironment(simulator)`; regenerate `HouseholdNotes.xcodeproj` via `xcodegen generate --spec apps/ios/project.yml`
+**Constraints**: Preserve existing device invite/Bearer token auth, Keychain credential storage, and household privacy boundaries; strictly reject path traversal outside `--notes-dir`; keep synthetic review fixtures behind `#if DEBUG && targetEnvironment(simulator)`; regenerate `Spiti.xcodeproj` via `xcodegen generate --spec apps/ios/project.yml`
 
 ## Constitution Check
 
@@ -72,23 +72,23 @@ apps/backend/
 
 apps/ios/
 ├── project.yml                        # Add loro-swift SPM dependency; update source files
-├── HouseholdNotes/
+├── Spiti/
 │   ├── WorkspacePath.swift            # NEW: path normalization, companion folder (Option A), slug & collision avoidance, relative link resolution
 │   ├── WorkspaceStore.swift           # NEW: local .md + LoroDoc store, offline edits, pending sync, directory appendix computation, workspace search
 │   ├── WorkspaceSyncClient.swift      # NEW: /v2/workspace/sync HTTP + /v2/live WebSocket Loro delta & presence sync
 │   ├── MarkdownBlocks.swift           # NEW: lossless Markdown <-> [MarkdownBlock] parser/serializer with exact UTF-16 ranges, link parsing & promotion
 │   ├── BlockNoteEditor.swift          # NEW: UIKit UICollectionView (UICollectionLayoutListConfiguration) block editor with native swipe actions, inline editing, checkboxes, unlinked appendix & VoiceOver custom actions
 │   ├── WorkspaceViews.swift           # NEW: root /README.md Directory-as-Document home, NavigationStack drill-in, lazy PendingSubNote promotion, global workspace search, Settings/Properties/Sync banners
-│   ├── HouseholdNotesApp.swift        # Wire WorkspaceStore + WorkspaceSyncCoordinator + review scenarios
+│   ├── SpitiApp.swift        # Wire WorkspaceStore + WorkspaceSyncCoordinator + review scenarios
 │   ├── MarkdownEditorControls.swift   # Reuse MarkdownKeyboard (formatting capsule + active states + rightmost dismiss button)
 │   ├── NoteDocument.swift             # Preserve YAML frontmatter & properties cleanly
 │   ├── NotePropertiesView.swift       # Wire to WorkspaceStore path-based edits
 │   └── SettingsView.swift / InviteViews.swift / NoteSummary.swift # Kept intact & aligned
-├── HouseholdNotesTests/
+├── SpitiTests/
 │   ├── WorkspacePathTests.swift       # NEW: Option A paths, relative link resolution, path traversal rejection, collision suffixes
 │   ├── MarkdownBlocksTests.swift      # NEW: lossless block parse/round-trip, link promotion, Return/Backspace block edits
 │   └── WorkspaceStoreTests.swift      # NEW: Loro CRDT offline merge, unlinked sibling appendix, lazy sub-note promotion
-└── HouseholdNotesUIReviewTests/
+└── SpitiUIReviewTests/
     └── BlockWorkspaceWorkflowTests.swift # NEW + updated UI/accessibility tests for /README.md, unlinked 3.md appendix, swipe/tap drill-in, checkbox gestures, search
 ```
 

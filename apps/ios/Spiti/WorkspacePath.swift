@@ -91,7 +91,7 @@ enum WorkspacePath {
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let colon = trimmed.firstIndex(of: ":") else { return false }
         let scheme = trimmed[..<colon].lowercased()
-        return ["http", "https", "mailto", "tel", "sms", "household-member", "household-notes"].contains(scheme)
+        return ["http", "https", "mailto", "tel", "sms", "household-member", "spiti"].contains(scheme)
     }
 
     static func resolveLink(_ rawTarget: String, from sourcePath: String) -> String? {

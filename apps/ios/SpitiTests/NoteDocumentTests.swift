@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import HouseholdNotes
+@testable import Spiti
 
 final class NoteDocumentTests: XCTestCase {
     func testPlainNoteUsesTheWholeBodyAndAcceptsAProperty() throws {

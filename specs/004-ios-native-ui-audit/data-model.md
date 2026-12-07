@@ -1,8 +1,8 @@
-# Data Model: Household Notes Native UI/UX Conformance
+# Data Model: Spiti+ Native UI/UX Conformance
 
 **Feature**: `004-ios-native-ui-audit` · **Date**: 2026-12-05
 
-No persisted checkpoint schema, backend storage, or wire protocol fields change. This feature introduces presentation-layer value types and debug-simulator-only review scenario enums strictly inside `apps/ios/HouseholdNotes/`.
+No persisted checkpoint schema, backend storage, or wire protocol fields change. This feature introduces presentation-layer value types and debug-simulator-only review scenario enums strictly inside `apps/ios/Spiti/`.
 
 ## Entities
 
@@ -35,7 +35,7 @@ Extends `NotesInvite` without altering `NotesInvite.name` (`1...240` UTF-8 bytes
 
 ### 4. `AppLoadState` (startup presentation state)
 
-Replaces optional `SyncCoordinator?` in `HouseholdNotesApp`.
+Replaces optional `SyncCoordinator?` in `SpitiApp`.
 
 | State | Meaning | Transitions |
 |-------|---------|-------------|
@@ -45,7 +45,7 @@ Replaces optional `SyncCoordinator?` in `HouseholdNotesApp`.
 
 ### 5. `UIReviewScenario` (compiled only under `#if DEBUG && targetEnvironment(simulator)`)
 
-Parsed from `ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"]`.
+Parsed from `ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"]`.
 
 | Value | Effect |
 |-------|--------|

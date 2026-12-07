@@ -1,4 +1,4 @@
-# Feature Specification: Household Notes Native UI/UX Conformance
+# Feature Specification: Spiti+ Native UI/UX Conformance
 
 **Feature Branch**: `master`
 
@@ -12,7 +12,7 @@
 
 ### User Story 1 - Start, find, and edit notes with immediate clarity (Priority: P1)
 
-A household member opens Household Notes on their phone to start a new note, scan existing notes, or recover from a save or sync hiccup. Every state tells them clearly what is happening and what action they can take next.
+A household member opens Spiti+ on their phone to start a new note, scan existing notes, or recover from a save or sync hiccup. Every state tells them clearly what is happening and what action they can take next.
 
 **Why this priority**: Opening, finding, and writing notes—and trusting that drafts are safe when saves or sync fail—is the core daily task of the app.
 
@@ -63,7 +63,7 @@ A household member updates their display name in Settings, shares an invite with
 
 ### User Story 4 - Navigate naturally across phone and tablet with native ergonomics and verified review coverage (Priority: P3)
 
-A household member uses Household Notes on either a phone or a tablet (including with an external keyboard), experiencing native platform layout adaptation, subtle tactile confirmations, and repeatable visual and accessibility verification across all critical flows.
+A household member uses Spiti+ on either a phone or a tablet (including with an external keyboard), experiencing native platform layout adaptation, subtle tactile confirmations, and repeatable visual and accessibility verification across all critical flows.
 
 **Why this priority**: Tablet adaptation and expanded review coverage close the remaining platform-conformance and quality-gate gaps left open after the initial workflow setup.
 
@@ -126,4 +126,4 @@ A household member uses Household Notes on either a phone or a tablet (including
 - Local note search filters only the notes already stored on the device in memory and requires no backend search endpoint or persistent index.
 - Custom app icon and visual brand identity artwork remain out of scope for this conformance pass and will be addressed separately when the project owner supplies branding direction.
 - Existing pilot non-goals from `specs/002-collaborative-ios-notes/spec.md` (no note deletion, rich text/Markdown formatting, folders/tags, attachments, or public sharing) remain unchanged.
-- All simulator verification runs on disposable audit simulators so the Release build installed on the paired `Household Notes UI Review` simulator remains untouched.
+- All simulator verification runs on disposable audit simulators so the Release build installed on the paired `Spiti+ UI Review` simulator remains untouched.

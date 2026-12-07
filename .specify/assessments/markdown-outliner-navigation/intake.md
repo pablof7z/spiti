@@ -47,7 +47,7 @@
 
 ## Restated
 
-Replace the native list-cell and swipe-action block editor in Household Notes with normal Markdown lists that support drag-and-drop reordering, linked note creation, and Workflowy-style inline expansion and editing of linked child Markdown files (with expanded paths persisted in frontmatter). Replace the separate "Also in this folder" appendix by automatically appending unlinked sibling files to the directory's `README.md` bullet list.
+Replace the native list-cell and swipe-action block editor in Spiti+ with normal Markdown lists that support drag-and-drop reordering, linked note creation, and Workflowy-style inline expansion and editing of linked child Markdown files (with expanded paths persisted in frontmatter). Replace the separate "Also in this folder" appendix by automatically appending unlinked sibling files to the directory's `README.md` bullet list.
 
 ## Origin & Context
 

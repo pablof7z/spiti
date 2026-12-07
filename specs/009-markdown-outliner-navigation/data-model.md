@@ -28,7 +28,7 @@ Stores which linked child paths are expanded inside each parent note on the curr
 
 | Field | Type | Constraints / Rules |
 |-------|------|---------------------|
-| `storageKey` | `String` | Fixed `UserDefaults` key (`"household-notes-expanded-branches-v1"`), scoped to `HouseholdNotesApp.preferences` (isolated per review run in UI Review). |
+| `storageKey` | `String` | Fixed `UserDefaults` key (`"spiti-expanded-branches-v1"`), scoped to `SpitiApp.preferences` (isolated per review run in UI Review). |
 | `entries` | `[String: [String]]` | Map of lowercased normalized `parentPath` → deduplicated array of lowercased normalized expanded `childPath`s. Empty arrays are pruned. |
 
 **State transitions**:

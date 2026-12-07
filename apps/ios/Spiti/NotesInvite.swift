@@ -21,7 +21,7 @@ struct NotesInvite: Equatable {
               parts.port == nil, parts.user == nil, parts.password == nil, parts.query == nil,
               let fragment = parts.fragment, fragment.hasPrefix(Self.prefix) else { return nil }
         let web = parts.scheme == "https" && parts.host == Self.handoff.host && parts.path == Self.handoff.path
-        let app = parts.scheme == "household-notes" && parts.host == "invite" && parts.path.isEmpty
+        let app = parts.scheme == "spiti" && parts.host == "invite" && parts.path.isEmpty
         guard web || app else { return nil }
         try? self.init(token: String(fragment.dropFirst(Self.prefix.count)))
     }

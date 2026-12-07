@@ -27,7 +27,7 @@ Show remote carets, names, and selection highlights in the native note editor. U
 | --- | --- | --- |
 | Household control | Pass. Open a note with an approved credential to join. | The backend applies existing approval rules at connection and while connected. Back, backgrounding, and the operator's proxy rollback end live sharing. |
 | Privacy by default | Pass. Use the configured display name, note identity, and range for collaborators on the same note. | The socket carries only the fields in the [live contract](contracts/live-api.md). Credentials remain in the authorization header. Presence is held in memory with bounded lifetime. Logs contain only operational categories and timings. |
-| Clear app ownership | Pass. Household Notes owns editing, storage, and presence. | Connect to the existing sync service. Use one native editor and the existing sync exchange. |
+| Clear app ownership | Pass. Spiti+ owns editing, storage, and presence. | Connect to the existing sync service. Use one native editor and the existing sync exchange. |
 | Reliable and reversible changes | Pass. Existing revision and receipt transactions remain the write path. | Publish only after commit, latch fetch hints during an exchange, and recover through poll or reconnect. Use the current overlap semantics and make the merged text visible on both devices. Removing the live route restores polling behavior with the same durable state. |
 | Verification on real workflows | Pass. Exercise the normal editor path on two phones. | [Quickstart](quickstart.md) covers physical latency, concurrent edits, offline recovery, authorization, and native UI review with synthetic or approved content. |
 
@@ -58,9 +58,9 @@ apps/backend/
 ├── deploy/              # Existing kind2 Caddy route and systemd service
 └── test/
 apps/ios/
-├── HouseholdNotes/      # Native editor, presence session, sync coordination
-├── HouseholdNotesTests/
-└── HouseholdNotesUIReviewTests/
+├── Spiti/      # Native editor, presence session, sync coordination
+├── SpitiTests/
+└── SpitiUIReviewTests/
 ```
 
 Keep the implementation in the two existing apps. Update `project.yml` and regenerate the checked-in Xcode project when source membership or targets change. Use the [native UI guide](../../apps/ios/DESIGN.md) for visual and interaction review.

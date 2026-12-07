@@ -48,7 +48,7 @@ specs/007-peer-workspace-sync/
 
 crates/notes-peer/                  shared peer, Loro documents and persistence
 apps/backend/                       Kind2 executable, operator commands and deploy files
-apps/ios/HouseholdNotes/            editor, enrollment, and Swift workspace facade
+apps/ios/Spiti/            editor, enrollment, and Swift workspace facade
 apps/ios/project.yml                generated binding and deployment target
 ```
 

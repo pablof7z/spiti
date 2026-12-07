@@ -12,7 +12,7 @@
 
 **Decision** — Send only committed revision hints over the socket. Keep note mutations, receipts, merge, checkpoint, and fallback polling in the existing exchange.
 
-**Rationale** — The backend already commits the merged text and receipt together. The client already freezes an immutable request and preserves typing newer than its acknowledgement. The current coordinator can drop a wake while a request is running, so retain the highest hinted revision and compare it to applied state before scheduling the next exchange. Preserve backoff for retries. Polling still works with a blocked or missing live route. [Backend transaction](../../apps/backend/src/sync.ts) · [iOS checkpoint](../../apps/ios/HouseholdNotes/NoteStore.swift) · [Coordinator](../../apps/ios/HouseholdNotes/SyncCoordinator.swift)
+**Rationale** — The backend already commits the merged text and receipt together. The client already freezes an immutable request and preserves typing newer than its acknowledgement. The current coordinator can drop a wake while a request is running, so retain the highest hinted revision and compare it to applied state before scheduling the next exchange. Preserve backoff for retries. Polling still works with a blocked or missing live route. [Backend transaction](../../apps/backend/src/sync.ts) · [iOS checkpoint](../../apps/ios/Spiti/NoteStore.swift) · [Coordinator](../../apps/ios/Spiti/SyncCoordinator.swift)
 
 **Alternatives considered** — Streaming note bodies creates a second state-application path. CRDT text and relative positions could improve long-lived anchoring across arbitrary edits, with a different write protocol, persistence format, and migration. The pilot needs a short-lived indication over the shipped snapshot merge.
 
@@ -28,7 +28,7 @@
 
 **Decision** — Use one `UITextView` wrapped in SwiftUI with decoration positioned from its caret and selection rectangles.
 
-**Rationale** — The current screen uses a plain `TextEditor`. The UIKit control exposes the geometry needed to draw a remote range with the same layout as the local note and retains system typing and selection interactions. Marked text can be provisional, so defer application of an exchange while the editor is composing. Persist the committed input against the displayed base before releasing the deferred exchange. [Current editor](../../apps/ios/HouseholdNotes/NotesView.swift) · [SwiftUI bridge](https://developer.apple.com/documentation/swiftui/uiviewrepresentable) · [Apple marked text](https://developer.apple.com/documentation/uikit/uitextinput/markedtextrange)
+**Rationale** — The current screen uses a plain `TextEditor`. The UIKit control exposes the geometry needed to draw a remote range with the same layout as the local note and retains system typing and selection interactions. Marked text can be provisional, so defer application of an exchange while the editor is composing. Persist the committed input against the displayed base before releasing the deferred exchange. [Current editor](../../apps/ios/Spiti/NotesView.swift) · [SwiftUI bridge](https://developer.apple.com/documentation/swiftui/uiviewrepresentable) · [Apple marked text](https://developer.apple.com/documentation/uikit/uitextinput/markedtextrange)
 
 **Alternatives considered** — An invisible measurement view duplicates text layout and can disagree on scroll, line wrapping, and bidirectional text. A custom editing engine assumes responsibility for keyboard, selection, and accessibility behavior.
 

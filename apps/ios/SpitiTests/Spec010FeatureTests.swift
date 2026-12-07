@@ -1,7 +1,7 @@
 import Foundation
 import UIKit
 import XCTest
-@testable import HouseholdNotes
+@testable import Spiti
 
 final class Spec010FeatureTests: XCTestCase {
     func testNoteDocumentDueDateParsingAndEditing() throws {

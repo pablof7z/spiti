@@ -10,7 +10,7 @@ Household members currently land directly on `/README.md` with no overview of wh
 
 ## Affected Users & Stakeholders
 
-- **Users**: Household members using Household Notes on iPhone, iPad, and Mac to organize shared notes, upcoming tasks, household contacts, and reference photos.
+- **Users**: Household members using Spiti+ on iPhone, iPad, and Mac to organize shared notes, upcoming tasks, household contacts, and reference photos.
 - **Stakeholders**: Pablo (product owner and household administrator) — decides product scope, file layout conventions, and sync trade-offs.
 
 ## Goals

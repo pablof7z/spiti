@@ -6,8 +6,8 @@ Run all unit tests on the dedicated review simulator:
 
 ```sh
 xcodebuildmcp simulator test \
-  --project-path apps/ios/HouseholdNotes.xcodeproj \
-  --scheme HouseholdNotes \
+  --project-path apps/ios/Spiti.xcodeproj \
+  --scheme Spiti \
   --configuration Debug \
   --simulator-id 897C4EFA-925B-49D4-BB94-584D5D20D620 \
   --derived-data-path build/notes-ui-review
@@ -20,14 +20,14 @@ Verify passing coverage for:
 
 ## 2. Simulator UI Review & Accessibility Audits
 
-Run `HouseholdNotesUIReview` in **Light / Standard** and **Dark / Accessibility XXXL** (restoring `large` afterward):
+Run `SpitiUIReview` in **Light / Standard** and **Dark / Accessibility XXXL** (restoring `large` afterward):
 
 ```sh
 xcodebuildmcp simulator-management set-appearance --simulator-id 897C4EFA-925B-49D4-BB94-584D5D20D620 --mode light
 xcrun simctl ui 897C4EFA-925B-49D4-BB94-584D5D20D620 content_size large
 xcodebuildmcp simulator test \
-  --project-path apps/ios/HouseholdNotes.xcodeproj \
-  --scheme HouseholdNotesUIReview \
+  --project-path apps/ios/Spiti.xcodeproj \
+  --scheme SpitiUIReview \
   --configuration Debug \
   --simulator-id 897C4EFA-925B-49D4-BB94-584D5D20D620 \
   --derived-data-path build/notes-ui-review

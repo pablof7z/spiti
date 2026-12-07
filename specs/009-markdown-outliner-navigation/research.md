@@ -16,7 +16,7 @@
 
 ## 2. Per-Device Expansion State Persistence
 
-- **Decision**: Persist expanded `(parentPath, childPath)` pairs locally per device via `ExpansionStateStore` backed by `UserDefaults` (using the review-scoped `UserDefaults` suite during UI Review runs, matching `HouseholdNotesApp.preferences`).
+- **Decision**: Persist expanded `(parentPath, childPath)` pairs locally per device via `ExpansionStateStore` backed by `UserDefaults` (using the review-scoped `UserDefaults` suite during UI Review runs, matching `SpitiApp.preferences`).
 - **Rationale**:
   - Confirmed explicitly by the project owner ("keep per-device").
   - Keeps shared `.md` files completely free of app-specific frontmatter metadata in Obsidian and prevents one household member expanding/collapsing a branch from mutating another member's open view.

@@ -27,8 +27,8 @@
    ```bash
    xcodegen generate --spec apps/ios/project.yml
    xcodebuild test \
-     -project apps/ios/HouseholdNotes.xcodeproj \
-     -scheme HouseholdNotes \
+     -project apps/ios/Spiti.xcodeproj \
+     -scheme Spiti \
      -destination 'platform=iOS Simulator,name=iPhone 16 Pro'
    ```
    Expected: All unit tests pass, including Loro round-trip/offline-merge, lossless `MarkdownBlock` parsing & serialization, link promotion, slug collision avoidance, and `DirectoryEntry` unlinked-sibling calculation.
@@ -36,8 +36,8 @@
 2. **Run UI Review & Accessibility Audits (Light/Standard & Dark/AXXXL)**:
    ```bash
    xcodebuild test \
-     -project apps/ios/HouseholdNotes.xcodeproj \
-     -scheme HouseholdNotesUIReview \
+     -project apps/ios/Spiti.xcodeproj \
+     -scheme SpitiUIReview \
      -destination 'platform=iOS Simulator,id=<DISPOSABLE_SIM_ID>'
    ```
    Verify exported screenshots cover:

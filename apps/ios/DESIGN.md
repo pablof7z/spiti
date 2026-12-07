@@ -1,4 +1,4 @@
-# Household Notes interface
+# Spiti+ interface
 
 Make it quick for a household member to open or start a plain-text note and keep writing while offline. After writing, they should be able to tell whether their text was saved locally and whether sharing needs attention. Use the [feature spec](../../specs/002-collaborative-ios-notes/spec.md) for the editor baseline and the [peer sync quickstart](../../specs/007-peer-workspace-sync/quickstart.md) for device-to-device verification.
 
@@ -23,7 +23,7 @@ From the repository root, use a dedicated simulator for review. Choose an instal
 
 ```sh
 xcodebuildmcp simulator list
-xcodebuildmcp simulator test --scheme HouseholdNotesUIReview --configuration Debug \
+xcodebuildmcp simulator test --scheme SpitiUIReview --configuration Debug \
   --simulator-id "$NOTES_SIMULATOR_ID" --derived-data-path build/notes-ui-review
 ```
 

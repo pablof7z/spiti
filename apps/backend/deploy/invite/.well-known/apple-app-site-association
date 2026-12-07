@@ -2,7 +2,7 @@
   "applinks": {
     "details": [
       {
-        "appIDs": ["456SHKPP26.app.pfer.household.notes"],
+        "appIDs": ["456SHKPP26.app.pfer.spiti"],
         "components": [{ "/": "/invite" }]
       }
     ]

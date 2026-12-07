@@ -52,7 +52,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
 
     private var localFixture: Bool {
         #if DEBUG && targetEnvironment(simulator)
-        ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_PEER_REVIEW"] == "1"
+        ProcessInfo.processInfo.environment["SPITI_PEER_REVIEW"] == "1"
         #else
         false
         #endif

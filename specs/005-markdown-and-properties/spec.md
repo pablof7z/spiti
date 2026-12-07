@@ -3,7 +3,7 @@
 - **Feature** `005-markdown-and-properties`
 - **Created** 2026-12-05
 - **Status** Draft
-- **Input** Add bullets, checklists, bold, and household @mentions to Household Notes. Give every note a top-right Properties button for editing frontmatter, including custom text properties and built-in people fields. [Assessment and decision](../../.specify/assessments/markdown-and-properties/decision.md)
+- **Input** Add bullets, checklists, bold, and household @mentions to Spiti+. Give every note a top-right Properties button for editing frontmatter, including custom text properties and built-in people fields. [Assessment and decision](../../.specify/assessments/markdown-and-properties/decision.md)
 
 ## User Scenarios & Testing *(mandatory)*
 

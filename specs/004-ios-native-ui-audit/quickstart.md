@@ -1,4 +1,4 @@
-# Quickstart Validation Guide: Household Notes Native UI/UX Conformance
+# Quickstart Validation Guide: Spiti+ Native UI/UX Conformance
 
 **Feature**: `004-ios-native-ui-audit` · **Date**: 2026-12-05
 
@@ -6,7 +6,7 @@
 
 - Repository root `/Users/pablofernandez/Work/household`
 - Xcode with iOS 26.5 simulator runtime and `xcodegen` installed
-- Dedicated disposable simulators (never touch the paired `Household Notes UI Review` simulator `897C4EFA-925B-49D4-BB94-584D5D20D620`):
+- Dedicated disposable simulators (never touch the paired `Spiti+ UI Review` simulator `897C4EFA-925B-49D4-BB94-584D5D20D620`):
   - Compact iPhone SE (3rd gen) simulator (`AUDIT_PHONE_ID`)
   - Regular-width iPad simulator (`AUDIT_IPAD_ID`)
 
@@ -20,8 +20,8 @@ xcodegen generate --spec apps/ios/project.yml
 
 ```sh
 xcodebuild test \
-  -project apps/ios/HouseholdNotes.xcodeproj \
-  -scheme HouseholdNotes \
+  -project apps/ios/Spiti.xcodeproj \
+  -scheme Spiti \
   -configuration Debug \
   -destination "id=$AUDIT_PHONE_ID" \
   -derivedDataPath build/ui-audit-verify/dd
@@ -36,8 +36,8 @@ Expected: All unit tests pass (`OfflineNotesTests`, `SettingsTests`, `SyncTests`
 xcrun simctl ui "$AUDIT_PHONE_ID" appearance light
 xcrun simctl ui "$AUDIT_PHONE_ID" content_size large
 xcodebuild test \
-  -project apps/ios/HouseholdNotes.xcodeproj \
-  -scheme HouseholdNotesUIReview \
+  -project apps/ios/Spiti.xcodeproj \
+  -scheme SpitiUIReview \
   -configuration Debug \
   -destination "id=$AUDIT_PHONE_ID" \
   -derivedDataPath build/ui-audit-verify/dd \
@@ -50,8 +50,8 @@ xcrun xcresulttool export attachments \
 xcrun simctl ui "$AUDIT_PHONE_ID" appearance dark
 xcrun simctl ui "$AUDIT_PHONE_ID" content_size accessibility-extra-extra-extra-large
 xcodebuild test-without-building \
-  -project apps/ios/HouseholdNotes.xcodeproj \
-  -scheme HouseholdNotesUIReview \
+  -project apps/ios/Spiti.xcodeproj \
+  -scheme SpitiUIReview \
   -configuration Debug \
   -destination "id=$AUDIT_PHONE_ID" \
   -derivedDataPath build/ui-audit-verify/dd \
@@ -71,8 +71,8 @@ Expected:
 xcrun simctl ui "$AUDIT_IPAD_ID" appearance light
 xcrun simctl ui "$AUDIT_IPAD_ID" content_size large
 xcodebuild test \
-  -project apps/ios/HouseholdNotes.xcodeproj \
-  -scheme HouseholdNotesUIReview \
+  -project apps/ios/Spiti.xcodeproj \
+  -scheme SpitiUIReview \
   -configuration Debug \
   -destination "id=$AUDIT_IPAD_ID" \
   -derivedDataPath build/ui-audit-verify/dd \

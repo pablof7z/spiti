@@ -1,4 +1,4 @@
-name: HouseholdNotes
+name: Spiti
 options:
   deploymentTarget:
     iOS: "17.5"
@@ -12,68 +12,68 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
 targets:
-  HouseholdNotes:
+  Spiti:
     type: application
     platform: iOS
     sources:
-      - path: HouseholdNotes
+      - path: Spiti
         excludes: [Info.plist]
     dependencies:
       - package: NotesPeer
         product: NotesPeer
     info:
-      path: HouseholdNotes/Info.plist
+      path: Spiti/Info.plist
       properties:
-        CFBundleDisplayName: Household Notes
+        CFBundleDisplayName: Spiti+
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
-            CFBundleURLSchemes: [household-notes]
-        NSCameraUsageDescription: Take photos to insert into notes or scan a Household Notes invite QR code.
+            CFBundleURLSchemes: [spiti]
+        NSCameraUsageDescription: Take photos to insert into notes or scan a Spiti+ invite QR code.
         UILaunchScreen: {}
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes
+        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.spiti
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         CODE_SIGN_ENTITLEMENTS: AssociatedDomains.entitlements
         DEVELOPMENT_TEAM: 456SHKPP26
-  HouseholdNotesTests:
+  SpitiTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [HouseholdNotesTests]
+    sources: [SpitiTests]
     dependencies:
-      - target: HouseholdNotes
+      - target: Spiti
       - package: NotesPeer
         product: NotesPeer
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes.tests
-  HouseholdNotesUIReviewTests:
+        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.spiti.tests
+  SpitiUIReviewTests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [HouseholdNotesUIReviewTests]
+    sources: [SpitiUIReviewTests]
     dependencies:
-      - target: HouseholdNotes
+      - target: Spiti
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes.ui-review
+        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.spiti.ui-review
 schemes:
-  HouseholdNotes:
+  Spiti:
     build:
       targets:
-        HouseholdNotes: all
+        Spiti: all
     test:
-      targets: [HouseholdNotesTests]
-  HouseholdNotesUIReview:
+      targets: [SpitiTests]
+  SpitiUIReview:
     build:
       targets:
-        HouseholdNotes: all
+        Spiti: all
     test:
       config: Debug
-      targets: [HouseholdNotesUIReviewTests]
+      targets: [SpitiUIReviewTests]

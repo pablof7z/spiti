@@ -1,4 +1,4 @@
-# Problem Definition: Household Notes iOS Native UI/UX Audit and Remediation
+# Problem Definition: Spiti+ iOS Native UI/UX Audit and Remediation
 
 - **Slug**: ios-native-ui-audit
 - **Created**: 2026-12-05
@@ -6,18 +6,18 @@
 
 ## Problem Statement
 
-Household members using Household Notes on iOS encounter broken layouts at accessibility text sizes, unlabeled or indistinguishable settings controls, silent failures when pasting invites or encountering blocked/failed saves, and unprompted empty screens across the app's primary flows. Because the repository's native UI guidelines (`apps/ios/DESIGN.md`), UX Heuristics, iOS HIG Design skills, and automated simulator review were introduced after the initial screens and live collaboration views were built, the app currently scores 4/10 on UX Heuristics and 5/10 on iOS HIG Design, with major gaps in both user experience and automated review coverage.
+Household members using Spiti+ on iOS encounter broken layouts at accessibility text sizes, unlabeled or indistinguishable settings controls, silent failures when pasting invites or encountering blocked/failed saves, and unprompted empty screens across the app's primary flows. Because the repository's native UI guidelines (`apps/ios/DESIGN.md`), UX Heuristics, iOS HIG Design skills, and automated simulator review were introduced after the initial screens and live collaboration views were built, the app currently scores 4/10 on UX Heuristics and 5/10 on iOS HIG Design, with major gaps in both user experience and automated review coverage.
 
 ## Affected Users & Stakeholders
 
 - **Users**: Household members (e.g., Pablo and Marina) reading, creating, editing, and co-editing shared plain-text notes on iPhone and iPad, including users relying on Dark Mode, large Dynamic Type sizes, VoiceOver, or link-based invite onboarding.
-- **Stakeholders**: Project owner (Pablo), who wants Household Notes to meet Apple's native UX/UI standards and maintain reliable, repeatable simulator verification without adding unnecessary complexity or breaking live collaboration.
+- **Stakeholders**: Project owner (Pablo), who wants Spiti+ to meet Apple's native UX/UI standards and maintain reliable, repeatable simulator verification without adding unnecessary complexity or breaking live collaboration.
 
 ## Goals
 
 - Eliminate all Severity 3+ (Major/Catastrophic) usability, accessibility, and Dynamic Type defects across Notes list, Note editor (including live collaboration), Settings, Invite onboarding/sharing, and error/offline states.
 - Make every primary action, input label, sync/error state, and collaborator identity immediately recognizable without guessing or silent failure.
-- Bring Household Notes into conformance with `apps/ios/DESIGN.md`, Apple HIG, WCAG 2.1 AA, and `specs/003-live-note-collaboration/contracts/editor.md` on both compact iPhone and regular-width iPad screens, in Light and Dark appearances, and at both standard and largest accessibility text sizes.
+- Bring Spiti+ into conformance with `apps/ios/DESIGN.md`, Apple HIG, WCAG 2.1 AA, and `specs/003-live-note-collaboration/contracts/editor.md` on both compact iPhone and regular-width iPad screens, in Light and Dark appearances, and at both standard and largest accessibility text sizes.
 - Expand repeatable simulator UI review coverage so critical flows (including live collaboration accessibility, invite onboarding/sharing, and error recovery) are continuously verified with visual screenshots and automated accessibility audits.
 
 ## Non-Goals
@@ -25,7 +25,7 @@ Household members using Household Notes on iOS encounter broken layouts at acces
 - Adding new product capabilities outside the existing pilot specs (no note deletion, rich text/Markdown formatting, folders/tags, attachments, public sharing, or backend/protocol changes).
 - Introducing external design tooling pipelines (Apple Docs MCP servers, Figma Remote MCP, or external token generators).
 - Replacing the underlying offline storage, sync state machine, or WebSocket live collaboration protocol.
-- Touching or overwriting the Release build installed on the paired `Household Notes UI Review` simulator.
+- Touching or overwriting the Release build installed on the paired `Spiti+ UI Review` simulator.
 
 ## Success Metrics
 

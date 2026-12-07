@@ -21,9 +21,9 @@ cargo test --locked -p notes-peer
 cargo test --locked -p notes-kind2 --test peer_service
 xcodegen generate --spec apps/ios/project.yml
 xcodebuildmcp simulator list
-xcodebuildmcp simulator test --scheme HouseholdNotes --configuration Debug \
+xcodebuildmcp simulator test --scheme Spiti --configuration Debug \
   --simulator-id "$NOTES_SIMULATOR_ID" --derived-data-path build/notes-peer-tests
-xcodebuildmcp simulator test --scheme HouseholdNotesUIReview --configuration Debug \
+xcodebuildmcp simulator test --scheme SpitiUIReview --configuration Debug \
   --simulator-id "$NOTES_SIMULATOR_ID" --derived-data-path build/notes-peer-review
 ```
 
@@ -31,7 +31,7 @@ The Kind2 service test starts the Rust executable with a new state directory and
 
 ### Trusted simulator handoff
 
-For a separate local fixture, bootstrap a new state directory with `notes-kind2 bootstrap STATE` and create an empty Markdown directory. Launch each Debug simulator app with `HOUSEHOLD_NOTES_PEER_REVIEW=1` and its own UUID in `HOUSEHOLD_NOTES_UI_REVIEW_ID`. Read the public endpoint IDs with `notes-kind2 fixture-id PHONE_DATABASE`, using each app sandbox’s `tmp/HouseholdNotesUIReview/UUID/workspace.sqlite`. Start `notes-kind2 serve-local STATE MARKDOWN PORT ENDPOINT_A ENDPOINT_B`. Issue each invite with `notes-kind2 invite STATE "Synthetic member" INVITE_FILE PORT`. The app link is `household-notes://invite#peer.<invite-file-content>`.
+For a separate local fixture, bootstrap a new state directory with `notes-kind2 bootstrap STATE` and create an empty Markdown directory. Launch each Debug simulator app with `SPITI_PEER_REVIEW=1` and its own UUID in `SPITI_UI_REVIEW_ID`. Read the public endpoint IDs with `notes-kind2 fixture-id PHONE_DATABASE`, using each app sandbox’s `tmp/SpitiUIReview/UUID/workspace.sqlite`. Start `notes-kind2 serve-local STATE MARKDOWN PORT ENDPOINT_A ENDPOINT_B`. Issue each invite with `notes-kind2 invite STATE "Synthetic member" INVITE_FILE PORT`. The app link is `spiti://invite#peer.<invite-file-content>`.
 
 Exercise the native Paste action, write a synthetic note, and wait for confirmation. Close the first app and restart Kind2 with the same state and port. Enroll the second app and open the note. The targeted simulator test `BlockWorkspaceWorkflowTests/testFreshPeerInviteAndNoteHandoff` accepts this fixture through `NOTES_PEER_REVIEW_ID`, `NOTES_PEER_REVIEW_INVITE`, and either `NOTES_PEER_REVIEW_WRITE` or `NOTES_PEER_REVIEW_EXPECT` in the test runner environment. Use the iPhone app’s own Settings screen to create member invites; the operator command prepares fresh fixtures and initial enrollment.
 
@@ -44,11 +44,11 @@ Expect local tests for the real Iroh binding, upstream binary fixtures, frame bo
 
 ```sh
 # 1. On Kind2: issue a single-use invite for the Mac
-notes-kind2 invite /var/lib/household-notes/peer /tmp/mac.invite "Pablo Mac"
+notes-kind2 invite /var/lib/spiti/peer /tmp/mac.invite "Pablo Mac"
 
 # 2. On macOS: enroll and start syncing ~/Sync/household
-notes-kind2 join ~/.local/share/household-notes-mac < /tmp/mac.invite
-notes-kind2 serve ~/.local/share/household-notes-mac ~/Sync/household
+notes-kind2 join ~/.local/share/spiti-mac < /tmp/mac.invite
+notes-kind2 serve ~/.local/share/spiti-mac ~/Sync/household
 ```
 
 Verify that editing or creating a `.md` file inside `~/Sync/household` (for example in Obsidian) propagates to Kind2's Markdown directory and to the enrolled iPhone, and that edits on the iPhone appear atomically inside `~/Sync/household`.
@@ -88,7 +88,7 @@ Record the tested source revision, exact dependency pins, iOS floor, test enviro
 ## Rollout record (2026-12-06)
 
 - **Rust suite:** `cargo clippy --locked --workspace --all-targets -- -D warnings` (0 warnings) and `cargo test --locked --workspace` (20/20 passed, including `bounded_decoder_rejects_oversized_doc_update_count` and `desktop_folder_peer_round_trips_markdown_edits_with_kind2_and_phone`).
-- **iOS verification:** Rebuilt `NotesPeerFFI.xcframework` (`aarch64-apple-ios` + `aarch64-apple-ios-sim`, iOS 17.5 floor); passed all `HouseholdNotes` unit tests and `HouseholdNotesUIReview` (`testReadmeUnlinkedAppendixSwipeDrillInAndCheckboxToggling` + `testSettingsInviteAndSaveFailureRecovery`) on disposable iPhone 16 Pro (`iOS 26.5`, Light / Standard) with screenshots inspected and 0 accessibility audit issues.
+- **iOS verification:** Rebuilt `NotesPeerFFI.xcframework` (`aarch64-apple-ios` + `aarch64-apple-ios-sim`, iOS 17.5 floor); passed all `Spiti` unit tests and `SpitiUIReview` (`testReadmeUnlinkedAppendixSwipeDrillInAndCheckboxToggling` + `testSettingsInviteAndSaveFailureRecovery`) on disposable iPhone 16 Pro (`iOS 26.5`, Light / Standard) with screenshots inspected and 0 accessibility audit issues.
 - **Kind2 deployment:** Built Linux release `notes-kind2` on `kind2` (`x86_64`), bootstrapped fresh test workspace at its peer state and Markdown root using Iroh's default public relays (`presets::N0`), enabled the peer service, and retired legacy HTTP/WS sync routes in `/etc/caddy/Caddyfile` (`POST /v2/workspace/sync` → `404`, `GET /invite` → `200`).
-- **Mac desktop folder peer:** Installed `~/.local/bin/notes-kind2`, enrolled against Kind2 over Iroh default public relays, verified live bidirectional Markdown round-trip (`~/Sync/household/README.md` ↔ Kind2), and started LaunchAgent `app.pfer.household.notes.peer`.
-- **iPhone Release app:** Built, installed, and launched `app.pfer.household.notes` on `Pablo’s iPhone`; fresh single-use invite link copied to clipboard for 1-tap enrollment.
+- **Mac desktop folder peer:** Installed `~/.local/bin/notes-kind2`, enrolled against Kind2 over Iroh default public relays, verified live bidirectional Markdown round-trip (`~/Sync/household/README.md` ↔ Kind2), and started LaunchAgent `app.pfer.spiti.peer`.
+- **iPhone Release app:** Built, installed, and launched `app.pfer.spiti` on `Pablo’s iPhone`; fresh single-use invite link copied to clipboard for 1-tap enrollment.

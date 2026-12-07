@@ -47,8 +47,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     func testHomeFeedSearchHashtagsAndContactsCRM() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
         app.launch()
 
         // 1. Home tab opens with top-right Search + Settings, Due This Week, and Recently Modified
@@ -124,8 +124,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     func testNotesFolderSettingsAndPickerCancellation() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
         app.launch()
 
         let settings = app.buttons["Settings"]
@@ -157,8 +157,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             throw XCTSkip("No Markdown folder fixture in local Files storage")
         }
         let app = XCUIApplication()
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
         app.launch()
 
         let settings = app.buttons["Settings"]
@@ -210,8 +210,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         }
         let reviewID = try XCTUnwrap(environment["NOTES_PEER_REVIEW_ID"])
         let app = XCUIApplication()
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = reviewID
-        app.launchEnvironment["HOUSEHOLD_NOTES_PEER_REVIEW"] = "1"
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = reviewID
+        app.launchEnvironment["SPITI_PEER_REVIEW"] = "1"
         app.launch()
 
         let settings = app.buttons["Settings"]
@@ -271,9 +271,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         continueAfterFailure = false
         let reviewID = UUID().uuidString
         let app = XCUIApplication()
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = reviewID
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "sample-workspace"
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_COLLABORATOR"] = "1"
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = reviewID
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launchEnvironment["SPITI_UI_REVIEW_COLLABORATOR"] = "1"
         app.launch()
 
         // 1. Switch to Notes tab -> /README.md opens as ONE real UITextView + live collaborator cursor & highlights + directory file cards below
@@ -392,15 +392,15 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     func testSettingsInviteAndSaveFailureRecovery() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "invite-welcome"
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "invite-welcome"
         app.launch()
 
         XCTAssertTrue(app.navigationBars["Join a Group"].waitForExistence(timeout: 10))
         try audit(app)
 
         app.terminate()
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "save-failure"
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "save-failure"
         app.launch()
 
         openNotesTab(app)
@@ -422,9 +422,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     func testAssigningAndClearingNoteMemberWithNativePicker() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "sample-workspace"
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ROSTER"] = "1"
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launchEnvironment["SPITI_UI_REVIEW_ROSTER"] = "1"
         app.launch()
 
         openNotesTab(app)
@@ -454,7 +454,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     func testSettingsDoneSavesDisplayNameAndCancelDiscardsChanges() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
         app.launch()
 
         let settings = app.buttons["Settings"]
@@ -492,8 +492,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     func testCreateInviteUnlinkAndReopenNotes() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
         app.launch()
 
         let settings = app.buttons["Settings"]

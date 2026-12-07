@@ -569,7 +569,7 @@ struct WorkspaceDocumentScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
             if showDetailLine || fileConflict {
                 Text(fileConflict
-                     ? "This file changed outside Household Notes. Save your edits in a copy."
+                     ? "This file changed outside Spiti+. Save your edits in a copy."
                      : "Your text is still here. Retry to save it to this device.")
                     .font(.footnote)
                     .foregroundStyle(.primary)

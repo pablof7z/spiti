@@ -1,5 +1,5 @@
 import XCTest
-@testable import HouseholdNotes
+@testable import Spiti
 
 final class MarkdownBlocksTests: XCTestCase {
     func testParsesMixedBlocksAndExtractsLinks() {

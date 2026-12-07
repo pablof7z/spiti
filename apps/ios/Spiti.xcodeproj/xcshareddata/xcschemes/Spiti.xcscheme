@@ -15,10 +15,10 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "CF0ADC7CBCB35239C59AC5A7"
-               BuildableName = "HouseholdNotes.app"
-               BlueprintName = "HouseholdNotes"
-               ReferencedContainer = "container:HouseholdNotes.xcodeproj">
+               BlueprintIdentifier = "7D55A8574049717FD0453257"
+               BuildableName = "Spiti.app"
+               BlueprintName = "Spiti"
+               ReferencedContainer = "container:Spiti.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -32,10 +32,10 @@
       <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "CF0ADC7CBCB35239C59AC5A7"
-            BuildableName = "HouseholdNotes.app"
-            BlueprintName = "HouseholdNotes"
-            ReferencedContainer = "container:HouseholdNotes.xcodeproj">
+            BlueprintIdentifier = "7D55A8574049717FD0453257"
+            BuildableName = "Spiti.app"
+            BlueprintName = "Spiti"
+            ReferencedContainer = "container:Spiti.xcodeproj">
          </BuildableReference>
       </MacroExpansion>
       <Testables>
@@ -44,10 +44,10 @@
             parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "1CB45A47EBD786D8A0A1AFB6"
-               BuildableName = "HouseholdNotesUIReviewTests.xctest"
-               BlueprintName = "HouseholdNotesUIReviewTests"
-               ReferencedContainer = "container:HouseholdNotes.xcodeproj">
+               BlueprintIdentifier = "A64F374280C8B26F569C5726"
+               BuildableName = "SpitiTests.xctest"
+               BlueprintName = "SpitiTests"
+               ReferencedContainer = "container:Spiti.xcodeproj">
             </BuildableReference>
          </TestableReference>
       </Testables>
@@ -68,10 +68,10 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "CF0ADC7CBCB35239C59AC5A7"
-            BuildableName = "HouseholdNotes.app"
-            BlueprintName = "HouseholdNotes"
-            ReferencedContainer = "container:HouseholdNotes.xcodeproj">
+            BlueprintIdentifier = "7D55A8574049717FD0453257"
+            BuildableName = "Spiti.app"
+            BlueprintName = "Spiti"
+            ReferencedContainer = "container:Spiti.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -85,10 +85,10 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "CF0ADC7CBCB35239C59AC5A7"
-            BuildableName = "HouseholdNotes.app"
-            BlueprintName = "HouseholdNotes"
-            ReferencedContainer = "container:HouseholdNotes.xcodeproj">
+            BlueprintIdentifier = "7D55A8574049717FD0453257"
+            BuildableName = "Spiti.app"
+            BlueprintName = "Spiti"
+            ReferencedContainer = "container:Spiti.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

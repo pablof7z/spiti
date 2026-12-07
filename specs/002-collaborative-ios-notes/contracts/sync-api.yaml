@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Household Notes Sync
+  title: Spiti+ Sync
   version: 1.0.0
   description: Private pilot workspace exchange. See sync-behavior.md.
 servers:

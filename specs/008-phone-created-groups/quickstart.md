@@ -14,4 +14,4 @@ Leave `serve` running to keep the notes reachable while the iPhones are offline.
 
 Run the Rust workspace checks with `cargo test --locked --workspace`. To verify that the folder peer keeps serving after a restart with the creator offline, run `cargo test --locked -p notes-kind2 --test peer_service -- --ignored`. This check uses disposable data and public Iroh discovery.
 
-On an iPhone simulator, use the `HouseholdNotesUIReview` scheme to exercise Settings, create and join entry points, invite generation, and unlink. The test `testCreateInviteUnlinkAndReopenNotes` captures the changed screens.
+On an iPhone simulator, use the `SpitiUIReview` scheme to exercise Settings, create and join entry points, invite generation, and unlink. The test `testCreateInviteUnlinkAndReopenNotes` captures the changed screens.

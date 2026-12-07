@@ -32,6 +32,6 @@ No constitution exceptions were identified after design. [Technical decisions](r
 ## Project Structure
 
 - `apps/backend/src` owns the frontmatter merge, roster records, provisioning, and delivery in sync and invite responses.
-- `apps/ios/HouseholdNotes` owns the frontmatter editing surface, cached roster, Markdown editing and presentation, and body/whole-note coordinate translation.
-- `apps/backend/test`, `apps/ios/HouseholdNotesTests`, and `apps/ios/HouseholdNotesUIReviewTests` verify their respective public entry points.
+- `apps/ios/Spiti` owns the frontmatter editing surface, cached roster, Markdown editing and presentation, and body/whole-note coordinate translation.
+- `apps/backend/test`, `apps/ios/SpitiTests`, and `apps/ios/SpitiUIReviewTests` verify their respective public entry points.
 - `apps/ios/project.yml` defines source membership via watched directories. Regenerate the checked-in Xcode project after adding sources.

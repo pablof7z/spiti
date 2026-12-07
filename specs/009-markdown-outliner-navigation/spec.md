@@ -6,7 +6,7 @@
 
 **Status**: Draft
 
-**Input**: Assessment handoff ([decision.md](../../.specify/assessments/markdown-outliner-navigation/decision.md)) — replace the native list-cell and swipe-action experiment in Household Notes with normal borderless Markdown lists, retain drag-and-drop list reordering and explicit linked-note creation, add Workflowy-style recursive inline expansion and live editing across linked child Markdown files with per-device expansion persistence, and replace the separate "Also in this folder" section by automatically adding unlinked directory files as bullet links in `README.md`.
+**Input**: Assessment handoff ([decision.md](../../.specify/assessments/markdown-outliner-navigation/decision.md)) — replace the native list-cell and swipe-action experiment in Spiti+ with normal borderless Markdown lists, retain drag-and-drop list reordering and explicit linked-note creation, add Workflowy-style recursive inline expansion and live editing across linked child Markdown files with per-device expansion persistence, and replace the separate "Also in this folder" section by automatically adding unlinked directory files as bullet links in `README.md`.
 
 This supersedes the native list-row presentation, swipe-action drill-in, and separate unlinked-files appendix in [Spec 006](../006-markdown-workspace-and-block-editor/spec.md). It preserves real Markdown files on disk, relative link conventions, offline editing, collaborative sync, formatting/mentions, and note properties from Specs 002, 005, 006, 007, and 008.
 
@@ -83,7 +83,7 @@ A household member organizes a checklist or outline by dragging a list item up o
 
 ### User Story 5 - Automatically list unlinked folder files in `README.md` (Priority: P2)
 
-A household member drops a loose note (`3.md`) or creates a new subfolder containing notes inside a directory (either externally in Obsidian, via another synced device, or via New Note). Instead of showing a separate "Also in this folder" UI section at the bottom of the screen, Household Notes automatically appends a standard relative Markdown bullet link (`- [Loose note](3.md)`) to that directory's `README.md`. If `README.md` already has a bullet list, the new link is appended to it; if `README.md` has no bullet list (or does not exist yet), a bullet list is appended (creating `README.md` when needed).
+A household member drops a loose note (`3.md`) or creates a new subfolder containing notes inside a directory (either externally in Obsidian, via another synced device, or via New Note). Instead of showing a separate "Also in this folder" UI section at the bottom of the screen, Spiti+ automatically appends a standard relative Markdown bullet link (`- [Loose note](3.md)`) to that directory's `README.md`. If `README.md` already has a bullet list, the new link is appended to it; if `README.md` has no bullet list (or does not exist yet), a bullet list is appended (creating `README.md` when needed).
 
 **Why this priority**: Making `README.md` the sole folder index eliminates synthetic app-only UI chrome and ensures external editors like Obsidian see the exact same folder navigation links.
 
