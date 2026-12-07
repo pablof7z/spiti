@@ -37,6 +37,7 @@
 		9FE217936E92BD1C4241DBB8 /* NoteDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9371159C12EE3CBF5A55A659 /* NoteDocument.swift */; };
 		A84D0E54CF21DA5584F928C8 /* Spec010FeatureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D47F64FCD1E7A47B60637BE /* Spec010FeatureTests.swift */; };
 		A87FC6877CA9697C01C38AE5 /* WorkspacePath.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB6A516F4F689450CDF6C20A /* WorkspacePath.swift */; };
+		ABEF1FBD601ACA4AFB945960 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = DFFCA594A8054533E99A4818 /* AppIcon.icon */; };
 		AE96C83EBCF435D28FBACA1E /* MarkdownEditorControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DC0427161C90761AD4D7266 /* MarkdownEditorControls.swift */; };
 		BE3AF00A17CF74FC4FBC075A /* NotePropertiesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A7B509E46D62C7A08B014EA /* NotePropertiesView.swift */; };
 		C8A0B7EBA2B731791717C0BD /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 276AC7A34835E29BDD625DE6 /* SearchView.swift */; };
@@ -102,6 +103,7 @@
 		CB6A516F4F689450CDF6C20A /* WorkspacePath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspacePath.swift; sourceTree = "<group>"; };
 		CCF4035F9A081D072DD791BB /* BlockNoteEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlockNoteEditor.swift; sourceTree = "<group>"; };
 		D923A83F75DD5AE06444709A /* MarkdownBlocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlocks.swift; sourceTree = "<group>"; };
+		DFFCA594A8054533E99A4818 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		E15D5BFF8CCFD718748A405F /* LiveCollaboration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveCollaboration.swift; sourceTree = "<group>"; };
 		E4B1F875C1D5C3D605737966 /* WorkspaceSyncCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSyncCoordinator.swift; sourceTree = "<group>"; };
 		E8D92A962FFFC40F178AA361 /* BlockWorkspaceWorkflowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlockWorkspaceWorkflowTests.swift; sourceTree = "<group>"; };
@@ -188,6 +190,7 @@
 		A41D08C35668B77C580459B6 /* HouseholdNotes */ = {
 			isa = PBXGroup;
 			children = (
+				DFFCA594A8054533E99A4818 /* AppIcon.icon */,
 				99F55AAEA7A38C48694AC9ED /* Assets.xcassets */,
 				CCF4035F9A081D072DD791BB /* BlockNoteEditor.swift */,
 				4A4262B59A68404228565E13 /* CollaboratorColor.swift */,
@@ -326,6 +329,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				ABEF1FBD601ACA4AFB945960 /* AppIcon.icon in Resources */,
 				D37A55EA2EDECE88451A6372 /* Assets.xcassets in Resources */,
 				773C53F91488A900766CF242 /* PrivacyInfo.xcprivacy in Resources */,
 			);
