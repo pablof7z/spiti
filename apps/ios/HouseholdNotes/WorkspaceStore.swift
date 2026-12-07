@@ -292,59 +292,6 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    /// Ensures direct sibling/child `.md` files and note-bearing subdirectories in `rawPath`'s
-    /// companion folder are linked inside `rawPath` as standard Markdown bullets, and deduplicates
-    /// any duplicate link bullets produced by concurrent offline appends.
-    @discardableResult
-    func reconcileDirectoryLinks(for rawPath: String) -> Bool {
-        guard let path = notePath(rawPath), !didFailSave(path) else { return false }
-        let companionDir = WorkspacePath.companionDirectory(for: path)
-        let prefix = companionDir.isEmpty ? "" : "\(companionDir)/"
-
-        var directFiles: [String] = []
-        var childDirsWithNotes = Set<String>()
-
-        for candidate in paths {
-            if candidate.caseInsensitiveCompare(path) == .orderedSame { continue }
-            guard candidate.hasPrefix(prefix) else { continue }
-            let remainder = String(candidate.dropFirst(prefix.count))
-            if remainder.contains("/") {
-                if let sub = remainder.split(separator: "/").first {
-                    let subdirReadme = "\(prefix)\(sub)/README.md"
-                    let leafCompanion = "\(prefix)\(sub).md"
-                    // If `<subname>.md` exists as a direct file in this folder, `<subname>/` belongs to it (Option A).
-                    if !paths.contains(where: { $0.caseInsensitiveCompare(leafCompanion) == .orderedSame }) {
-                        childDirsWithNotes.insert(subdirReadme)
-                    }
-                }
-            } else {
-                directFiles.append(candidate)
-            }
-        }
-
-        var targets: [(title: String, targetPath: String)] = []
-        for filePath in directFiles {
-            let noteBody = NoteDocument(text(for: filePath)).body
-            let summary = NoteSummary(text: noteBody, pending: false, blocked: false, showsApproval: false)
-            let title = summary.isUntitled ? WorkspacePath.displayName(for: filePath) : summary.title
-            targets.append((title: title, targetPath: filePath))
-        }
-        for dirReadme in childDirsWithNotes.sorted() {
-            let noteBody = exists(dirReadme) ? NoteDocument(text(for: dirReadme)).body : ""
-            let summary = NoteSummary(text: noteBody, pending: false, blocked: false, showsApproval: false)
-            let title = summary.isUntitled ? WorkspacePath.displayName(for: dirReadme) : summary.title
-            targets.append((title: title, targetPath: dirReadme))
-        }
-        targets.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-
-        let currentSource = text(for: path)
-        let doc = NoteDocument(currentSource)
-        let reconciledBody = MarkdownBlocks.reconcileLinks(in: doc.body, sourcePath: path, missingTargets: targets)
-        guard reconciledBody != doc.body else { return false }
-        edit(path, text: doc.replacingBody(with: reconciledBody))
-        return true
-    }
-
     func search(_ query: String) -> [WorkspaceSearchResult] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }

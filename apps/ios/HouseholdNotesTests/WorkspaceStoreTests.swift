@@ -71,33 +71,6 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("escape.md").path))
     }
 
-    func testReconcileDirectoryLinksAppendsUnlinkedFilesAndDeduplicates() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("path1/README.md", text: "Read this!\n* [item1.md]\n* [item2.md]\nThank you!")
-        store.edit("path1/item1.md", text: "Item 1")
-        store.edit("path1/item2.md", text: "Item 2")
-        store.edit("path1/3.md", text: "Third note\nUnlinked body")
-
-        XCTAssertTrue(store.reconcileDirectoryLinks(for: "path1/README.md"))
-        XCTAssertEqual(
-            store.text(for: "path1/README.md"),
-            "Read this!\n* [item1.md]\n* [item2.md]\n- [Third note](3.md)\nThank you!"
-        )
-        // Second reconciliation is a no-op
-        XCTAssertFalse(store.reconcileDirectoryLinks(for: "path1/README.md"))
-
-        // Duplicate bullet from concurrent offline sync is deduplicated cleanly
-        store.edit("path1/README.md", text: "Read this!\n* [item1.md]\n- [Third note](3.md)\n- [Third note](3.md)")
-        XCTAssertTrue(store.reconcileDirectoryLinks(for: "path1/README.md"))
-        XCTAssertEqual(
-            store.text(for: "path1/README.md"),
-            "Read this!\n* [item1.md]\n- [Third note](3.md)\n- [Item 2](item2.md)"
-        )
-    }
-
     func testLazySubNotePromotionAndOptionAChildren() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -127,14 +100,6 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(store.exists("project1.md"))
         XCTAssertTrue(store.exists("project1/budget.md"))
         XCTAssertEqual(store.text(for: "project1.md"), "Project 1\n* [budget](project1/budget.md)")
-
-        // Unlinked file inside project1/ auto-links into project1.md on reconciliation
-        store.edit("project1/extra.md", text: "Extra note")
-        XCTAssertTrue(store.reconcileDirectoryLinks(for: "project1.md"))
-        XCTAssertEqual(
-            store.text(for: "project1.md"),
-            "Project 1\n* [budget](project1/budget.md)\n- [Extra note](project1/extra.md)"
-        )
     }
 
     func testFailedSaveKeepsDraftAndRetryPersistsIt() throws {

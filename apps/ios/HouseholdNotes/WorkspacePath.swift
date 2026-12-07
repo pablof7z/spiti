@@ -103,7 +103,8 @@ enum WorkspacePath {
 
     static func slugify(_ input: String) -> String {
         let folded = input
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .folding(options: [.diacriticInsensitive], locale: .current)
+            .lowercased()
         var result = ""
         var previousDash = false
         for scalar in folded.unicodeScalars {
@@ -153,5 +154,40 @@ enum WorkspacePath {
         let spaced = stem.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
         guard let first = spaced.first else { return "Untitled" }
         return first.uppercased() + spaced.dropFirst()
+    }
+
+    /// Raw file stem without `.md` (or directory name for nested `README.md`) for navigation chrome.
+    static func fileStem(for path: String) -> String {
+        let parts = path.split(separator: "/").map(String.init)
+        if isReadme(path) {
+            return parts.count >= 2 ? parts[parts.count - 2] : "README"
+        }
+        let last = parts.last ?? path
+        return last.lowercased().hasSuffix(".md") ? String(last.dropLast(3)) : last
+    }
+
+    /// Immediate parent directory name for the back button (e.g. `path1/a/b/c/file.md` -> `"c"`,
+    /// `item1/item-1-a.md` -> `"item1"`, `item1.md` -> `nil` meaning root).
+    static func parentDirectoryName(for path: String) -> String? {
+        let parts = path.split(separator: "/").map(String.init)
+        if isReadme(path) {
+            // `path1/a/README.md` -> parent directory above `a` is `path1`.
+            guard parts.count >= 3 else { return nil }
+            return parts[parts.count - 3]
+        }
+        guard parts.count >= 2 else { return nil }
+        return parts[parts.count - 2]
+    }
+
+    /// First path segment under the file title (e.g. `path1/a/b/c/file.md` -> `"path1"`,
+    /// `item1/item-1-a.md` -> `"item1"`, `item1.md` -> `nil`).
+    static func firstPathSegment(for path: String) -> String? {
+        let parts = path.split(separator: "/").map(String.init)
+        if isReadme(path) {
+            guard parts.count >= 3 else { return nil }
+            return parts.first
+        }
+        guard parts.count >= 2 else { return nil }
+        return parts.first
     }
 }

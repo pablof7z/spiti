@@ -5,31 +5,21 @@ final class MarkdownTextView: UITextView {
     var boldCommand: (() -> Void)?
     var bulletCommand: (() -> Void)?
     var checklistCommand: (() -> Void)?
-    var indentCommand: (() -> Void)?
-    var outdentCommand: (() -> Void)?
-    var linkNoteCommand: (() -> Void)?
 
     override var keyCommands: [UIKeyCommand]? {
         (super.keyCommands ?? []) + [
             UIKeyCommand(title: "Bold", action: #selector(formatBold), input: "b", modifierFlags: .command),
             UIKeyCommand(title: "Bulleted List", action: #selector(formatBullets), input: "8", modifierFlags: [.command, .shift]),
             UIKeyCommand(title: "Checklist", action: #selector(formatChecklist), input: "7", modifierFlags: [.command, .shift]),
-            UIKeyCommand(title: "Indent", action: #selector(indentList), input: "]", modifierFlags: .command),
-            UIKeyCommand(title: "Outdent", action: #selector(outdentList), input: "[", modifierFlags: .command),
-            UIKeyCommand(title: "Outdent", action: #selector(outdentList), input: "\t", modifierFlags: .shift),
-            UIKeyCommand(title: "Create Linked Note", action: #selector(triggerLinkNote), input: "k", modifierFlags: .command),
         ]
     }
 
     @objc private func formatBold() { boldCommand?() }
     @objc private func formatBullets() { bulletCommand?() }
     @objc private func formatChecklist() { checklistCommand?() }
-    @objc private func indentList() { indentCommand?() }
-    @objc private func outdentList() { outdentCommand?() }
-    @objc private func triggerLinkNote() { linkNoteCommand?() }
 }
 
-// MARK: - Single-TextView Markdown Presentation (TextKit 1 NSLayoutManager)
+// MARK: - Single-File Markdown Presentation (TextKit 1 NSLayoutManager)
 
 @MainActor
 final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDelegate {
@@ -45,7 +35,8 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
     private(set) var linkSpans: [LinkSpan] = []
     private var hidden = IndexSet()
     private var lastFont: UIFont?
-    private var lastLinesSignature: [Int] = []
+    private var lastFocusedListLine: Int?
+    private var lastSourcePath: String = ""
 
     private static let markdownLinkRegex = try! NSRegularExpression(pattern: #"\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)"#)
     private static let bareFileLinkRegex = try! NSRegularExpression(pattern: #"(?<!\])\[([^\[\]\r\n]+\.md)\](?!\()"#, options: .caseInsensitive)
@@ -59,9 +50,6 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
     static let secondaryTextColor = UIColor { traits in
         traits.userInterfaceStyle == .dark ? UIColor(white: 0.72, alpha: 1) : UIColor(white: 0.36, alpha: 1)
     }
-
-    static let depthStepWidth: CGFloat = 22
-    static let disclosureSlotWidth: CGFloat = 24
 
     static func bulletPointSize(for font: UIFont) -> CGFloat {
         min(18, max(8, round(font.pointSize * 0.46)))
@@ -78,8 +66,8 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         }
     }
 
-    static func indentWidth(for depth: Int) -> CGFloat {
-        CGFloat(min(max(0, depth), 6)) * depthStepWidth
+    static func indentWidth(for level: Int) -> CGFloat {
+        CGFloat(min(max(0, level), 6)) * 22
     }
 
     static func makeLinkURL(sourcePath: String, target: String, isExternal: Bool) -> URL? {
@@ -109,38 +97,21 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         return ("", url.absoluteString, true)
     }
 
-    func update(_ textView: UITextView, projection: OutlineDocument) {
+    func update(_ textView: UITextView, sourcePath: String, focusedListLine: Int?) {
         guard textView.markedTextRange == nil else { return }
         let text = textView.text ?? ""
         let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: textView.traitCollection)
         let titleFont = Self.boldFont(for: .title1, compatibleWith: textView.traitCollection)
-        let linesSignature = projection.lines.map { line in
-            var hasher = Hasher()
-            hasher.combine(line.projectedRange.location)
-            hasher.combine(line.projectedRange.length)
-            hasher.combine(line.baseDepth)
-            hasher.combine(line.visualDepth)
-            hasher.combine(line.isExpanded)
-            hasher.combine(line.isCycle)
-            hasher.combine(line.resolvedLinkPath)
-            hasher.combine(line.isInlinePendingParent)
-            return hasher.finalize()
-        }
         let changed = !document.source.utf16Equals(text)
-        guard changed || lastFont != font || lastLinesSignature != linesSignature else {
-            updateTypingAttributes(in: textView, projection: projection, bodyFont: font, titleFont: titleFont)
+        guard changed || lastFont != font || lastFocusedListLine != focusedListLine || lastSourcePath != sourcePath else {
+            updateTypingAttributes(in: textView, bodyFont: font, titleFont: titleFont)
             return
         }
         if changed { document = NoteMarkdown(text) }
         lastFont = font
-        lastLinesSignature = linesSignature
+        lastFocusedListLine = focusedListLine
+        lastSourcePath = sourcePath
 
-        let lineMetaByLocation: [Int: ProjectedLine] = Dictionary(
-            projection.lines.map { ($0.projectedRange.location, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-
-        // Find non-mention Markdown links and bare .md file links.
         let nsText = text as NSString
         let allRange = NSRange(location: 0, length: nsText.length)
         let mentionRanges = document.mentionSpans.map(\.range)
@@ -240,27 +211,10 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             storage.removeAttribute(.underlineStyle, range: full)
             storage.removeAttribute(.link, range: full)
 
-            // Apply baseDepth indentation to non-list lines belonging to expanded child files.
-            for line in projection.lines where line.baseDepth > 0 && line.fullLineRange.length > 0 {
-                let clamped = NSIntersectionRange(line.fullLineRange, full)
-                guard clamped.length > 0 else { continue }
-                let indent = Self.indentWidth(for: line.baseDepth)
-                let childPara = NSMutableParagraphStyle()
-                childPara.lineSpacing = 4
-                childPara.paragraphSpacing = 6
-                childPara.firstLineHeadIndent = indent
-                childPara.headIndent = indent
-                storage.addAttribute(.paragraphStyle, value: childPara, range: clamped)
-            }
-
             if let titleRange = document.titleLine, NSMaxRange(titleRange) <= storage.length {
-                let titleMeta = lineMetaByLocation[titleRange.location]
-                let baseIndent = Self.indentWidth(for: titleMeta?.baseDepth ?? 0)
                 let titleParagraph = NSMutableParagraphStyle()
                 titleParagraph.lineSpacing = 3
                 titleParagraph.paragraphSpacing = 10
-                titleParagraph.firstLineHeadIndent = baseIndent
-                titleParagraph.headIndent = baseIndent
                 storage.addAttributes([
                     .font: titleFont,
                     .paragraphStyle: titleParagraph,
@@ -274,14 +228,10 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
                 case 2: headingStyle = .title2
                 default: headingStyle = .title3
                 }
-                let headingMeta = lineMetaByLocation[heading.line.location]
-                let baseIndent = Self.indentWidth(for: headingMeta?.baseDepth ?? 0)
                 let headingFont = Self.boldFont(for: headingStyle, compatibleWith: textView.traitCollection)
                 let headingParagraph = NSMutableParagraphStyle()
                 headingParagraph.lineSpacing = 3
                 headingParagraph.paragraphSpacing = 8
-                headingParagraph.firstLineHeadIndent = baseIndent
-                headingParagraph.headIndent = baseIndent
                 storage.addAttributes([
                     .font: headingFont,
                     .paragraphStyle: headingParagraph,
@@ -309,17 +259,15 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             }
 
             for item in document.listItems where NSMaxRange(item.line) <= storage.length {
-                let meta = lineMetaByLocation[item.line.location]
-                let totalDepth = (meta?.baseDepth ?? 0) + item.indentLevel
-                let canExpandInline = (meta?.resolvedLinkPath != nil && meta?.isCycle == false)
-                    || meta?.isInlinePendingParent == true
-                let disclosureOffset: CGFloat = canExpandInline ? Self.disclosureSlotWidth : 0
-                let indent = Self.indentWidth(for: totalDepth) + disclosureOffset
-
+                let indent = Self.indentWidth(for: item.indentLevel)
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.lineSpacing = 4
                 paragraph.paragraphSpacing = 8
                 paragraph.firstLineHeadIndent = indent
+                // Reserve space on the far right when the cursor is on this list item so text never overlaps the right caret.
+                if focusedListLine == item.line.location {
+                    paragraph.tailIndent = -36
+                }
 
                 switch item.kind {
                 case .bullet, .checklist:
@@ -354,15 +302,13 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
                 }
             }
 
-            // Apply interactive links on top so link color/underline + clickable URL stay active.
             for link in linkSpans where NSMaxRange(link.labelRange) <= storage.length {
-                let ownerPath = lineMetaByLocation[link.lineLocation]?.ownerPath ?? projection.rootPath
                 let isCheckedItem: Bool = {
                     guard let item = document.listItems.first(where: { $0.line.location == link.lineLocation }),
                           case .checklist(true) = item.kind else { return false }
                     return true
                 }()
-                if let url = Self.makeLinkURL(sourcePath: ownerPath, target: link.target, isExternal: link.isExternal) {
+                if let url = Self.makeLinkURL(sourcePath: sourcePath, target: link.target, isExternal: link.isExternal) {
                     storage.addAttribute(.link, value: url, range: link.labelRange)
                 }
                 if !isCheckedItem {
@@ -384,7 +330,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             .foregroundColor: Self.linkColor,
             .underlineStyle: NSUnderlineStyle.single.rawValue,
         ]
-        updateTypingAttributes(in: textView, projection: projection, bodyFont: font, titleFont: titleFont)
+        updateTypingAttributes(in: textView, bodyFont: font, titleFont: titleFont)
     }
 
     func normalizedSelection(_ selection: NSRange) -> NSRange {
@@ -392,7 +338,6 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         let base = document.normalizedSelection(selection)
         guard base.length == 0 else { return base }
         let loc = base.location
-        // Keep collapsed cursor out of hidden `[` or `](target)` link syntax characters.
         if let link = linkSpans.first(where: { loc > $0.fullRange.location && loc < NSMaxRange($0.fullRange) }) {
             if loc < link.labelRange.location {
                 return NSRange(location: link.labelRange.location, length: 0)
@@ -404,12 +349,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         return base
     }
 
-    func updateTypingAttributes(
-        in textView: UITextView,
-        projection: OutlineDocument,
-        bodyFont: UIFont? = nil,
-        titleFont: UIFont? = nil
-    ) {
+    func updateTypingAttributes(in textView: UITextView, bodyFont: UIFont? = nil, titleFont: UIFont? = nil) {
         let font = bodyFont ?? UIFont.preferredFont(forTextStyle: .body, compatibleWith: textView.traitCollection)
         let title = titleFont ?? Self.boldFont(for: .title1, compatibleWith: textView.traitCollection)
         let selection = textView.selectedRange
@@ -453,7 +393,6 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         ]
     }
 
-    // Hide Markdown syntax at glyph generation without altering UTF-16 ranges or native text selection.
     func layoutManager(_ layoutManager: NSLayoutManager, shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>,
                        properties: UnsafePointer<NSLayoutManager.GlyphProperty>,
                        characterIndexes: UnsafePointer<Int>, font: UIFont, forGlyphRange range: NSRange) -> Int {
@@ -486,28 +425,26 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
     }
 }
 
-// MARK: - Single-TextView Gutter Overlay (Bullets, Checkboxes, Disclosure Chevrons, Depth Rails, Drop Line)
+// MARK: - Single-TextView Gutter Overlay (Bullets, Checkboxes, Focused Right Caret, Drop Line)
 
 @MainActor
 final class MarkdownGutter: UIView {
     struct ListLineHit {
         let lineLocation: Int
-        let ownerPath: String
         let blockIndex: Int
         let displayText: String
-        let markerRect: CGRect     // in gutter / textView-overlay coordinates
-        let lineRect: CGRect       // full visual line rect in overlay coordinates
+        let markerRect: CGRect
+        let lineRect: CGRect
         let textStartX: CGFloat
     }
 
     var onToggleChecklist: ((Int) -> Void)?
-    var onToggleExpand: ((String) -> Void)?
+    var onTapFocusedCaret: ((Int) -> Void)?
 
     private var checkboxButtons: [Int: UIButton] = [:]
-    private var disclosureButtons: [String: UIButton] = [:]
-    private var cycleLabels: [String: UILabel] = [:]
+    private let trailingCaretButton = UIButton(type: .system)
+    private var activeCaretLineLocation: Int?
     private var bulletMarkers: [(center: CGPoint, isLinked: Bool)] = []
-    private var depthGuides: [(x: CGFloat, minY: CGFloat, maxY: CGFloat)] = []
     private(set) var visibleListHits: [ListLineHit] = []
 
     private var cachedBulletSize: CGFloat = 0
@@ -515,11 +452,9 @@ final class MarkdownGutter: UIView {
     private var cachedCheckSize: CGFloat = 0
     private var cachedCheckedImage: UIImage?
     private var cachedUncheckedImage: UIImage?
-    private var cachedChevronSize: CGFloat = 0
-    private var cachedChevronRight: UIImage?
-    private var cachedChevronDown: UIImage?
+    private var cachedCaretSize: CGFloat = 0
+    private var cachedCaretImage: UIImage?
     private let haptic = UISelectionFeedbackGenerator()
-
     private let dropIndicator = UIView()
 
     private static let uncheckedTint = UIColor { traits in
@@ -531,6 +466,16 @@ final class MarkdownGutter: UIView {
         isOpaque = false
         clipsToBounds = true
         isAccessibilityElement = false
+
+        trailingCaretButton.tintColor = MarkdownPresentation.secondaryTextColor
+        trailingCaretButton.isHidden = true
+        trailingCaretButton.accessibilityIdentifier = "list-item-caret"
+        trailingCaretButton.addAction(UIAction { [weak self] _ in
+            guard let self, let lineLoc = self.activeCaretLineLocation else { return }
+            self.haptic.selectionChanged()
+            self.onTapFocusedCaret?(lineLoc)
+        }, for: .touchUpInside)
+        addSubview(trailingCaretButton)
 
         dropIndicator.backgroundColor = .systemBlue
         dropIndicator.layer.cornerRadius = 1.5
@@ -562,20 +507,24 @@ final class MarkdownGutter: UIView {
 
     func update(
         document: NoteMarkdown,
-        projection: OutlineDocument,
+        blocks: [MarkdownBlock],
+        focusedListLine: Int?,
         in textView: UITextView
     ) {
         var visibleCheckboxes: Set<Int> = []
-        var visibleDisclosures: Set<String> = []
-        var visibleCycles: Set<String> = []
         bulletMarkers.removeAll()
-        depthGuides.removeAll()
         visibleListHits.removeAll()
+        var foundCaretTarget = false
 
         let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: textView.traitCollection)
         ensureSymbolImages(for: font)
 
-        if !textView.bounds.isEmpty {
+        let blockByLineLoc: [Int: (index: Int, block: MarkdownBlock)] = Dictionary(
+            blocks.enumerated().map { ($0.element.rawRange.location, ($0.offset, $0.element)) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        if !document.listItems.isEmpty && !textView.bounds.isEmpty {
             let layout = textView.layoutManager
             let container = textView.textContainer
             let inset = textView.textContainerInset
@@ -585,87 +534,67 @@ final class MarkdownGutter: UIView {
             let glyphs = layout.glyphRange(forBoundingRect: visibleBounds, in: container)
             let characters = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
 
-            let lineMetaByLocation: [Int: ProjectedLine] = Dictionary(
-                projection.lines.map { ($0.projectedRange.location, $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            let listItemByLineLoc: [Int: NoteMarkdown.ListItem] = Dictionary(
-                document.listItems.map { ($0.line.location, $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
-
-            // 1. Depth guide rails for every visible projected line with visualDepth > 0.
-            for line in projection.lines where line.visualDepth > 0 && line.projectedRange.location < layout.textStorage?.length ?? 0 {
-                let checkRange = NSRange(location: line.projectedRange.location, length: max(1, line.projectedRange.length))
-                guard NSIntersectionRange(checkRange, characters).length > 0 else { continue }
-                let glyphRange = layout.glyphRange(forCharacterRange: checkRange, actualCharacterRange: nil)
-                guard glyphRange.location != NSNotFound && glyphRange.location < layout.numberOfGlyphs else { continue }
-                let rect = layout.boundingRect(forGlyphRange: glyphRange, in: container)
-                let topLeft = textView.convert(CGPoint(x: inset.left, y: rect.minY + inset.top), to: self)
-                let bottomLeft = textView.convert(CGPoint(x: inset.left, y: rect.maxY + inset.top), to: self)
-                let depthCount = min(line.visualDepth, 6)
-                for level in 0..<depthCount {
-                    // Align straight beneath the parent's disclosure chevron center.
-                    let x = inset.left + container.lineFragmentPadding + CGFloat(level) * MarkdownPresentation.depthStepWidth + 8
-                    depthGuides.append((x: x, minY: topLeft.y, maxY: bottomLeft.y))
-                }
-            }
-
-            // 2. List markers (bullets, checkboxes, disclosure chevrons, cycle badges, DnD hit zones).
             for item in document.listItems where NSIntersectionRange(item.line, characters).length > 0 {
-                let meta = lineMetaByLocation[item.line.location]
                 let glyphIndex = layout.glyphIndexForCharacter(at: item.prefix.location)
                 guard glyphIndex < layout.numberOfGlyphs else { continue }
                 let lineRect = layout.lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: nil)
-                let totalDepth = (meta?.baseDepth ?? 0) + item.indentLevel
-                let canExpandInline = (meta?.resolvedLinkPath != nil && meta?.isCycle == false)
-                    || meta?.isInlinePendingParent == true
-                let isLinked = meta?.block.linkTarget != nil
-                let disclosureOffset: CGFloat = canExpandInline ? MarkdownPresentation.disclosureSlotWidth : 0
-                let baseX = inset.left + container.lineFragmentPadding + MarkdownPresentation.indentWidth(for: totalDepth)
-                let markerStartX = baseX + disclosureOffset
+                let indent = MarkdownPresentation.indentWidth(for: item.indentLevel)
+                let markerStartX = inset.left + container.lineFragmentPadding + indent
                 let gutterWidth = MarkdownPresentation.gutterWidth(for: item.kind, font: font)
                 let textStartX = markerStartX + gutterWidth
 
-                // Optical vertical alignment with first text line cap-height center.
                 let opticalCenterY = lineRect.minY + font.ascender - font.capHeight * 0.46
                 let lineOriginInSelf = textView.convert(CGPoint(x: 0, y: lineRect.minY + inset.top), to: self)
                 let overlayLineRect = CGRect(x: 0, y: lineOriginInSelf.y, width: bounds.width, height: lineRect.height)
 
-                if let meta, !meta.isVirtualEmptyChild {
+                let matchedBlock = blockByLineLoc[item.line.location]
+                let displayLabel = matchedBlock?.block.displayText ?? item.label
+                let isLinked = matchedBlock?.block.linkTarget != nil
+
+                if let matchedBlock {
                     visibleListHits.append(ListLineHit(
                         lineLocation: item.line.location,
-                        ownerPath: meta.ownerPath,
-                        blockIndex: meta.blockIndex,
-                        displayText: meta.block.displayText,
+                        blockIndex: matchedBlock.index,
+                        displayText: displayLabel,
                         markerRect: CGRect(x: markerStartX, y: lineOriginInSelf.y, width: gutterWidth, height: lineRect.height),
                         lineRect: overlayLineRect,
                         textStartX: textStartX
                     ))
                 }
 
-                // Disclosure chevron button for expandable linked list items
-                if let meta, canExpandInline {
-                    let chevCenterInText = CGPoint(x: baseX + 8, y: opticalCenterY + inset.top)
-                    let center = textView.convert(chevCenterInText, to: self)
-                    let hitSize: CGFloat = 44
-                    let frame = CGRect(x: center.x - hitSize / 2, y: center.y - hitSize / 2, width: hitSize, height: hitSize)
-                    if frame.intersects(bounds) {
-                        visibleDisclosures.insert(meta.id)
-                        updateDisclosureButton(
-                            id: meta.id,
-                            in: frame,
-                            expanded: meta.isExpanded || meta.isInlinePendingParent,
-                            label: meta.block.displayText
-                        )
+                // Far-right `>` caret on the focused bullet or checkbox item when it has text.
+                let isBulletOrChecklist: Bool = {
+                    switch item.kind {
+                    case .bullet, .checklist: return true
+                    case .ordered: return false
                     }
-                }
-
-                // Cycle indicator badge
-                if let meta, meta.isCycle {
-                    let badgeY = textView.convert(CGPoint(x: 0, y: opticalCenterY + inset.top), to: self).y
-                    visibleCycles.insert(meta.id)
-                    updateCycleBadge(id: meta.id, centerY: badgeY)
+                }()
+                if isBulletOrChecklist,
+                   focusedListLine == item.line.location,
+                   !displayLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let centerY = textView.convert(CGPoint(x: 0, y: opticalCenterY + inset.top), to: self).y
+                    let hitSize: CGFloat = 44
+                    let caretFrame = CGRect(
+                        x: bounds.width - hitSize - 4,
+                        y: centerY - hitSize / 2,
+                        width: hitSize,
+                        height: hitSize
+                    )
+                    if caretFrame.intersects(bounds) {
+                        foundCaretTarget = true
+                        activeCaretLineLocation = item.line.location
+                        if trailingCaretButton.image(for: .normal) !== cachedCaretImage {
+                            trailingCaretButton.setImage(cachedCaretImage, for: .normal)
+                        }
+                        let a11yLabel = isLinked ? "Open \(displayLabel)" : "Create note \(displayLabel)"
+                        if trailingCaretButton.accessibilityLabel != a11yLabel {
+                            trailingCaretButton.accessibilityLabel = a11yLabel
+                        }
+                        if trailingCaretButton.frame != caretFrame {
+                            trailingCaretButton.frame = caretFrame
+                        }
+                        trailingCaretButton.isHidden = false
+                    }
                 }
 
                 switch item.kind {
@@ -685,47 +614,39 @@ final class MarkdownGutter: UIView {
                     guard frame.intersects(bounds) else { continue }
                     let location = item.marker.location
                     visibleCheckboxes.insert(location)
-                    let displayLabel = meta?.block.displayText ?? item.label
                     updateCheckboxButton(at: location, in: frame, checked: checked, label: displayLabel)
 
                 case .ordered:
                     break
                 }
             }
+        }
 
-            // Include non-list visible lines for drop target calculation? No, DnD targets list lines.
-            _ = listItemByLineLoc
+        if !foundCaretTarget {
+            activeCaretLineLocation = nil
+            trailingCaretButton.isHidden = true
         }
 
         for location in Set(checkboxButtons.keys).subtracting(visibleCheckboxes) {
             checkboxButtons.removeValue(forKey: location)?.removeFromSuperview()
         }
-        for id in Set(disclosureButtons.keys).subtracting(visibleDisclosures) {
-            disclosureButtons.removeValue(forKey: id)?.removeFromSuperview()
-        }
-        for id in Set(cycleLabels.keys).subtracting(visibleCycles) {
-            cycleLabels.removeValue(forKey: id)?.removeFromSuperview()
-        }
 
-        let orderedChecks = checkboxButtons.keys.sorted().compactMap { checkboxButtons[$0] }
-        let orderedChevs = disclosureButtons.values.sorted { $0.frame.minY < $1.frame.minY }
-        let orderedBadges = cycleLabels.values.sorted { $0.frame.minY < $1.frame.minY }
-        accessibilityElements = orderedChevs + orderedChecks + orderedBadges
+        var elements: [Any] = checkboxButtons.keys.sorted().compactMap { checkboxButtons[$0] }
+        if !trailingCaretButton.isHidden {
+            elements.append(trailingCaretButton)
+        }
+        accessibilityElements = elements
         setNeedsDisplay()
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        checkboxButtons.values.contains { $0.frame.contains(point) }
-            || disclosureButtons.values.contains { $0.frame.contains(point) }
+        if !trailingCaretButton.isHidden && trailingCaretButton.frame.contains(point) {
+            return true
+        }
+        return checkboxButtons.values.contains { $0.frame.contains(point) }
     }
 
     override func draw(_ rect: CGRect) {
-        if !depthGuides.isEmpty {
-            UIColor.separator.withAlphaComponent(0.45).setFill()
-            for guide in depthGuides {
-                UIRectFill(CGRect(x: guide.x, y: guide.minY, width: 1, height: max(1, guide.maxY - guide.minY)))
-            }
-        }
         if let bulletImage = cachedBulletImage {
             let size = bulletImage.size
             for marker in bulletMarkers {
@@ -743,8 +664,7 @@ final class MarkdownGutter: UIView {
         let bulletSize = MarkdownPresentation.bulletPointSize(for: font)
         if cachedBulletSize != bulletSize || cachedBulletImage == nil {
             cachedBulletSize = bulletSize
-            let cfg = UIImage.SymbolConfiguration(pointSize: bulletSize, weight: .regular)
-            cachedBulletImage = UIImage(systemName: "circle.fill", withConfiguration: cfg)
+            cachedBulletImage = UIImage(systemName: "circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: bulletSize, weight: .regular))
         }
         let checkSize = min(32, round(font.pointSize * 1.12))
         if cachedCheckSize != checkSize || cachedCheckedImage == nil || cachedUncheckedImage == nil {
@@ -752,12 +672,10 @@ final class MarkdownGutter: UIView {
             cachedUncheckedImage = UIImage(systemName: "circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: checkSize, weight: .regular))
             cachedCheckedImage = UIImage(systemName: "checkmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: checkSize, weight: .medium))
         }
-        let chevSize = min(18, max(11, round(font.pointSize * 0.65)))
-        if cachedChevronSize != chevSize || cachedChevronRight == nil || cachedChevronDown == nil {
-            cachedChevronSize = chevSize
-            let cfg = UIImage.SymbolConfiguration(pointSize: chevSize, weight: .semibold)
-            cachedChevronRight = UIImage(systemName: "chevron.right", withConfiguration: cfg)
-            cachedChevronDown = UIImage(systemName: "chevron.down", withConfiguration: cfg)
+        let caretSize = min(20, max(13, round(font.pointSize * 0.78)))
+        if cachedCaretSize != caretSize || cachedCaretImage == nil {
+            cachedCaretSize = caretSize
+            cachedCaretImage = UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: caretSize, weight: .semibold))
         }
     }
 
@@ -788,90 +706,23 @@ final class MarkdownGutter: UIView {
         button.accessibilityIdentifier = "Checklist item"
         if button.frame != rect { button.frame = rect }
     }
-
-    private func updateDisclosureButton(id: String, in rect: CGRect, expanded: Bool, label: String) {
-        let button: UIButton
-        if let existing = disclosureButtons[id] {
-            button = existing
-        } else {
-            button = UIButton(type: .system)
-            button.tintColor = MarkdownPresentation.secondaryTextColor
-            button.addAction(UIAction { [weak self] _ in
-                self?.haptic.selectionChanged()
-                self?.onToggleExpand?(id)
-            }, for: .touchUpInside)
-            addSubview(button)
-            disclosureButtons[id] = button
-        }
-        let image = expanded ? cachedChevronDown : cachedChevronRight
-        if button.image(for: .normal) !== image {
-            button.setImage(image, for: .normal)
-        }
-        let targetLabel = "\(expanded ? "Collapse" : "Expand") \(label)"
-        if button.accessibilityLabel != targetLabel { button.accessibilityLabel = targetLabel }
-        let targetID = "expand-toggle-\(label)"
-        if button.accessibilityIdentifier != targetID { button.accessibilityIdentifier = targetID }
-        if button.frame != rect { button.frame = rect }
-    }
-
-    private func updateCycleBadge(id: String, centerY: CGFloat) {
-        let label: UILabel
-        if let existing = cycleLabels[id] {
-            label = existing
-        } else {
-            label = UILabel()
-            label.text = "Already shown above"
-            label.font = .preferredFont(forTextStyle: .caption1)
-            label.adjustsFontForContentSizeCategory = true
-            label.textColor = MarkdownPresentation.secondaryTextColor
-            label.isUserInteractionEnabled = false
-            addSubview(label)
-            cycleLabels[id] = label
-        }
-        label.sizeToFit()
-        let x = max(20, bounds.width - label.bounds.width - 20)
-        label.frame = CGRect(x: x, y: centerY - label.bounds.height / 2, width: label.bounds.width, height: label.bounds.height)
-    }
 }
 
-// MARK: - Keyboard Formatting Bar
+// MARK: - Minimal Keyboard Formatting Bar (Bold, Bullets, Checklist, Dismiss)
 
 @MainActor
 final class MarkdownKeyboard: UIInputView {
     var onBold: (() -> Void)?
     var onBullet: (() -> Void)?
     var onChecklist: (() -> Void)?
-    var onIndent: (() -> Void)?
-    var onOutdent: (() -> Void)?
-    var onLinkNote: (() -> Void)?
-    var onMention: ((HouseholdMember) -> Void)?
-    var onDismissSuggestions: (() -> Void)?
     var onDismissKeyboard: (() -> Void)?
 
-    private let barContainer = UIView()
-    private let actionsScroll = UIScrollView()
-    private let actionsStack = UIStackView()
-    private let suggestions = UIScrollView()
-    private let choices = UIStackView()
-    private let close = UIButton(type: .close)
-    private var roster: HouseholdRoster?
-    private var query: String?
-    private var configured = false
-    private var usesLargeText = false
+    private let stack = UIStackView()
     private var lastActiveFormats: NoteMarkdown.ActiveFormats?
-    private var lastListActions: (isListItem: Bool, canOutdent: Bool, isLinked: Bool)?
 
     private lazy var boldButton = makeActionButton(symbol: "bold", label: "Bold") { [weak self] in self?.onBold?() }
     private lazy var bulletsButton = makeActionButton(symbol: "list.bullet", label: "Bulleted List") { [weak self] in self?.onBullet?() }
     private lazy var checklistButton = makeActionButton(symbol: "checklist", label: "Checklist") { [weak self] in self?.onChecklist?() }
-    private lazy var outdentButton = makeActionButton(symbol: "decrease.indent", label: "Outdent") { [weak self] in self?.onOutdent?() }
-    private lazy var indentButton = makeActionButton(symbol: "increase.indent", label: "Indent") { [weak self] in self?.onIndent?() }
-    private lazy var linkNoteButton = makeActionButton(symbol: "doc.badge.plus", label: "Create linked note", id: "keyboard-create-linked-note") { [weak self] in self?.onLinkNote?() }
-    private lazy var mentionButton: UIButton = {
-        let button = makeActionButton(symbol: "at", label: "Mention", action: nil)
-        button.showsMenuAsPrimaryAction = true
-        return button
-    }()
     private lazy var dismissButton = makeActionButton(symbol: "keyboard.chevron.compact.down", label: "Dismiss keyboard") { [weak self] in self?.onDismissKeyboard?() }
 
     init() {
@@ -879,83 +730,30 @@ final class MarkdownKeyboard: UIInputView {
         translatesAutoresizingMaskIntoConstraints = true
         autoresizingMask = [.flexibleWidth]
 
-        barContainer.translatesAutoresizingMaskIntoConstraints = false
-        actionsScroll.translatesAutoresizingMaskIntoConstraints = false
-        actionsScroll.showsHorizontalScrollIndicator = false
-        actionsScroll.alwaysBounceHorizontal = false
-        actionsStack.translatesAutoresizingMaskIntoConstraints = false
-        actionsStack.axis = .horizontal
-        actionsStack.alignment = .center
-        actionsStack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 4
 
-        for button in [boldButton, bulletsButton, checklistButton, outdentButton, indentButton, linkNoteButton, mentionButton] {
-            actionsStack.addArrangedSubview(button)
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        for view in [boldButton, bulletsButton, checklistButton, spacer, dismissButton] {
+            stack.addArrangedSubview(view)
         }
-        actionsScroll.addSubview(actionsStack)
-        barContainer.addSubview(actionsScroll)
-        barContainer.addSubview(dismissButton)
-
-        suggestions.translatesAutoresizingMaskIntoConstraints = false
-        choices.translatesAutoresizingMaskIntoConstraints = false
-        close.translatesAutoresizingMaskIntoConstraints = false
-        choices.axis = .horizontal
-        choices.spacing = 6
-        suggestions.showsHorizontalScrollIndicator = false
-        close.accessibilityLabel = "Dismiss mention suggestions"
-        close.addAction(UIAction { [weak self] _ in self?.onDismissSuggestions?() }, for: .touchUpInside)
-
-        addSubview(barContainer)
-        addSubview(suggestions)
-        addSubview(close)
-        suggestions.addSubview(choices)
+        addSubview(stack)
 
         NSLayoutConstraint.activate([
-            barContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
-            barContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
-            barContainer.topAnchor.constraint(equalTo: topAnchor),
-            barContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            actionsScroll.leadingAnchor.constraint(equalTo: barContainer.leadingAnchor, constant: 4),
-            actionsScroll.trailingAnchor.constraint(equalTo: dismissButton.leadingAnchor, constant: -4),
-            actionsScroll.topAnchor.constraint(equalTo: barContainer.topAnchor),
-            actionsScroll.bottomAnchor.constraint(equalTo: barContainer.bottomAnchor),
-
-            actionsStack.leadingAnchor.constraint(equalTo: actionsScroll.contentLayoutGuide.leadingAnchor),
-            actionsStack.trailingAnchor.constraint(equalTo: actionsScroll.contentLayoutGuide.trailingAnchor),
-            actionsStack.topAnchor.constraint(equalTo: actionsScroll.contentLayoutGuide.topAnchor),
-            actionsStack.bottomAnchor.constraint(equalTo: actionsScroll.contentLayoutGuide.bottomAnchor),
-            actionsStack.heightAnchor.constraint(equalTo: actionsScroll.frameLayoutGuide.heightAnchor),
-
-            dismissButton.trailingAnchor.constraint(equalTo: barContainer.trailingAnchor, constant: -6),
-            dismissButton.centerYAnchor.constraint(equalTo: barContainer.centerYAnchor),
-
-            suggestions.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            suggestions.trailingAnchor.constraint(equalTo: close.leadingAnchor, constant: -4),
-            suggestions.topAnchor.constraint(equalTo: topAnchor),
-            suggestions.bottomAnchor.constraint(equalTo: bottomAnchor),
-            close.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            close.widthAnchor.constraint(equalToConstant: 44),
-            close.topAnchor.constraint(equalTo: topAnchor),
-            close.bottomAnchor.constraint(equalTo: bottomAnchor),
-            choices.leadingAnchor.constraint(equalTo: suggestions.contentLayoutGuide.leadingAnchor),
-            choices.trailingAnchor.constraint(equalTo: suggestions.contentLayoutGuide.trailingAnchor),
-            choices.topAnchor.constraint(equalTo: suggestions.contentLayoutGuide.topAnchor),
-            choices.bottomAnchor.constraint(equalTo: suggestions.contentLayoutGuide.bottomAnchor),
-            choices.heightAnchor.constraint(equalTo: suggestions.frameLayoutGuide.heightAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-
-        update(roster: nil, query: nil)
-        updateListActions(isListItem: false, canOutdent: false, isLinked: false)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init()") }
 
-    private func makeActionButton(
-        symbol: String,
-        label: String,
-        id: String? = nil,
-        action: (() -> Void)?
-    ) -> UIButton {
+    private func makeActionButton(symbol: String, label: String, action: @escaping () -> Void) -> UIButton {
         var config = UIButton.Configuration.plain()
         config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
         config.baseForegroundColor = .label
@@ -963,10 +761,7 @@ final class MarkdownKeyboard: UIInputView {
         let button = UIButton(configuration: config)
         button.translatesAutoresizingMaskIntoConstraints = false
         button.accessibilityLabel = label
-        if let id { button.accessibilityIdentifier = id }
-        if let action {
-            button.addAction(UIAction { _ in action() }, for: .touchUpInside)
-        }
+        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
         NSLayoutConstraint.activate([
             button.widthAnchor.constraint(equalToConstant: 44),
             button.heightAnchor.constraint(equalToConstant: 44),
@@ -989,75 +784,6 @@ final class MarkdownKeyboard: UIInputView {
         applySelectionStyle(boldButton, selected: formats.isBold)
         applySelectionStyle(bulletsButton, selected: formats.isBullet)
         applySelectionStyle(checklistButton, selected: formats.isChecklist)
-    }
-
-    func updateListActions(isListItem: Bool, canOutdent: Bool, isLinked: Bool) {
-        if let last = lastListActions,
-           last.isListItem == isListItem,
-           last.canOutdent == canOutdent,
-           last.isLinked == isLinked {
-            return
-        }
-        lastListActions = (isListItem, canOutdent, isLinked)
-        indentButton.isEnabled = isListItem
-        outdentButton.isEnabled = isListItem && canOutdent
-        linkNoteButton.isEnabled = isListItem
-        var config = linkNoteButton.configuration ?? UIButton.Configuration.plain()
-        config.image = UIImage(
-            systemName: isLinked ? "arrow.up.right.square" : "doc.badge.plus",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
-        )
-        linkNoteButton.configuration = config
-        linkNoteButton.accessibilityLabel = isLinked ? "Open linked note" : "Create linked note"
-    }
-
-    func update(roster: HouseholdRoster?, query: String?) {
-        let largeText = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        guard !configured || self.query != query || self.roster?.members != roster?.members
-                || usesLargeText != largeText else { return }
-        configured = true
-        usesLargeText = largeText
-        self.roster = roster
-        self.query = query
-
-        let eligible = roster?.choices ?? []
-        let matches = eligible.filter {
-            guard let query, !query.isEmpty else { return true }
-            return $0.name.localizedCaseInsensitiveContains(query)
-                || $0.detail?.localizedCaseInsensitiveContains(query) == true
-        }
-        let menuMembers = largeText ? matches : eligible
-        let status = roster == nil ? "Connect to load household members" : "No matching people"
-        let actions = roster.map { roster in
-            menuMembers.map { member in
-                UIAction(title: member.choiceLabel(in: roster)) { [weak self] _ in self?.onMention?(member) }
-            }
-        } ?? []
-        mentionButton.menu = UIMenu(children: actions.isEmpty ? [UIAction(title: status, attributes: .disabled) { _ in }] : actions)
-        mentionButton.accessibilityHint = largeText && query != nil ? "Shows matching household members" : nil
-
-        let showsSuggestions = query != nil && !largeText
-        barContainer.isHidden = showsSuggestions
-        suggestions.isHidden = !showsSuggestions
-        close.isHidden = !showsSuggestions
-        choices.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        guard showsSuggestions else { return }
-        for member in matches {
-            var configuration = UIButton.Configuration.bordered()
-            configuration.title = roster.map { member.choiceLabel(in: $0) } ?? member.name
-            let button = UIButton(configuration: configuration)
-            button.titleLabel?.adjustsFontForContentSizeCategory = true
-            button.addAction(UIAction { [weak self] _ in self?.onMention?(member) }, for: .touchUpInside)
-            choices.addArrangedSubview(button)
-        }
-        if matches.isEmpty {
-            let label = UILabel()
-            label.font = .preferredFont(forTextStyle: .subheadline)
-            label.adjustsFontForContentSizeCategory = true
-            label.textColor = .secondaryLabel
-            label.text = status
-            choices.addArrangedSubview(label)
-        }
     }
 }
 

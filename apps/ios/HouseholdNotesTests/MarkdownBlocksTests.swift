@@ -98,49 +98,4 @@ final class MarkdownBlocksTests: XCTestCase {
         let outdented = MarkdownBlocks.indentBlock(outdent: true, in: indented, blockIndex: 1)
         XCTAssertEqual(outdented, "- one\n- two")
     }
-
-    func testReconcileLinksAppendsToBulletListAndDeduplicates() {
-        // Appends into existing bullet list
-        let withBullets = "# Home\n- [First](first.md)\n\nFooter"
-        let appended = MarkdownBlocks.reconcileLinks(
-            in: withBullets,
-            sourcePath: "README.md",
-            missingTargets: [
-                (title: "First", targetPath: "first.md"),
-                (title: "Loose note", targetPath: "3.md"),
-            ]
-        )
-        XCTAssertEqual(appended, "# Home\n- [First](first.md)\n- [Loose note](3.md)\n\nFooter")
-        // Idempotent on second call
-        XCTAssertEqual(
-            MarkdownBlocks.reconcileLinks(in: appended, sourcePath: "README.md", missingTargets: [(title: "Loose note", targetPath: "3.md")]),
-            appended
-        )
-
-        // Appends a new bullet list when none exists
-        let proseOnly = "# Home\nJust text."
-        let withNewList = MarkdownBlocks.reconcileLinks(
-            in: proseOnly,
-            sourcePath: "README.md",
-            missingTargets: [(title: "Note", targetPath: "note.md")]
-        )
-        XCTAssertEqual(withNewList, "# Home\nJust text.\n\n- [Note](note.md)")
-
-        // Creates bullet list when README is empty
-        let fromEmpty = MarkdownBlocks.reconcileLinks(
-            in: "",
-            sourcePath: "README.md",
-            missingTargets: [(title: "Note", targetPath: "note.md")]
-        )
-        XCTAssertEqual(fromEmpty, "- [Note](note.md)")
-
-        // Deduplicates concurrent offline peer duplicate links
-        let duplicated = "# Home\n- [Loose note](3.md)\n- [Loose note](3.md)\n- [Other](other.md)"
-        let deduped = MarkdownBlocks.reconcileLinks(
-            in: duplicated,
-            sourcePath: "README.md",
-            missingTargets: [(title: "Loose note", targetPath: "3.md"), (title: "Other", targetPath: "other.md")]
-        )
-        XCTAssertEqual(deduped, "# Home\n- [Loose note](3.md)\n- [Other](other.md)")
-    }
 }

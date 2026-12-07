@@ -28,6 +28,26 @@ final class WorkspacePathTests: XCTestCase {
         // From leaf project1.md -> project1/budget.md without moving project1.md!
         let child = WorkspacePath.proposeChildPath(for: "Budget", from: "project1.md", existingPaths: ["project1.md"])
         XCTAssertEqual(child, "project1/budget.md")
+
+        // Exact flow: /README.md `* item1` -> /item1.md -> `* item 1 a` -> /item1/item-1-a.md
+        let item1 = WorkspacePath.proposeChildPath(for: "item1", from: "README.md", existingPaths: [])
+        XCTAssertEqual(item1, "item1.md")
+        let item1a = WorkspacePath.proposeChildPath(for: "item 1 a", from: item1, existingPaths: [item1])
+        XCTAssertEqual(item1a, "item1/item-1-a.md")
+    }
+
+    func testNavigationChromePathHelpers() {
+        XCTAssertEqual(WorkspacePath.fileStem(for: "path1/a/b/c/file.md"), "file")
+        XCTAssertEqual(WorkspacePath.parentDirectoryName(for: "path1/a/b/c/file.md"), "c")
+        XCTAssertEqual(WorkspacePath.firstPathSegment(for: "path1/a/b/c/file.md"), "path1")
+
+        XCTAssertEqual(WorkspacePath.fileStem(for: "item1/item-1-a.md"), "item-1-a")
+        XCTAssertEqual(WorkspacePath.parentDirectoryName(for: "item1/item-1-a.md"), "item1")
+        XCTAssertEqual(WorkspacePath.firstPathSegment(for: "item1/item-1-a.md"), "item1")
+
+        XCTAssertEqual(WorkspacePath.fileStem(for: "item1.md"), "item1")
+        XCTAssertNil(WorkspacePath.parentDirectoryName(for: "item1.md"))
+        XCTAssertNil(WorkspacePath.firstPathSegment(for: "item1.md"))
     }
 
     func testResolvesAndComputesRelativeLinksSafely() {

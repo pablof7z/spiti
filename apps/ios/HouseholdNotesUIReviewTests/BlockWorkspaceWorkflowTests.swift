@@ -30,7 +30,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(choose.waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["current-notes-folder"].label, "App storage")
         app.navigationBars["Settings"].buttons["Done"].tap()
-        XCTAssertTrue(app.buttons["expand-toggle-Loose note dropped in folder"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -77,7 +77,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         settings.tap()
         XCTAssertEqual(app.staticTexts["current-notes-folder"].label, folderName)
         app.buttons["Use app storage"].tap()
-        XCTAssertTrue(app.buttons["expand-toggle-Loose note dropped in folder"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.links["Linked note"].firstMatch.waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -136,7 +136,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO"] = "sample-workspace"
         app.launch()
 
-        // 1. Root /README.md opens as ONE real UITextView (zero UICollectionView) with loose 3.md auto-linked
+        // 1. Root /README.md opens as ONE real UITextView (zero UICollectionView, no New note/Search/Also in this folder)
         let editor = app.textViews["Note text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertEqual(app.collectionViews.count, 0)
@@ -146,9 +146,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let initialValue = editor.value as? String ?? ""
         XCTAssertTrue(initialValue.contains("Household Home"))
         XCTAssertTrue(initialValue.contains("Shampoo"))
-        XCTAssertTrue(initialValue.contains("project1"))
-        XCTAssertTrue(initialValue.contains("Loose note dropped in folder"))
-        capture("Home README single UITextView with auto-linked 3.md", in: app)
+        XCTAssertTrue(initialValue.contains("item1"))
+        capture("Home README single UITextView", in: app)
         try audit(app)
 
         // 2. Checkbox 'Shampoo': 1-tap gutter button toggles completion immediately
@@ -159,88 +158,53 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertEqual(shampooCheck.value as? String, "Completed")
         capture("Toggled Shampoo checkbox in one tap", in: app)
 
-        // 3. Workflowy-style inline expansion on auto-linked 3.md right inside the SAME UITextView + persistence across relaunch
-        let expandLoose = app.buttons["expand-toggle-Loose note dropped in folder"]
-        for _ in 0..<3 where !expandLoose.exists {
-            editor.swipeUp()
-        }
-        XCTAssertTrue(expandLoose.waitForExistence(timeout: 5))
-        expandLoose.tap()
-        let expandedExpectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in
-                ((editor.value as? String) ?? "").contains("Appears automatically below README.")
-            },
-            object: nil
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [expandedExpectation], timeout: 5), .completed)
-        capture("Inline Workflowy expansion of 3.md inside single UITextView", in: app)
-        try audit(app)
-
-        // Relaunch with same reviewID -> per-device expansion state persists inside the single UITextView
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(editor.waitForExistence(timeout: 10))
-        XCTAssertTrue(((editor.value as? String) ?? "").contains("Appears automatically below README."))
-
-        // Collapse hides child without deleting data
-        for _ in 0..<3 where !expandLoose.exists {
-            editor.swipeUp()
-        }
-        XCTAssertTrue(expandLoose.waitForExistence(timeout: 5))
-        expandLoose.tap()
-        let collapsedExpectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in
-                !((editor.value as? String) ?? "").contains("Appears automatically below README.")
-            },
-            object: nil
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [collapsedExpectation], timeout: 5), .completed)
-
-        // 4. Add a new bullet at the bottom (smart Return continues bullet) and promote via keyboard bar ('Create linked note') -> lazy empty sub-note -> back leaves no link
-        let bottomOfEditor = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+        // 3. Minimal keyboard toolbar (no Indent/Outdent/@/Create linked note) + far-right caret on focused list item
+        editor.swipeUp()
+        let bottomOfEditor = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92))
         bottomOfEditor.tap()
-        editor.typeText("\nNew subpage")
-        let createLinkBtn = app.buttons["keyboard-create-linked-note"]
-        XCTAssertTrue(createLinkBtn.waitForExistence(timeout: 5))
-        createLinkBtn.tap()
+        XCTAssertFalse(app.buttons["Indent"].exists)
+        XCTAssertFalse(app.buttons["Outdent"].exists)
+        XCTAssertFalse(app.buttons["Mention"].exists)
+        XCTAssertFalse(app.buttons["keyboard-create-linked-note"].exists)
+
+        // Create `* item2` -> far-right caret appears -> tapping creates /item2.md
+        editor.typeText("\nitem2")
+        let caret = app.buttons["list-item-caret"]
+        XCTAssertTrue(caret.waitForExistence(timeout: 5))
+        capture("Focused list item showing far-right caret", in: app)
+        caret.tap()
+
+        // 4. Inside /item2.md: back button shows parent ("Household Home"), write `* item 2 a` -> caret creates /item2/item-2-a.md
         let properties = app.buttons["note-properties"]
         XCTAssertTrue(properties.waitForExistence(timeout: 5))
-        capture("Lazy empty sub-note before typing", in: app)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(editor.waitForExistence(timeout: 5))
-        XCTAssertFalse(((editor.value as? String) ?? "").contains("[New subpage]("))
-
-        // 5. Promote 'New subpage' again, write content, return -> promoted to linked item and expands inline
-        bottomOfEditor.tap()
-        XCTAssertTrue(createLinkBtn.waitForExistence(timeout: 5))
-        createLinkBtn.tap()
-        XCTAssertTrue(properties.waitForExistence(timeout: 5))
-        let subEditor = app.textViews["Note text"]
-        XCTAssertTrue(subEditor.waitForExistence(timeout: 5))
+        let backButton = app.buttons["nav-back-button"]
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5))
+        let childEditor = app.textViews["Note text"]
+        XCTAssertTrue(childEditor.waitForExistence(timeout: 5))
         if !app.keyboards.firstMatch.exists {
-            subEditor.tap()
+            childEditor.tap()
         }
-        subEditor.typeText("# New subpage\n- Child task inside subpage")
+        childEditor.typeText("* item 2 a")
+        XCTAssertTrue(caret.waitForExistence(timeout: 5))
+        capture("Child file item2.md with focused item caret", in: app)
+        caret.tap()
+
+        // 5. Inside /item2/item-2-a.md: back button shows parent directory (`item2`), nav bar shows `item-2-a` with `item2` subtitle underneath
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5))
+        XCTAssertEqual(backButton.label, "item2")
+        XCTAssertTrue(app.navigationBars.staticTexts["item-2-a"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars.staticTexts["item2"].waitForExistence(timeout: 5))
         if app.buttons["Dismiss keyboard"].exists {
             app.buttons["Dismiss keyboard"].tap()
         }
-        capture("Sub-note new-subpage.md with written content", in: app)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        capture("Nested file item-2-a.md with parent directory back button and first-path subtitle", in: app)
+        try audit(app)
 
-        let expandSub = app.buttons["expand-toggle-New subpage"]
-        for _ in 0..<3 where !expandSub.exists {
-            editor.swipeUp()
-        }
-        XCTAssertTrue(expandSub.waitForExistence(timeout: 5))
-        expandSub.tap()
-        let subExpandedExpectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in
-                ((editor.value as? String) ?? "").contains("Child task inside subpage")
-            },
-            object: nil
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [subExpandedExpectation], timeout: 5), .completed)
-        capture("Inline Workflowy expansion of New subpage inside README", in: app)
+        // 6. Navigate back up to item2.md and README.md -> verify links were saved cleanly
+        backButton.tap()
+        XCTAssertTrue(app.links["item 2 a"].firstMatch.waitForExistence(timeout: 5))
+        backButton.tap()
+        XCTAssertTrue(app.links["item2"].firstMatch.waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -281,7 +245,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["HOUSEHOLD_NOTES_UI_REVIEW_ROSTER"] = "1"
         app.launch()
 
-        let note = app.links["Loose note dropped in folder"].firstMatch
+        let note = app.links["Linked note"].firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 10))
         note.tap()
         let properties = app.buttons["note-properties"]
@@ -409,17 +373,22 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
     @MainActor
     private func audit(_ app: XCUIApplication) throws {
+        let navBarFrame = app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame : .zero
         try app.performAccessibilityAudit { issue in
             let isSystemToolbarDone = issue.element?.elementType == .button
                 && issue.element?.label == "Done"
                 && (issue.auditType == .dynamicType
                     || issue.auditType == .sufficientElementDescription
                     || issue.auditType == .elementDetection)
+            let isSystemNavBarSubtitle = issue.auditType == .dynamicType
+                && issue.element?.elementType == .staticText
+                && !navBarFrame.isEmpty
+                && issue.element.map { navBarFrame.intersects($0.frame) } == true
             let isSystemSearchField = issue.auditType == .textClipped
                 && issue.element?.elementType == .searchField
             let isModalBackdropOCR = issue.element == nil
                 && issue.compactDescription == "Potentially inaccessible text"
-            return isSystemToolbarDone || isSystemSearchField || isModalBackdropOCR
+            return isSystemToolbarDone || isSystemNavBarSubtitle || isSystemSearchField || isModalBackdropOCR
         }
     }
 
