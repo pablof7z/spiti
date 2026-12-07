@@ -215,16 +215,52 @@ struct HouseholdNotesApp: App {
                 store.setReviewRoster(Self.reviewRoster)
             }
             if reviewScenario == .sampleWorkspace, store.paths.isEmpty {
+                let sampleAssetPath = "assets/sample-kitchen.jpg"
+                if let sampleJPEG = Self.makeSamplePhotoJPEG() {
+                    try? store.saveAsset(path: sampleAssetPath, data: sampleJPEG)
+                }
+                let calendar = Calendar.current
+                let tomorrow = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date())
+                let inThreeDays = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 3, to: Date()) ?? Date())
+
                 store.edit("README.md", text: """
                 Household Home
-                Need to buy:
+                Need to buy: #home
                 - [ ] Shampoo
                 - [ ] Flight ticket
 
                 * item1
                 * [Linked note](3.md)
                 """)
-                store.edit("3.md", text: "Linked note\nOpens directly from README.")
+                store.edit("3.md", text: """
+                ---
+                due: \(inThreeDays)
+                ---
+                Linked note
+                Opens directly from README. #errands
+
+                ![Kitchen renovation](assets/sample-kitchen.jpg)
+                """)
+                store.edit("crm/maria-garcia.md", text: """
+                ---
+                due: \(tomorrow)
+                "phone": "+1-555-0142"
+                "email": "maria@example.com"
+                "role": "Plumber"
+                ---
+                # Maria Garcia
+
+                Fixed the kitchen sink quickly. #plumber #home
+                """)
+                store.edit("crm/dr-patel.md", text: """
+                ---
+                "phone": "+1-555-0188"
+                "role": "Pediatrician"
+                ---
+                # Dr. Patel
+
+                Main clinic on Oak Ave. #doctor #family
+                """)
             }
             return store
         }
@@ -240,6 +276,31 @@ struct HouseholdNotesApp: App {
 
     private func activate(_ coordinator: WorkspaceSyncCoordinator) {
         if case .ready(let previous) = loadState { previous.setActive(false) }
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["HOUSEHOLD_NOTES_UI_REVIEW_COLLABORATOR"] == "1" {
+            let body = NoteDocument(coordinator.store.text(for: WorkspacePath.rootReadme)).body
+            let ns = body as NSString
+            let target = ns.range(of: "Flight ticket")
+            let range = target.location != NSNotFound
+                ? target.location..<NSMaxRange(target)
+                : 0..<min(6, ns.length)
+            coordinator.setReviewLivePresence(
+                path: WorkspacePath.rootReadme,
+                markers: [
+                    LiveCollaboratorMarker(
+                        endpoint: "review-marina",
+                        name: "Marina",
+                        editing: true,
+                        range: range.upperBound..<range.upperBound,
+                        showNameUntil: ContinuousClock().now + .seconds(30)
+                    )
+                ],
+                highlights: [
+                    AuthoredRange(author: "Marina", range: range)
+                ]
+            )
+        }
+        #endif
         loadState = .ready(coordinator)
         coordinator.setActive(phase == .active)
     }
@@ -280,6 +341,23 @@ struct HouseholdNotesApp: App {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    private static func makeSamplePhotoJPEG() -> Data? {
+        let size = CGSize(width: 640, height: 420)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let image = renderer.image { ctx in
+            UIColor.systemTeal.withAlphaComponent(0.25).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor.systemTeal.setFill()
+            UIBezierPath(roundedRect: CGRect(x: 48, y: 48, width: 544, height: 324), cornerRadius: 28).fill()
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 44, weight: .bold),
+                .foregroundColor: UIColor.white,
+            ]
+            ("Kitchen Sample" as NSString).draw(at: CGPoint(x: 150, y: 180), withAttributes: attrs)
+        }
+        return WorkspaceMedia.prepareJPEGData(from: image)
+    }
+
     private static let reviewRoster: HouseholdRoster = {
         let kitchen = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
         let garden = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!

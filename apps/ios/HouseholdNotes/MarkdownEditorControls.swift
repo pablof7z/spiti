@@ -31,20 +31,44 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         let lineLocation: Int
     }
 
+    struct ImageSpan: Equatable {
+        let fullRange: NSRange
+        let lineRange: NSRange
+        let alt: String
+        let target: String
+        let resolvedAssetPath: String?
+        let displayHeight: CGFloat
+    }
+
+    enum ParsedLink {
+        case noteOrExternal(sourcePath: String, target: String, isExternal: Bool)
+        case tag(String)
+    }
+
     private(set) var document = NoteMarkdown("")
     private(set) var linkSpans: [LinkSpan] = []
+    private(set) var imageSpans: [ImageSpan] = []
     private var hidden = IndexSet()
     private var lastFont: UIFont?
     private var lastFocusedListLine: Int?
     private var lastSourcePath: String = ""
+    private var lastAssetTick: Int = -1
+    private var lastLayoutWidth: CGFloat = 0
 
-    private static let markdownLinkRegex = try! NSRegularExpression(pattern: #"\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)"#)
+    private static let markdownImageRegex = try! NSRegularExpression(pattern: #"!\[([^\[\]\r\n]*)\]\(([^)\r\n]+)\)"#)
+    private static let markdownLinkRegex = try! NSRegularExpression(pattern: #"(?<!\!)\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)"#)
     private static let bareFileLinkRegex = try! NSRegularExpression(pattern: #"(?<!\])\[([^\[\]\r\n]+\.md)\](?!\()"#, options: .caseInsensitive)
 
     static let linkColor = UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(red: 0.48, green: 0.68, blue: 1.0, alpha: 1)
             : UIColor(red: 0.16, green: 0.25, blue: 0.72, alpha: 1)
+    }
+
+    static let hashtagColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.42, green: 0.80, blue: 0.72, alpha: 1)
+            : UIColor(red: 0.04, green: 0.45, blue: 0.40, alpha: 1)
     }
 
     static let secondaryTextColor = UIColor { traits in
@@ -97,13 +121,41 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         return ("", url.absoluteString, true)
     }
 
-    func update(_ textView: UITextView, sourcePath: String, focusedListLine: Int?) {
+    static func makeTagURL(_ tag: String) -> URL? {
+        var components = URLComponents()
+        components.scheme = "household-note-tag"
+        components.host = "open"
+        components.queryItems = [URLQueryItem(name: "tag", value: tag)]
+        return components.url
+    }
+
+    static func parseURL(_ url: URL) -> ParsedLink? {
+        if url.scheme == "household-note-tag" {
+            guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  let tag = components.queryItems?.first(where: { $0.name == "tag" })?.value,
+                  !tag.isEmpty else { return nil }
+            return .tag(tag)
+        }
+        if let link = parseLinkURL(url) {
+            return .noteOrExternal(sourcePath: link.sourcePath, target: link.target, isExternal: link.isExternal)
+        }
+        return nil
+    }
+
+    func update(
+        _ textView: UITextView,
+        sourcePath: String,
+        focusedListLine: Int?,
+        assetTick: Int = 0,
+        imageProvider: ((String) -> UIImage?)? = nil
+    ) {
         guard textView.markedTextRange == nil else { return }
         let text = textView.text ?? ""
         let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: textView.traitCollection)
         let titleFont = Self.boldFont(for: .title1, compatibleWith: textView.traitCollection)
+        let availableWidth = max(200, textView.bounds.width - textView.textContainerInset.left - textView.textContainerInset.right)
         let changed = !document.source.utf16Equals(text)
-        guard changed || lastFont != font || lastFocusedListLine != focusedListLine || lastSourcePath != sourcePath else {
+        guard changed || lastFont != font || lastFocusedListLine != focusedListLine || lastSourcePath != sourcePath || lastAssetTick != assetTick || abs(lastLayoutWidth - availableWidth) > 2 else {
             updateTypingAttributes(in: textView, bodyFont: font, titleFont: titleFont)
             return
         }
@@ -111,19 +163,51 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         lastFont = font
         lastFocusedListLine = focusedListLine
         lastSourcePath = sourcePath
+        lastAssetTick = assetTick
+        lastLayoutWidth = availableWidth
 
         let nsText = text as NSString
         let allRange = NSRange(location: 0, length: nsText.length)
         let mentionRanges = document.mentionSpans.map(\.range)
         let codeRanges = document.codeSpans.map(\.range)
         var detectedLinks: [LinkSpan] = []
+        var detectedImages: [ImageSpan] = []
 
         func overlapsMentionOrCode(_ range: NSRange) -> Bool {
             mentionRanges.contains { NSIntersectionRange($0, range).length > 0 }
                 || codeRanges.contains { NSIntersectionRange($0, range).length > 0 }
         }
 
-        for match in Self.markdownLinkRegex.matches(in: text, range: allRange) where !overlapsMentionOrCode(match.range) {
+        for match in Self.markdownImageRegex.matches(in: text, range: allRange) where !overlapsMentionOrCode(match.range) {
+            let altRange = match.range(at: 1)
+            let targetRange = match.range(at: 2)
+            let alt = altRange.location != NSNotFound ? nsText.substring(with: altRange) : "Photo"
+            let target = nsText.substring(with: targetRange).trimmingCharacters(in: .whitespaces)
+            let resolved = WorkspacePath.resolveAssetLink(target, from: sourcePath)
+            let lineRange = nsText.lineRange(for: NSRange(location: match.range.location, length: 0))
+            let displayHeight: CGFloat
+            if let resolved, let image = imageProvider?(resolved), image.size.width > 0, image.size.height > 0 {
+                let ratio = image.size.height / image.size.width
+                displayHeight = min(260, max(120, round(availableWidth * ratio)))
+            } else {
+                displayHeight = 140
+            }
+            detectedImages.append(ImageSpan(
+                fullRange: match.range,
+                lineRange: lineRange,
+                alt: alt.isEmpty ? "Photo" : alt,
+                target: target,
+                resolvedAssetPath: resolved,
+                displayHeight: displayHeight
+            ))
+        }
+        imageSpans = detectedImages
+
+        func overlapsImage(_ range: NSRange) -> Bool {
+            detectedImages.contains { NSIntersectionRange($0.fullRange, range).length > 0 }
+        }
+
+        for match in Self.markdownLinkRegex.matches(in: text, range: allRange) where !overlapsMentionOrCode(match.range) && !overlapsImage(match.range) {
             let labelRange = match.range(at: 1)
             let targetRange = match.range(at: 2)
             let target = nsText.substring(with: targetRange).trimmingCharacters(in: .whitespaces)
@@ -139,7 +223,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
                 lineLocation: lineRange.location
             ))
         }
-        for match in Self.bareFileLinkRegex.matches(in: text, range: allRange) where !overlapsMentionOrCode(match.range) {
+        for match in Self.bareFileLinkRegex.matches(in: text, range: allRange) where !overlapsMentionOrCode(match.range) && !overlapsImage(match.range) {
             guard !detectedLinks.contains(where: { NSIntersectionRange($0.fullRange, match.range).length > 0 }) else { continue }
             let targetRange = match.range(at: 1)
             let target = nsText.substring(with: targetRange).trimmingCharacters(in: .whitespaces)
@@ -159,6 +243,12 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             let label = span.range(at: 1)
             suppressed.insert(integersIn: span.range.location..<label.location)
             suppressed.insert(integersIn: NSMaxRange(label)..<NSMaxRange(span.range))
+        }
+        for image in imageSpans {
+            // Keep 1 leading character (`!`) as invisible anchor so layoutManager keeps a line fragment for the image card.
+            if image.fullRange.length > 1 {
+                suppressed.insert(integersIn: (image.fullRange.location + 1)..<NSMaxRange(image.fullRange))
+            }
         }
         for link in linkSpans {
             if link.labelRange.location > link.fullRange.location {
@@ -319,6 +409,33 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
                 }
             }
 
+            // Style inline #hashtags across the note body and make them tappable to filter/search.
+            for (tagRange, tag) in WorkspaceHashtags.spans(in: text) where NSMaxRange(tagRange) <= storage.length {
+                let overlapsLink = linkSpans.contains { NSIntersectionRange($0.fullRange, tagRange).length > 0 }
+                let overlapsImg = imageSpans.contains { NSIntersectionRange($0.fullRange, tagRange).length > 0 }
+                guard !overlapsLink, !overlapsImg else { continue }
+                if let url = Self.makeTagURL(tag) {
+                    storage.addAttribute(.link, value: url, range: tagRange)
+                }
+                let base = storage.attribute(.font, at: tagRange.location, effectiveRange: nil) as? UIFont ?? font
+                storage.addAttributes([
+                    .foregroundColor: Self.hashtagColor,
+                    .font: Self.fontWithTraits(.traitBold, base: base),
+                ], range: tagRange)
+            }
+
+            // Reserve vertical layout space for inline Markdown images without mutating UTF-16 text.
+            for img in imageSpans where NSMaxRange(img.lineRange) <= storage.length {
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.paragraphSpacingBefore = 6
+                paragraph.paragraphSpacing = max(8, img.displayHeight - font.lineHeight + 14)
+                storage.addAttributes([
+                    .foregroundColor: UIColor.clear,
+                    .paragraphStyle: paragraph,
+                ], range: img.fullRange)
+                storage.addAttribute(.paragraphStyle, value: paragraph, range: img.lineRange)
+            }
+
             storage.endEditing()
             if hiddenChanged {
                 textView.layoutManager.invalidateGlyphs(forCharacterRange: full, changeInLength: 0, actualCharacterRange: nil)
@@ -440,8 +557,11 @@ final class MarkdownGutter: UIView {
 
     var onToggleChecklist: ((Int) -> Void)?
     var onTapFocusedCaret: ((Int) -> Void)?
+    var onTapImage: ((String, String) -> Void)?
 
     private var checkboxButtons: [Int: UIButton] = [:]
+    private var imageCardButtons: [Int: UIButton] = [:]
+    private var imageCardPaths: [Int: (path: String, alt: String)] = [:]
     private let trailingCaretButton = UIButton(type: .system)
     private var activeCaretLineLocation: Int?
     private var bulletMarkers: [(center: CGPoint, isLinked: Bool)] = []
@@ -508,10 +628,13 @@ final class MarkdownGutter: UIView {
     func update(
         document: NoteMarkdown,
         blocks: [MarkdownBlock],
+        imageSpans: [MarkdownPresentation.ImageSpan] = [],
+        imageProvider: ((String) -> UIImage?)? = nil,
         focusedListLine: Int?,
         in textView: UITextView
     ) {
         var visibleCheckboxes: Set<Int> = []
+        var visibleImages: Set<Int> = []
         bulletMarkers.removeAll()
         visibleListHits.removeAll()
         var foundCaretTarget = false
@@ -622,6 +745,33 @@ final class MarkdownGutter: UIView {
             }
         }
 
+        if !imageSpans.isEmpty && !textView.bounds.isEmpty {
+            let layout = textView.layoutManager
+            let container = textView.textContainer
+            let inset = textView.textContainerInset
+            layout.ensureLayout(for: container)
+            let cardWidth = max(120, textView.bounds.width - inset.left - inset.right)
+            for span in imageSpans {
+                guard span.fullRange.location < (textView.text as NSString).length else { continue }
+                let glyphIndex = layout.glyphIndexForCharacter(at: span.fullRange.location)
+                guard glyphIndex < layout.numberOfGlyphs else { continue }
+                let lineRect = layout.lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+                let origin = textView.convert(CGPoint(x: inset.left, y: lineRect.minY + inset.top), to: self)
+                let frame = CGRect(x: origin.x, y: origin.y, width: cardWidth, height: span.displayHeight)
+                guard frame.intersects(bounds.insetBy(dx: 0, dy: -40)) else { continue }
+                let key = span.fullRange.location
+                visibleImages.insert(key)
+                let loadedImage = span.resolvedAssetPath.flatMap { imageProvider?($0) }
+                updateImageCardButton(
+                    at: key,
+                    in: frame,
+                    image: loadedImage,
+                    assetPath: span.resolvedAssetPath ?? span.target,
+                    alt: span.alt
+                )
+            }
+        }
+
         if !foundCaretTarget {
             activeCaretLineLocation = nil
             trailingCaretButton.isHidden = true
@@ -630,8 +780,13 @@ final class MarkdownGutter: UIView {
         for location in Set(checkboxButtons.keys).subtracting(visibleCheckboxes) {
             checkboxButtons.removeValue(forKey: location)?.removeFromSuperview()
         }
+        for location in Set(imageCardButtons.keys).subtracting(visibleImages) {
+            imageCardButtons.removeValue(forKey: location)?.removeFromSuperview()
+            imageCardPaths.removeValue(forKey: location)
+        }
 
         var elements: [Any] = checkboxButtons.keys.sorted().compactMap { checkboxButtons[$0] }
+        elements.append(contentsOf: imageCardButtons.keys.sorted().compactMap { imageCardButtons[$0] })
         if !trailingCaretButton.isHidden {
             elements.append(trailingCaretButton)
         }
@@ -641,6 +796,9 @@ final class MarkdownGutter: UIView {
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         if !trailingCaretButton.isHidden && trailingCaretButton.frame.contains(point) {
+            return true
+        }
+        if imageCardButtons.values.contains(where: { $0.frame.contains(point) }) {
             return true
         }
         return checkboxButtons.values.contains { $0.frame.contains(point) }
@@ -706,15 +864,61 @@ final class MarkdownGutter: UIView {
         button.accessibilityIdentifier = "Checklist item"
         if button.frame != rect { button.frame = rect }
     }
+
+    private func updateImageCardButton(at location: Int, in rect: CGRect, image: UIImage?, assetPath: String, alt: String) {
+        let button: UIButton
+        if let existing = imageCardButtons[location] {
+            button = existing
+        } else {
+            button = UIButton(type: .custom)
+            button.clipsToBounds = true
+            button.layer.cornerRadius = 12
+            button.layer.borderWidth = 0.5
+            button.imageView?.contentMode = .scaleAspectFill
+            button.contentHorizontalAlignment = .fill
+            button.contentVerticalAlignment = .fill
+            button.accessibilityIdentifier = "inline-photo-card"
+            button.addAction(UIAction { [weak self] _ in
+                guard let self, let info = self.imageCardPaths[location] else { return }
+                self.onTapImage?(info.path, info.alt)
+            }, for: .touchUpInside)
+            addSubview(button)
+            imageCardButtons[location] = button
+        }
+        imageCardPaths[location] = (assetPath, alt)
+        button.layer.borderColor = UIColor.separator.cgColor
+        if let image {
+            button.backgroundColor = .secondarySystemBackground
+            if button.image(for: .normal) !== image {
+                button.setImage(image, for: .normal)
+            }
+            button.setTitle(nil, for: .normal)
+            button.imageView?.contentMode = .scaleAspectFill
+        } else {
+            button.backgroundColor = .secondarySystemBackground
+            let placeholder = UIImage(systemName: "photo", withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .regular))
+            button.setImage(placeholder, for: .normal)
+            button.tintColor = MarkdownPresentation.secondaryTextColor
+            button.imageView?.contentMode = .center
+            button.contentHorizontalAlignment = .center
+            button.contentVerticalAlignment = .center
+        }
+        button.accessibilityLabel = alt.isEmpty ? "Photo" : alt
+        button.accessibilityHint = "Opens photo full screen"
+        if button.frame != rect {
+            button.frame = rect
+        }
+    }
 }
 
-// MARK: - Minimal Keyboard Formatting Bar (Bold, Bullets, Checklist, Dismiss)
+// MARK: - Minimal Keyboard Formatting Bar (Bold, Bullets, Checklist, Photo, Dismiss)
 
 @MainActor
 final class MarkdownKeyboard: UIInputView {
     var onBold: (() -> Void)?
     var onBullet: (() -> Void)?
     var onChecklist: (() -> Void)?
+    var onInsertPhoto: (() -> Void)?
     var onDismissKeyboard: (() -> Void)?
 
     private let stack = UIStackView()
@@ -723,6 +927,11 @@ final class MarkdownKeyboard: UIInputView {
     private lazy var boldButton = makeActionButton(symbol: "bold", label: "Bold") { [weak self] in self?.onBold?() }
     private lazy var bulletsButton = makeActionButton(symbol: "list.bullet", label: "Bulleted List") { [weak self] in self?.onBullet?() }
     private lazy var checklistButton = makeActionButton(symbol: "checklist", label: "Checklist") { [weak self] in self?.onChecklist?() }
+    private lazy var photoButton: UIButton = {
+        let btn = makeActionButton(symbol: "photo.badge.plus", label: "Insert photo") { [weak self] in self?.onInsertPhoto?() }
+        btn.accessibilityIdentifier = "keyboard-insert-photo"
+        return btn
+    }()
     private lazy var dismissButton = makeActionButton(symbol: "keyboard.chevron.compact.down", label: "Dismiss keyboard") { [weak self] in self?.onDismissKeyboard?() }
 
     init() {
@@ -738,7 +947,7 @@ final class MarkdownKeyboard: UIInputView {
         let spacer = UIView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        for view in [boldButton, bulletsButton, checklistButton, spacer, dismissButton] {
+        for view in [boldButton, bulletsButton, checklistButton, photoButton, spacer, dismissButton] {
             stack.addArrangedSubview(view)
         }
         addSubview(stack)

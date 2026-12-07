@@ -29,7 +29,7 @@ targets:
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
             CFBundleURLSchemes: [household-notes]
-        NSCameraUsageDescription: Scan a Household Notes invite QR code.
+        NSCameraUsageDescription: Take photos to insert into notes or scan a Household Notes invite QR code.
         UILaunchScreen: {}
     settings:
       base:

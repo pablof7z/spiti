@@ -5,6 +5,7 @@ struct NotePropertiesView: View {
         case save(key: String, value: String, renaming: String?)
         case remove(key: String)
         case setPerson(field: NoteDocument.PersonField, reference: String?)
+        case setDueDate(String?)
 
         func applying(to source: String) throws -> String {
             let document = NoteDocument(source)
@@ -15,6 +16,8 @@ struct NotePropertiesView: View {
                 return try document.removingProperty(key: key)
             case .setPerson(let field, let reference):
                 return try document.settingPerson(field, reference: reference)
+            case .setDueDate(let isoDate):
+                return try document.settingDueDate(isoDate)
             }
         }
     }
@@ -35,6 +38,7 @@ struct NotePropertiesView: View {
         let document = NoteDocument(source)
         Form {
             if document.canEditProperties {
+                dueDateSection(document)
                 peopleSection(document)
                 customSection(document)
             } else {
@@ -58,6 +62,42 @@ struct NotePropertiesView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(issue ?? "")
+        }
+    }
+
+    private func dueDateSection(_ document: NoteDocument) -> some View {
+        Section {
+            if !document.canEditDueDate {
+                LabeledContent("Due date", value: "Preserved")
+            } else {
+                let hasDue = document.dueDate != nil
+                Toggle("Due date", isOn: Binding(
+                    get: { hasDue },
+                    set: { enabled in
+                        if enabled {
+                            apply(.setDueDate(NoteDocument.formatISODate(Date())))
+                        } else {
+                            apply(.setDueDate(nil))
+                        }
+                    }
+                ))
+                .accessibilityIdentifier("due-date-toggle")
+
+                if let currentDue = document.dueDate {
+                    DatePicker(
+                        "Date",
+                        selection: Binding(
+                            get: { currentDue },
+                            set: { apply(.setDueDate(NoteDocument.formatISODate($0))) }
+                        ),
+                        displayedComponents: .date
+                    )
+                    .accessibilityIdentifier("due-date-picker")
+                }
+            }
+        } footer: {
+            Text("Entries due within 7 days appear on Home.")
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -198,6 +238,20 @@ private struct PropertyEditor: View {
                 Section("Key") {
                     TextField("Property name", text: $key)
                         .accessibilityIdentifier("property-key")
+                    if property == nil {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(["phone", "email", "role", "address", "company"], id: \.self) { suggestion in
+                                    Button(suggestion) {
+                                        key = suggestion
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
                 }
                 Section("Value") {
                     TextField("Property value", text: $value, axis: .vertical)

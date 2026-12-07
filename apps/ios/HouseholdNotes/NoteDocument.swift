@@ -18,6 +18,16 @@ struct NoteDocument {
         }
     }
 
+    enum BuiltInField {
+        static func isDueKey(_ key: String) -> Bool {
+            NoteDocument.normalizedKey(key) == "due"
+        }
+
+        static func isReserved(_ key: String) -> Bool {
+            PersonField.contains(key: key) || isDueKey(key)
+        }
+    }
+
     enum EditError: LocalizedError {
         case unavailable
         case invalidKey
@@ -126,17 +136,85 @@ struct NoteDocument {
 
     var customProperties: [Property] {
         rows.compactMap { row in
-            guard let key = row.key, let value = row.value, !PersonField.contains(key: key) else { return nil }
+            guard let key = row.key, let value = row.value, !BuiltInField.isReserved(key) else { return nil }
             return Property(key: key, value: value)
         }
     }
 
     var hasUnsupportedProperties: Bool {
-        rows.contains { $0.key != nil && $0.value == nil }
+        rows.contains { $0.key != nil && $0.value == nil && !BuiltInField.isDueKey($0.key ?? "") }
     }
 
     var createdBy: String? { personValue(.createdBy) }
     var assignedTo: String? { personValue(.assignedTo) }
+
+    /// Frontmatter `due: YYYY-MM-DD` (supports both unquoted `2026-12-10` and quoted `"2026-12-10"`).
+    var dueDateString: String? {
+        guard let row = dueRow else { return nil }
+        if let value = row.value, Self.isValidISODate(value) { return value }
+        if let raw = Self.extractRawValue(from: row.line.text), Self.isValidISODate(raw) { return raw }
+        return nil
+    }
+
+    var dueDate: Date? {
+        dueDateString.flatMap { Self.parseISODate($0) }
+    }
+
+    var canEditDueDate: Bool {
+        guard let row = dueRow else { return canEditProperties }
+        return dueDateString != nil || row.value != nil
+    }
+
+    func propertyValue(forKey key: String) -> String? {
+        let target = Self.normalizedKey(key)
+        return rows.first(where: { $0.id == target })?.value
+    }
+
+    func settingDueDate(_ isoDate: String?) throws -> String {
+        if let isoDate {
+            guard Self.isValidISODate(isoDate) else { throw EditError.unsupportedProperty }
+        }
+        return try changingRawScalarProperty(key: dueRow?.key ?? "due", rawValue: isoDate, replacingKey: dueRow?.key)
+    }
+
+    static func formatISODate(_ date: Date, calendar: Calendar = .current) -> String {
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+        guard let y = comps.year, let m = comps.month, let d = comps.day else { return "" }
+        return String(format: "%04d-%02d-%02d", y, m, d)
+    }
+
+    static func parseISODate(_ string: String, calendar: Calendar = .current) -> Date? {
+        guard isValidISODate(string) else { return nil }
+        let parts = string.split(separator: "-")
+        guard parts.count == 3,
+              let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]) else { return nil }
+        var comps = DateComponents()
+        comps.calendar = calendar
+        comps.year = y
+        comps.month = m
+        comps.day = d
+        guard let date = calendar.date(from: comps) else { return nil }
+        let verify = calendar.dateComponents([.year, .month, .day], from: date)
+        guard verify.year == y, verify.month == m, verify.day == d else { return nil }
+        return date
+    }
+
+    static func isValidISODate(_ string: String) -> Bool {
+        let trimmed = string.trimmingCharacters(in: .whitespaces)
+        guard trimmed.count == 10 else { return false }
+        let chars = Array(trimmed)
+        guard chars[4] == "-", chars[7] == "-" else { return false }
+        let yStr = String(chars[0..<4]), mStr = String(chars[5..<7]), dStr = String(chars[8..<10])
+        guard let y = Int(yStr), let m = Int(mStr), let d = Int(dStr),
+              (1900...2200).contains(y), (1...12).contains(m), (1...31).contains(d) else { return false }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        var comps = DateComponents(year: y, month: m, day: d)
+        comps.calendar = cal
+        guard let date = cal.date(from: comps) else { return false }
+        let check = cal.dateComponents([.year, .month, .day], from: date)
+        return check.year == y && check.month == m && check.day == d
+    }
 
     func canEditPerson(_ field: PersonField) -> Bool {
         guard let row = personRow(field) else { return canEditProperties }
@@ -150,14 +228,17 @@ struct NoteDocument {
 
     func settingProperty(key: String, value: String, renaming oldKey: String? = nil) throws -> String {
         guard Self.isValidKey(key) else { throw EditError.invalidKey }
-        guard !PersonField.contains(key: key), oldKey.map(PersonField.contains(key:)) != true else {
+        if BuiltInField.isDueKey(key), oldKey == nil, Self.isValidISODate(value) {
+            return try settingDueDate(value)
+        }
+        guard !BuiltInField.isReserved(key), oldKey.map(BuiltInField.isReserved) != true else {
             throw EditError.reservedKey
         }
         return try changingProperty(key: key, value: value, replacingKey: oldKey)
     }
 
     func removingProperty(key: String) throws -> String {
-        guard !PersonField.contains(key: key) else { throw EditError.reservedKey }
+        guard !BuiltInField.isReserved(key) else { throw EditError.reservedKey }
         return try changingProperty(key: key, value: nil, replacingKey: key)
     }
 
@@ -180,6 +261,51 @@ struct NoteDocument {
 
     private func personRow(_ field: PersonField) -> Row? {
         rows.first { $0.id == Self.normalizedKey(field.rawValue) }
+    }
+
+    private var dueRow: Row? {
+        rows.first { $0.id == "due" }
+    }
+
+    private static func extractRawValue(from lineText: String) -> String? {
+        guard let colon = lineText.firstIndex(of: ":") else { return nil }
+        let tail = lineText[lineText.index(after: colon)...].trimmingCharacters(in: horizontalWhitespace)
+        let comment = tail.range(of: #"[ \t]+#"#, options: .regularExpression)
+        let value = String(tail[..<(comment?.lowerBound ?? tail.endIndex)]).trimmingCharacters(in: horizontalWhitespace)
+        return value.isEmpty ? nil : value
+    }
+
+    private func changingRawScalarProperty(key: String, rawValue: String?, replacingKey: String?) throws -> String {
+        var frontmatter: Frontmatter
+        switch header {
+        case .opaque: throw EditError.unavailable
+        case .editable(let existing): frontmatter = existing
+        case .absent:
+            let fence = Line(text: "---", ending: "\n")
+            frontmatter = Frontmatter(opening: fence, rows: [], closing: fence)
+        }
+
+        let previousID = replacingKey.map(Self.normalizedKey)
+        let index = previousID.flatMap { previous in frontmatter.rows.firstIndex { $0.id == previous } }
+        if let index, let existing = frontmatter.rows[index].key, BuiltInField.isDueKey(existing),
+           dueDateString == nil, frontmatter.rows[index].value == nil {
+            throw EditError.unsupportedProperty
+        }
+
+        if let rawValue {
+            let old = index.map { frontmatter.rows[$0] }
+            let text = "\(key): \(rawValue)"
+            let row = Row(line: Line(text: text, ending: old?.line.ending ?? frontmatter.opening.ending),
+                          key: key, value: nil)
+            if let index { frontmatter.rows[index] = row }
+            else { frontmatter.rows.append(row) }
+        } else {
+            guard let index else { return replacingBody(with: body) }
+            frontmatter.rows.remove(at: index)
+        }
+
+        if frontmatter.rows.isEmpty && !Self.startsWithFence(body) { return body }
+        return frontmatter.document(with: body)
     }
 
     private func changingProperty(key: String, value: String?, replacingKey: String?) throws -> String {

@@ -1,0 +1,250 @@
+import Foundation
+import NotesPeer
+import UIKit
+
+struct AuthoredRange: Equatable {
+    let author: String
+    let range: Range<Int>
+}
+
+struct TextSplice: Equatable {
+    let start: Int
+    let removed: Int
+    let inserted: Int
+
+    static func diff(from old: String, to new: String) -> TextSplice? {
+        let oldUnits = Array(old.utf16)
+        let newUnits = Array(new.utf16)
+        guard oldUnits != newUnits else { return nil }
+        var prefix = 0
+        let minCount = min(oldUnits.count, newUnits.count)
+        while prefix < minCount && oldUnits[prefix] == newUnits[prefix] {
+            prefix += 1
+        }
+        var oldEnd = oldUnits.count
+        var newEnd = newUnits.count
+        while oldEnd > prefix && newEnd > prefix && oldUnits[oldEnd - 1] == newUnits[newEnd - 1] {
+            oldEnd -= 1
+            newEnd -= 1
+        }
+        return TextSplice(start: prefix, removed: oldEnd - prefix, inserted: newEnd - prefix)
+    }
+}
+
+struct LiveEditHighlights: Equatable {
+    private(set) var ranges: [AuthoredRange] = []
+
+    mutating func clear() {
+        ranges = []
+    }
+
+    mutating func apply(splice: TextSplice, author: String?) {
+        let start = splice.start
+        let end = start + splice.removed
+        let delta = splice.inserted - splice.removed
+
+        ranges = ranges.flatMap { highlight -> [AuthoredRange] in
+            var survivors: [AuthoredRange] = []
+            let prefixEnd = min(start, highlight.range.upperBound)
+            if highlight.range.lowerBound < prefixEnd {
+                survivors.append(AuthoredRange(author: highlight.author, range: highlight.range.lowerBound..<prefixEnd))
+            }
+            let suffixStart = max(end, highlight.range.lowerBound)
+            if suffixStart < highlight.range.upperBound {
+                survivors.append(AuthoredRange(
+                    author: highlight.author,
+                    range: (suffixStart + delta)..<(highlight.range.upperBound + delta)
+                ))
+            }
+            return survivors
+        }
+
+        if splice.inserted > 0, let author, !author.isEmpty {
+            ranges.append(AuthoredRange(author: author, range: start..<(start + splice.inserted)))
+        }
+
+        let sorted = ranges.sorted { $0.range.lowerBound < $1.range.lowerBound }
+        ranges = []
+        for highlight in sorted {
+            if let last = ranges.last,
+               last.author == highlight.author,
+               last.range.upperBound == highlight.range.lowerBound {
+                ranges[ranges.count - 1] = AuthoredRange(
+                    author: last.author,
+                    range: last.range.lowerBound..<highlight.range.upperBound
+                )
+            } else {
+                ranges.append(highlight)
+            }
+        }
+        if ranges.count > 256 {
+            ranges.removeFirst(ranges.count - 256)
+        }
+    }
+}
+
+enum LiveCursor {
+    static func boundary(atOrBefore offset: Int, in text: String) -> Int {
+        let ns = text as NSString
+        let clamped = max(0, min(offset, ns.length))
+        guard clamped < ns.length else { return ns.length }
+        let composed = ns.rangeOfComposedCharacterSequence(at: clamped)
+        return composed.location
+    }
+
+    static func project(_ selection: Range<Int>, from old: String, to new: String) -> Range<Int>? {
+        guard let splice = TextSplice.diff(from: old, to: new) else { return selection }
+        let delta = splice.inserted - splice.removed
+        let lower = projectOffset(selection.lowerBound, splice: splice, delta: delta)
+        let upper = projectOffset(selection.upperBound, splice: splice, delta: delta)
+        let safeLower = boundary(atOrBefore: lower, in: new)
+        let safeUpper = max(safeLower, boundary(atOrBefore: upper, in: new))
+        return safeLower..<safeUpper
+    }
+
+    private static func projectOffset(_ offset: Int, splice: TextSplice, delta: Int) -> Int {
+        if offset <= splice.start { return offset }
+        if offset >= splice.start + splice.removed { return offset + delta }
+        return splice.start + splice.inserted
+    }
+}
+
+struct LiveCollaboratorMarker: Equatable {
+    let endpoint: String
+    let name: String
+    let editing: Bool
+    let range: Range<Int>
+    let showNameUntil: ContinuousClock.Instant
+}
+
+@MainActor
+final class CollaboratorMarkerOverlay: UIView {
+    private weak var textView: UITextView?
+    private var markers: [LiveCollaboratorMarker] = []
+    private var highlights: [AuthoredRange] = []
+    private var fadeTask: Task<Void, Never>?
+    private let clock = ContinuousClock()
+
+    init(textView: UITextView) {
+        self.textView = textView
+        super.init(frame: .zero)
+        isOpaque = false
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        clipsToBounds = true
+        contentMode = .redraw
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(textView:)") }
+
+    func update(markers: [LiveCollaboratorMarker], highlights: [AuthoredRange]) {
+        guard self.markers != markers || self.highlights != highlights else { return }
+        self.markers = markers
+        self.highlights = highlights
+        setNeedsDisplay()
+        fadeTask?.cancel()
+        let deadlines = Set(markers.map(\.showNameUntil)).filter { $0 > clock.now }.sorted()
+        guard !deadlines.isEmpty else { return }
+        fadeTask = Task { @MainActor [weak self, clock] in
+            for deadline in deadlines {
+                do {
+                    try await clock.sleep(until: deadline - .milliseconds(200))
+                    for _ in 0..<5 {
+                        self?.setNeedsDisplay()
+                        try await Task.sleep(for: .milliseconds(50))
+                    }
+                } catch { return }
+            }
+        }
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let textView, textView.markedTextRange == nil else { return }
+        let viewport = bounds.insetBy(dx: 2, dy: 2)
+        let localCaret = textView.selectedTextRange.map {
+            textView.textInputView.convert(textView.caretRect(for: $0.end), to: self)
+        }
+        let body = (textView.text ?? "") as NSString
+
+        for highlight in highlights where highlight.range.upperBound <= body.length {
+            let offsets = NSRange(location: highlight.range.lowerBound, length: highlight.range.count)
+            let color = CollaboratorColor.forName(highlight.author).withAlphaComponent(0.14)
+            body.enumerateSubstrings(in: offsets, options: [.byLines, .substringNotRequired]) { _, line, _, _ in
+                let visible = NSIntersectionRange(line, offsets)
+                if visible.length > 0,
+                   let range = self.textRange(visible.location..<NSMaxRange(visible), in: textView) {
+                    self.paint(range, in: textView, color: color)
+                }
+            }
+        }
+
+        for marker in markers {
+            let clampedStart = min(marker.range.lowerBound, body.length)
+            let clampedEnd = min(max(clampedStart, marker.range.upperBound), body.length)
+            guard let range = textRange(clampedStart..<clampedEnd, in: textView) else { continue }
+            let color = CollaboratorColor.forName(marker.name)
+            if clampedEnd > clampedStart {
+                paint(range, in: textView, color: color.withAlphaComponent(0.24))
+            }
+            let caret = textView.textInputView.convert(textView.caretRect(for: range.end), to: self)
+            guard caret.intersects(viewport) else { continue }
+            color.setFill()
+            UIBezierPath(rect: CGRect(x: caret.midX - 1, y: caret.minY, width: 2, height: caret.height)).fill()
+            UIBezierPath(roundedRect: CGRect(x: caret.midX - 2, y: caret.minY - 1, width: 4, height: 3),
+                         cornerRadius: 1).fill()
+            drawName(marker, at: caret, avoiding: localCaret, inside: viewport)
+        }
+    }
+
+    private func textRange(_ offsets: Range<Int>, in textView: UITextView) -> UITextRange? {
+        guard let start = textView.position(from: textView.beginningOfDocument, offset: offsets.lowerBound),
+              let end = textView.position(from: textView.beginningOfDocument, offset: offsets.upperBound),
+              textView.offset(from: textView.beginningOfDocument, to: start) == offsets.lowerBound,
+              textView.offset(from: textView.beginningOfDocument, to: end) == offsets.upperBound else { return nil }
+        return textView.textRange(from: start, to: end)
+    }
+
+    private func paint(_ range: UITextRange, in textView: UITextView, color: UIColor) {
+        color.setFill()
+        for selection in textView.selectionRects(for: range) where !selection.rect.isEmpty {
+            let highlight = textView.textInputView.convert(selection.rect, to: self)
+            UIBezierPath(roundedRect: highlight, cornerRadius: 3).fill()
+        }
+    }
+
+    private func drawName(_ marker: LiveCollaboratorMarker, at caret: CGRect, avoiding localCaret: CGRect?, inside viewport: CGRect) {
+        let time = clock.now.duration(to: marker.showNameUntil)
+        guard time > .zero else { return }
+        let alpha: CGFloat = UIAccessibility.isReduceMotionEnabled
+            ? 1
+            : min(1, CGFloat(Double(time.components.attoseconds) / 2e17 + Double(time.components.seconds) * 5))
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        let font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+            for: .systemFont(ofSize: 12, weight: .semibold),
+            maximumPointSize: 18
+        )
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: UIColor.label.withAlphaComponent(alpha),
+            .paragraphStyle: style,
+        ]
+        let name = marker.name as NSString
+        let width = min(viewport.width * 0.6, name.size(withAttributes: attributes).width + 12)
+        let height = font.lineHeight + 5
+        guard width > 12 else { return }
+        let x = min(max(viewport.minX, caret.midX + 4), viewport.maxX - width)
+        var y = caret.minY - height - 2
+        let tagAbove = CGRect(x: x, y: y, width: width, height: height)
+        if y < viewport.minY || localCaret.map({ $0.insetBy(dx: -8, dy: -10).intersects(tagAbove) }) == true {
+            y = caret.maxY + 2
+        }
+        guard y + height <= viewport.maxY else { return }
+        let tag = CGRect(x: x, y: y, width: width, height: height)
+        UIColor.secondarySystemBackground.withAlphaComponent(alpha).setFill()
+        UIBezierPath(roundedRect: tag, cornerRadius: 5).fill()
+        CollaboratorColor.forName(marker.name).withAlphaComponent(0.20 * alpha).setFill()
+        UIBezierPath(roundedRect: tag, cornerRadius: 5).fill()
+        name.draw(in: tag.insetBy(dx: 6, dy: 2), withAttributes: attributes)
+    }
+}

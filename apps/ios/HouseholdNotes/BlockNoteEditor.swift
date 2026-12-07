@@ -6,10 +6,23 @@ struct BlockNoteEditor: UIViewControllerRepresentable {
     let body: String
     let autoFocus: Bool
     let focusTitleTrigger: Int
+    let assetRevisionTick: Int
+    let pendingInsertToken: Int
+    let pendingInsertText: String?
+    let liveMarkers: [LiveCollaboratorMarker]
+    let liveHighlights: [AuthoredRange]
+    let localCollaboratorColor: UIColor
+    let directoryCards: [WorkspaceEntrySummary]
+    let imageProvider: (String) -> UIImage?
     let onEdit: (String) -> Void
     let onCreateOrOpenSubNote: (MarkdownBlock) -> Void
     let onOpenLinkedTarget: (String, Bool) -> Void
+    let onOpenTag: (String) -> Void
+    let onTapImage: (String, String) -> Void
+    let onInsertPhoto: () -> Void
+    let onOpenDirectoryCard: (String) -> Void
     let onFocusChange: (Bool) -> Void
+    let onSelectionChange: (Range<Int>?) -> Void
 
     func makeUIViewController(context: Context) -> BlockNoteEditorController {
         let controller = BlockNoteEditorController()
@@ -35,11 +48,15 @@ final class BlockNoteEditorController: UIViewController,
 
     private let textView = MarkdownTextView(usingTextLayoutManager: false)
     private let presentation = MarkdownPresentation()
+    private lazy var markerOverlay = CollaboratorMarkerOverlay(textView: textView)
     private let gutter = MarkdownGutter()
     private let keyboard = MarkdownKeyboard()
     private let placeholderLabel = UILabel()
     private let impactHaptic = UIImpactFeedbackGenerator(style: .medium)
     private let selectionHaptic = UISelectionFeedbackGenerator()
+
+    private var footerHostingController: UIHostingController<DirectoryCardsFooterView>?
+    private var directoryCards: [WorkspaceEntrySummary] = []
 
     private var dragGesture: UILongPressGestureRecognizer!
     private var activeDrag: ActiveDrag?
@@ -51,13 +68,23 @@ final class BlockNoteEditorController: UIViewController,
     private var autoFocus = false
     private var didAutoFocus = false
     private var lastFocusTitleTrigger = 0
+    private var lastInsertToken = 0
+    private var assetRevisionTick = 0
+    private var liveMarkers: [LiveCollaboratorMarker] = []
+    private var liveHighlights: [AuthoredRange] = []
     private var isProgrammaticUpdate = false
     private var isUpdatingFromLocalEdit = false
 
+    private var imageProvider: ((String) -> UIImage?)?
     private var onEdit: ((String) -> Void)?
     private var onCreateOrOpenSubNote: ((MarkdownBlock) -> Void)?
     private var onOpenLinkedTarget: ((String, Bool) -> Void)?
+    private var onOpenTag: ((String) -> Void)?
+    private var onTapImage: ((String, String) -> Void)?
+    private var onInsertPhoto: (() -> Void)?
+    private var onOpenDirectoryCard: ((String) -> Void)?
     private var onFocusChange: ((Bool) -> Void)?
+    private var onSelectionChange: ((Range<Int>?) -> Void)?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -79,12 +106,18 @@ final class BlockNoteEditorController: UIViewController,
         textView.accessibilityLabel = "Note text"
         textView.accessibilityIdentifier = "Note text"
 
+        markerOverlay.translatesAutoresizingMaskIntoConstraints = false
+
         gutter.translatesAutoresizingMaskIntoConstraints = false
         gutter.onToggleChecklist = { [weak self] markerLocation in
             self?.toggleChecklist(atMarkerLocation: markerLocation)
         }
         gutter.onTapFocusedCaret = { [weak self] lineLocation in
             self?.handleCaretTap(atLineLocation: lineLocation)
+        }
+        gutter.onTapImage = { [weak self] assetPath, alt in
+            self?.view.endEditing(true)
+            self?.onTapImage?(assetPath, alt)
         }
 
         placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -97,6 +130,7 @@ final class BlockNoteEditorController: UIViewController,
 
         view.addSubview(textView)
         view.addSubview(placeholderLabel)
+        view.addSubview(markerOverlay)
         view.addSubview(gutter)
 
         NSLayoutConstraint.activate([
@@ -104,6 +138,11 @@ final class BlockNoteEditorController: UIViewController,
             textView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             textView.topAnchor.constraint(equalTo: view.topAnchor),
             textView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            markerOverlay.leadingAnchor.constraint(equalTo: textView.leadingAnchor),
+            markerOverlay.trailingAnchor.constraint(equalTo: textView.trailingAnchor),
+            markerOverlay.topAnchor.constraint(equalTo: textView.topAnchor),
+            markerOverlay.bottomAnchor.constraint(equalTo: textView.bottomAnchor),
 
             gutter.leadingAnchor.constraint(equalTo: textView.leadingAnchor),
             gutter.trailingAnchor.constraint(equalTo: textView.trailingAnchor),
@@ -123,14 +162,25 @@ final class BlockNoteEditorController: UIViewController,
         wireKeyboardActions()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.refreshPresentationAndGutter()
+            self.layoutDirectoryCardsFooter()
         }
 
         syncTextIfNeeded(force: true)
+        updateDirectoryCardsFooter()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        gutter.update(document: presentation.document, blocks: blocks, focusedListLine: currentFocusedListLine(), in: textView)
+        gutter.update(
+            document: presentation.document,
+            blocks: blocks,
+            imageSpans: presentation.imageSpans,
+            imageProvider: imageProvider,
+            focusedListLine: currentFocusedListLine(),
+            in: textView
+        )
+        markerOverlay.setNeedsDisplay()
+        layoutDirectoryCardsFooter()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -144,32 +194,125 @@ final class BlockNoteEditorController: UIViewController,
     func configure(from parent: BlockNoteEditor) {
         let pathChanged = self.path != parent.path
         let bodyChanged = self.latestBody != parent.body
+        let assetChanged = self.assetRevisionTick != parent.assetRevisionTick
+        let cardsChanged = self.directoryCards != parent.directoryCards
 
         self.path = parent.path
         self.latestBody = parent.body
         self.autoFocus = parent.autoFocus
+        self.assetRevisionTick = parent.assetRevisionTick
+        self.liveMarkers = parent.liveMarkers
+        self.liveHighlights = parent.liveHighlights
+        self.directoryCards = parent.directoryCards
+        self.imageProvider = parent.imageProvider
         self.onEdit = parent.onEdit
         self.onCreateOrOpenSubNote = parent.onCreateOrOpenSubNote
         self.onOpenLinkedTarget = parent.onOpenLinkedTarget
+        self.onOpenTag = parent.onOpenTag
+        self.onTapImage = parent.onTapImage
+        self.onInsertPhoto = parent.onInsertPhoto
+        self.onOpenDirectoryCard = parent.onOpenDirectoryCard
         self.onFocusChange = parent.onFocusChange
+        self.onSelectionChange = parent.onSelectionChange
 
         if pathChanged {
             self.didAutoFocus = false
         }
 
-        if isViewLoaded && (pathChanged || bodyChanged) {
-            if !isUpdatingFromLocalEdit {
-                syncTextIfNeeded(force: pathChanged)
-            }
-        }
+        if isViewLoaded {
+            textView.tintColor = parent.localCollaboratorColor
 
-        if lastFocusTitleTrigger != parent.focusTitleTrigger {
-            lastFocusTitleTrigger = parent.focusTitleTrigger
-            if isViewLoaded {
+            // When a deferred `+` draft saves to its sluggified path, the body is already identical:
+            // avoid resetting textView/selection so typing continues uninterrupted without losing keystrokes.
+            let isSeamlessDraftPromotion = pathChanged && !bodyChanged && (textView.text ?? "") == parent.body
+            if (pathChanged || bodyChanged) && !isSeamlessDraftPromotion {
+                if !isUpdatingFromLocalEdit {
+                    syncTextIfNeeded(force: pathChanged)
+                }
+            } else if assetChanged || isSeamlessDraftPromotion {
+                refreshPresentationAndGutter()
+            }
+
+            markerOverlay.update(markers: liveMarkers, highlights: liveHighlights)
+
+            if cardsChanged || pathChanged {
+                updateDirectoryCardsFooter()
+            } else {
+                layoutDirectoryCardsFooter()
+            }
+
+            if lastInsertToken != parent.pendingInsertToken {
+                lastInsertToken = parent.pendingInsertToken
+                if let snippet = parent.pendingInsertText, !snippet.isEmpty {
+                    insertSnippetAtCursor(snippet)
+                }
+            }
+
+            if lastFocusTitleTrigger != parent.focusTitleTrigger {
+                lastFocusTitleTrigger = parent.focusTitleTrigger
                 let titleRange = presentation.document.titleSelectionRange()
                 textView.becomeFirstResponder()
                 textView.selectedRange = titleRange
             }
+        }
+    }
+
+    // MARK: - Directory File Cards Footer (Single Scroll Surface under README.md)
+
+    private func updateDirectoryCardsFooter() {
+        guard isViewLoaded else { return }
+        if directoryCards.isEmpty {
+            if let hosting = footerHostingController {
+                hosting.willMove(toParent: nil)
+                hosting.view.removeFromSuperview()
+                hosting.removeFromParent()
+                footerHostingController = nil
+            }
+            if textView.textContainerInset.bottom != 200 {
+                textView.textContainerInset.bottom = 200
+            }
+            return
+        }
+
+        let footerView = DirectoryCardsFooterView(cards: directoryCards) { [weak self] targetPath in
+            self?.view.endEditing(true)
+            self?.onOpenDirectoryCard?(targetPath)
+        }
+
+        if let hosting = footerHostingController {
+            hosting.rootView = footerView
+        } else {
+            let hosting = UIHostingController(rootView: footerView)
+            hosting.view.backgroundColor = .clear
+            hosting.view.isOpaque = false
+            hosting.safeAreaRegions = []
+            addChild(hosting)
+            textView.addSubview(hosting.view)
+            hosting.didMove(toParent: self)
+            footerHostingController = hosting
+        }
+        layoutDirectoryCardsFooter()
+    }
+
+    private func layoutDirectoryCardsFooter() {
+        guard isViewLoaded, let hosting = footerHostingController, !directoryCards.isEmpty else { return }
+        let width = textView.bounds.width
+        guard width > 0 else { return }
+
+        textView.layoutManager.ensureLayout(for: textView.textContainer)
+        let used = textView.layoutManager.usedRect(for: textView.textContainer)
+        let textBottomY = max(used.maxY + textView.textContainerInset.top, 88)
+        let footerTopY = textBottomY + 28
+
+        let fitting = hosting.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
+        let footerHeight = max(60, ceil(fitting.height))
+        let targetFrame = CGRect(x: 0, y: footerTopY, width: width, height: footerHeight)
+        if hosting.view.frame != targetFrame {
+            hosting.view.frame = targetFrame
+        }
+        let desiredBottomInset = footerHeight + 120
+        if abs(textView.textContainerInset.bottom - desiredBottomInset) > 1 {
+            textView.textContainerInset.bottom = desiredBottomInset
         }
     }
 
@@ -198,11 +341,25 @@ final class BlockNoteEditorController: UIViewController,
         let currentText = textView.text ?? ""
         if force || currentText != latestBody {
             let previousSelection = desiredSelection ?? textView.selectedRange
+            let projectedSelection: NSRange
+            if desiredSelection != nil {
+                projectedSelection = previousSelection
+            } else if previousSelection.location != NSNotFound {
+                let oldRange = previousSelection.location..<(previousSelection.location + previousSelection.length)
+                if let mapped = LiveCursor.project(oldRange, from: currentText, to: latestBody) {
+                    projectedSelection = NSRange(location: mapped.lowerBound, length: mapped.count)
+                } else {
+                    projectedSelection = NSRange(location: LiveCursor.boundary(atOrBefore: previousSelection.location, in: latestBody), length: 0)
+                }
+            } else {
+                projectedSelection = NSRange(location: 0, length: 0)
+            }
+
             isProgrammaticUpdate = true
             textView.text = latestBody
             let maxLen = (latestBody as NSString).length
-            let clampedLoc = max(0, min(previousSelection.location, maxLen))
-            let clampedLen = max(0, min(previousSelection.length, maxLen - clampedLoc))
+            let clampedLoc = max(0, min(projectedSelection.location, maxLen))
+            let clampedLen = max(0, min(projectedSelection.length, maxLen - clampedLoc))
             textView.selectedRange = NSRange(location: clampedLoc, length: clampedLen)
             isProgrammaticUpdate = false
         } else if let desiredSelection {
@@ -214,6 +371,7 @@ final class BlockNoteEditorController: UIViewController,
 
         blocks = MarkdownBlocks.parse(textView.text ?? "")
         refreshPresentationAndGutter()
+        layoutDirectoryCardsFooter()
     }
 
     private func refreshPresentationAndGutter() {
@@ -223,13 +381,32 @@ final class BlockNoteEditorController: UIViewController,
         placeholderLabel.isHidden = !(textView.text ?? "").isEmpty
 
         let focusedLine = currentFocusedListLine()
-        presentation.update(textView, sourcePath: path, focusedListLine: focusedLine)
-        // Re-evaluate once presentation.document is up-to-date.
+        presentation.update(
+            textView,
+            sourcePath: path,
+            focusedListLine: focusedLine,
+            assetTick: assetRevisionTick,
+            imageProvider: imageProvider
+        )
         let verifiedFocusedLine = currentFocusedListLine()
         if verifiedFocusedLine != focusedLine {
-            presentation.update(textView, sourcePath: path, focusedListLine: verifiedFocusedLine)
+            presentation.update(
+                textView,
+                sourcePath: path,
+                focusedListLine: verifiedFocusedLine,
+                assetTick: assetRevisionTick,
+                imageProvider: imageProvider
+            )
         }
-        gutter.update(document: presentation.document, blocks: blocks, focusedListLine: verifiedFocusedLine, in: textView)
+        gutter.update(
+            document: presentation.document,
+            blocks: blocks,
+            imageSpans: presentation.imageSpans,
+            imageProvider: imageProvider,
+            focusedListLine: verifiedFocusedLine,
+            in: textView
+        )
+        markerOverlay.setNeedsDisplay()
         keyboard.updateActiveFormats(presentation.document.activeFormats(at: textView.selectedRange))
     }
 
@@ -241,7 +418,27 @@ final class BlockNoteEditorController: UIViewController,
         keyboard.onBold = { [weak self] in self?.applyBold() }
         keyboard.onBullet = { [weak self] in self?.toggleListKind(.bullet) }
         keyboard.onChecklist = { [weak self] in self?.toggleListKind(.checklist(false)) }
+        keyboard.onInsertPhoto = { [weak self] in self?.onInsertPhoto?() }
         keyboard.onDismissKeyboard = { [weak self] in self?.view.endEditing(true) }
+    }
+
+    private func insertSnippetAtCursor(_ snippet: String) {
+        let current = (textView.text ?? "") as NSString
+        let sel = textView.selectedRange
+        let insertLoc = sel.location == NSNotFound ? current.length : min(sel.location, current.length)
+        let insertLen = sel.location == NSNotFound ? 0 : min(sel.length, current.length - insertLoc)
+        let needsLeadingNewline = insertLoc > 0 && current.character(at: insertLoc - 1) != 0x0A
+        let needsTrailingNewline = (insertLoc + insertLen) < current.length
+            && current.character(at: insertLoc + insertLen) != 0x0A
+        let wrapped = (needsLeadingNewline ? "\n" : "") + snippet + (needsTrailingNewline ? "\n" : "\n")
+        let updated = current.replacingCharacters(in: NSRange(location: insertLoc, length: insertLen), with: wrapped)
+        let newCursor = insertLoc + (wrapped as NSString).length
+
+        latestBody = updated
+        isUpdatingFromLocalEdit = true
+        onEdit?(updated)
+        isUpdatingFromLocalEdit = false
+        syncTextIfNeeded(force: true, desiredSelection: NSRange(location: newCursor, length: 0))
     }
 
     private func applyMarkdownEdit(_ edit: MarkdownEdit) {
@@ -268,9 +465,73 @@ final class BlockNoteEditorController: UIViewController,
         applyMarkdownEdit(edit)
     }
 
+    private func lineScreenRect(atLineLocation lineLocation: Int) -> CGRect? {
+        let ns = (textView.text ?? "") as NSString
+        guard lineLocation >= 0, lineLocation < ns.length else { return nil }
+        let layout = textView.layoutManager
+        layout.ensureLayout(for: textView.textContainer)
+        let glyphIndex = layout.glyphIndexForCharacter(at: lineLocation)
+        guard glyphIndex < layout.numberOfGlyphs else { return nil }
+        let frag = layout.lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+        let inset = textView.textContainerInset
+        let inTextView = CGRect(x: 0, y: frag.minY + inset.top - 4, width: textView.bounds.width, height: frag.height + 8)
+        return textView.convert(inTextView, to: view)
+    }
+
     private func toggleChecklist(atMarkerLocation markerLocation: Int) {
-        guard let edit = presentation.document.checklistEdit(marker: markerLocation, selection: textView.selectedRange) else { return }
-        applyMarkdownEdit(edit)
+        let ns = latestBody as NSString
+        guard markerLocation >= 0, markerLocation <= ns.length else { return }
+        let lineRange = ns.lineRange(for: NSRange(location: min(markerLocation, max(0, ns.length - 1)), length: 0))
+
+        guard let sorted = MarkdownBlocks.toggleAndSortChecklist(in: latestBody, atLineLocation: lineRange.location) else {
+            if let edit = presentation.document.checklistEdit(marker: markerLocation, selection: textView.selectedRange) {
+                applyMarkdownEdit(edit)
+            }
+            return
+        }
+
+        let shouldAnimate = sorted.didReorder && !UIAccessibility.isReduceMotionEnabled
+        let oldRect = shouldAnimate ? lineScreenRect(atLineLocation: sorted.movedFromLine) : nil
+        let snapshotView: UIView?
+        if let oldRect, oldRect.intersects(view.bounds) {
+            let clamped = oldRect.intersection(view.bounds)
+            snapshotView = clamped.isEmpty ? nil : view.resizableSnapshotView(from: clamped, afterScreenUpdates: false, withCapInsets: .zero)
+            snapshotView?.frame = clamped
+        } else {
+            snapshotView = nil
+        }
+
+        let previousSelection = textView.selectedRange
+        latestBody = sorted.body
+        isUpdatingFromLocalEdit = true
+        onEdit?(sorted.body)
+        isUpdatingFromLocalEdit = false
+        syncTextIfNeeded(force: true, desiredSelection: previousSelection)
+
+        if let snapshot = snapshotView,
+           let newRect = lineScreenRect(atLineLocation: sorted.movedToLine) {
+            snapshot.layer.cornerRadius = 8
+            snapshot.layer.shadowColor = UIColor.black.cgColor
+            snapshot.layer.shadowOpacity = 0.10
+            snapshot.layer.shadowRadius = 6
+            snapshot.layer.shadowOffset = CGSize(width: 0, height: 2)
+            snapshot.isUserInteractionEnabled = false
+            view.addSubview(snapshot)
+
+            let targetOrigin = CGPoint(x: snapshot.frame.minX, y: newRect.minY)
+            UIView.animate(
+                withDuration: 0.30,
+                delay: 0,
+                usingSpringWithDamping: 0.86,
+                initialSpringVelocity: 0.35,
+                options: [.allowUserInteraction, .curveEaseInOut]
+            ) {
+                snapshot.frame.origin = targetOrigin
+                snapshot.alpha = 0.25
+            } completion: { _ in
+                snapshot.removeFromSuperview()
+            }
+        }
     }
 
     private func handleCaretTap(atLineLocation lineLocation: Int) {
@@ -284,15 +545,26 @@ final class BlockNoteEditorController: UIViewController,
         }
     }
 
+    private func reportSelection() {
+        let sel = textView.selectedRange
+        guard textView.isFirstResponder, textView.markedTextRange == nil, sel.location != NSNotFound else {
+            onSelectionChange?(nil)
+            return
+        }
+        onSelectionChange?(sel.location..<(sel.location + sel.length))
+    }
+
     // MARK: - UITextViewDelegate
 
     func textViewDidBeginEditing(_ textView: UITextView) {
         onFocusChange?(true)
+        reportSelection()
         refreshPresentationAndGutter()
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
         onFocusChange?(false)
+        onSelectionChange?(nil)
         refreshPresentationAndGutter()
     }
 
@@ -304,15 +576,36 @@ final class BlockNoteEditorController: UIViewController,
             textView.selectedRange = normalized
             isProgrammaticUpdate = false
         }
+        reportSelection()
         refreshPresentationAndGutter()
     }
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
         guard !isProgrammaticUpdate, textView.markedTextRange == nil else { return true }
 
-        if text == "\n", let edit = presentation.document.returnEdit(at: range) {
-            applyMarkdownEdit(edit)
-            return false
+        if text == "\n" {
+            // If the caret sits at the visual end of a Markdown link (`[label](target)`),
+            // advance past the hidden `](target)` suffix so Return never splits link syntax onto the next line.
+            var effectiveRange = range
+            if range.length == 0,
+               let link = presentation.linkSpans.first(where: {
+                   range.location >= NSMaxRange($0.labelRange) && range.location < NSMaxRange($0.fullRange)
+               }) {
+                effectiveRange = NSRange(location: NSMaxRange(link.fullRange), length: 0)
+            }
+            if let edit = presentation.document.returnEdit(at: effectiveRange) {
+                applyMarkdownEdit(edit)
+                return false
+            }
+            if effectiveRange != range {
+                let edit = MarkdownEdit(
+                    range: effectiveRange,
+                    replacement: "\n",
+                    selection: NSRange(location: effectiveRange.location + 1, length: 0)
+                )
+                applyMarkdownEdit(edit)
+                return false
+            }
         }
         if text.isEmpty && range.length == 1 && textView.selectedRange.length == 0,
            let edit = presentation.document.backspaceEdit(at: textView.selectedRange) {
@@ -334,11 +627,21 @@ final class BlockNoteEditorController: UIViewController,
         isUpdatingFromLocalEdit = true
         onEdit?(liveText)
         isUpdatingFromLocalEdit = false
+        reportSelection()
         refreshPresentationAndGutter()
+        layoutDirectoryCardsFooter()
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        gutter.update(document: presentation.document, blocks: blocks, focusedListLine: currentFocusedListLine(), in: textView)
+        gutter.update(
+            document: presentation.document,
+            blocks: blocks,
+            imageSpans: presentation.imageSpans,
+            imageProvider: imageProvider,
+            focusedListLine: currentFocusedListLine(),
+            in: textView
+        )
+        markerOverlay.setNeedsDisplay()
     }
 
     func textView(
@@ -347,12 +650,17 @@ final class BlockNoteEditorController: UIViewController,
         defaultAction: UIAction
     ) -> UIAction? {
         guard case .link(let url) = textItem.content,
-              let parsed = MarkdownPresentation.parseLinkURL(url) else {
+              let parsed = MarkdownPresentation.parseURL(url) else {
             return defaultAction
         }
         return UIAction { [weak self] _ in
             self?.view.endEditing(true)
-            self?.onOpenLinkedTarget?(parsed.target, parsed.isExternal)
+            switch parsed {
+            case .noteOrExternal(_, let target, let isExternal):
+                self?.onOpenLinkedTarget?(target, isExternal)
+            case .tag(let tag):
+                self?.onOpenTag?(tag)
+            }
         }
     }
 
@@ -418,41 +726,37 @@ final class BlockNoteEditorController: UIViewController,
     private func showDragPreview(label: String, atY y: CGFloat) {
         dragPreviewView?.removeFromSuperview()
         let pill = UILabel()
-        pill.text = "  • \(label.isEmpty ? "List item" : label)  "
-        pill.font = UIFont.preferredFont(forTextStyle: .body)
+        pill.text = "  \(label)  "
+        pill.font = UIFont.preferredFont(forTextStyle: .callout)
         pill.textColor = .label
-        pill.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.95)
+        pill.backgroundColor = .secondarySystemBackground
         pill.layer.cornerRadius = 10
         pill.layer.masksToBounds = true
-        pill.layer.borderWidth = 0.5
-        pill.layer.borderColor = UIColor.separator.cgColor
+        pill.layer.borderWidth = 1
+        pill.layer.borderColor = UIColor.systemBlue.withAlphaComponent(0.5).cgColor
         pill.sizeToFit()
-        let width = min(view.bounds.width - 40, max(120, pill.bounds.width + 12))
-        let height = max(36, pill.bounds.height + 12)
-        pill.frame = CGRect(x: 20, y: y - height / 2, width: width, height: height)
-        pill.alpha = 0.94
+        let width = min(view.bounds.width - 48, max(120, pill.bounds.width + 16))
+        pill.frame = CGRect(x: 24, y: y - 20, width: width, height: 38)
+        pill.alpha = 0.96
         view.addSubview(pill)
         dragPreviewView = pill
     }
 
     private func updateDragPreview(atY y: CGFloat) {
         guard let pill = dragPreviewView else { return }
-        pill.center = CGPoint(x: pill.center.x, y: y)
+        pill.center.y = max(44, min(view.bounds.height - 44, y))
     }
 
     private func updateDragTarget(atY y: CGFloat) {
         guard var drag = activeDrag else { return }
-        let candidates = gutter.visibleListHits.filter { !drag.subtreeRange.contains($0.blockIndex) }
-        guard let nearest = candidates.min(by: { abs($0.lineRect.midY - y) < abs($1.lineRect.midY - y) }) else {
-            drag.targetBlockIndex = nil
+        let hits = gutter.visibleListHits
+        guard !hits.isEmpty else { return }
+        if let closest = hits.min(by: { abs($0.lineRect.midY - y) < abs($1.lineRect.midY - y) }) {
+            drag.targetBlockIndex = closest.blockIndex
             activeDrag = drag
-            gutter.hideDropIndicator()
-            return
+            let indicatorY = closest.blockIndex > drag.sourceBlockIndex ? closest.lineRect.maxY : closest.lineRect.minY
+            gutter.showDropIndicator(atY: indicatorY, leadingX: 20)
         }
-        drag.targetBlockIndex = nearest.blockIndex
-        activeDrag = drag
-        let indicatorY = y < nearest.lineRect.midY ? nearest.lineRect.minY : nearest.lineRect.maxY
-        gutter.showDropIndicator(atY: indicatorY, leadingX: max(20, nearest.markerRect.minX))
     }
 
     private func cleanupDrag() {
@@ -460,5 +764,107 @@ final class BlockNoteEditorController: UIViewController,
         dragPreviewView?.removeFromSuperview()
         dragPreviewView = nil
         gutter.hideDropIndicator()
+    }
+}
+
+private struct DirectoryCardsFooterView: View {
+    let cards: [WorkspaceEntrySummary]
+    let onSelect: (String) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Divider()
+                .padding(.bottom, 4)
+
+            Text("Files in This Folder")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(HighContrastTint.secondaryText)
+                .textCase(.uppercase)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+
+            VStack(spacing: 10) {
+                ForEach(cards) { card in
+                    Button {
+                        onSelect(card.path)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if typeSize.isAccessibilitySize {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(card.title)
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    if card.updatedAt > .distantPast {
+                                        Text(WorkspaceEntryRow.relativeTimestamp(for: card.updatedAt))
+                                            .font(.caption)
+                                            .foregroundStyle(HighContrastTint.secondaryText)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            } else {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Text(card.title)
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 8)
+                                    if card.updatedAt > .distantPast {
+                                        Text(WorkspaceEntryRow.relativeTimestamp(for: card.updatedAt))
+                                            .font(.caption)
+                                            .foregroundStyle(HighContrastTint.secondaryText)
+                                            .fixedSize(horizontal: true, vertical: true)
+                                    }
+                                }
+                            }
+                            if let preview = card.preview {
+                                Text(preview)
+                                    .font(.subheadline)
+                                    .foregroundStyle(HighContrastTint.secondaryText)
+                                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if card.dueDate != nil || !card.tags.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if let due = card.dueLabel() {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: due.isOverdue ? "exclamationmark.circle.fill" : "calendar")
+                                            Text(due.text)
+                                        }
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(due.isOverdue ? HighContrastTint.overdueText : (due.isToday ? HighContrastTint.todayText : HighContrastTint.linkText))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    if !card.tags.isEmpty {
+                                        Text(card.tags.prefix(3).map { "#\($0)" }.joined(separator: " "))
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(Color(MarkdownPresentation.hashtagColor))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color(.secondarySystemBackground))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(Color(.separator).opacity(0.45), lineWidth: 0.5)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("directory-card-\(card.path)")
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 16)
     }
 }

@@ -531,6 +531,128 @@ enum MarkdownBlocks {
         }
     }
 
+    struct ChecklistSortResult: Equatable {
+        let body: String
+        let movedFromLine: Int
+        let movedToLine: Int
+        let didReorder: Bool
+    }
+
+    static func toggleAndSortChecklist(in body: String, atLineLocation lineLocation: Int) -> ChecklistSortResult? {
+        let blocks = parse(body)
+        let hasSyntheticTrailing = body.hasSuffix("\n") && blocks.last?.kind == .paragraph && blocks.last?.rawText.isEmpty == true
+        let contentCount = hasSyntheticTrailing ? blocks.count - 1 : blocks.count
+        guard let toggledIndex = blocks.prefix(contentCount).firstIndex(where: { $0.rawRange.location == lineLocation }),
+              case .checklist(let wasChecked, let targetIndent) = blocks[toggledIndex].kind else {
+            return nil
+        }
+
+        // 1. Toggle the checkbox character in place.
+        let newChecked = !wasChecked
+        var rawLines = blocks.prefix(contentCount).map(\.rawText)
+        let originalLine = rawLines[toggledIndex]
+        guard let bracketRange = originalLine.range(of: wasChecked ? "[x]" : "[ ]", options: .caseInsensitive) else {
+            return nil
+        }
+        rawLines[toggledIndex] = originalLine.replacingCharacters(in: bracketRange, with: newChecked ? "[x]" : "[ ]")
+
+        // 2. Find contiguous checklist run at `targetIndent` (carrying deeper child subtrees with each sibling).
+        var runStart = toggledIndex
+        while runStart > 0 {
+            let prev = blocks[runStart - 1]
+            if prev.isListItem && prev.indentLevel > targetIndent {
+                runStart -= 1
+            } else if case .checklist(_, let ind) = prev.kind, ind == targetIndent {
+                runStart -= 1
+            } else {
+                break
+            }
+        }
+        // Ensure runStart actually sits on a sibling at targetIndent.
+        while runStart < toggledIndex {
+            if case .checklist(_, let ind) = blocks[runStart].kind, ind == targetIndent { break }
+            runStart += 1
+        }
+
+        var runEnd = toggledIndex
+        while runEnd < contentCount {
+            let cur = blocks[runEnd]
+            if case .checklist(_, let ind) = cur.kind, ind == targetIndent {
+                runEnd = min(contentCount, subtreeRange(at: runEnd, in: blocks).upperBound)
+            } else {
+                break
+            }
+        }
+
+        // 3. Slice the run into sibling groups (each group = sibling + its deeper child lines).
+        struct Group {
+            let startIndex: Int
+            let lines: [String]
+            let isChecked: Bool
+            let isToggled: Bool
+        }
+        var groups: [Group] = []
+        var cursor = runStart
+        while cursor < runEnd {
+            let sub = subtreeRange(at: cursor, in: blocks)
+            let clampedEnd = min(sub.upperBound, runEnd)
+            let isToggled = (cursor == toggledIndex)
+            let checked: Bool
+            if isToggled {
+                checked = newChecked
+            } else if case .checklist(let c, _) = blocks[cursor].kind {
+                checked = c
+            } else {
+                checked = false
+            }
+            groups.append(Group(
+                startIndex: cursor,
+                lines: Array(rawLines[cursor..<clampedEnd]),
+                isChecked: checked,
+                isToggled: isToggled
+            ))
+            cursor = clampedEnd
+        }
+
+        // 4. Partition: unchecked items stay at top, checked items go to the bottom.
+        var unchecked = groups.filter { !$0.isChecked && !$0.isToggled }
+        var checked = groups.filter { $0.isChecked && !$0.isToggled }
+        if let toggledGroup = groups.first(where: \.isToggled) {
+            if newChecked {
+                checked.append(toggledGroup)
+            } else {
+                unchecked.append(toggledGroup)
+            }
+        }
+        let ordered = unchecked + checked
+        let didReorder = ordered.map(\.startIndex) != groups.map(\.startIndex)
+
+        let reorderedLines = ordered.flatMap(\.lines)
+        rawLines.replaceSubrange(runStart..<runEnd, with: reorderedLines)
+
+        var newToggledBlockIndex = runStart
+        for g in ordered {
+            if g.isToggled { break }
+            newToggledBlockIndex += g.lines.count
+        }
+
+        var result = rawLines.joined(separator: "\n")
+        if hasSyntheticTrailing {
+            result += "\n"
+        }
+
+        var newLineLocation = 0
+        for idx in 0..<newToggledBlockIndex {
+            newLineLocation += (rawLines[idx] as NSString).length + 1
+        }
+        return ChecklistSortResult(
+            body: result,
+            movedFromLine: lineLocation,
+            movedToLine: newLineLocation,
+            didReorder: didReorder
+        )
+    }
+
     private static func indentLevel(_ indent: String) -> Int {
         var cols = 0
         for ch in indent { cols += (ch == "\t") ? 2 : 1 }

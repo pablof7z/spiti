@@ -10,6 +10,8 @@ final class WorkspaceSyncCoordinator: ObservableObject {
 
     @Published private(set) var status: Status
     @Published private(set) var collaborators: [PeerPresence] = []
+    @Published private(set) var liveMarkers: [LiveCollaboratorMarker] = []
+    @Published private(set) var liveHighlights: [AuthoredRange] = []
     let store: WorkspaceStore
     let sharingEnabled: Bool
     private var active = false
@@ -17,12 +19,20 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     private var wakeup: AsyncStream<Void>.Continuation?
     private var openPath: String?
     private var editing = false
+    private var selectionRange: Range<Int>?
+    private var highlightsState = LiveEditHighlights()
+    private var lastPeerSelection: [String: (Range<Int>, ContinuousClock.Instant)] = [:]
+    private let clock = ContinuousClock()
+    private var reviewOverridePath: String?
 
     init(store: WorkspaceStore, sharingEnabled: Bool) {
         self.store = store
         self.sharingEnabled = sharingEnabled
         self.status = sharingEnabled ? .waiting : .localOnly
         store.didSave = { [weak self] in self?.wakeup?.yield(()) }
+        store.didReloadFromRemote = { [weak self] previous, updated in
+            self?.handleRemoteReload(previous: previous, updated: updated)
+        }
     }
 
     var canIssueInvite: Bool {
@@ -86,23 +96,135 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         }
     }
 
-    func showNote(_ path: String, editing: Bool) {
+    func showNote(_ path: String, editing: Bool, selection: Range<Int>? = nil) {
+        if openPath != path {
+            highlightsState.clear()
+            lastPeerSelection.removeAll()
+            if reviewOverridePath != path {
+                liveMarkers = []
+                liveHighlights = []
+                if reviewOverridePath != nil {
+                    collaborators = []
+                }
+            }
+        }
         openPath = path
         self.editing = editing
+        self.selectionRange = selection
+        if reviewOverridePath == path {
+            applyReviewOverrideIfNeeded()
+        }
         refreshActivity()
         wakeup?.yield(())
+    }
+
+    func updateLocalSelection(_ selection: Range<Int>?, for path: String) {
+        guard openPath == path, selectionRange != selection else { return }
+        selectionRange = selection
+        refreshActivity()
+    }
+
+    func recordLocalBodyEdit(from oldBody: String, to newBody: String, for path: String) {
+        guard openPath == path, let splice = TextSplice.diff(from: oldBody, to: newBody) else { return }
+        highlightsState.apply(splice: splice, author: nil)
+        if reviewOverridePath != path {
+            liveHighlights = highlightsState.ranges
+        }
     }
 
     func hideNote(_ path: String) {
         guard openPath == path else { return }
         openPath = nil
+        selectionRange = nil
         collaborators = []
+        highlightsState.clear()
+        lastPeerSelection.removeAll()
+        liveMarkers = []
+        liveHighlights = []
         refreshActivity()
     }
 
     private func refreshActivity() {
-        store.notes?.setOpenNote(path: active ? openPath : nil, name: store.displayName, editing: editing)
+        let start = selectionRange.map { UInt32(max(0, $0.lowerBound)) }
+        let end = selectionRange.map { UInt32(max(0, $0.upperBound)) }
+        store.notes?.setOpenNote(
+            path: active ? openPath : nil,
+            name: store.displayName,
+            editing: editing,
+            selectionStart: start,
+            selectionEnd: end
+        )
     }
+
+    private func handleRemoteReload(previous: [String: String], updated: [String: String]) {
+        guard let openPath, reviewOverridePath != openPath else { return }
+        let oldBody = NoteDocument(previous[openPath] ?? "").body
+        let newBody = NoteDocument(updated[openPath] ?? "").body
+        guard let splice = TextSplice.diff(from: oldBody, to: newBody) else { return }
+        let activeAuthor = collaborators.first(where: \.editing)?.name ?? collaborators.first?.name
+        highlightsState.apply(splice: splice, author: activeAuthor)
+        liveHighlights = highlightsState.ranges
+    }
+
+    private func updateLiveMarkers(from peers: [PeerPresence]) {
+        guard reviewOverridePath == nil || reviewOverridePath != openPath else { return }
+        let now = clock.now
+        var nextMarkers: [LiveCollaboratorMarker] = []
+        var activeEndpoints = Set<String>()
+        for peer in peers {
+            activeEndpoints.insert(peer.endpoint)
+            guard let start = peer.selectionStart else { continue }
+            let lower = Int(start)
+            let upper = Int(peer.selectionEnd ?? start)
+            let range = min(lower, upper)..<max(lower, upper)
+            let showUntil: ContinuousClock.Instant
+            if let prev = lastPeerSelection[peer.endpoint] {
+                showUntil = (prev.0 != range || peer.editing) ? (now + .seconds(3)) : prev.1
+            } else {
+                showUntil = now + .seconds(3)
+            }
+            lastPeerSelection[peer.endpoint] = (range, showUntil)
+            nextMarkers.append(LiveCollaboratorMarker(
+                endpoint: peer.endpoint,
+                name: peer.name,
+                editing: peer.editing,
+                range: range,
+                showNameUntil: showUntil
+            ))
+        }
+        lastPeerSelection = lastPeerSelection.filter { activeEndpoints.contains($0.key) }
+        if liveMarkers != nextMarkers {
+            liveMarkers = nextMarkers
+        }
+    }
+
+    private var savedReviewMarkers: [LiveCollaboratorMarker] = []
+    private var savedReviewHighlights: [AuthoredRange] = []
+
+    private func applyReviewOverrideIfNeeded() {
+        liveMarkers = savedReviewMarkers
+        liveHighlights = savedReviewHighlights
+        collaborators = savedReviewMarkers.map {
+            PeerPresence(
+                endpoint: $0.endpoint,
+                name: $0.name,
+                editing: $0.editing,
+                selectionStart: UInt32($0.range.lowerBound),
+                selectionEnd: UInt32($0.range.upperBound)
+            )
+        }
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    func setReviewLivePresence(path: String, markers: [LiveCollaboratorMarker], highlights: [AuthoredRange]) {
+        reviewOverridePath = path
+        savedReviewMarkers = markers
+        savedReviewHighlights = highlights
+        if openPath == path {
+            applyReviewOverrideIfNeeded()
+        }
+    }
+    #endif
 
     private func restart() {
         running?.cancel()
@@ -114,7 +236,10 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         running = Task { [weak self] in
             let timer = Task {
                 while !Task.isCancelled {
-                    try await Task.sleep(for: .seconds(2))
+                    let interval: Duration = (self?.editing == true || !(self?.collaborators.isEmpty ?? true))
+                        ? .seconds(1)
+                        : .seconds(2)
+                    try await Task.sleep(for: interval)
                     continuation.yield(())
                 }
             }
@@ -131,6 +256,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 } catch WorkspaceError.ApprovalRequired {
                     self.status = .approvalRequired
                     self.collaborators = []
+                    self.liveMarkers = []
                     break
                 } catch {
                     if Task.isCancelled { break }
@@ -139,6 +265,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 }
                 let peers = notes.collaborators()
                 if self.collaborators != peers { self.collaborators = peers }
+                self.updateLiveMarkers(from: peers)
             }
         }
     }

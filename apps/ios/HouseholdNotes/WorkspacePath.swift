@@ -3,8 +3,63 @@ import NotesPeer
 
 enum WorkspacePath {
     static let rootReadme = "README.md"
+    static let crmDirectory = "crm"
+    static let assetsDirectory = "assets"
+    static let supportedImageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "heic"]
+
     static func normalize(_ input: String) -> String? {
         normalizeNotePath(path: input)
+    }
+
+    static func normalizeAsset(_ input: String) -> String? {
+        normalizeAssetPath(path: input)
+    }
+
+    static func isCRMPath(_ path: String) -> Bool {
+        let lower = path.lowercased()
+        return lower.hasPrefix("\(crmDirectory)/") && !isReadme(path)
+    }
+
+    static func isSupportedImagePath(_ path: String) -> Bool {
+        guard let dot = path.lastIndex(of: ".") else { return false }
+        let ext = String(path[path.index(after: dot)...]).lowercased()
+        return supportedImageExtensions.contains(ext)
+    }
+
+    static func resolveAssetLink(_ rawTarget: String, from sourcePath: String) -> String? {
+        var target = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty, !isExternalURL(target) else { return nil }
+        if target.hasPrefix("<"), target.hasSuffix(">"), target.count >= 2 {
+            target = String(target.dropFirst().dropLast())
+        }
+        if let hash = target.firstIndex(of: "#") {
+            target = String(target[..<hash])
+        }
+        if let query = target.firstIndex(of: "?") {
+            target = String(target[..<query])
+        }
+        target = target.removingPercentEncoding ?? target
+        guard !target.isEmpty, !target.contains("\\"), !target.contains("\0") else { return nil }
+
+        let isRootRelative = target.hasPrefix("/")
+        var stack: [String] = isRootRelative
+            ? []
+            : parentDirectory(of: sourcePath).split(separator: "/").map(String.init)
+        let parts = target.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        for part in parts {
+            if part == "." { continue }
+            if part == ".." {
+                guard !stack.isEmpty else { return nil }
+                stack.removeLast()
+            } else {
+                if part.hasPrefix(".") || part.contains(":") { return nil }
+                stack.append(part)
+            }
+        }
+        guard !stack.isEmpty else { return nil }
+        let joined = stack.joined(separator: "/")
+        guard isSupportedImagePath(joined) else { return nil }
+        return normalizeAsset(joined)
     }
 
     static func isReadme(_ path: String) -> Bool {

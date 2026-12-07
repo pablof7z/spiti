@@ -34,9 +34,18 @@ final class NotesFolder {
         try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
     }
 
+    struct ReadResult {
+        let files: [String: String]
+        let modifiedAt: [String: Date]
+    }
+
     func read() throws -> [String: String] {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
-        let urls: [String: URL] = try coordinatedRead(url) { root in
+        try readWithMetadata().files
+    }
+
+    func readWithMetadata() throws -> ReadResult {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        let entries: [String: (url: URL, modifiedAt: Date)] = try coordinatedRead(url) { root in
             guard try root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
                   manager.isWritableFile(atPath: root.path) else { throw NotesFolderError.unavailable }
             var enumerationError: Error?
@@ -51,7 +60,7 @@ final class NotesFolder {
             ) else { throw NotesFolderError.unavailable }
 
             let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-            var files: [String: URL] = [:]
+            var files: [String: (URL, Date)] = [:]
             for case let file as URL in enumerator {
                 let resources = try file.resourceValues(forKeys: keys)
                 if resources.isSymbolicLink == true {
@@ -62,19 +71,57 @@ final class NotesFolder {
                       file.path.hasPrefix(prefix),
                       let path = WorkspacePath.normalize(String(file.path.dropFirst(prefix.count)))
                 else { continue }
-                files[path] = file
+                files[path] = (file, resources.contentModificationDate ?? .distantPast)
             }
             if let enumerationError { throw enumerationError }
             return files
         }
-        let markdown = try urls.mapValues { file in
-            try coordinatedRead(file) { readable in
+        var markdown: [String: String] = [:]
+        var modifiedAt: [String: Date] = [:]
+        var urls: [String: URL] = [:]
+        for (path, entry) in entries {
+            markdown[path] = try coordinatedRead(entry.url) { readable in
                 try validatePath(readable)
                 return try String(contentsOf: readable, encoding: .utf8)
             }
+            modifiedAt[path] = entry.modifiedAt
+            urls[path] = entry.url
         }
         fileURLs = urls
-        return markdown
+        return ReadResult(files: markdown, modifiedAt: modifiedAt)
+    }
+
+    func readAsset(at path: String) throws -> Data? {
+        guard let normalized = WorkspacePath.normalizeAsset(path) else { return nil }
+        let target = url.appendingPathComponent(normalized, isDirectory: false)
+        try validatePath(target)
+        guard manager.fileExists(atPath: target.path) else { return nil }
+        return try coordinatedRead(target) { readable in
+            try validatePath(readable)
+            return try Data(contentsOf: readable)
+        }
+    }
+
+    func writeAsset(_ data: Data, to path: String) throws {
+        guard let normalized = WorkspacePath.normalizeAsset(path) else { throw NotesFolderError.unavailable }
+        let destination = url.appendingPathComponent(normalized, isDirectory: false)
+        try validatePath(destination)
+        let parent = destination.deletingLastPathComponent()
+        if !manager.fileExists(atPath: parent.path) {
+            try manager.createDirectory(at: parent, withIntermediateDirectories: true)
+        }
+        var coordinationError: NSError?
+        var result: Result<Void, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: destination, options: .forReplacing,
+                                       error: &coordinationError) { writable in
+            result = Result {
+                try self.validatePath(writable)
+                try data.write(to: writable, options: .atomic)
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw NotesFolderError.unavailable }
+        try result.get()
     }
 
     func write(_ text: String, to path: String, replacing previous: String?) throws {

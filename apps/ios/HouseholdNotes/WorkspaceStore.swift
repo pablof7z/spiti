@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import NotesPeer
+import UIKit
 
 struct WorkspaceSearchResult: Equatable, Identifiable, Hashable {
     let path: String
@@ -15,6 +16,7 @@ struct WorkspaceSearchResult: Equatable, Identifiable, Hashable {
 final class WorkspaceStore: ObservableObject {
     @Published private(set) var paths: [String] = []
     @Published private(set) var revisionTick = 0
+    @Published private(set) var assetRevisionTick = 0
     @Published private(set) var displayName = ""
     @Published private(set) var roster: HouseholdRoster?
     @Published private(set) var groupName: String?
@@ -26,11 +28,16 @@ final class WorkspaceStore: ObservableObject {
     private let nameURL: URL
     private let beforeSave: ((String) throws -> Void)?
     private var markdown: [String: String] = [:]
+    private var modifiedAtByPath: [String: Date] = [:]
+    private var cachedAssets: [String: Data] = [:]
     private var failedDrafts: [String: String] = [:]
     private var fileConflicts: Set<String> = []
     private var failedLinkSaves: [String: (String) -> Void] = [:]
+    private var cachedIndexTick = -1
+    private var cachedIndex = WorkspaceIndex(entries: [], allTags: [], crmTags: [])
 
     var didSave: (() -> Void)?
+    var didReloadFromRemote: (([String: String], [String: String]) -> Void)?
 
     init(rootDirectory: URL, folder: NotesFolder? = nil, beforeSave: ((String) throws -> Void)? = nil) throws {
         try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true,
@@ -49,14 +56,28 @@ final class WorkspaceStore: ObservableObject {
 
     func reload() throws {
         if let folder {
-            var files = try folder.read()
-            for path in failedDrafts.keys { files[path] = markdown[path] }
-            updateFiles(files)
+            let result = try folder.readWithMetadata()
+            var files = result.files
+            var dates = result.modifiedAt
+            for path in failedDrafts.keys {
+                files[path] = markdown[path]
+                if dates[path] == nil { dates[path] = modifiedAtByPath[path] ?? Date() }
+            }
+            updateFiles(files, modifiedAt: dates)
             return
         }
         guard let notes else { return }
         let saved = try notes.notes()
+        let previous = markdown
         let files = Dictionary(saved.map { ($0.path, $0.markdown) }, uniquingKeysWith: { first, _ in first })
+        var dates: [String: Date] = [:]
+        for note in saved {
+            if note.updatedAtMs > 0 {
+                dates[note.path] = Date(timeIntervalSince1970: TimeInterval(note.updatedAtMs) / 1000.0)
+            } else {
+                dates[note.path] = modifiedAtByPath[note.path] ?? .distantPast
+            }
+        }
         let pending = Set(saved.filter(\.pending).map(\.path))
         let remoteRoster = try notes.roster().map { replica in
             HouseholdRoster(currentMemberID: replica.currentMemberId.flatMap(UUID.init(uuidString:)),
@@ -67,7 +88,24 @@ final class WorkspaceStore: ObservableObject {
         }
         let name = try notes.groupName()
         if groupName != name { groupName = name }
-        updateFiles(files)
+        let changed = (previous != files)
+        updateFiles(files, modifiedAt: dates)
+        if changed {
+            didReloadFromRemote?(previous, files)
+        }
+        if let peerAssets = try? notes.assets() {
+            var assetUpdated = false
+            for asset in peerAssets {
+                if cachedAssets[asset.path] != asset.bytes {
+                    cachedAssets[asset.path] = asset.bytes
+                    WorkspaceMedia.clearCache(for: asset.path)
+                    assetUpdated = true
+                }
+            }
+            if assetUpdated {
+                assetRevisionTick += 1
+            }
+        }
         if pendingPaths != pending { pendingPaths = pending }
         if let remoteRoster, roster != remoteRoster { roster = remoteRoster }
     }
@@ -85,6 +123,11 @@ final class WorkspaceStore: ObservableObject {
         for (path, draft) in drafts where !savedPaths.contains(path) {
             try localNotes.saveNote(path: path, markdown: draft)
         }
+        if let savedAssets = try? notes.assets() {
+            for asset in savedAssets {
+                try? localNotes.saveAsset(path: asset.path, bytes: asset.bytes)
+            }
+        }
         if !displayName.isEmpty { try local.setDisplayName(displayName) }
         try local.reload()
     }
@@ -99,13 +142,89 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    private func updateFiles(_ files: [String: String]) {
-        if markdown != files {
+    private func updateFiles(_ files: [String: String], modifiedAt: [String: Date]) {
+        if markdown != files || modifiedAtByPath != modifiedAt {
             markdown = files
+            modifiedAtByPath = modifiedAt
             paths = files.keys.sorted()
             revisionTick += 1
         }
     }
+
+    var index: WorkspaceIndex {
+        if cachedIndexTick != revisionTick {
+            cachedIndex = WorkspaceIndex.build(
+                paths: paths,
+                textForPath: { self.text(for: $0) },
+                modifiedAtForPath: { self.modifiedAt(for: $0) }
+            )
+            cachedIndexTick = revisionTick
+        }
+        return cachedIndex
+    }
+
+    func modifiedAt(for rawPath: String) -> Date {
+        guard let path = notePath(rawPath) else { return .distantPast }
+        return modifiedAtByPath[path] ?? .distantPast
+    }
+
+    func saveAsset(path rawPath: String, data: Data) throws {
+        guard let path = WorkspacePath.normalizeAsset(rawPath) else {
+            throw WorkspaceError.Save
+        }
+        if let folder {
+            try folder.writeAsset(data, to: path)
+        } else {
+            try notes?.saveAsset(path: path, bytes: data)
+        }
+        cachedAssets[path] = data
+        if let image = UIImage(data: data) {
+            WorkspaceMedia.storeCachedImage(image, for: path)
+        }
+        assetRevisionTick += 1
+        didSave?()
+    }
+
+    func assetData(for rawPath: String) -> Data? {
+        guard let path = WorkspacePath.normalizeAsset(rawPath) else { return nil }
+        if let cached = cachedAssets[path] { return cached }
+        let loaded: Data?
+        if let folder {
+            loaded = try? folder.readAsset(at: path)
+        } else {
+            loaded = try? notes?.readAsset(path: path)
+        }
+        if let loaded {
+            cachedAssets[path] = loaded
+        }
+        return loaded
+    }
+
+    func image(for rawPath: String) -> UIImage? {
+        guard let path = WorkspacePath.normalizeAsset(rawPath) else { return nil }
+        return WorkspaceMedia.cachedImage(for: path) {
+            self.assetData(for: path)
+        }
+    }
+
+    func savePhoto(_ image: UIImage, forNotePath sourcePath: String) -> String? {
+        guard let jpeg = WorkspaceMedia.prepareJPEGData(from: image) else { return nil }
+        let assetPath = WorkspaceMedia.makeAssetPath()
+        do {
+            try saveAsset(path: assetPath, data: jpeg)
+            return WorkspaceMedia.markdownImageSyntax(for: assetPath, from: sourcePath)
+        } catch {
+            return nil
+        }
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    func setReviewModifiedAt(_ date: Date, for rawPath: String) {
+        guard let path = notePath(rawPath) else { return }
+        modifiedAtByPath[path] = date
+        revisionTick += 1
+    }
+    #endif
 
     private func notePath(_ rawPath: String) -> String? {
         guard let path = WorkspacePath.normalize(rawPath) else { return nil }
@@ -185,8 +304,10 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func didWrite(_ updates: [String: String]) {
+        let now = Date()
         for (path, text) in updates {
             markdown[path] = text
+            modifiedAtByPath[path] = now
             failedDrafts.removeValue(forKey: path)
             failedLinkSaves.removeValue(forKey: path)
             fileConflicts.remove(path)
@@ -222,10 +343,10 @@ final class WorkspaceStore: ObservableObject {
     }
 
     @discardableResult
-    func createNote(inDirectory directory: String = "", title: String = "") -> String {
+    func createNote(inDirectory directory: String = "", title: String = "", body: String? = nil) -> String {
         let slug = WorkspacePath.slugify(title.isEmpty ? "note" : title)
         let candidate = availablePath(inDirectory: directory, slug: slug)
-        var initial = title
+        var initial = body ?? title
         if let creator = roster?.currentMember,
            let withCreator = try? NoteDocument(initial).settingPerson(.createdBy, reference: creator.reference) {
             initial = withCreator
@@ -234,7 +355,42 @@ final class WorkspaceStore: ObservableObject {
         return candidate
     }
 
-    private func availablePath(inDirectory directory: String, slug: String) -> String {
+    @discardableResult
+    func createContact(
+        name: String,
+        phone: String = "",
+        email: String = "",
+        role: String = "",
+        notes bodyNotes: String = ""
+    ) -> String {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveName = trimmedName.isEmpty ? "New Contact" : trimmedName
+        let candidate = availablePath(inDirectory: WorkspacePath.crmDirectory, slug: WorkspacePath.slugify(effectiveName))
+        var body = "# \(effectiveName)\n"
+        let trimmedNotes = bodyNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedNotes.isEmpty {
+            body += "\n\(trimmedNotes)\n"
+        }
+        var content = body
+        if let creator = roster?.currentMember,
+           let withCreator = try? NoteDocument(content).settingPerson(.createdBy, reference: creator.reference) {
+            content = withCreator
+        }
+        let fields: [(String, String)] = [
+            ("phone", phone.trimmingCharacters(in: .whitespacesAndNewlines)),
+            ("email", email.trimmingCharacters(in: .whitespacesAndNewlines)),
+            ("role", role.trimmingCharacters(in: .whitespacesAndNewlines)),
+        ]
+        for (key, value) in fields where !value.isEmpty {
+            if let updated = try? NoteDocument(content).settingProperty(key: key, value: value) {
+                content = updated
+            }
+        }
+        edit(candidate, text: content)
+        return candidate
+    }
+
+    func availablePath(inDirectory directory: String, slug: String) -> String {
         let prefix = directory.isEmpty ? "" : "\(directory)/"
         let lowerExisting = Set(paths.map { $0.lowercased() })
         var candidate = "\(prefix)\(slug).md"

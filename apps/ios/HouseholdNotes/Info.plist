@@ -32,7 +32,7 @@
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan a Household Notes invite QR code.</string>
+	<string>Take photos to insert into notes or scan a Household Notes invite QR code.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 </dict>
