@@ -54,6 +54,6 @@
 ## 7. Debug-Simulator-Only Review Fixtures
 
 - **Decision**: Extend the existing `#if DEBUG && targetEnvironment(simulator)` launch-environment mechanism (`HOUSEHOLD_NOTES_UI_REVIEW_ID`, `HOUSEHOLD_NOTES_UI_REVIEW_LIVE`) with `HOUSEHOLD_NOTES_UI_REVIEW_SCENARIO` (`invite-welcome`, `share-invite`, `save-failure`) and `HOUSEHOLD_NOTES_UI_REVIEW_PEERS` (optional synthetic collaborator count) to test every screen and recovery state with isolated synthetic data.
-- **Rationale**: Complies with Constitution II & V (synthetic data only, zero production/staging exposure) and enables `HouseholdNotesUIReview` to audit Invite Welcome, Share Invite, Save Failure, and Live Collaboration automatically.
+- **Rationale**: Complies with Constitution II & V (synthetic data only, zero exposure of household data) and enables `HouseholdNotesUIReview` to audit Invite Welcome, Share Invite, Save Failure, and Live Collaboration automatically.
 - **Alternatives considered**:
-  - Running UI review against the `Staging` build configuration: requires real Keychain credentials and risks touching staging network/records.
+  - Running UI review against the `Release` build configuration: requires real Keychain credentials and risks touching real household peers or records.

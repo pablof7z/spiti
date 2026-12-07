@@ -1,8 +1,9 @@
 use anyhow::Result;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use iroh::SecretKey;
 use notes_peer::{
     checkpoint::CheckpointStore,
-    group::{self, Environment, GroupInvite, PEOPLE_ROOM, People},
+    group::{self, GroupInvite, PEOPLE_ROOM, People},
 };
 use tempfile::tempdir;
 
@@ -12,16 +13,28 @@ fn any_member_can_add_someone_through_the_shared_people_file() -> Result<()> {
     let state = fixture.path().join("group.sqlite");
     let founder = SecretKey::generate().public();
     let mut store = CheckpointStore::open(&state)?;
-    let group = group::create(
-        &mut store,
-        "Lunch group",
-        Environment::Staging,
-        founder,
-        "Alex",
-    )?;
+    let group = group::create(&mut store, "Lunch group", founder, "Alex")?;
     let invitation = group::issue(&mut store, founder, Some("Casey"))?;
-    let decoded = GroupInvite::decode(&invitation.encode()?)?;
+    let encoded = invitation.encode()?;
+    let decoded = GroupInvite::decode(&encoded)?;
     assert_eq!(decoded.group, group);
+
+    let mut previous_token: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded)?)?;
+    assert!(previous_token["group"].get("environment").is_none());
+    previous_token["group"]["environment"] = serde_json::json!("old-label");
+    let previous_token = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&previous_token)?);
+    let admitted_group = GroupInvite::decode(&previous_token)?.group;
+    assert_eq!(admitted_group, group);
+
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let mut previous_group = serde_json::to_value(&group)?;
+    previous_group["environment"] = serde_json::json!("old-label");
+    checkpoint
+        .document
+        .get_map("group")
+        .insert("identity", serde_json::to_string(&previous_group)?)?;
+    assert_eq!(People::load(&checkpoint.document)?.group, group);
     let next = decoded.secret().public();
     let people = People::load(&store.load(PEOPLE_ROOM)?.document)?.file();
     assert_eq!(people.people.len(), 2);
@@ -42,13 +55,7 @@ fn a_folder_replica_can_join_by_the_same_invite_path() -> Result<()> {
     let fixture = tempdir()?;
     let mut store = CheckpointStore::open(&fixture.path().join("group.sqlite"))?;
     let first = SecretKey::generate().public();
-    group::create(
-        &mut store,
-        "Shared notes",
-        Environment::Staging,
-        first,
-        "Sam",
-    )?;
+    group::create(&mut store, "Shared notes", first, "Sam")?;
     let invite = group::issue(&mut store, first, None)?;
     let folder = invite.secret().public();
     let people = People::load(&store.load(PEOPLE_ROOM)?.document)?;

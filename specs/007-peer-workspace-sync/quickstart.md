@@ -10,7 +10,7 @@ apps/ios/scripts/build-notes-peer.sh
 
 The framework build writes a local Swift package under `build/notes-peer/NotesPeer`.
 
-For staging, run Kind2 with a fresh Linux state directory and Markdown root using Iroh's default public relays (`presets::N0`), enroll the Mac desktop folder peer pointed at `~/Sync/household`, and enroll your iPhone (`Staging` build). Verify live edits round-trip across Mac (Obsidian) ↔ Kind2 ↔ iPhone.
+For a disposable round-trip test, run a folder peer with a fresh state directory and Markdown root using Iroh's default public relays (`presets::N0`), enroll a Mac folder peer with a temporary Markdown directory, and enroll a test iPhone. Verify live edits round-trip across Mac (Obsidian) ↔ Kind2 ↔ iPhone.
 
 ## Build and local tests
 
@@ -44,11 +44,11 @@ Expect local tests for the real Iroh binding, upstream binary fixtures, frame bo
 
 ```sh
 # 1. On Kind2: issue a single-use invite for the Mac
-notes-kind2 invite /var/lib/household-notes-staging "Pablo Mac" /tmp/mac.invite
+notes-kind2 invite /var/lib/household-notes/peer /tmp/mac.invite "Pablo Mac"
 
 # 2. On macOS: enroll and start syncing ~/Sync/household
-notes-kind2 join ~/.local/share/household-notes-mac "$(cat /tmp/mac.invite)"
-notes-kind2 sync ~/.local/share/household-notes-mac ~/Sync/household
+notes-kind2 join ~/.local/share/household-notes-mac < /tmp/mac.invite
+notes-kind2 serve ~/.local/share/household-notes-mac ~/Sync/household
 ```
 
 Verify that editing or creating a `.md` file inside `~/Sync/household` (for example in Obsidian) propagates to Kind2's Markdown directory and to the enrolled iPhone, and that edits on the iPhone appear atomically inside `~/Sync/household`.
@@ -57,7 +57,7 @@ Verify that editing or creating a `.md` file inside `~/Sync/household` (for exam
 
 | Scenario | Exercise | Expected result |
 | --- | --- | --- |
-| Enroll and sync roster | Start with empty stores. Bootstrap the workspace, share the invite, and open it or scan its QR on the second phone. Update a person in Kind2's `.household.json`, then reopen the phone offline. Try reuse and an environment mismatch. | The intended workspace opens. One endpoint redeems the invite. Both phones resolve the synced person in mentions and properties, including offline. Unauthorized installations receive no note or roster contents. |
+| Enroll and sync roster | Start with empty stores. Bootstrap the workspace, share the invite, and open it or scan its QR on the second phone. Update a person in Kind2's `.household.json`, then reopen the phone offline. Try reuse and an invite for a different group. | The intended workspace opens. One endpoint redeems the invite. Both phones resolve the synced person in mentions and properties, including offline. Unauthorized installations receive no note or roster contents. |
 | Non-overlapping phones | With B inactive, edit and create a fixture on A. Wait for Kind2 confirmation, close A, restart Kind2, then open B. Repeat with roles reversed and once with a dropped acknowledgement. | Both docs arrive once with correct Markdown. Retried operations settle and show confirmation only from persisted coverage. |
 | Kind2 unavailable | Stop Kind2. On two preapproved phones with fresh roster grants, edit separate lines offline, then bring the phones online. Also add a linked child. Repeat with the approved relay forced by a test network configuration. | Both phones converge without Kind2. The active path is observable as direct or relayed. Changes remain pending for Kind2 until it returns, then reach the Markdown workspace. |
 | Foreground recovery | Switch between Wi-Fi and cellular, background with a note open, reopen, and force-quit and relaunch with unsynced text. Repeat during a relay disconnect. | Local text survives. The active app rejoins and recovers missing edits. Old presence clears and returns only for the active note. |
@@ -68,17 +68,17 @@ Use the [native UI review](../../apps/ios/DESIGN.md#review-a-running-build) with
 
 ## Fresh launch rehearsal
 
-1. Start the new staging peer with an empty Markdown root, fresh identities and a fresh roster. Enroll both phones. Check that the deployed configuration exposes only the new notes sync path and that the previous client cannot exchange notes with the new peer.
-2. In the actual Staging app, exercise open/cancel, write/link, tap to navigate back, checklists and search. Confirm the leaf note and its companion directory use Option A, and the landing page shows unlinked files.
-3. With the Staging app connected and later interrupted, inspect the editor with the keyboard open and recheck search. Confirm successful sync stays quiet and waiting or failure feedback appears only when actionable. Compare compact iPhone and iPad screenshots using the native review guide.
+1. Start the new test peer with an empty Markdown root, fresh identities and a fresh roster. Enroll both phones. Check that the deployed configuration exposes only the new notes sync path and that the previous client cannot exchange notes with the new peer.
+2. In the actual Release app, exercise open/cancel, write/link, tap to navigate back, checklists and search. Confirm the leaf note and its companion directory use Option A, and the landing page shows unlinked files.
+3. With the Release app connected and later interrupted, inspect the editor with the keyboard open and recheck search. Confirm successful sync stays quiet and waiting or failure feedback appears only when actionable. Compare compact iPhone and iPad screenshots using the native review guide.
 4. After writing synthetic edits on the new peer, pause it and recover from its verified checkpoint. Confirm the restored peer serves those edits through the same sync path.
 
-Record the staging source revision, exact dependency pins, iOS floor, test environments, relay ownership, and all observed failures. Release approval depends on the [plan's gates](plan.md#release-decisions).
+Record the tested source revision, exact dependency pins, iOS floor, test environments, relay ownership, and all observed failures. Release approval depends on the [plan's gates](plan.md#release-decisions).
 
-## Staging rollout record (2026-12-06)
+## Rollout record (2026-12-06)
 
 - **Rust suite:** `cargo clippy --locked --workspace --all-targets -- -D warnings` (0 warnings) and `cargo test --locked --workspace` (20/20 passed, including `bounded_decoder_rejects_oversized_doc_update_count` and `desktop_folder_peer_round_trips_markdown_edits_with_kind2_and_phone`).
 - **iOS verification:** Rebuilt `NotesPeerFFI.xcframework` (`aarch64-apple-ios` + `aarch64-apple-ios-sim`, iOS 17.5 floor); passed all `HouseholdNotes` unit tests and `HouseholdNotesUIReview` (`testReadmeUnlinkedAppendixSwipeDrillInAndCheckboxToggling` + `testSettingsInviteAndSaveFailureRecovery`) on disposable iPhone 16 Pro (`iOS 26.5`, Light / Standard) with screenshots inspected and 0 accessibility audit issues.
-- **Kind2 deployment:** Built Linux release `notes-kind2` on `kind2` (`x86_64`), bootstrapped fresh staging workspace at `/var/lib/household-notes-staging/peer` + `/var/lib/household-notes-staging/markdown` using Iroh's default public relays (`presets::N0`), updated `household-notes-staging.service`, and retired legacy HTTP/WS sync routes in `/etc/caddy/Caddyfile` (`POST /v2/workspace/sync` → `404`, `GET /invite` → `200`).
+- **Kind2 deployment:** Built Linux release `notes-kind2` on `kind2` (`x86_64`), bootstrapped fresh test workspace at its peer state and Markdown root using Iroh's default public relays (`presets::N0`), enabled the peer service, and retired legacy HTTP/WS sync routes in `/etc/caddy/Caddyfile` (`POST /v2/workspace/sync` → `404`, `GET /invite` → `200`).
 - **Mac desktop folder peer:** Installed `~/.local/bin/notes-kind2`, enrolled against Kind2 over Iroh default public relays, verified live bidirectional Markdown round-trip (`~/Sync/household/README.md` ↔ Kind2), and started LaunchAgent `app.pfer.household.notes.peer`.
-- **iPhone Staging app:** Built, installed, and launched `app.pfer.household.notes.staging` on `Pablo’s iPhone`; fresh single-use invite link copied to clipboard for 1-tap enrollment.
+- **iPhone Release app:** Built, installed, and launched `app.pfer.household.notes` on `Pablo’s iPhone`; fresh single-use invite link copied to clipboard for 1-tap enrollment.

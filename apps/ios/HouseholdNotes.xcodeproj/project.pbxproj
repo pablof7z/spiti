@@ -27,6 +27,7 @@
 		66EA3CD0FA77408892C4205E /* SettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1DCBE84279EDE86FAE7EE5D /* SettingsTests.swift */; };
 		6875CD60B8CA39433673FB78 /* InviteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D31B5E0B735BF9379AFFDE6 /* InviteTests.swift */; };
 		759A8C6963F6452B220C6B19 /* NotesPeer in Frameworks */ = {isa = PBXBuildFile; productRef = A0FF8C5DE0CCD4B172B1EC6E /* NotesPeer */; };
+		773C53F91488A900766CF242 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 59E49E0CE9C9DF949F052EF9 /* PrivacyInfo.xcprivacy */; };
 		7A591D1F62F68ED2AF67490E /* WorkspaceMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = F08D7588D2E97692BF50F97C /* WorkspaceMedia.swift */; };
 		7E25522878FB13BD576C6507 /* WorkspaceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 419B3D5AB251134A9D23E204 /* WorkspaceStore.swift */; };
 		811C1F0AAEC3FDA8DD9F4B32 /* MarkdownBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = D923A83F75DD5AE06444709A /* MarkdownBlocks.swift */; };
@@ -77,6 +78,7 @@
 		419B3D5AB251134A9D23E204 /* WorkspaceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceStore.swift; sourceTree = "<group>"; };
 		4A4262B59A68404228565E13 /* CollaboratorColor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollaboratorColor.swift; sourceTree = "<group>"; };
 		4C1B49301DA868D126B1DEE6 /* HouseholdNotesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HouseholdNotesApp.swift; sourceTree = "<group>"; };
+		59E49E0CE9C9DF949F052EF9 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		5ACE170AC44F768D4FA25396 /* NoteSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteSummary.swift; sourceTree = "<group>"; };
 		610B4B360248FD97A989CE83 /* NotesPeerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesPeerTests.swift; sourceTree = "<group>"; };
 		6D47F64FCD1E7A47B60637BE /* Spec010FeatureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Spec010FeatureTests.swift; sourceTree = "<group>"; };
@@ -201,6 +203,7 @@
 				72D8BDFB0AA33B048940540E /* NotesInvite.swift */,
 				5ACE170AC44F768D4FA25396 /* NoteSummary.swift */,
 				EB4D3C212DA61321EBA9FC82 /* PhotoViews.swift */,
+				59E49E0CE9C9DF949F052EF9 /* PrivacyInfo.xcprivacy */,
 				276AC7A34835E29BDD625DE6 /* SearchView.swift */,
 				9D54BB992BF458B9441DDD93 /* SettingsView.swift */,
 				391D806543F4827C7A043DE4 /* WorkspaceIndex.swift */,
@@ -259,6 +262,7 @@
 			buildConfigurationList = 0C505AA0CD04681596B7E554 /* Build configuration list for PBXNativeTarget "HouseholdNotes" */;
 			buildPhases = (
 				6CD56C3C7F86F48532E248CB /* Sources */,
+				9FF9E25D9500AB47E8E4E567 /* Resources */,
 				9C6F0EA093D1D3A2BAE4EC45 /* Frameworks */,
 			);
 			buildRules = (
@@ -313,6 +317,17 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		9FF9E25D9500AB47E8E4E567 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				773C53F91488A900766CF242 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		40ECFFBDE49F28D7C4435027 /* Sources */ = {
@@ -401,7 +416,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.pfer.household.notes.staging;
+				PRODUCT_BUNDLE_IDENTIFIER = app.pfer.household.notes;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -483,7 +498,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.pfer.household.notes.staging;
+				PRODUCT_BUNDLE_IDENTIFIER = app.pfer.household.notes;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -506,62 +521,6 @@
 			};
 			name = Release;
 		};
-		6ACF238DA9FA446F6F89221D /* Staging */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				ALWAYS_SEARCH_USER_PATHS = NO;
-				CLANG_ANALYZER_NONNULL = YES;
-				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
-				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
-				CLANG_CXX_LIBRARY = "libc++";
-				CLANG_ENABLE_MODULES = YES;
-				CLANG_ENABLE_OBJC_ARC = YES;
-				CLANG_ENABLE_OBJC_WEAK = YES;
-				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
-				CLANG_WARN_BOOL_CONVERSION = YES;
-				CLANG_WARN_COMMA = YES;
-				CLANG_WARN_CONSTANT_CONVERSION = YES;
-				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
-				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
-				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
-				CLANG_WARN_EMPTY_BODY = YES;
-				CLANG_WARN_ENUM_CONVERSION = YES;
-				CLANG_WARN_INFINITE_RECURSION = YES;
-				CLANG_WARN_INT_CONVERSION = YES;
-				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
-				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
-				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
-				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
-				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
-				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
-				CLANG_WARN_STRICT_PROTOTYPES = YES;
-				CLANG_WARN_SUSPICIOUS_MOVE = YES;
-				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
-				CLANG_WARN_UNREACHABLE_CODE = YES;
-				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
-				COPY_PHASE_STRIP = NO;
-				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				ENABLE_NS_ASSERTIONS = NO;
-				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				GCC_C_LANGUAGE_STANDARD = gnu11;
-				GCC_NO_COMMON_BLOCKS = YES;
-				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
-				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
-				GCC_WARN_UNDECLARED_SELECTOR = YES;
-				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
-				GCC_WARN_UNUSED_FUNCTION = YES;
-				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.5;
-				MTL_ENABLE_DEBUG_INFO = NO;
-				MTL_FAST_MATH = YES;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = iphoneos;
-				SWIFT_COMPILATION_MODE = wholemodule;
-				SWIFT_OPTIMIZATION_LEVEL = "-O";
-				SWIFT_VERSION = 5.0;
-			};
-			name = Staging;
-		};
 		80146D337557E9D9F5F2AF2E /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -578,59 +537,6 @@
 				TEST_TARGET_NAME = HouseholdNotes;
 			};
 			name = Release;
-		};
-		8625B937804F402307B91349 /* Staging */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				BUNDLE_LOADER = "$(TEST_HOST)";
-				GENERATE_INFOPLIST_FILE = YES;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-					"@loader_path/Frameworks",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = "app.pfer.household.notes.ui-review";
-				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_TARGET_NAME = HouseholdNotes;
-			};
-			name = Staging;
-		};
-		8926A05AE437C7AD1A6FB5CD /* Staging */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = AssociatedDomains.entitlements;
-				CODE_SIGN_IDENTITY = "iPhone Developer";
-				DEVELOPMENT_TEAM = 456SHKPP26;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = HouseholdNotes/Info.plist;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.pfer.household.notes.staging;
-				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = Staging;
-		};
-		AC73263B4B76B840B2E64B2F /* Staging */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				BUNDLE_LOADER = "$(TEST_HOST)";
-				GENERATE_INFOPLIST_FILE = YES;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-					"@loader_path/Frameworks",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.pfer.household.notes.tests;
-				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HouseholdNotes.app/HouseholdNotes";
-			};
-			name = Staging;
 		};
 		AF9D07B5929C8AEEA1C5CBB3 /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -730,7 +636,6 @@
 			buildConfigurations = (
 				01C6152C5BF8115351E5E7C7 /* Debug */,
 				369BC20FE1309648E674FCE0 /* Release */,
-				8926A05AE437C7AD1A6FB5CD /* Staging */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -740,7 +645,6 @@
 			buildConfigurations = (
 				AF9D07B5929C8AEEA1C5CBB3 /* Debug */,
 				80146D337557E9D9F5F2AF2E /* Release */,
-				8625B937804F402307B91349 /* Staging */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -750,7 +654,6 @@
 			buildConfigurations = (
 				DD92993F1979D91C3C29B0C7 /* Debug */,
 				3F4A5776720E34F76CBB32C7 /* Release */,
-				AC73263B4B76B840B2E64B2F /* Staging */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -760,7 +663,6 @@
 			buildConfigurations = (
 				077778F56C3E53B235D36797 /* Debug */,
 				FC900DFE4513C2CD3FD13ED3 /* Release */,
-				6ACF238DA9FA446F6F89221D /* Staging */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

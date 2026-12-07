@@ -7,11 +7,11 @@
 
 ## Idea (as captured)
 
-> this repo will have apps running stuff for a household; there will be different apps -- let's start with a telegram bot that will monitor a group and its topics, it will have an AI agent (using `pi` harness) that will perform actions like updating markdown files and stuff like that. `digdig read 01a24085-e35a-7d11-9b84-f185c81b3db7/transcript` is researching the previous version of a similar attempt. Token for the bot is [REDACTED] -- the group where will work in is "Household Mgmt" (it's already admin there) I also added it to "Household Mgmt Staging" to use as a testing ground (it's also admin there)
+> this repo will have apps running stuff for a household; there will be different apps -- let's start with a telegram bot that will monitor a group and its topics, it will have an AI agent (using `pi` harness) that will perform actions like updating markdown files and stuff like that. `digdig read 01a24085-e35a-7d11-9b84-f185c81b3db7/transcript` is researching the previous version of a similar attempt. Token for the bot is [REDACTED] -- the group where will work in is "Household Mgmt" (it's already admin there) […]
 
 ## Restated
 
-Start the household apps repository with a Telegram bot that monitors a group and its topics and uses an AI agent through the `pi` harness to perform actions such as updating Markdown files. The intended household group is **Household Mgmt**, with **Household Mgmt Staging** available for testing.
+Start the household apps repository with a Telegram bot that monitors a group and its topics and uses an AI agent through the `pi` harness to perform actions such as updating Markdown files. The bot operates in one explicitly authorized forum and topic.
 
 ## Origin & Context
 

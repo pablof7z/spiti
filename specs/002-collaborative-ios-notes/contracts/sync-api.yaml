@@ -4,8 +4,8 @@ info:
   version: 1.0.0
   description: Private pilot workspace exchange. See sync-behavior.md.
 servers:
-  - url: https://notes-staging.f7z.io
-    description: Kind2 staging hostname. TLS and sync service are verified at deployment.
+  - url: https://notes.f7z.io
+    description: Kind2 sync hostname. TLS and sync service are verified at deployment.
 security:
   - installationToken: []
 paths:

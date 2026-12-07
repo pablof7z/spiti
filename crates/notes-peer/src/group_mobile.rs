@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::{
     checkpoint::{CheckpointStore, RoomCheckpoint, RoomStore},
     ffi::WorkspaceError,
-    group::{self, Environment, Group, GroupInvite, PEOPLE_ROOM, People},
+    group::{self, Group, GroupInvite, PEOPLE_ROOM, People},
     presence::{self, Presence},
     session::{RoomDeclined, accept_join, exchange, receive_document},
     transport::{ALPN, PeerNetwork},
@@ -84,16 +84,9 @@ impl GroupMobile {
         store: &mut CheckpointStore,
         name: &str,
         display_name: &str,
-        staging: bool,
         local_fixture: bool,
     ) -> Result<Group> {
-        let group = group::create(
-            store,
-            name,
-            environment(staging),
-            self.endpoint_id(),
-            display_name,
-        )?;
+        let group = group::create(store, name, self.endpoint_id(), display_name)?;
         if local_fixture {
             store.set_setting(LOCAL_FIXTURE, b"1")?;
         }
@@ -121,14 +114,11 @@ impl GroupMobile {
         &self,
         store: &Mutex<CheckpointStore>,
         token: &str,
-        staging: bool,
         local_fixture: bool,
     ) -> Result<(), WorkspaceError> {
         let _operation = self.operation.lock().await;
         let invite = GroupInvite::decode(token).map_err(|_| WorkspaceError::InvalidInvite)?;
-        if invite.group.environment != environment(staging)
-            || (invite.loopback.is_some() && !local_fixture)
-        {
+        if invite.loopback.is_some() && !local_fixture {
             return Err(WorkspaceError::InvalidInvite);
         }
         let result = async {
@@ -443,14 +433,6 @@ async fn serve_peer(
     }
 }
 
-fn environment(staging: bool) -> Environment {
-    if staging {
-        Environment::Staging
-    } else {
-        Environment::Production
-    }
-}
-
 fn network(local_fixture: bool) -> PeerNetwork {
     if local_fixture {
         PeerNetwork::Loopback
@@ -568,14 +550,12 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let open = |name| LocalNotes::open(temp.path().join(name).to_string_lossy().into_owned());
         let founder = open("founder.sqlite")?;
-        founder.create_group("Household".into(), "Alex".into(), true, true)?;
+        founder.create_group("Household".into(), "Alex".into(), true)?;
         founder.synchronize().await?;
         founder.save_note("README.md".into(), "From the first phone".into())?;
 
         let folder = open("folder.sqlite")?;
-        folder
-            .enroll(founder.issue_folder_invite()?, true, true)
-            .await?;
+        folder.enroll(founder.issue_folder_invite()?, true).await?;
         folder.synchronize().await?;
         assert_eq!(folder.notes()?[0].markdown, "From the first phone");
 
@@ -599,7 +579,7 @@ mod tests {
         invite.loopback = folder_invite.loopback;
         invite.contact_for_test(folder.endpoint_id().parse()?);
         let phone = open("phone.sqlite")?;
-        phone.enroll(invite.encode()?, true, true).await?;
+        phone.enroll(invite.encode()?, true).await?;
         phone.synchronize().await?;
         assert_eq!(phone.notes()?[0].markdown, "From the first phone");
         phone.save_note("README.md".into(), "From the second phone".into())?;
@@ -663,7 +643,7 @@ mod tests {
         let open = |name| LocalNotes::open(temp.path().join(name).to_string_lossy().into_owned());
 
         let founder = open("founder.sqlite")?;
-        founder.create_group("Household".into(), "Alex".into(), true, false)?;
+        founder.create_group("Household".into(), "Alex".into(), false)?;
         founder.synchronize().await?;
         founder.save_note(
             "README.md".into(),
@@ -695,7 +675,7 @@ mod tests {
     async fn enroll_over_public_network(peer: &LocalNotes, token: &str) -> Result<()> {
         timeout(Duration::from_secs(60), async {
             loop {
-                match peer.enroll(token.to_owned(), true, false).await {
+                match peer.enroll(token.to_owned(), false).await {
                     Ok(()) => return Ok(()),
                     Err(WorkspaceError::Unavailable | WorkspaceError::ApprovalRequired) => {
                         tokio::time::sleep(Duration::from_secs(2)).await;

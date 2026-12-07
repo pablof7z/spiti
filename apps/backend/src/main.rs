@@ -8,10 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use notes_kind2::workspace_peer::FolderWorkspace;
-use notes_peer::{
-    LocalNotes,
-    group::{Environment, GroupInvite},
-};
+use notes_peer::{LocalNotes, group::GroupInvite};
 use tokio::time::interval;
 
 const USAGE: &str = "Usage:
@@ -32,18 +29,12 @@ async fn main() -> Result<()> {
             let token = invite
                 .split_once("#peer.")
                 .map_or(invite, |(_, token)| token);
-            let group = GroupInvite::decode(token)?;
+            GroupInvite::decode(token)?;
             fs::DirBuilder::new()
                 .mode(0o700)
                 .recursive(true)
                 .create(state)?;
-            open(state)?
-                .enroll(
-                    token.to_owned(),
-                    group.group.environment == Environment::Staging,
-                    false,
-                )
-                .await?;
+            open(state)?.enroll(token.to_owned(), false).await?;
             Ok(())
         }
         [command, state, output, name @ ..] if command == "invite" && name.len() <= 1 => {

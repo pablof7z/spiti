@@ -86,7 +86,7 @@ A household member manages a shopping list or checklist alongside prose paragrap
 - **External links (`https://...`) vs. workspace links**: Web URLs inside list items open in the system browser (or stay standard external links) rather than creating local `.md` files.
 - **Path traversal safety**: Links pointing outside the configured workspace root (e.g., `../../etc/passwd`) are rejected and never read or written.
 - **External editor rewrites file while app is open**: Atomic disk writes and change detection prevent partial-file reads, echo loops (re-importing the app's own disk write), or silent clobbering of active mobile edits.
-- **Existing SQLite staging notes migration**: Existing notes from prior staging builds can be exported cleanly as `.md` files into the workspace root on first startup (or seeded cleanly) so prior pilot data is not stranded.
+- **Existing SQLite test notes migration**: Existing notes from prior Release builds can be exported cleanly as `.md` files into the workspace root on first startup (or seeded cleanly) so prior pilot data is not stranded.
 - **Accessibility & Dynamic Type**: Swipe actions also expose VoiceOver custom actions so every drill-in, toggle, and rename action is 100% reachable without swipe gestures, and all blocks scale cleanly through Accessibility XXXL in Light and Dark Mode.
 
 ## Requirements *(mandatory)*
@@ -128,6 +128,6 @@ A household member manages a shopping list or checklist alongside prose paragrap
 
 - **No symlinks for leaf → folder growth**: To avoid broken relative links (where links inside `project1.md` resolve differently than inside `project1/README.md`) and sync/Obsidian/Git duplication bugs, drilling into a child item of `project1.md` places children under `project1/<child>.md` without moving or symlinking `project1.md`, while any directory that already contains `README.md` (including workspace root `/`) renders `README.md` + unlinked siblings seamlessly. *(Marked as a reviewable decision in Pablo's inbox summary if he prefers auto-move to `project1/README.md` instead.)*
 - **Household auth & privacy unchanged**: Existing device invite/credential approval, Keychain token storage, and household roster management remain in place; only note persistence and sync transport transition from SQLite revision rows to filesystem `.md` files + CRDT state.
-- **Single workspace root per household**: The backend serves one configured workspace directory path (with staging using an isolated staging folder per Constitution Data & Environment Boundaries).
+- **Single workspace root per household**: The backend serves one configured workspace directory path (using disposable fixtures for verification).
 - **Standard Markdown links**: Promoted items write standard relative CommonMark links (`[Label](relative/path.md)`); bare `[file.md]` links authored externally are also recognized as readable links when resolving unlinked siblings.
 - **Unified spec, two execution milestones**: Planned and built under this single spec in two consecutive verified slices—(1) Filesystem `.md` + CRDT sync foundation, then (2) Block-based iOS editor, drill-in sub-notes, and `README.md` + unlinked-files views.

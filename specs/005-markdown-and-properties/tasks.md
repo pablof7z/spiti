@@ -25,7 +25,7 @@ All paths are relative to the repository root. [Plan](plan.md) · [Validation](q
 ## User Story 3 · Mention and assign
 
 - [x] T009 [P] Add stable roster records, linked provisioning and an authorized roster exchange in `apps/backend/src/db.ts`, `apps/backend/src/household-members.ts`, `apps/backend/src/operator.ts`, `apps/backend/src/sync-contract.ts`, and `apps/backend/src/sync.ts`. Implement `Installation.memberID`, `HouseholdMember.id`, `HouseholdMember.name`, `HouseholdMember.detail`, `HouseholdMember.active`, and `Roster.currentMemberID` in [data-model.md](data-model.md). FR-006–FR-011.
-- [x] T010 Implement fresh unlinked invites in `apps/backend/src/http.ts`, `apps/backend/deploy/notes-staging.f7z.io.caddy`, `apps/ios/HouseholdNotes/SyncClient.swift`, `apps/ios/HouseholdNotes/SettingsView.swift`, and `apps/ios/HouseholdNotes/InviteViews.swift`. Verify authorized and denied cases in `apps/backend/test/approval.test.ts`. FR-008, FR-011.
+- [x] T010 Implement fresh unlinked invites in `apps/backend/src/http.ts`, `apps/backend/deploy/notes.f7z.io.caddy`, `apps/ios/HouseholdNotes/SyncClient.swift`, `apps/ios/HouseholdNotes/SettingsView.swift`, and `apps/ios/HouseholdNotes/InviteViews.swift`. Verify authorized and denied cases in `apps/backend/test/approval.test.ts`. FR-008, FR-011.
 - [x] T011 Persist the roster and fill creator on creation in `apps/ios/HouseholdNotes/SyncContract.swift` and `apps/ios/HouseholdNotes/NoteStore.swift`. Wire people selection in `apps/ios/HouseholdNotes/NotePropertiesView.swift` and `apps/ios/HouseholdNotes/CollaborativeNoteEditor.swift`. FR-006–FR-009.
 
 ## User Story 4 · Reconnect
@@ -37,7 +37,7 @@ All paths are relative to the repository root. [Plan](plan.md) · [Validation](q
 ## Integration and Verification
 
 - [x] T015 Regenerate `apps/ios/HouseholdNotes.xcodeproj/project.pbxproj` and pass backend typecheck/tests and the `HouseholdNotes` test scheme.
-- [ ] T016 Exercise the normal entry points with synthetic data, inspect screenshots, and record actual coverage in `specs/005-markdown-and-properties/quickstart.md`. Cover SC-001–SC-005 using `apps/ios/HouseholdNotesUIReviewTests/MarkdownWorkflowTests.swift` and the isolated service or a controlled staging rollout where available.
+- [ ] T016 Exercise the normal entry points with synthetic data, inspect screenshots, and record actual coverage in `specs/005-markdown-and-properties/quickstart.md`. Cover SC-001–SC-005 using `apps/ios/HouseholdNotesUIReviewTests/MarkdownWorkflowTests.swift` and the isolated service or a controlled rollout where available.
 
 ## Dependency Order
 

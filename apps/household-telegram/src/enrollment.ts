@@ -4,12 +4,12 @@ import { forumTopicId } from './telegram.ts';
 import type { Update } from './telegram.ts';
 
 export type Enrollment = {
-  botId: number; botUsername: string; owner: string; provider: string; model: string; directory: string;
+  botId: number; botUsername: string; chatId: number; owner: string; provider: string; model: string; directory: string;
 };
 
 export function enroll(update: Update, setup: Enrollment): Configuration | undefined {
   const message = update.message;
-  if (!message || message.chat?.type !== 'supergroup' || message.chat.title !== 'Household Mgmt Staging' ||
+  if (!message || message.chat?.type !== 'supergroup' || message.chat.id !== setup.chatId ||
     message.chat.is_forum !== true ||
     message.sender_chat !== undefined || !message.from || message.from.is_bot !== false ||
     message.from.username?.toLowerCase() !== setup.owner || !Number.isSafeInteger(message.from.id)) return;

@@ -20,14 +20,12 @@ const MAX_INVITE: usize = 2048;
 pub fn create(
     store: &mut CheckpointStore,
     name: &str,
-    environment: Environment,
     endpoint: EndpointId,
     display_name: &str,
 ) -> Result<Group> {
     let group = Group {
         id: Uuid::new_v4(),
         name: label(name)?.to_owned(),
-        environment,
     };
     let checkpoint = store.load(PEOPLE_ROOM)?;
     People::initialize(&checkpoint.document, &group)?;
@@ -94,18 +92,10 @@ pub fn issue(
     Ok(invite)
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Environment {
-    Staging,
-    Production,
-}
-
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Group {
     pub id: Uuid,
     pub name: String,
-    pub environment: Environment,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

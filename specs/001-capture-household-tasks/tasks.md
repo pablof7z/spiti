@@ -12,19 +12,19 @@ Paths are relative to the repository root. `[P]` marks independent work after it
 
 ## Phase 2: Foundational
 
-- [X] T002 Implement validated configuration and isolated operator paths in `apps/household-telegram/src/config.ts`. Map `Configuration.botId`, `Configuration.botUsername`, `Configuration.chatId`, `Configuration.topicId`, `Configuration.requesters`, `Configuration.confirmers`, `Configuration.operators`, `Configuration.provider`, `Configuration.model`, `Configuration.approvedFingerprints`, and `Configuration.directory` to [data-model.md](data-model.md#implementation-field-names). Keep credentials separate and reject unsafe staging paths.
+- [X] T002 Implement validated configuration and isolated operator paths in `apps/household-telegram/src/config.ts`. Map `Configuration.botId`, `Configuration.botUsername`, `Configuration.chatId`, `Configuration.topicId`, `Configuration.requesters`, `Configuration.confirmers`, `Configuration.operators`, `Configuration.provider`, `Configuration.model`, `Configuration.approvedFingerprints`, and `Configuration.directory` to [data-model.md](data-model.md#implementation-field-names). Keep credentials separate and reject unsafe task paths.
 - [X] T003 [P] Implement SQLite initialization, state, and replay receipts in `apps/household-telegram/src/task-store.ts`. Map `Pilot state.identity`, `Pilot state.paused`, `Pilot state.generation`, `Pilot state.earliestMessage`, `Outcome entry.messageKey`, `Outcome entry.kind`, `Outcome entry.disposition`, `Outcome entry.at`, `Outcome entry.reason`, and `Outcome entry.proposalId` to [data-model.md](data-model.md#implementation-field-names).
 - [X] T004 [P] Implement the narrow Telegram transport in `apps/household-telegram/src/telegram.ts`, and `apps/household-telegram/src/webhook.ts` with bot identity checks, authenticated webhook intake, named-topic outbound routing, serialized handling, and bounded timeouts.
 
 ## Phase 3: User Story 1 - Capture an agreed task (Priority: P1)
 
-**Goal** — Review and confirm one task in the designated staging topic.
+**Goal** — Review and confirm one task in the designated authorized topic.
 
 **Independent test** — Send an eligible capture and confirmation through the handler. Check the preview, lack of a pre-confirmation write, correct reply route, and exactly one saved line. Exercise decline, clarification, and duplicate matches.
 
 - [X] T005 [P] [US1] Write capture, preview, confirm, decline, and output-validation cases in `apps/household-telegram/test/capture.test.ts` and `apps/household-telegram/test/propose.test.ts` from [the contract](contracts/telegram-pilot.md).
 - [X] T006 [P] [US1] Implement the tool-free Pi adapter and strict completed-turn parser in `apps/household-telegram/src/propose.ts`. Map the proposed `Markdown task.summary`, `Markdown task.owner`, `Markdown task.timing`, and `Markdown task.context` to [data-model.md](data-model.md#implementation-field-names) and the linked contract.
-- [X] T007 [US1] Implement immutable preview persistence, staged record validation and duplicate matching, deterministic Markdown rendering, and the confirmed write in `apps/household-telegram/src/task-store.ts`. Map `Proposal.id`, `Proposal.requestKey`, `Proposal.generation`, `Proposal.authorId`, `Proposal.task`, `Proposal.previewDelivery`, `Proposal.baseDigest`, `Proposal.state`, `Proposal.intent` (`beforeDigest`, `afterDigest`, operation ID), `Proposal.resultDelivery`, and `Markdown task.operationId` to [data-model.md](data-model.md#implementation-field-names).
+- [X] T007 [US1] Implement immutable preview persistence, validation of the task record and duplicate matching, deterministic Markdown rendering, and the confirmed write in `apps/household-telegram/src/task-store.ts`. Map `Proposal.id`, `Proposal.requestKey`, `Proposal.generation`, `Proposal.authorId`, `Proposal.task`, `Proposal.previewDelivery`, `Proposal.baseDigest`, `Proposal.state`, `Proposal.intent` (`beforeDigest`, `afterDigest`, operation ID), `Proposal.resultDelivery`, and `Markdown task.operationId` to [data-model.md](data-model.md#implementation-field-names).
 - [X] T008 [US1] Implement capture, preview, clarification, confirmation and decline dispatch in `apps/household-telegram/src/capture.ts`. Keep approved disclosure, route and actor checks ahead of any model call or write.
 
 ## Phase 4: User Story 2 - Keep the household in control (Priority: P1)
@@ -49,12 +49,12 @@ Paths are relative to the repository root. `[P]` marks independent work after it
 ## Phase 6: Polish & Cross-Cutting Concerns
 
 - [X] T014 Verify a clean install, typecheck, and full test suite on Node 24, then confirm the documented commands in `specs/001-capture-household-tasks/quickstart.md` match `apps/household-telegram/package.json`.
-- [ ] T015 Run the live staging scenarios and manual baseline comparison from `specs/001-capture-household-tasks/quickstart.md` using the shared bot after enrolling the intended staging route and confirming fixture/model behavior. Record results with the guide's verification steps.
+- [ ] T015 Run the live workflow scenarios and manual baseline comparison from `specs/001-capture-household-tasks/quickstart.md` using the shared bot after enrolling the authorized topic and confirming fixture/model behavior. Record results with the guide's verification steps.
 
 ## Dependencies & Execution Order
 
 - Setup T001 precedes configuration and foundations. T003 and T004 have distinct ownership and can run together after T002. Complete foundations before integrating the workflow.
-- US1 is the smallest integrated slice. US2 hardens controls on that slice. US3 exercises durable recovery and transport errors. All three are P1 and required for live staging activation.
+- US1 is the smallest integrated slice. US2 hardens controls on that slice. US3 exercises durable recovery and transport errors. All three are P1 and required for live pilot activation.
 - Write each story's tests against its documented interfaces before adding that story's behavior. Local handlers and stores can be tested independently with fake external boundaries. Finish local verification before live activation.
 
 ## Parallel Example: User Story 1
@@ -63,8 +63,8 @@ After the foundations, T005 owns tests and T006 owns the Pi adapter. Write the t
 
 ## Implementation Strategy
 
-Demonstrate US1 locally, then complete US2 isolation and US3 recovery before testing Telegram. The staging pilot stays limited to one approved update type and one designated record. Staging topic enrollment and the manual baseline are activation inputs.
+Demonstrate US1 locally, then complete US2 isolation and US3 recovery before testing Telegram. The pilot stays limited to one approved update type and one designated record. Authorized topic enrollment and the manual baseline are activation inputs.
 
 ## Verification status
 
-Local verification passed on Node 24.23.0 with a clean dependency install, type checking, and 20 tests. Pi also produced all three synthetic proposals through local Ollama on Kind2. The Kind2 service and shared Telegram webhook are deployed. T015 remains open until the staging topic is enrolled and the real Telegram task round trip is verified.
+Local verification passed on Node 24.23.0 with a clean dependency install, type checking, and 20 tests. Pi also produced all three synthetic proposals through local Ollama on Kind2. The Kind2 service and shared Telegram webhook are deployed. T015 remains open until the authorized topic is enrolled and the real Telegram task round trip is verified.

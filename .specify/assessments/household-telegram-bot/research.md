@@ -22,7 +22,7 @@
 
 ## Data & Constraints
 
-- Telegram message fields distinguish topics with `is_topic_message` and `message_thread_id`, and outgoing messages accept a thread ID. Published Bot API client references describe group admin visibility and explain why polling cannot be used while a webhook is set and how offsets confirm updates. The reported admin roles for Household Mgmt and Household Mgmt Staging still need live verification. [S1, S8] (cited, medium)
+- Telegram message fields distinguish topics with `is_topic_message` and `message_thread_id`, and outgoing messages accept a thread ID. Published Bot API client references describe group admin visibility and explain why polling cannot be used while a webhook is set and how offsets confirm updates. The reported admin roles for multiple Telegram groups still need live verification. [S1, S8] (cited, medium)
 - Pi exposes programmatic sessions and configurable tool access. Its CLI documents shell and file-write tools in the default selection. The data sent to the model and the actions available to it depend on the enabled tools and session inputs. [S9] (cited, high)
 - The reviewed material contains no measurements for current group activity, missed tasks, manual effort, or model usage. [S1–S6] (cited, high for the reviewed material)
 
@@ -39,7 +39,7 @@
 - [NEEDS CLARIFICATION: Which existing notes should carry forward, and what is one valuable Markdown edit with a clear correct outcome?]
 - [NEEDS CLARIFICATION: Which people and topics may trigger actions? Should ordinary conversation provide context, and when should the bot speak or ask for approval?]
 - [NEEDS CLARIFICATION: What household content may be retained or sent to a model provider, and what should be deleted or kept private?]
-- [NEEDS CLARIFICATION: Which events actually arrive in staging, including ordinary messages and General versus named topics?]
+- [NEEDS CLARIFICATION: Which events actually arrive in the configured forum, including ordinary messages and General versus named topics?]
 
 ## Sources
 

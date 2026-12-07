@@ -79,7 +79,7 @@ description: "Actionable task list for Spec 009 Markdown Outliner & Workflowy-St
 
 - [X] T013 [P] Add unit tests in `apps/ios/HouseholdNotesTests/MarkdownBlocksTests.swift`, create `apps/ios/HouseholdNotesTests/OutlineProjectionTests.swift`, and update `apps/ios/HouseholdNotesTests/WorkspaceStoreTests.swift` covering indent/outdent, subtree DnD move, recursive 3-level projection, cycle detection, per-device `ExpansionStateStore`, and `README.md` auto-linking + deduplication
 - [X] T014 Update `apps/ios/HouseholdNotesUIReviewTests/BlockWorkspaceWorkflowTests.swift` for Spec 009 workflows (borderless Markdown, `README.md` auto-links, non-swipe linked-note creation, inline Workflowy expand/edit, and accessible reordering)
-- [X] T015 Regenerate Xcode project via `xcodegen generate --spec apps/ios/project.yml`, run full unit tests (`HouseholdNotes`) and UI review + accessibility audits (`HouseholdNotesUIReview`) in Light/Standard and Dark/Accessibility-XXXL on simulator, inspect screenshots, commit, and install Staging builds on Pablo's iPhone and Mac ("Designed for iPad")
+- [X] T015 Regenerate Xcode project via `xcodegen generate --spec apps/ios/project.yml`, run full unit tests (`HouseholdNotes`) and UI review + accessibility audits (`HouseholdNotesUIReview`) in Light/Standard and Dark/Accessibility-XXXL on simulator, inspect screenshots, commit, and install Release builds on Pablo's iPhone and Mac ("Designed for iPad")
 
 ## Dependencies & Execution Order
 

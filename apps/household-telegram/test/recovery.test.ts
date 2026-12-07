@@ -7,47 +7,47 @@ import { fingerprint } from '../src/config.ts';
 import { TaskStore, workerLock } from '../src/task-store.ts';
 import { body, fixture } from './fixture.ts';
 
-test('changed or missing staging record preserves work and produces no success reply', async t => {
+test('changed or missing task record preserves work and produces no success reply', async t => {
   const f = fixture(); t.after(f.close);
-  await f.send(1, '/resume@stagingbot');
-  await f.send(2, `/capture@stagingbot ${body}`);
+  await f.send(1, '/resume@fixturebot');
+  await f.send(2, `/capture@fixturebot ${body}`);
   const first = f.store.status().proposals[0].id;
-  const manual = '# Staging tasks\n- [ ] Keep this manual edit\n';
+  const manual = '# Household tasks\n- [ ] Keep this manual edit\n';
   writeFileSync(f.path, manual);
-  await f.send(3, `/confirm@stagingbot ${first}`);
+  await f.send(3, `/confirm@fixturebot ${first}`);
   assert.equal(f.store.proposal(first)?.state, 'conflicted');
   assert.equal(readFileSync(f.path, 'utf8'), manual);
-  await f.send(4, `/capture@stagingbot ${body}`);
+  await f.send(4, `/capture@fixturebot ${body}`);
   const second = f.store.status().proposals[0].id;
   renameSync(f.path, join(f.directory, 'backup.md'));
-  await f.send(5, `/confirm@stagingbot ${second}`);
+  await f.send(5, `/confirm@fixturebot ${second}`);
   assert.equal(f.store.proposal(second)?.state, 'failed');
   assert.doesNotMatch(f.outputs.join('\n'), /Saved task/);
 });
 
 test('save survives an ambiguous delivery and explicit replay cannot recreate a manually removed task', async t => {
   const f = fixture(text => text.startsWith('Saved task') ? 'unknown' : 'acknowledged'); t.after(f.close);
-  await f.send(1, '/resume@stagingbot');
-  await f.send(2, `/capture@stagingbot ${body}`);
+  await f.send(1, '/resume@fixturebot');
+  await f.send(2, `/capture@fixturebot ${body}`);
   const { id } = f.store.status().proposals[0];
-  await f.send(3, `/confirm@stagingbot ${id}`);
+  await f.send(3, `/confirm@fixturebot ${id}`);
   assert.equal(f.store.status().proposals[0].resultDelivery, 'unknown');
   assert.match(readFileSync(f.path, 'utf8'), new RegExp(id));
   f.store.pause();
-  writeFileSync(f.path, '# Staging tasks\n- [ ] Other task\n');
+  writeFileSync(f.path, '# Household tasks\n- [ ] Other task\n');
   f.store.resume(0);
-  await f.send(3, `/confirm@stagingbot ${id}`);
-  await f.send(4, `/confirm@stagingbot ${id}`);
-  await f.send(2, `/capture@stagingbot ${body}`);
+  await f.send(3, `/confirm@fixturebot ${id}`);
+  await f.send(4, `/confirm@fixturebot ${id}`);
+  await f.send(2, `/capture@fixturebot ${body}`);
   assert.equal(f.store.proposal(id)?.state, 'applied');
-  assert.equal(readFileSync(f.path, 'utf8'), '# Staging tasks\n- [ ] Other task\n');
+  assert.equal(readFileSync(f.path, 'utf8'), '# Household tasks\n- [ ] Other task\n');
 });
 
 for (const scenario of ['applied', 'failed', 'uncertain'] as const) {
   test(`restart resolves a persisted write intent as ${scenario} without a second write`, async t => {
     const f = fixture(); t.after(f.close);
-    await f.send(1, '/resume@stagingbot');
-    await f.send(2, `/capture@stagingbot ${body}`);
+    await f.send(1, '/resume@fixturebot');
+    await f.send(2, `/capture@fixturebot ${body}`);
     const { id } = f.store.status().proposals[0];
     const before = readFileSync(f.path, 'utf8');
     const after = `${before}- [ ] Refill the jug <!-- household-task:${id} -->\n`;

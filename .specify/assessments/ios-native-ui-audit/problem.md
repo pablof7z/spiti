@@ -25,7 +25,7 @@ Household members using Household Notes on iOS encounter broken layouts at acces
 - Adding new product capabilities outside the existing pilot specs (no note deletion, rich text/Markdown formatting, folders/tags, attachments, public sharing, or backend/protocol changes).
 - Introducing external design tooling pipelines (Apple Docs MCP servers, Figma Remote MCP, or external token generators).
 - Replacing the underlying offline storage, sync state machine, or WebSocket live collaboration protocol.
-- Touching or overwriting the staging build installed on the paired `Household Notes UI Review` simulator.
+- Touching or overwriting the Release build installed on the paired `Household Notes UI Review` simulator.
 
 ## Success Metrics
 

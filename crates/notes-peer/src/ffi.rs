@@ -106,12 +106,11 @@ impl LocalNotes {
         &self,
         name: String,
         display_name: String,
-        staging: bool,
         local_fixture: bool,
     ) -> Result<(), WorkspaceError> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
         self.peer
-            .create(&mut store, &name, &display_name, staging, local_fixture)
+            .create(&mut store, &name, &display_name, local_fixture)
             .map(|_| ())
             .map_err(|_| WorkspaceError::Save)
     }
@@ -153,15 +152,8 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::ApprovalRequired)
     }
 
-    pub async fn enroll(
-        &self,
-        token: String,
-        staging: bool,
-        local_fixture: bool,
-    ) -> Result<(), WorkspaceError> {
-        self.peer
-            .enroll(&self.store, &token, staging, local_fixture)
-            .await
+    pub async fn enroll(&self, token: String, local_fixture: bool) -> Result<(), WorkspaceError> {
+        self.peer.enroll(&self.store, &token, local_fixture).await
     }
 
     pub async fn synchronize(&self) -> Result<(), WorkspaceError> {

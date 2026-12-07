@@ -47,4 +47,4 @@ Family Hub's records and Markdown-backed todo workflow are documented alternativ
 - [NEEDS CLARIFICATION: Whose requests count, which conversations or topics are in scope, and which actions or replies require confirmation?]
 - [NEEDS CLARIFICATION: What may be read, retained, or shared outside the household, and who sets those limits?]
 - [NEEDS CLARIFICATION: What level of accuracy, time savings, and interruption would make the first workflow worthwhile?]
-- [NEEDS CLARIFICATION: Which ordinary messages and events in General and named topics are visible in staging?]
+- [NEEDS CLARIFICATION: Which ordinary messages and events in General and named topics are visible in the configured forum?]

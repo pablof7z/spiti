@@ -15,7 +15,7 @@ Keep one Markdown document as the note’s saved and synced representation. The 
 | App | Swift compilation mode 5, SwiftUI navigation/form, and the existing UIKit text view. iOS 17 and later. |
 | Backend | Node 24, TypeScript, SQLite, existing HTTP sync and WebSocket live state. |
 | Storage | Existing local checkpoint and full-text revisions. Add stable member records and optional links from approved installations. |
-| Verification | Existing XCTest, native synthetic-data UI review, Node tests, and synthetic staging trials. |
+| Verification | Existing XCTest, native synthetic-data UI review, Node tests, and synthetic tests. |
 | Scope | The current single-household service and existing notes. No broad Markdown parser, account system, notification service, or new sharing destination. |
 | Performance | Preserve the current live-collaboration and catch-up targets. Keep presentation changes out of text offsets, and reuse the existing text merger for the body. |
 
@@ -25,7 +25,7 @@ Keep one Markdown document as the note’s saved and synced representation. The 
 - Only a currently approved installation receives the roster. A property or mention changes no permissions. The existing note service remains the only sharing destination and logs only status and timing.
 - The complete note remains readable Markdown. A document parser owns the editable frontmatter subset. The editor works directly on the body’s underlying characters.
 - Property changes use the same local transaction and sync queue as text. Three-way merge picks one value per key, and existing receipts retain losing submissions. Operator provisioning supports the existing credential rotation and revocation path.
-- Verify with synthetic notes, both sync orders, authorization cases, and a real iPhone simulator interaction. Staging activation and linked credential issuance follow explicit deployment authority and the current staging runbook.
+- Verify with synthetic notes, both sync orders, authorization cases, and a real iPhone simulator interaction. Deployment and linked credential issuance follow explicit deployment authority and the current verification guide.
 
 No constitution exceptions were identified after design. [Technical decisions](research.md) · [Data model](data-model.md) · [Contracts](contracts/document.md) · [Validation](quickstart.md)
 

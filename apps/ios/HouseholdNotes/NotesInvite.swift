@@ -2,7 +2,7 @@ import Foundation
 
 struct NotesInvite: Equatable {
     static let maxNameUTF8Bytes = 120
-    private static let handoff = URL(string: "https://notes-staging.f7z.io/invite")!
+    private static let handoff = URL(string: "https://notes.f7z.io/invite")!
     private static let prefix = "peer."
     let token: String
 

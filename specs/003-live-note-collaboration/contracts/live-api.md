@@ -2,7 +2,7 @@
 
 ## Connection
 
-- Upgrade `GET /v1/live` at `wss://notes-staging.f7z.io`. Authenticate with the existing `Authorization: Bearer <credential>` header before upgrade. Reject invalid or revoked credentials with HTTP 401. Require the exact path without query parameters and reject redirects on iOS.
+- Upgrade `GET /v1/live` at `wss://notes.f7z.io`. Authenticate with the existing `Authorization: Bearer <credential>` header before upgrade. Reject invalid or revoked credentials with HTTP 401. Require the exact path without query parameters and reject redirects on iOS.
 - The client sends one `join` within five seconds of opening. The server verifies the note exists and assigns a random peer ID for this connection. The pilot's existing approval covers shared notes. Opening another note uses a fresh connection.
 - Use UTF-8 JSON text messages, up to 1 KiB per message in either direction, without compression. Cap sessions at 32 for the pilot and close a slow consumer whose pending output exceeds 64 KiB. Send validation or authorization closure codes without private content.
 

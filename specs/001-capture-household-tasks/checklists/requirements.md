@@ -32,5 +32,5 @@
 ## Notes
 
 - The spec names Telegram, Markdown, and Pi because the request establishes them as constraints. It leaves service design and interfaces to planning.
-- Acceptance coverage: FR-001 and FR-004 in Story 2; FR-002 and FR-003 in Stories 1–2 and Edge Cases; FR-005 in Story 2; FR-006 and FR-007 in Story 3; FR-008 in Story 2 scenario 5 and the staging data boundaries; FR-009 across all three stories and the measurable outcomes.
-- Checklist marks cover requirements quality. The staging integration and pilot outcomes still require verification.
+- Acceptance coverage: FR-001 and FR-004 in Story 2; FR-002 and FR-003 in Stories 1–2 and Edge Cases; FR-005 in Story 2; FR-006 and FR-007 in Story 3; FR-008 in Story 2 scenario 5 and the task data boundaries; FR-009 across all three stories and the measurable outcomes.
+- Checklist marks cover requirements quality. The integration and pilot outcomes still require verification.

@@ -28,7 +28,7 @@ async fn exercise_folder_peer() -> Result<()> {
             .to_string_lossy()
             .into_owned(),
     )?;
-    creator.create_group("Household".into(), "Alex".into(), true, false)?;
+    creator.create_group("Household".into(), "Alex".into(), false)?;
     creator.synchronize().await?;
     creator.save_note(
         "README.md".into(),
@@ -57,7 +57,7 @@ async fn exercise_folder_peer() -> Result<()> {
             .into_owned(),
     )?;
     loop {
-        if phone.enroll(invitation.clone(), true, false).await.is_ok() {
+        if phone.enroll(invitation.clone(), false).await.is_ok() {
             break;
         }
         sleep(Duration::from_millis(500)).await;

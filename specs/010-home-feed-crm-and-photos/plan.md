@@ -47,4 +47,4 @@
    - Rust `cargo test -p notes-peer` green.
    - Swift unit tests (`HouseholdNotes`) covering `NoteDocument` due dates, `#hashtag` extraction, `WorkspaceIndex`, checklist auto-sorting, photo resizing, and `LiveEditHighlights`.
    - `HouseholdNotesUIReview` updated and expanded to exercise Home feed, due items, Search + `#hashtag` filtering, Contacts CRM create/edit, Notes directory cards + `+` slug creation, photo insertion + inline rendering, live collaborator cursor overlay, and checklist auto-sort — verified in **Light/Standard** AND **Dark/Accessibility-XXXL** with screenshot inspection and `performAccessibilityAudit()`.
-   - Restore simulator to Light/`large`, commit cleanly on `master`, build + install + launch Staging on Pablo's iPhone + Mac.
+   - Restore simulator to Light/`large`, commit cleanly on `master`, build + install + launch the signed build on Pablo's iPhone + Mac.

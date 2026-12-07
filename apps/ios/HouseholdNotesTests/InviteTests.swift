@@ -17,9 +17,9 @@ final class InviteTests: XCTestCase {
     func testRejectsWrongOriginMalformedPayloadAndOldLinks() throws {
         XCTAssertThrowsError(try NotesInvite(token: "bad token"))
         let fragment = try XCTUnwrap(try NotesInvite(token: token).link.fragment)
-        for base in ["https://example.com/invite", "http://notes-staging.f7z.io/invite",
-                     "https://notes-staging.f7z.io/v1/sync", "household-notes://elsewhere",
-                     "https://notes-staging.f7z.io/invite?other=1"] {
+        for base in ["https://example.com/invite", "http://notes.f7z.io/invite",
+                     "https://notes.f7z.io/v1/sync", "household-notes://elsewhere",
+                     "https://notes.f7z.io/invite?other=1"] {
             XCTAssertNil(NotesInvite(url: try XCTUnwrap(URL(string: base + "#" + fragment))), base)
         }
         XCTAssertNil(NotesInvite(url: try XCTUnwrap(URL(string: "household-notes://invite#v1.synthetic"))))

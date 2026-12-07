@@ -16,8 +16,8 @@ Phones, desktop Markdown folder peers (macOS/Linux, e.g. `~/Sync/household` for 
 | Languages | One shared Rust core, one Kind2 Rust executable, generated Swift bindings, existing Swift editor |
 | Dependencies | Iroh Rust (`presets::N0` default public relays + optional custom relay override), upstream Rust `loro-protocol` codec with bounded pre-decode validation, Loro, Tokio frame codec, SQLite and UniFFI |
 | Storage | Transactional checkpoints per peer, Keychain for iPhone secrets, `0600` keys and SQLite on Kind2 and desktop folder peers, real Markdown files on Kind2 and desktop folder peers (`~/Sync/household`) |
-| Deployment | iOS and iPadOS 17.5 minimum, Linux systemd on Kind2, macOS desktop folder peer (`~/Sync/household`), separate staging roots and identities |
-| Testing | Rust protocol and storage tests, XCFramework compile and device link, existing iOS suites and UI Review, two staging iPhones on separate networks |
+| Deployment | iOS and iPadOS 17.5 minimum, Linux systemd on Kind2, macOS desktop folder peer (`~/Sync/household`), separate test roots and identities |
+| Testing | Rust protocol and storage tests, XCFramework compile and device link, existing iOS suites and UI Review, two test iPhones on separate networks |
 | Targets | Preserve the two-second live edit and 30-second catch-up targets under stable conditions. Validate one household and two phones first. |
 | Scope | Workspace replication, locally synced roster, fresh enrollment and live collaboration. Keep the existing editor, Markdown content model and Telegram workflows. |
 
@@ -26,10 +26,10 @@ Phones, desktop Markdown folder peers (macOS/Linux, e.g. `~/Sync/household` for 
 | Principle | Design and verification |
 | --- | --- |
 | I. Household Control | The household controls signed membership. Admission verifies endpoint and workspace before serving any room. Revocation closes learned sessions and leases bound isolated authority. |
-| II. Privacy by Default | Peers encrypt notes end to end over Iroh QUIC. Staging and production pin distinct authority and service identities. Pablo approved Iroh's default public relays (`presets::N0`) for staging/normal routing; relays see only encrypted packets and routing metadata, never note text, filenames, presence, or credentials. Diagnostic logs omit private contents. |
+| II. Privacy by Default | Peers encrypt notes end to end over Iroh QUIC. Pablo approved Iroh's default public relays (`presets::N0`) for normal routing; relays see only encrypted packets and routing metadata, never note text, filenames, presence, or credentials. Diagnostic logs omit private contents. |
 | III. Clear App Ownership | The shared Rust engine owns replication and durable state. `apps/backend` owns Markdown projection and external-edit reconciliation for both Kind2 (`serve`) and desktop folder peers (`join` / `sync`). Swift owns the iOS editor and status presentation. |
 | IV. Reliable and Reversible Changes | Durable acknowledgements, causal checkpoints, catalog tombstones and recorded file materialization support idempotent retry and recovery for work created after launch. |
-| V. Verification on Real Workflows | Automated checks cover rejection, retries, conflicts and restart. Staging verifies the invite, direct and relay paths, offline handoff, reconnect and Markdown round trip on real iPhones. |
+| V. Verification on Real Workflows | Automated checks cover rejection, retries, conflicts and restart. Real-device tests verify the invite, direct and relay paths, offline handoff, reconnect and Markdown round trip on real iPhones. |
 
 **Before research** — The proposal fits the constitution with explicit acceptance and deployment gates.
 
@@ -59,7 +59,7 @@ The shared core is the only owner of workspace CRDTs, peer sessions, membership 
 1. **Verify the binding.** Pin the reviewed upstream codec. Prove Rust-to-Rust Iroh and standard Loro frames with trusted synthetic data. Test frame bounds, compatibility fixtures, reconnect, role reversal, version repair and fragments. Generate the same core as a Swift XCFramework and prove simulator and device link on the chosen deployment target.
 2. **Implement shared persistence and workspace rooms.** Give the engine one transaction boundary for catalog edits, note saves, pending imports and checkpoints. Integrate Kind2's controlled Markdown projection and external edit watcher. Exercise direct handoff, stale edits, path collisions, catalog changes and restart at write boundaries.
 3. **Connect iOS and enrollment.** Integrate the Swift workspace facade and app lifecycle. Keep the invite link and QR entry points while enrolling new identities. Persist the synced roster for offline mentions and properties. Restore room subscriptions after transport loss, keep confirmed sync quiet, and clear expired presence.
-4. **Verify a fresh launch.** Bootstrap isolated staging peers with empty stores and enroll two phones. Exercise the real Staging app, including Option A links and checklist behavior, offline roster, direct and relay paths, and actionable sync failure. Verify the deployment exposes only the new notes sync path before production activation.
+4. **Verify a fresh launch.** Bootstrap isolated test peers with empty stores and enroll two phones. Exercise the real Release app, including Option A links and checklist behavior, offline roster, direct and relay paths, and actionable sync failure. Verify the deployment exposes only the new notes sync path before production activation.
 
 ## Removal at launch
 
@@ -73,7 +73,7 @@ Message 1211 asked for a locally synced roster and suggested `.household.json`. 
 
 Pablo also confirmed (2026-12-06) that the desktop peer must run on his Mac pointed at `~/Sync/household` so editing Markdown files in Obsidian syncs bidirectionally with Kind2 and his iPhone.
 
-Messages 708–709 and 867 document a Debug/Staging gap. Check the actual Staging build with a reachable peer, an interrupted sync and the keyboard or search open. Use the existing UI review to preserve compact-phone and iPad layout, the editor gestures, and unobtrusive success state.
+Messages 708–709 and 867 document a Debug/Release gap. Check the actual Release build with a reachable peer, an interrupted sync and the keyboard or search open. Use the existing UI review to preserve compact-phone and iPad layout, the editor gestures, and unobtrusive success state.
 
 ## Release decisions
 

@@ -4,7 +4,7 @@
 <dict>
 	<key>com.apple.developer.associated-domains</key>
 	<array>
-		<string>applinks:notes-staging.f7z.io</string>
+		<string>applinks:notes.f7z.io</string>
 	</array>
 </dict>
 </plist>

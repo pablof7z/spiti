@@ -7,7 +7,7 @@ import type { Reply, Update } from './telegram.ts';
 
 const reference = /^[a-f0-9]{32}$/;
 const commands = /^(\/capture|\/confirm|\/decline|\/pause|\/resume|\/setup)@([\w]+)$/i;
-const savedText = (id: string) => `Saved task ${id} in the staging record.`;
+const savedText = (id: string) => `Saved task ${id} in the task record.`;
 
 export class Capture {
   private readonly config: Configuration;
@@ -53,7 +53,7 @@ export class Capture {
       if (argument) return;
       mark('completed', 'already_configured');
       const status = this.store.state().paused ? `Paused. Use /resume@${config.botUsername} to start.` : 'The pilot is active.';
-      await this.reply(`This staging topic is configured. ${status}`);
+      await this.reply(`This topic is configured. ${status}`);
       return;
     }
     if (kind === 'pause' || kind === 'resume') {
@@ -75,12 +75,12 @@ export class Capture {
       if (this.store.hasProposal(key)) { mark('replayed', 'request_already_handled'); return; }
       if (!argument || argument.length > 160 || !config.approvedFingerprints.includes(fingerprint(argument))) {
         mark('blocked', 'fixture_not_approved');
-        await this.reply('That capture is outside the approved staging examples. Use an approved example.');
+        await this.reply('That capture is outside the approved capture examples. Use an approved example.');
         return;
       }
       if (!this.store.ready()) {
         mark('blocked', 'pilot_unavailable');
-        await this.reply('The staging record is unavailable. Check local status.');
+        await this.reply('The task record is unavailable. Check local status.');
         return;
       }
       let task: Task;
@@ -102,12 +102,12 @@ export class Capture {
       try { id = this.store.prepare(key, actor, task); }
       catch {
         mark('failed', 'record_unavailable');
-        await this.reply('The staging record is unavailable. Check local status.');
+        await this.reply('The task record is unavailable. Check local status.');
         return;
       }
       if (!id) {
         mark('blocked', 'possible_duplicate');
-        await this.reply('A similar task is already in the staging record. Check it before requesting a distinct addition.');
+        await this.reply('A similar task is already in the task record. Check it before requesting a distinct addition.');
         return;
       }
       mark('pending', 'preview_created', id);
@@ -117,13 +117,13 @@ export class Capture {
     }
     if (!reference.test(argument)) {
       mark('blocked', 'invalid_reference');
-      await this.reply('Use the proposal reference shown in the staging preview.');
+      await this.reply('Use the proposal reference shown in the preview.');
       return;
     }
     const proposal = this.store.proposal(argument);
     if (!proposal) {
       mark('blocked', 'unknown_reference');
-      await this.reply('No matching staging proposal.');
+      await this.reply('No matching proposal.');
       return;
     }
     const result = kind === 'confirm' ? this.store.confirm(argument) : this.store.decline(argument);
@@ -132,7 +132,7 @@ export class Capture {
       this.store.setResultDelivery(argument, 'unknown');
       this.store.setResultDelivery(argument, await this.reply(savedText(argument)));
     } else if (result === 'conflicted') {
-      await this.reply(`The staging record changed. Request a fresh proposal. Ref ${argument}.`);
+      await this.reply(`The task record changed. Request a fresh proposal. Ref ${argument}.`);
     } else if (result === 'uncertain' || result === 'uncertain_closed') {
       await this.reply(`The save could not be verified. Check local status. Ref ${argument}.`);
     } else if (result === 'declined') {

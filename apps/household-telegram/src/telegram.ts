@@ -79,9 +79,8 @@ export class Telegram {
       throw new TelegramError(401);
     }
     if (this.config.chatId === undefined) return;
-    const chat = await this.call<{ id: number; type: string; title?: string; is_forum?: boolean }>('getChat', { chat_id: this.config.chatId }, 10_000);
-    if (chat.id !== this.config.chatId || chat.type !== 'supergroup' || chat.is_forum !== true ||
-      chat.title !== 'Household Mgmt Staging') throw new TelegramError(403);
+    const chat = await this.call<{ id: number; type: string; is_forum?: boolean }>('getChat', { chat_id: this.config.chatId }, 10_000);
+    if (chat.id !== this.config.chatId || chat.type !== 'supergroup' || chat.is_forum !== true) throw new TelegramError(403);
   }
 
   async reply(text: string): Promise<Delivery> {

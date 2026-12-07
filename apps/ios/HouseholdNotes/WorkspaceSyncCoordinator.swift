@@ -61,13 +61,13 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     func createGroup(name: String, displayName: String) throws {
         guard let notes = store.notes else { throw WorkspaceError.Save }
         try store.setDisplayName(displayName)
-        try notes.createGroup(name: name, displayName: store.displayName, staging: true, localFixture: localFixture)
+        try notes.createGroup(name: name, displayName: store.displayName, localFixture: localFixture)
         try store.reload()
     }
 
     func enroll(_ invite: NotesInvite) async throws {
         guard sharingEnabled, let notes = store.notes else { throw WorkspaceError.InvalidInvite }
-        try await notes.enroll(token: invite.token, staging: true, localFixture: localFixture)
+        try await notes.enroll(token: invite.token, localFixture: localFixture)
         try store.reload()
         if store.displayName.isEmpty, let name = store.roster?.currentMember?.name {
             try? store.setDisplayName(name)

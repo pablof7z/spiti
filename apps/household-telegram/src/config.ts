@@ -64,12 +64,12 @@ export function parseConfiguration(input: unknown): Configuration {
     value.approvedFingerprints.some(item => typeof item !== 'string' || !/^[a-f0-9]{64}$/.test(item))) {
     throw new PilotError('invalid_fixture_fingerprints');
   }
-  if (typeof value.directory !== 'string' || !isAbsolute(value.directory)) throw new PilotError('invalid_staging_directory');
+  if (typeof value.directory !== 'string' || !isAbsolute(value.directory)) throw new PilotError('invalid_task_directory');
   const directory = resolve(value.directory);
   const stat = lstatSync(directory);
   if (!stat.isDirectory() || realpathSync(directory) !== directory || isInside(repository, directory) ||
     (stat.mode & 0o077) !== 0 || (process.getuid && stat.uid !== process.getuid())) {
-    throw new PilotError('unsafe_staging_directory');
+    throw new PilotError('unsafe_task_directory');
   }
   const topicId = integer(value.topicId, true);
   const chatId = integer(value.chatId, false);

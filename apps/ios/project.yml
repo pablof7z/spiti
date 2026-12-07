@@ -8,7 +8,6 @@ packages:
 configs:
   Debug: debug
   Release: release
-  Staging: release
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -33,7 +32,7 @@ targets:
         UILaunchScreen: {}
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes.staging
+        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.household.notes
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_ENTITLEMENTS: AssociatedDomains.entitlements
         DEVELOPMENT_TEAM: 456SHKPP26

@@ -1,6 +1,6 @@
 # Sync and Editor Contract
 
-The staging app has one compiled HTTPS origin. It sends its Keychain credential in the Authorization header and rejects redirects. The shared service authenticates before reading or writing notes and before returning a stored receipt. It never uses the display name for access. Token issuance, rotation, and revocation are local operator commands on the service host. [OpenAPI](sync-api.yaml)
+The Release app has one compiled HTTPS origin. It sends its Keychain credential in the Authorization header and rejects redirects. The shared service authenticates before reading or writing notes and before returning a stored receipt. It never uses the display name for access. Token issuance, rotation, and revocation are local operator commands on the service host. [OpenAPI](sync-api.yaml)
 
 ## Exchange
 
@@ -22,4 +22,4 @@ The staging app has one compiled HTTPS origin. It sends its Keychain credential 
 
 ## Operations
 
-Keep the staging database, credentials, application ID, and origin separate. Bind the service to loopback and publish only `POST /v1/sync` through Caddy. Provide a loopback-only readiness probe with a database check. Record only operational metadata in app and proxy logs. Pause by stopping the service. When restoring a consistent backup, keep the service closed until the operator checks retained device drafts and rotates or revalidates approvals in the restored store. [Quickstart](../quickstart.md)
+Keep the synthetic database, credentials, application ID, and origin separate. Bind the service to loopback and publish only `POST /v1/sync` through Caddy. Provide a loopback-only readiness probe with a database check. Record only operational metadata in app and proxy logs. Pause by stopping the service. When restoring a consistent backup, keep the service closed until the operator checks retained device drafts and rotates or revalidates approvals in the restored store. [Quickstart](../quickstart.md)

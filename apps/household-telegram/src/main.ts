@@ -19,7 +19,7 @@ async function main(): Promise<void> {
   if (!path || !isAbsolute(path)) throw new PilotError('absolute_config_path_required');
   const config = existsSync(path) ? loadConfiguration(path) : undefined;
   if (mode === 'status') {
-    if (!config) { console.log('Awaiting staging setup.'); return; }
+    if (!config) { console.log('Awaiting setup.'); return; }
     const store = new TaskStore(config, true);
     try { console.log(JSON.stringify(store.status(), null, 2)); } finally { store.close(); }
     return;
@@ -27,7 +27,7 @@ async function main(): Promise<void> {
   const directory = config?.directory ?? dirname(resolve(path));
   const info = lstatSync(directory);
   if (!info.isDirectory() || (info.mode & 0o077) !== 0 || realpathSync(directory) !== directory ||
-    (process.getuid && info.uid !== process.getuid())) throw new PilotError('unsafe_staging_directory');
+    (process.getuid && info.uid !== process.getuid())) throw new PilotError('unsafe_task_directory');
   const unlock = workerLock(directory);
   let store: TaskStore | undefined;
   try {
@@ -45,6 +45,7 @@ async function main(): Promise<void> {
     const token = process.env.HOUSEHOLD_TELEGRAM_TOKEN ?? '';
     const enrollment = {
       botId: Number(process.env.HOUSEHOLD_BOT_ID), botUsername: (process.env.HOUSEHOLD_BOT_USERNAME ?? '').toLowerCase(),
+      chatId: Number(process.env.HOUSEHOLD_ENROLL_CHAT_ID),
       owner: (process.env.HOUSEHOLD_ENROLL_OWNER ?? '').toLowerCase(), directory,
       provider: process.env.HOUSEHOLD_PROVIDER ?? 'ollama', model: process.env.HOUSEHOLD_MODEL ?? 'qwen2.5:1.5b',
     };
@@ -58,11 +59,12 @@ async function main(): Promise<void> {
       store.reconcile();
       if (!store.ready() && !store.state().paused) store.pause();
       capture = new Capture(target, store, propose, text => bot.reply(text));
-      if (persist) await bot.reply(`Staging topic configured. The pilot is paused. Use /resume@${target.botUsername} to start.`);
+      if (persist) await bot.reply(`Topic configured. The pilot is paused. Use /resume@${target.botUsername} to start.`);
     };
     if (config) await activate(config, false);
     else {
-      if (!/^[a-z0-9_]{5,32}$/.test(enrollment.owner) || !/^[a-z0-9_]{5,32}$/.test(enrollment.botUsername)) {
+      if (!Number.isSafeInteger(enrollment.chatId) || enrollment.chatId >= 0 ||
+        !/^[a-z0-9_]{5,32}$/.test(enrollment.owner) || !/^[a-z0-9_]{5,32}$/.test(enrollment.botUsername)) {
         throw new PilotError('enrollment_configuration_required');
       }
       await new Telegram(enrollment, token).preflight();

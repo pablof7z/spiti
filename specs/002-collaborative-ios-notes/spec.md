@@ -29,7 +29,7 @@ Two household members change different parts of a shared note while offline. Whe
 
 **Why this priority** — Collaborators should be able to work at different times and see each other's edits without copying text between devices.
 
-**Independent Test** — Start with two approved devices on the same staged note, take them offline, edit distinct lines, and reconnect the devices in sequence.
+**Independent Test** — Start with two approved devices on the same synthetic note, take them offline, edit distinct lines, and reconnect the devices in sequence.
 
 **Acceptance Scenarios**
 
@@ -91,7 +91,7 @@ A household member chooses the display name for their installation. Only approve
 - **FR-008** Users MUST be able to set or change a nonblank display name on their installation. The chosen name MUST survive an app reopen. It serves as a label on that device.
 - **FR-009** The sync service MUST deny shared note reads and writes from installations without current approval, including installations that use an approved participant's display name.
 - **FR-010** The app MUST connect to its assigned sync destination without asking participants to enter an address. The kind2 service MUST be available for sync independently of whether household devices are active.
-- **FR-011** The notes app and its sync service own pilot note text, saved submissions, and the approval records needed to enforce access. The assigned kind2 service MUST be the sole network destination for shared note data. Pilot data MUST stay separate from production data. Diagnostic logs MUST omit note bodies and credentials.
+- **FR-011** The notes app and its sync service own pilot note text, saved submissions, and the approval records needed to enforce access. The assigned kind2 service MUST be the sole network destination for shared note data. Verification MUST use synthetic or explicitly approved records. Diagnostic logs MUST omit note bodies and credentials.
 
 ### Key Entities *(include if feature involves data)*
 
@@ -104,16 +104,16 @@ A household member chooses the display name for their installation. Only approve
 
 ### Measurable Outcomes
 
-- **SC-001** In a staged trial on two approved devices, each participant edits and reopens a note while offline with all locally saved text intact. Each can set a different display name and see it retained after reopening the app.
+- **SC-001** In a trial on two approved devices, each participant edits and reopens a note while offline with all locally saved text intact. Each can set a different display name and see it retained after reopening the app.
 - **SC-002** After the first device confirms its edit synced, the second device shows both edits within 30 seconds of becoming active with stable service access. After the second device confirms sync, the first device shows both edits within 30 seconds of reopening online. Repeat with the device roles reversed.
 - **SC-003** In the overlap scenarios, both devices show the same merged text after sync and after an app reopen. Participants can continue editing directly.
 - **SC-004** The interrupted-sync trial produces zero duplicate notes or changes after retry, and the service restart trial makes the last confirmed note available to the second device.
-- **SC-005** In staging, zero shared note reads or writes succeed from an unapproved installation. The staging trial reads and writes only staging records, and a sample of diagnostic logs contains no note bodies or credentials.
+- **SC-005** In the trial, zero shared note reads or writes succeed from an unapproved installation. The test reads and writes only test records, and a sample of diagnostic logs contains no note bodies or credentials.
 
 ## Assumptions
 
 - The pilot uses two approved iOS installations and an approved test note. Both approved installations can read and edit all notes in this pilot. Approval is arranged by the pilot operator. The display name is a local preference.
 - Plain-text creation, listing, opening, and editing are the initial note actions. Note deletion, rich text, attachments, additional platforms, public sharing, and live presence are outside the pilot.
-- The pilot checks sync while the app is active and connected. The proposed 30-second target applies to the staged short-note trial with a stable connection.
+- The pilot checks sync while the app is active and connected. The proposed 30-second target applies to the short-note trial with a stable connection.
 - Delivery targets from the intake are `apps/ios` and `apps/backend`. Devices use the fixed kind2 sync destination assigned to their environment. The exact address, device reachability, and supported iOS versions are deployment and planning dependencies.
-- Staging uses synthetic or explicitly approved data and a separate destination. The pilot operator can disable access to staging sync while retained local work stays on approved installations.
+- Verification uses synthetic or explicitly approved data. Revoked devices retain local work.

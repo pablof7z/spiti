@@ -45,7 +45,7 @@ This supersedes the Kind2-only network destination in [002](../002-collaborative
 - **FR-003** A successful handoff MUST survive a Kind2 process restart. Retry MUST converge without duplicate logical effects. Interrupted, out-of-order, and unconfirmed work MUST remain recoverable.
 - **FR-004** Markdown on Kind2 and on desktop folder peers MUST remain normal readable and editable files (usable from editors such as Obsidian). Relative links, external edits, and safe workspace paths MUST continue to work. A deletion, move, or conflicting path MUST preserve work required for recovery.
 - **FR-005** A device MUST authenticate with its own peer identity and current workspace membership. A display name, peer address, or relay MUST grant no authority. Denied peers MUST receive no catalog, note, or presence bytes.
-- **FR-006** Staging MUST use separate identities, records, credentials, and Markdown roots. Operator logs MUST omit note bodies, note paths, device secrets, invite material, and presence.
+- **FR-006** Workflow verification MUST use disposable identities and Markdown roots, with synthetic or explicitly approved records. Operator logs MUST omit note bodies, note paths, device secrets, invite material, and presence.
 - **FR-007** Launch MUST initialize a fresh workspace, empty Markdown root and new enrollment. Retire the previous notes sync routes and old clients' server access at launch.
 - **FR-008** Foreground catch-up MUST start after activation and recover after transport loss. Offline editing and last confirmed state MUST remain usable with connectivity or approval unavailable.
 - **FR-009** The roster MUST replicate to approved devices and remain available locally for mentions and note properties. Root `.household.json` holds people metadata only with no permission fields or folder-level permission gating. Only workspace authority can change membership.
@@ -61,7 +61,7 @@ This supersedes the Kind2-only network destination in [002](../002-collaborative
 
 ## Success criteria
 
-- **SC-001** Both staging phones converge on the same files and text in the non-overlapping Kind2 test and in the Kind2-unreachable phone test. Capture the selected peer, transport path, and relative order of events using synthetic fixtures.
+- **SC-001** Both test phones converge on the same files and text in the non-overlapping Kind2 test and in the Kind2-unreachable phone test. Capture the selected peer, transport path, and relative order of events using synthetic fixtures.
 - **SC-002** Every confirmed edit in the restart trial survives termination and reopening of Kind2. The drop-and-retry trial produces zero duplicate notes or operations visible to users.
-- **SC-003** In stable staging conditions, a live note edit targets the existing two-second window and workspace catch-up completes within the existing 30-second window. Record real-device results for Wi-Fi, cellular, relay, and app resume.
-- **SC-004** Membership, path validation, and staging-boundary tests permit zero unauthorized reads or writes. Verify fresh enrollment from an empty workspace and resolve mentions and properties offline after the first approved roster sync.
+- **SC-003** In stable test conditions, a live note edit targets the existing two-second window and workspace catch-up completes within the existing 30-second window. Record real-device results for Wi-Fi, cellular, relay, and app resume.
+- **SC-004** Membership, path validation, and fixture isolation tests permit zero unauthorized reads or writes. Verify fresh enrollment from an empty workspace and resolve mentions and properties offline after the first approved roster sync.

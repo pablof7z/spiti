@@ -41,4 +41,4 @@ description: "Actionable task list for Markdown Filesystem Workspace, Loro Sync,
 
 ### Phase 5: End-to-End Verification & Real Device Delivery
 
-- [X] T018 Run full backend tests (`npm run typecheck && npm test`), iOS unit tests (`HouseholdNotes`), and iOS UI + accessibility audits (`HouseholdNotesUIReview`) on disposable iPhone 16 Pro (Light/Standard & Dark/AXXXL), inspect actual screenshots, clean up disposable simulator, install & launch Staging build on Pablo's iPhone, and commit cleanly
+- [X] T018 Run full backend tests (`npm run typecheck && npm test`), iOS unit tests (`HouseholdNotes`), and iOS UI + accessibility audits (`HouseholdNotesUIReview`) on disposable iPhone 16 Pro (Light/Standard & Dark/AXXXL), inspect actual screenshots, clean up disposable simulator, install & launch Release build on Pablo's iPhone, and commit cleanly

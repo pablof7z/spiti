@@ -31,5 +31,5 @@
 
 ## Notes
 
-- Reviewed against the assessment decision and the Household Apps Constitution. The checkmarks attest to the specification's quality. Staging acceptance remains to be demonstrated.
+- Reviewed against the assessment decision and the Household Apps Constitution. The checkmarks attest to the specification's quality. Workflow verification remains to be demonstrated.
 - Planning must confirm the assigned kind2 address, access from the trial devices, and supported iOS versions.

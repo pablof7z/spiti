@@ -29,7 +29,7 @@ Marina loses connectivity. Pablo stops seeing her cursor and keeps working. Mari
 - **FR-003** Preserve native keyboard, selection, scroll, and accessibility behavior, including during incoming changes. Local typing saves through the existing offline-first workflow.
 - **FR-004** Deliver confirmed shared edits and fresh cursor movement with a one-second target under stable Wi-Fi. Failed or missed live delivery recovers through the existing sync flow.
 - **FR-005** Limit live traffic to approved credentials and one open note per connection. Keep names, cursor positions, note text, and credentials out of operational logs. Discard live activity when its session ends or expires.
-- **FR-006** Use the existing staging destination on kind2 and synthetic or explicitly approved notes for verification.
+- **FR-006** Use a disposable group and synthetic or explicitly approved notes for verification.
 
 ## Success criteria
 
@@ -40,4 +40,4 @@ Marina loses connectivity. Pablo stops seeing her cursor and keeps working. Mari
 
 ## Scope
 
-Foreground collaboration in the existing plain-text note editor for the two-phone staging pilot. The [base pilot](../002-collaborative-ios-notes/spec.md) defines note storage, invites, and merge behavior.
+Foreground collaboration in the existing plain-text note editor for the two-phone trial. The [base pilot](../002-collaborative-ios-notes/spec.md) defines note storage, invites, and merge behavior.

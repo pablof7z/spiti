@@ -4,7 +4,7 @@
 
 | Entity | Fields and ownership | Rules |
 | --- | --- | --- |
-| Workspace | UUID, environment, pinned Kind2 endpoint ID and authority public key, optional custom relay URL (`None` = Iroh default public relays) | The invite pins workspace and authority. The staging identity, keys and root are separate. |
+| Workspace | UUID and name | An invite identifies a group and supplies enrolled peer contacts. |
 | Peer | Iroh keypair and endpoint ID, stable household person ID, device-local display name | Kind2, each iOS installation, and each desktop folder peer have their own endpoint. Store the phone's secret in Keychain and desktop peer secret with `0600` permissions in its state directory. Link person details through stable IDs. Display names grant no permissions. |
 | People file | Root `.household.json` on Kind2 with stable person IDs, display names and optional details (no permission fields) | Operator-editable. Validate updates before publishing. Treat as workspace metadata and exclude it from the ordinary Markdown catalog and editor. |
 | Roster | Workspace ID, monotonic sequence, issued and expiry timestamps, people records and authorized endpoint entries, COSE signature | Kind2 is the signer. Peers persist the highest verified roster for offline mentions and properties and for admission. A revocation denies new joins and ends active sessions once the peer receives it. Secrets and invite material stay outside both records. |

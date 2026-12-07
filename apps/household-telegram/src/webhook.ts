@@ -39,7 +39,7 @@ export function webhook(secret: string, handle: (update: Update) => Promise<void
       response.writeHead(status, { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8' });
       response.end(body);
     };
-    if (request.method === 'GET' && request.url === '/healthz') return end(200, ready() ? 'configured\n' : 'awaiting-staging-setup\n');
+    if (request.method === 'GET' && request.url === '/healthz') return end(200, ready() ? 'configured\n' : 'awaiting-setup\n');
     if (request.method !== 'POST' || request.url !== webhookPath) return end(404);
     if (!authenticated(request, expected)) return end(401);
     if (outstanding >= 8) return end(503);

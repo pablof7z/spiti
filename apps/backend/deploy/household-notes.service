@@ -1,0 +1,19 @@
+[Unit]
+Description=Household Notes peer
+After=network.target
+
+[Service]
+Type=simple
+User=household-notes
+Group=household-notes
+StateDirectory=household-notes
+StateDirectoryMode=0700
+WorkingDirectory=/opt/household-notes/current
+ExecStart=/opt/household-notes/current/bin/notes-kind2 serve /var/lib/household-notes/peer /var/lib/household-notes/markdown
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -83,7 +83,7 @@ A household member uses Household Notes on either a phone or a tablet (including
 - What happens when a user searches the notes list and no notes match the query? The list shows a clear "No matching notes" empty-search state rather than the "No notes" onboarding empty state.
 - What happens when a user switches from an open note to another note in tablet split view while editing? Pending local edits save cleanly and the newly selected note opens without losing draft text or leaking live-collaboration state from the previous note.
 - What happens when camera access is restricted by device policy (not merely denied) on the Invite Welcome screen? The error message directs the user to use the invite link without offering a dead-end Settings prompt that cannot unlock restricted hardware.
-- What happens when a review fixture flag is absent (or in Staging/Release builds)? Synthetic review states (live peer fixture, synthetic invite/error preview modes) are completely inactive so real household data and credentials are never affected.
+- What happens when a review fixture flag is absent (or in Release builds)? Synthetic review states (live peer fixture, synthetic invite/error preview modes) are completely inactive so real household data and credentials are never affected.
 
 ## Requirements *(mandatory)*
 
@@ -126,4 +126,4 @@ A household member uses Household Notes on either a phone or a tablet (including
 - Local note search filters only the notes already stored on the device in memory and requires no backend search endpoint or persistent index.
 - Custom app icon and visual brand identity artwork remain out of scope for this conformance pass and will be addressed separately when the project owner supplies branding direction.
 - Existing pilot non-goals from `specs/002-collaborative-ios-notes/spec.md` (no note deletion, rich text/Markdown formatting, folders/tags, attachments, or public sharing) remain unchanged.
-- All simulator verification runs on disposable audit simulators so the staging build installed on the paired `Household Notes UI Review` simulator remains untouched.
+- All simulator verification runs on disposable audit simulators so the Release build installed on the paired `Household Notes UI Review` simulator remains untouched.

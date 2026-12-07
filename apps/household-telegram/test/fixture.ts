@@ -12,9 +12,9 @@ export const now = 1_800_000_000;
 export function fixture(delivery: (text: string) => Delivery = () => 'acknowledged', topicId = 12) {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'household-pilot-'));
   const path = join(directory, 'tasks.md');
-  writeFileSync(path, '# Staging tasks\n', { mode: 0o600 });
+  writeFileSync(path, '# Household tasks\n', { mode: 0o600 });
   const config = parseConfiguration({
-    directory, chatId: -1000000035100, topicId, botId: 1000000, botUsername: 'stagingbot',
+    directory, chatId: -1000000035100, topicId, botId: 1000000, botUsername: 'fixturebot',
     requesters: [10], confirmers: [10], operators: [10], provider: 'openai', model: 'test-model',
     approvedFingerprints: [fingerprint(body), fingerprint('Something unclear')],
   });

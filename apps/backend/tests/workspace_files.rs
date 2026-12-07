@@ -239,7 +239,7 @@ fn projects_the_shared_people_file_and_merges_external_changes() -> Result<()> {
     fs::create_dir(&folder_path)?;
     let folder = FolderWorkspace::open(&fixture.path().join("peer.sqlite"), &folder_path)?;
     let peer = folder.peer()?;
-    peer.create_group("Household".into(), "Sam".into(), true, false)?;
+    peer.create_group("Household".into(), "Sam".into(), false)?;
     folder.reconcile_files()?;
 
     let metadata = folder_path.join(".household.json");

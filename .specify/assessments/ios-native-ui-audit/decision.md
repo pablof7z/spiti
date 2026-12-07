@@ -14,7 +14,7 @@
 | Value vs. inaction | strong | Eliminates immediate daily friction (silent invite-paste drops, unlabeled Settings, clipped/vanished live-collaboration UI at large text) and prevents future features from inheriting non-conforming patterns (`problem.md`). |
 | Feasibility / appetite | strong | Option B uses purely native iOS 17+ SwiftUI/UIKit APIs strictly within `apps/ios/`, requires zero backend or wire-protocol changes, and fits a small (2–3 day) appetite (`concept.md`). |
 | Strategic fit | strong | Directly fulfills `AGENTS.md`, `apps/ios/DESIGN.md`, `specs/003-live-note-collaboration/contracts/editor.md`, and Household Apps Constitution Principles III (Clear App Ownership / simplest design) and V (Verification on Real Workflows). |
-| Risk posture | adequate | Key risks—disrupting `CollaborativeNoteEditor` marked-text/selection handling or leaking review flags into Staging—are well understood and mitigated via strict `DEBUG && targetEnvironment(simulator)` gating, unit tests, and multi-configuration simulator audits (`concept.md`, `research.md`). |
+| Risk posture | adequate | Key risks—disrupting `CollaborativeNoteEditor` marked-text/selection handling or leaking review flags into Release builds—are well understood and mitigated via strict `DEBUG && targetEnvironment(simulator)` gating, unit tests, and multi-configuration simulator audits (`concept.md`, `research.md`). |
 
 ## Verdict & Rationale
 

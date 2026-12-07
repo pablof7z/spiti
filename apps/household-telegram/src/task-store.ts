@@ -30,7 +30,7 @@ const maxRecordBytes = 1024 * 1024;
 function checkExistingFile(path: string): void {
   try {
     const info = lstatSync(path);
-    if (!info.isFile() || info.nlink !== 1) throw new PilotError('unsafe_staging_file');
+    if (!info.isFile() || info.nlink !== 1) throw new PilotError('unsafe_task_file');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
@@ -162,15 +162,15 @@ export class TaskStore {
   }
 
   private readRecord(): Buffer {
-    if (realpathSync(this.directory) !== this.directory) throw new PilotError('staging_directory_changed');
+    if (realpathSync(this.directory) !== this.directory) throw new PilotError('task_directory_changed');
     const fd = openSync(this.recordPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const info = fstatSync(fd);
-      if (!info.isFile() || info.nlink !== 1 || info.size > maxRecordBytes) throw new PilotError('invalid_staging_record');
+      if (!info.isFile() || info.nlink !== 1 || info.size > maxRecordBytes) throw new PilotError('invalid_task_record');
       const contents = readFileSync(fd);
       const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(contents);
       if (contents.length > maxRecordBytes || !/^#\s+\S/.test(text) || text.includes('\0')) {
-        throw new PilotError('invalid_staging_record');
+        throw new PilotError('invalid_task_record');
       }
       return contents;
     } finally { closeSync(fd); }

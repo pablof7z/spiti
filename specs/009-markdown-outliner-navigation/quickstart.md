@@ -42,4 +42,4 @@ Verify via exported screenshots & assertions:
 
 ## 3. Real Device & Mac Verification
 
-Build and install the `Staging` configuration on Pablo's iPhone and Mac ("Designed for iPad"), then verify borderless Markdown editing, inline expansion, drag-and-drop reordering, and Obsidian folder interoperability.
+Build and install the `Release` configuration on Pablo's iPhone and Mac ("Designed for iPad"), then verify borderless Markdown editing, inline expansion, drag-and-drop reordering, and Obsidian folder interoperability.

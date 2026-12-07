@@ -13,7 +13,7 @@ This checklist records the original pilot implementation. The current [specifica
 ## Phase 1: Setup
 
 - [X] T001 [P] Scaffold the Node 24.15+ TypeScript backend with `diff@9.0.0`, a locked dependency set, and typecheck, test, service, and operator commands in `apps/backend/package.json`, `apps/backend/package-lock.json`, and `apps/backend/tsconfig.json`.
-- [X] T002 [P] Create the SwiftUI app and XCTest targets for iOS 17+, the shared `HouseholdNotes` scheme, and an isolated Staging configuration for the fixed `https://notes-staging.f7z.io` origin and bundle ID in `apps/ios/HouseholdNotes.xcodeproj/project.pbxproj`, `apps/ios/HouseholdNotes.xcodeproj/xcshareddata/xcschemes/HouseholdNotes.xcscheme`, and `apps/ios/HouseholdNotes/HouseholdNotesApp.swift`.
+- [X] T002 [P] Create the SwiftUI app and XCTest targets for iOS 17+, the shared `HouseholdNotes` scheme, and a signed device configuration in `apps/ios/HouseholdNotes.xcodeproj/project.pbxproj`, `apps/ios/HouseholdNotes.xcodeproj/xcshareddata/xcschemes/HouseholdNotes.xcscheme`, and `apps/ios/HouseholdNotes/HouseholdNotesApp.swift`.
 
 ## Phase 2: Foundation
 
@@ -68,13 +68,13 @@ This checklist records the original pilot implementation. The current [specifica
 - [X] T023 [US4] Expose the local approve, rotate, and revoke commands using T005 in `apps/backend/src/operator.ts`. Limit clear token output to private operator handoff. Pass T021.
 - [X] T024 [US4] Add editable display names and secure one-time credential entry in `apps/ios/HouseholdNotes/SettingsView.swift` and `apps/ios/HouseholdNotes/InstallationCredential.swift`. Integrate settings and approval feedback in `apps/ios/HouseholdNotes/HouseholdNotesApp.swift` and `apps/ios/HouseholdNotes/SyncCoordinator.swift`. Follow [Device checkpoint.local display name in data-model.md](data-model.md#device-checkpoint), keep the token in device-only Keychain, and pass T022.
 
-## Final Phase: Integration and Staging
+## Final Phase: Integration and verification
 
-- [X] T025 [P] Prepare the dedicated systemd unit and Caddy route exposing only the staging sync endpoint, with isolated state, loopback binding and redacted logging in `apps/backend/deploy/household-notes-staging.service` and `apps/backend/deploy/notes-staging.f7z.io.caddy`.
+- [X] T025 [P] Prepare the dedicated systemd unit and Caddy route exposing only the pilot sync endpoint, with isolated state, loopback binding and redacted logging in `apps/backend/deploy/household-notes.service` and `apps/backend/deploy/notes.f7z.io.caddy`.
 - [X] T026 [P] Execute the local validation in `specs/002-collaborative-ios-notes/quickstart.md` against `apps/backend/package.json` and `apps/ios/HouseholdNotes.xcodeproj`. Confirm all four stories pass, including interrupted requests and server restart. Record the simulator OS and validate iOS 17 before claiming that minimum as verified.
-- [ ] T027 Recheck kind2 disk space, port `18761`, and the published DNS record. Install the pinned app-local runtime and deploy `apps/backend` with `apps/backend/deploy/household-notes-staging.service` and `apps/backend/deploy/notes-staging.f7z.io.caddy` after T025–T026. Verify loopback readiness, trusted HTTPS on Wi-Fi and cellular, and the public unauthorized response using `specs/002-collaborative-ios-notes/quickstart.md`.
-- [ ] T028 Sign and install the Staging build from `apps/ios/HouseholdNotes.xcodeproj` on two approved iOS devices, run the staging trial, and record OS versions, both reconnect timings, conflict recovery, denied access, and log review in `specs/002-collaborative-ios-notes/quickstart.md`.
-- [X] T029 Validate the staged pause, SQLite backup and isolated restore, and review of approvals before service reopening. Record results in `specs/002-collaborative-ios-notes/quickstart.md` alongside the acceptance evidence.
+- [ ] T027 Recheck kind2 disk space, port `18761`, and the published DNS record. Install the pinned app-local runtime and deploy `apps/backend` with `apps/backend/deploy/household-notes.service` and `apps/backend/deploy/notes.f7z.io.caddy` after T025–T026. Verify loopback readiness, trusted HTTPS on Wi-Fi and cellular, and the public unauthorized response using `specs/002-collaborative-ios-notes/quickstart.md`.
+- [ ] T028 Sign and install the Release build from `apps/ios/HouseholdNotes.xcodeproj` on two approved iOS devices, run the test, and record OS versions, both reconnect timings, conflict recovery, denied access, and log review in `specs/002-collaborative-ios-notes/quickstart.md`.
+- [X] T029 Validate the tested pause, SQLite backup and isolated restore, and review of approvals before service reopening. Record results in `specs/002-collaborative-ios-notes/quickstart.md` alongside the acceptance evidence.
 
 ## Dependencies & Execution Order
 
@@ -86,7 +86,7 @@ This checklist records the original pilot implementation. The current [specifica
 | US2 | Foundation → T009, T010, T011. Backend order is T010 → T012 → T013 → T014. iOS order is T008 and T011 → T015 → T016. Real two-device verification uses T014 and T016. |
 | US3 | Foundation → T017, T018. Resolution follows T014 and T017 on the backend, and T016 and T018 on iOS. Use an approved fixture to exercise the review flow without running the earlier story tests. |
 | US4 | Foundation → T021, T022. The operator CLI uses T005. Connected approval checks use T014. Settings integration follows T020 to keep edits to the app and sync coordinator sequential. |
-| Staging | T025 may run alongside local validation T026 after the stories. T027 → T028 → T029. The existing DNS record is checked in preflight. |
+| Verification | T025 may run alongside local validation T026 after the stories. T027 → T028 → T029. The existing DNS record is checked in preflight. |
 
 ### Parallel execution examples
 
@@ -101,8 +101,8 @@ This checklist records the original pilot implementation. The current [specifica
 
 ### MVP First
 
-Ship the first internal increment through US1 and prove the app can save and reopen notes offline. The collaborative staging pilot requires all four stories, including per-device approval before the remote trial.
+Ship the first internal increment through US1 and prove the app can save and reopen notes offline. The collaborative pilot requires all four stories, including per-device approval before the remote trial.
 
 ### Incremental Delivery
 
-Add foreground sync and restart coverage through US2, then conflict review through US3 and approval and display-name controls through US4. Deploy the isolated kind2 service and test the signed app through the quickstart. Use the staging results to assess readiness for household use.
+Add foreground sync and restart coverage through US2, then conflict review through US3 and approval and display-name controls through US4. Deploy the isolated kind2 service and test the signed app through the quickstart. Use the trial results to assess readiness for household use.
