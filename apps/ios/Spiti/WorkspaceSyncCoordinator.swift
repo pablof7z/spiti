@@ -51,7 +51,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     private var localFixture: Bool {
-        #if DEBUG && targetEnvironment(simulator)
+        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         ProcessInfo.processInfo.environment["SPITI_PEER_REVIEW"] == "1"
         #else
         false
@@ -81,6 +81,22 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         try store.reload()
         wakeup?.yield(())
         return invite.link
+    }
+
+    func updateDisplayName(_ name: String) throws {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= NotesInvite.maxNameUTF8Bytes else {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        if isLinked, let notes = store.notes {
+            try notes.setDisplayName(name: trimmed)
+        }
+        try store.setDisplayName(trimmed)
+        if isLinked {
+            try store.reload()
+            wakeup?.yield(())
+        }
+        refreshActivity()
     }
 
     func setActive(_ active: Bool) {
@@ -224,7 +240,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         }
     }
 
-    #if DEBUG && targetEnvironment(simulator)
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     func setReviewLivePresence(path: String, markers: [LiveCollaboratorMarker], highlights: [AuthoredRange]) {
         reviewOverridePath = path
         savedReviewMarkers = markers

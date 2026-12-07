@@ -2,6 +2,7 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
+#if !targetEnvironment(macCatalyst)
 struct CameraPhotoPicker: UIViewControllerRepresentable {
     let onCapture: (UIImage) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -37,6 +38,7 @@ struct CameraPhotoPicker: UIViewControllerRepresentable {
         }
     }
 }
+#endif
 
 struct PhotoLightboxItem: Identifiable {
     let id = UUID()

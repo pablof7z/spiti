@@ -18,4 +18,25 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(try WorkspaceStore(rootDirectory: first).displayName, "Alice")
         XCTAssertEqual(try WorkspaceStore(rootDirectory: second).displayName, "Bob")
     }
+
+    func testUpdatingDisplayNameSyncsLocalStoreAndGroupRoster() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: true)
+        try sync.createGroup(name: "Household", displayName: "Pablo (iPhone)")
+
+        XCTAssertEqual(store.displayName, "Pablo (iPhone)")
+        XCTAssertEqual(store.roster?.currentMember?.name, "Pablo (iPhone)")
+
+        try sync.updateDisplayName("  Pablo  ")
+        XCTAssertEqual(store.displayName, "Pablo")
+        XCTAssertEqual(store.roster?.currentMember?.name, "Pablo")
+        XCTAssertThrowsError(try sync.updateDisplayName("   "))
+
+        let reloaded = try WorkspaceStore(rootDirectory: dir)
+        XCTAssertEqual(reloaded.displayName, "Pablo")
+        XCTAssertEqual(reloaded.roster?.currentMember?.name, "Pablo")
+    }
 }

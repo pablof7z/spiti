@@ -345,7 +345,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
                 ], range: span.range)
             }
             for span in document.mentionSpans where NSMaxRange(span.range) <= storage.length {
-                storage.addAttribute(.foregroundColor, value: UIColor.systemBlue, range: span.range(at: 1))
+                storage.addAttribute(.foregroundColor, value: UIColor.spitiAccent, range: span.range(at: 1))
             }
 
             for item in document.listItems where NSMaxRange(item.line) <= storage.length {
@@ -597,7 +597,7 @@ final class MarkdownGutter: UIView {
         }, for: .touchUpInside)
         addSubview(trailingCaretButton)
 
-        dropIndicator.backgroundColor = .systemBlue
+        dropIndicator.backgroundColor = .spitiAccent
         dropIndicator.layer.cornerRadius = 1.5
         dropIndicator.isHidden = true
         dropIndicator.isUserInteractionEnabled = false
@@ -854,7 +854,7 @@ final class MarkdownGutter: UIView {
         if button.image(for: .normal) !== image {
             button.setImage(image, for: .normal)
         }
-        button.tintColor = checked ? .systemBlue : Self.uncheckedTint
+        button.tintColor = checked ? .spitiAccent : Self.uncheckedTint
         let targetLabel = label.isEmpty ? "Checklist item" : label
         if button.accessibilityLabel != targetLabel { button.accessibilityLabel = targetLabel }
         let targetValue = checked ? "Completed" : "Incomplete"

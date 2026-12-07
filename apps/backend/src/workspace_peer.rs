@@ -65,8 +65,25 @@ impl FolderWorkspace {
 
 impl Projection<'_> {
     pub fn reconcile_files(&mut self) -> Result<()> {
-        let mut paths = self.files.list()?;
         let catalog = Catalog::load(&self.store.load(CATALOG_ROOM)?.document)?;
+        let active_claims = catalog.claims();
+        for entry in catalog.tombstoned_entries() {
+            if active_claims.contains_key(&entry.path.comparison_key()) {
+                continue;
+            }
+            let room = format!("note/{}", entry.document);
+            if let Some(mut job) = self.store.projection(&room)?
+                && let Some(expected_hex) = job.expected.as_deref()
+            {
+                let expected = blake3::Hash::from_hex(expected_hex)?;
+                if self.files.remove_if_unmodified(&entry.path, expected)? {
+                    job.expected = None;
+                    job.pending = false;
+                    self.store.save_with_projection(&[], Some(&job))?;
+                }
+            }
+        }
+        let mut paths = self.files.list()?;
         paths.extend(
             catalog
                 .entries()

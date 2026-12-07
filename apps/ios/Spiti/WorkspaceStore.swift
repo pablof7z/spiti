@@ -218,7 +218,7 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    #if DEBUG && targetEnvironment(simulator)
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     func setReviewModifiedAt(_ date: Date, for rawPath: String) {
         guard let path = notePath(rawPath) else { return }
         modifiedAtByPath[path] = date
@@ -270,7 +270,7 @@ final class WorkspaceStore: ObservableObject {
         displayName = trimmed
     }
 
-    #if DEBUG && targetEnvironment(simulator)
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     func setReviewRoster(_ roster: HouseholdRoster) {
         self.roster = roster
     }
@@ -469,6 +469,171 @@ final class WorkspaceStore: ObservableObject {
             }
         }
         return results
+    }
+
+    struct WorkspaceMoveResult: Equatable {
+        let primaryNewPath: String
+        let pathMapping: [String: String]
+    }
+
+    @discardableResult
+    func moveNode(_ node: WorkspaceSidebarNode, toDirectory rawDestination: String) -> WorkspaceMoveResult? {
+        guard WorkspaceSidebarTree.canMove(node: node, toDirectory: rawDestination) else { return nil }
+        let destDir = rawDestination.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let lowerExisting = Set(paths.map { $0.lowercased() })
+
+        var pathMapping: [String: String] = [:]
+        let primaryNewPath: String
+
+        if node.isDirectory {
+            let sourceDir = node.childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !sourceDir.isEmpty else { return nil }
+            let baseFolderName = sourceDir.split(separator: "/").last.map(String.init) ?? sourceDir
+            let targetDir = availableDirectory(inDirectory: destDir, name: baseFolderName, existingLowerPaths: lowerExisting)
+            let prefix = "\(sourceDir.lowercased())/"
+            for existing in paths where existing.lowercased().hasPrefix(prefix) {
+                let suffix = String(existing.dropFirst(sourceDir.count + 1))
+                pathMapping[existing] = "\(targetDir)/\(suffix)"
+            }
+            guard !pathMapping.isEmpty else { return nil }
+            primaryNewPath = pathMapping[node.notePath] ?? "\(targetDir)/README.md"
+        } else {
+            guard let sourcePath = notePath(node.notePath), exists(sourcePath) else { return nil }
+            let stem = WorkspacePath.fileStem(for: sourcePath)
+            let oldCompanion = WorkspacePath.companionDirectory(for: sourcePath)
+            let companionPrefix = "\(oldCompanion.lowercased())/"
+            let childPaths = paths.filter { $0.lowercased().hasPrefix(companionPrefix) }
+
+            let newNotePath = availableNotePathForMove(
+                inDirectory: destDir,
+                stem: stem,
+                hasChildren: !childPaths.isEmpty,
+                existingLowerPaths: lowerExisting
+            )
+            pathMapping[sourcePath] = newNotePath
+            if !childPaths.isEmpty {
+                let newCompanion = WorkspacePath.companionDirectory(for: newNotePath)
+                for child in childPaths {
+                    let suffix = String(child.dropFirst(oldCompanion.count + 1))
+                    pathMapping[child] = "\(newCompanion)/\(suffix)"
+                }
+            }
+            primaryNewPath = newNotePath
+        }
+
+        var writes: [String: String] = [:]
+        let deletes = Array(pathMapping.keys)
+        let movedOldLower = Set(deletes.map { $0.lowercased() })
+
+        for (oldPath, newPath) in pathMapping {
+            let original = text(for: oldPath)
+            let rewritten = WorkspacePath.rewriteRelativeLinks(
+                in: original,
+                from: oldPath,
+                to: newPath,
+                movedPaths: pathMapping
+            )
+            writes[newPath] = rewritten
+        }
+
+        for otherPath in paths where !movedOldLower.contains(otherPath.lowercased()) {
+            let original = text(for: otherPath)
+            let rewritten = WorkspacePath.rewriteRelativeLinks(
+                in: original,
+                from: otherPath,
+                to: otherPath,
+                movedPaths: pathMapping
+            )
+            if rewritten != original {
+                writes[otherPath] = rewritten
+            }
+        }
+
+        do {
+            if let folder {
+                for (path, content) in writes {
+                    try folder.write(content, to: path, replacing: markdown[path])
+                }
+                for oldPath in deletes {
+                    try folder.delete(oldPath)
+                }
+            } else if let notes {
+                let peerWrites = writes.map { PeerNoteWrite(path: $0.key, markdown: $0.value) }
+                try notes.applyWorkspaceChanges(writes: peerWrites, deletes: deletes)
+            }
+        } catch {
+            return nil
+        }
+
+        let now = Date()
+        for oldPath in deletes {
+            markdown.removeValue(forKey: oldPath)
+            modifiedAtByPath.removeValue(forKey: oldPath)
+            failedDrafts.removeValue(forKey: oldPath)
+            failedLinkSaves.removeValue(forKey: oldPath)
+            fileConflicts.remove(oldPath)
+            pendingPaths.remove(oldPath)
+        }
+        for (path, content) in writes {
+            markdown[path] = content
+            modifiedAtByPath[path] = now
+            failedDrafts.removeValue(forKey: path)
+            failedLinkSaves.removeValue(forKey: path)
+            fileConflicts.remove(path)
+            if notes != nil { pendingPaths.insert(path) }
+        }
+        paths = markdown.keys.sorted()
+        revisionTick += 1
+        didSave?()
+        return WorkspaceMoveResult(primaryNewPath: primaryNewPath, pathMapping: pathMapping)
+    }
+
+    private func availableDirectory(
+        inDirectory directory: String,
+        name: String,
+        existingLowerPaths: Set<String>
+    ) -> String {
+        let prefix = directory.isEmpty ? "" : "\(directory)/"
+        func collides(_ dir: String) -> Bool {
+            let lower = dir.lowercased()
+            let lowerPrefix = "\(lower)/"
+            return existingLowerPaths.contains("\(lower).md")
+                || existingLowerPaths.contains(where: { $0.hasPrefix(lowerPrefix) })
+        }
+        var candidate = "\(prefix)\(name)"
+        var suffix = 2
+        while collides(candidate) {
+            candidate = "\(prefix)\(name)-\(suffix)"
+            suffix += 1
+        }
+        return candidate
+    }
+
+    private func availableNotePathForMove(
+        inDirectory directory: String,
+        stem: String,
+        hasChildren: Bool,
+        existingLowerPaths: Set<String>
+    ) -> String {
+        let prefix = directory.isEmpty ? "" : "\(directory)/"
+        func collides(_ candidateStem: String) -> Bool {
+            let candidateFile = "\(prefix)\(candidateStem).md".lowercased()
+            if existingLowerPaths.contains(candidateFile) { return true }
+            if hasChildren {
+                let dirPrefix = "\(prefix)\(candidateStem)/".lowercased()
+                if existingLowerPaths.contains(where: { $0.hasPrefix(dirPrefix) }) {
+                    return true
+                }
+            }
+            return false
+        }
+        var candidateStem = stem
+        var suffix = 2
+        while collides(candidateStem) {
+            candidateStem = "\(stem)-\(suffix)"
+            suffix += 1
+        }
+        return "\(prefix)\(candidateStem).md"
     }
 
 }

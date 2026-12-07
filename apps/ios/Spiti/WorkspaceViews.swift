@@ -16,14 +16,19 @@ struct WorkspaceRootView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let changeFolder: (URL?) throws -> Void
-    let joinGroup: () -> Void
-    let createGroup: (String, String) throws -> Void
     let unlink: () async throws -> Void
+
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var selectedTab: WorkspaceTab = .home
     @State private var notesNavPath: [WorkspaceDestination] = []
+    @State private var contactsNavPath: [WorkspaceDestination] = []
+    @State private var sidebarSelection: WorkspaceSidebarSelection? = .home
+    @State private var sidebarHistory: [WorkspaceSidebarSelection] = [.home]
+    @State private var sidebarHistoryIndex = 0
+    @State private var isNavigatingSidebarHistory = false
+    @State private var pendingAutoFocusPath: String?
     @State private var showingSettings = false
-    @State private var reopenInviteAfterSettings = false
     @State private var searchSheet: SearchSheetRequest?
 
     private struct SearchSheetRequest: Identifiable {
@@ -31,14 +36,137 @@ struct WorkspaceRootView: View {
         let initialTag: String?
     }
 
+    private var usesSidebarNavigation: Bool {
+        #if targetEnvironment(macCatalyst)
+        true
+        #else
+        horizontalSizeClass == .regular
+        #endif
+    }
+
+    private var canGoBack: Bool {
+        usesSidebarNavigation && sidebarHistoryIndex > 0
+    }
+
+    private var canGoForward: Bool {
+        usesSidebarNavigation && sidebarHistoryIndex < sidebarHistory.count - 1
+    }
+
+    private var activeNewNoteDirectory: String {
+        if usesSidebarNavigation {
+            switch sidebarSelection ?? .home {
+            case .note(let path):
+                return WorkspacePath.companionDirectory(for: path)
+            case .newDraft(let directory):
+                return directory
+            case .home, .notesRoot, .contacts:
+                return ""
+            }
+        }
+        if selectedTab == .notes, let last = notesNavPath.last {
+            switch last {
+            case .file(let path, _):
+                return WorkspacePath.companionDirectory(for: path)
+            case .newDraft(let directory):
+                return directory
+            }
+        }
+        return ""
+    }
+
     var body: some View {
+        Group {
+            if usesSidebarNavigation {
+                WorkspaceSplitView(
+                    store: store,
+                    sync: sync,
+                    selection: $sidebarSelection,
+                    contactsNavPath: $contactsNavPath,
+                    pendingAutoFocusPath: $pendingAutoFocusPath,
+                    onShowSettings: { showingSettings = true },
+                    onShowSearch: { tag in searchSheet = SearchSheetRequest(initialTag: tag) },
+                    onOpenEntry: openEntry,
+                    onCreateNote: createNewNote(inDirectory:),
+                    onSelectHistoryTarget: navigateSidebar(to:),
+                    canGoBack: canGoBack,
+                    canGoForward: canGoForward,
+                    onGoBack: goBackInSidebar,
+                    onGoForward: goForwardInSidebar
+                )
+            } else {
+                compactTabView
+            }
+        }
+        .onChange(of: sidebarSelection) { _, newValue in
+            guard let newValue else { return }
+            recordSidebarHistoryIfNeeded(newValue)
+            syncCompactState(from: newValue)
+        }
+        .onChange(of: usesSidebarNavigation) { _, isSidebar in
+            if isSidebar {
+                syncSidebarStateFromCompact()
+            }
+        }
+        .focusedSceneValue(\.workspaceActions, WorkspaceCommandActions(
+            showHome: {
+                if usesSidebarNavigation {
+                    navigateSidebar(to: .home)
+                } else {
+                    selectedTab = .home
+                }
+            },
+            showNotes: {
+                if usesSidebarNavigation {
+                    navigateSidebar(to: .notesRoot)
+                } else {
+                    notesNavPath = []
+                    selectedTab = .notes
+                }
+            },
+            showContacts: {
+                if usesSidebarNavigation {
+                    navigateSidebar(to: .contacts)
+                } else {
+                    selectedTab = .contacts
+                }
+            },
+            newNote: {
+                createNewNote(inDirectory: activeNewNoteDirectory)
+            },
+            showSearch: {
+                searchSheet = SearchSheetRequest(initialTag: nil)
+            },
+            showSettings: {
+                showingSettings = true
+            },
+            goBack: canGoBack ? goBackInSidebar : nil,
+            goForward: canGoForward ? goForwardInSidebar : nil
+        ))
+        .sheet(isPresented: $showingSettings) {
+            SettingsView(
+                store: store,
+                sync: sync,
+                changeFolder: changeFolder,
+                unlink: unlink
+            )
+        }
+        .sheet(item: $searchSheet) { request in
+            WorkspaceSearchSheet(store: store, initialTag: request.initialTag, onSelectPath: openEntry)
+        }
+    }
+
+    private var compactTabView: some View {
         TabView(selection: $selectedTab) {
             HomeTabView(
                 store: store,
                 sync: sync,
                 onShowSettings: { showingSettings = true },
                 onShowSearch: { tag in searchSheet = SearchSheetRequest(initialTag: tag) },
-                onJumpToNotes: { selectedTab = .notes }
+                onJumpToNotes: {
+                    notesNavPath = []
+                    selectedTab = .notes
+                },
+                onOpenEntry: openEntry
             )
             .tabItem {
                 Label("Home", systemImage: "house")
@@ -54,6 +182,7 @@ struct WorkspaceRootView: View {
                     sync: sync,
                     onNavigate: { notesNavPath.append($0) },
                     onNavigateBack: {},
+                    onJumpToHierarchy: handleJumpToHierarchy,
                     onOpenTagSearch: { tag in searchSheet = SearchSheetRequest(initialTag: tag) }
                 )
                 .navigationDestination(for: WorkspaceDestination.self) { destination in
@@ -72,6 +201,7 @@ struct WorkspaceRootView: View {
                                 notesNavPath.append(replacement)
                             }
                         },
+                        onJumpToHierarchy: handleJumpToHierarchy,
                         onOpenTagSearch: { tag in searchSheet = SearchSheetRequest(initialTag: tag) }
                     )
                 }
@@ -84,6 +214,7 @@ struct WorkspaceRootView: View {
             ContactsTabView(
                 store: store,
                 sync: sync,
+                navPath: $contactsNavPath,
                 onOpenTagSearch: { tag in searchSheet = SearchSheetRequest(initialTag: tag) }
             )
             .tabItem {
@@ -91,29 +222,124 @@ struct WorkspaceRootView: View {
             }
             .tag(WorkspaceTab.contacts)
         }
-        .sheet(isPresented: $showingSettings, onDismiss: {
-            if reopenInviteAfterSettings {
-                reopenInviteAfterSettings = false
-                joinGroup()
+    }
+
+    private func openEntry(_ selectedPath: String) {
+        if usesSidebarNavigation {
+            pendingAutoFocusPath = nil
+            if WorkspacePath.isCRMPath(selectedPath) {
+                contactsNavPath = [.file(path: selectedPath, autoFocus: false)]
+                navigateSidebar(to: .contacts)
+            } else if selectedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+                navigateSidebar(to: .notesRoot)
+            } else {
+                navigateSidebar(to: .note(path: selectedPath))
             }
-        }) {
-            SettingsView(
-                store: store,
-                sync: sync,
-                changeFolder: changeFolder,
-                joinGroup: { reopenInviteAfterSettings = true },
-                createGroup: createGroup,
-                unlink: unlink
-            )
+            return
         }
-        .sheet(item: $searchSheet) { request in
-            WorkspaceSearchSheet(store: store, initialTag: request.initialTag) { selectedPath in
-                selectedTab = .notes
-                if selectedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
-                    notesNavPath = []
-                } else {
-                    notesNavPath = [.file(path: selectedPath, autoFocus: false)]
+        if WorkspacePath.isCRMPath(selectedPath) {
+            contactsNavPath = [.file(path: selectedPath, autoFocus: false)]
+            selectedTab = .contacts
+            return
+        }
+        let trail = WorkspacePath.navigationTrail(to: selectedPath, existingPaths: Set(store.paths))
+        notesNavPath = trail.map { .file(path: $0, autoFocus: false) }
+        selectedTab = .notes
+    }
+
+    private func handleJumpToHierarchy(_ target: WorkspaceHierarchyTarget) {
+        switch target {
+        case .note(let path):
+            openEntry(path)
+        case .contactsRoot:
+            contactsNavPath = []
+            if usesSidebarNavigation {
+                navigateSidebar(to: .contacts)
+            } else {
+                selectedTab = .contacts
+            }
+        }
+    }
+
+    private func createNewNote(inDirectory directory: String) {
+        if usesSidebarNavigation {
+            navigateSidebar(to: .newDraft(directory: directory))
+        } else {
+            selectedTab = .notes
+            notesNavPath.append(.newDraft(directory: directory))
+        }
+    }
+
+    private func navigateSidebar(to target: WorkspaceSidebarSelection) {
+        sidebarSelection = target
+    }
+
+    private func recordSidebarHistoryIfNeeded(_ target: WorkspaceSidebarSelection) {
+        guard !isNavigatingSidebarHistory else { return }
+        if case .newDraft = target { return }
+        if sidebarHistoryIndex < sidebarHistory.count, sidebarHistory[sidebarHistoryIndex] == target {
+            return
+        }
+        if sidebarHistoryIndex < sidebarHistory.count - 1 {
+            sidebarHistory.removeSubrange((sidebarHistoryIndex + 1)...)
+        }
+        sidebarHistory.append(target)
+        sidebarHistoryIndex = sidebarHistory.count - 1
+    }
+
+    private func goBackInSidebar() {
+        guard sidebarHistoryIndex > 0 else { return }
+        isNavigatingSidebarHistory = true
+        sidebarHistoryIndex -= 1
+        sidebarSelection = sidebarHistory[sidebarHistoryIndex]
+        isNavigatingSidebarHistory = false
+    }
+
+    private func goForwardInSidebar() {
+        guard sidebarHistoryIndex < sidebarHistory.count - 1 else { return }
+        isNavigatingSidebarHistory = true
+        sidebarHistoryIndex += 1
+        sidebarSelection = sidebarHistory[sidebarHistoryIndex]
+        isNavigatingSidebarHistory = false
+    }
+
+    private func syncCompactState(from selection: WorkspaceSidebarSelection) {
+        switch selection {
+        case .home:
+            selectedTab = .home
+        case .notesRoot:
+            selectedTab = .notes
+            notesNavPath = []
+        case .contacts:
+            selectedTab = .contacts
+        case .note(let path):
+            let trail = WorkspacePath.navigationTrail(to: path, existingPaths: Set(store.paths))
+            notesNavPath = trail.map { .file(path: $0, autoFocus: false) }
+            selectedTab = .notes
+        case .newDraft(let directory):
+            selectedTab = .notes
+            notesNavPath = [.newDraft(directory: directory)]
+        }
+    }
+
+    private func syncSidebarStateFromCompact() {
+        switch selectedTab {
+        case .home:
+            sidebarSelection = .home
+        case .contacts:
+            sidebarSelection = .contacts
+        case .notes:
+            if let last = notesNavPath.last {
+                switch last {
+                case .file(let path, _):
+                    sidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                        ? .notesRoot
+                        : .note(path: path)
+                case .newDraft(let directory):
+                    sidebarSelection = .newDraft(directory: directory)
                 }
+            } else {
+                sidebarSelection = .notesRoot
             }
         }
     }
@@ -126,6 +352,7 @@ struct WorkspaceDestinationRouter: View {
     let onNavigate: (WorkspaceDestination) -> Void
     let onNavigateBack: () -> Void
     let onReplaceTop: (WorkspaceDestination) -> Void
+    let onJumpToHierarchy: (WorkspaceHierarchyTarget) -> Void
     let onOpenTagSearch: (String) -> Void
 
     var body: some View {
@@ -139,8 +366,10 @@ struct WorkspaceDestinationRouter: View {
                 sync: sync,
                 onNavigate: onNavigate,
                 onNavigateBack: onNavigateBack,
+                onJumpToHierarchy: onJumpToHierarchy,
                 onOpenTagSearch: onOpenTagSearch
             )
+            .id(destination)
         case .newDraft(let directory):
             WorkspaceDocumentScreen(
                 path: nil,
@@ -151,8 +380,10 @@ struct WorkspaceDestinationRouter: View {
                 sync: sync,
                 onNavigate: onNavigate,
                 onNavigateBack: onNavigateBack,
+                onJumpToHierarchy: onJumpToHierarchy,
                 onOpenTagSearch: onOpenTagSearch
             )
+            .id(destination)
         }
     }
 }
@@ -162,11 +393,14 @@ struct WorkspaceDocumentScreen: View {
     let draftDirectory: String?
     let isRoot: Bool
     let autoFocus: Bool
+    let showsBackButton: Bool
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let onNavigate: (WorkspaceDestination) -> Void
     let onNavigateBack: () -> Void
+    let onJumpToHierarchy: (WorkspaceHierarchyTarget) -> Void
     let onOpenTagSearch: (String) -> Void
+    let onDraftCommitted: ((String) -> Void)?
 
     @State private var activePath: String?
     @State private var draftBody = ""
@@ -195,22 +429,40 @@ struct WorkspaceDocumentScreen: View {
         draftDirectory: String? = nil,
         isRoot: Bool,
         autoFocus: Bool,
+        showsBackButton: Bool = true,
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
         onNavigate: @escaping (WorkspaceDestination) -> Void,
         onNavigateBack: @escaping () -> Void,
-        onOpenTagSearch: @escaping (String) -> Void
+        onJumpToHierarchy: @escaping (WorkspaceHierarchyTarget) -> Void,
+        onOpenTagSearch: @escaping (String) -> Void,
+        onDraftCommitted: ((String) -> Void)? = nil
     ) {
         self.initialPath = path
         self.draftDirectory = draftDirectory
         self.isRoot = isRoot
         self.autoFocus = autoFocus
+        self.showsBackButton = showsBackButton
         self.store = store
         self.sync = sync
         self.onNavigate = onNavigate
         self.onNavigateBack = onNavigateBack
+        self.onJumpToHierarchy = onJumpToHierarchy
         self.onOpenTagSearch = onOpenTagSearch
+        self.onDraftCommitted = onDraftCommitted
         _activePath = State(initialValue: path)
+    }
+
+    private var canCapturePhotoWithCamera: Bool {
+        #if !targetEnvironment(macCatalyst)
+        UIImagePickerController.isSourceTypeAvailable(.camera)
+        #else
+        false
+        #endif
+    }
+
+    private var deviceLabel: String {
+        (ProcessInfo.processInfo.isiOSAppOnMac || ProcessInfo.processInfo.isMacCatalystApp) ? "Mac" : "iPhone"
     }
 
     private var effectivePath: String {
@@ -235,7 +487,7 @@ struct WorkspaceDocumentScreen: View {
 
     private var currentDirectory: String {
         if let activePath {
-            return WorkspacePath.parentDirectory(of: activePath)
+            return WorkspacePath.companionDirectory(for: activePath)
         }
         return draftDirectory ?? ""
     }
@@ -252,23 +504,6 @@ struct WorkspaceDocumentScreen: View {
         return stem.count > 24 ? String(stem.prefix(23)) + "…" : stem
     }
 
-    private var backButtonLabel: String {
-        if isContact {
-            return "Contacts"
-        }
-        if let activePath, let parentDir = WorkspacePath.parentDirectoryName(for: activePath) {
-            return parentDir.count > 16 ? String(parentDir.prefix(15)) + "…" : parentDir
-        }
-        if isDraft, let dir = draftDirectory, !dir.isEmpty {
-            let last = dir.split(separator: "/").last.map(String.init) ?? dir
-            return last.count > 16 ? String(last.prefix(15)) + "…" : last
-        }
-        let rootDoc = NoteDocument(store.text(for: WorkspacePath.rootReadme))
-        let rootSummary = NoteSummary(text: rootDoc.body, pending: false, blocked: false, showsApproval: false)
-        let rootName = rootSummary.isUntitled ? "Notes" : rootSummary.title
-        return rootName.count > 16 ? String(rootName.prefix(15)) + "…" : rootName
-    }
-
     private var firstPathSubtitle: String? {
         guard !isRoot, !isContact, let activePath else { return nil }
         return WorkspacePath.firstPathSegment(for: activePath)
@@ -281,7 +516,13 @@ struct WorkspaceDocumentScreen: View {
         let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
         let titleText = navTitle(for: summary)
         let saveFailed = activePath.map { store.didFailSave($0) } ?? false
-        let directoryCards = activePath.map { WorkspacePath.isReadme($0) ? store.index.directoryCards(forReadmePath: $0) : [] } ?? []
+        let directoryCards = activePath.map { store.index.directoryCards(forDocumentPath: $0) } ?? []
+        let navigationHierarchy = WorkspaceSidebarTree.navigationHierarchy(
+            forPath: activePath,
+            draftDirectory: draftDirectory,
+            in: store.index,
+            textForPath: { store.text(for: $0) }
+        )
 
         BlockNoteEditor(
             path: effectivePath,
@@ -305,7 +546,7 @@ struct WorkspaceDocumentScreen: View {
             },
             onInsertPhoto: {
                 commitDraftIfReady(force: true)
-                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                if canCapturePhotoWithCamera {
                     showingPhotoOptions = true
                 } else {
                     showingPhotosPicker = true
@@ -336,7 +577,7 @@ struct WorkspaceDocumentScreen: View {
                 } else if isRoot && (store.folderUnavailable || sync.status == .approvalRequired) {
                     Label(store.folderUnavailable
                           ? "Notes folder unavailable. Reconnect it or choose a folder in Settings."
-                          : "Sharing paused. Unlink this iPhone in Settings to join again.",
+                          : "Sharing paused. Unlink this \(deviceLabel) in Settings to join again.",
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.footnote)
                         .foregroundStyle(.primary)
@@ -356,44 +597,27 @@ struct WorkspaceDocumentScreen: View {
         }
         .navigationTitle(titleText)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(!isRoot)
-        .modifier(NavigationSubtitleModifier(title: titleText, subtitle: firstPathSubtitle))
+        .navigationBarBackButtonHidden(!isRoot && showsBackButton)
+        .modifier(NavigationTitleHierarchyModifier(
+            title: titleText,
+            subtitle: firstPathSubtitle,
+            hasHierarchyMenu: !navigationHierarchy.isEmpty,
+            onFocusTitle: { focusTitleTrigger += 1 }
+        ) {
+            hierarchyMenuContent(navigationHierarchy)
+        })
         .toolbar {
-            if !isRoot {
+            if !isRoot && showsBackButton {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
                         if isDraft { commitDraftIfReady(force: true) }
                         onNavigateBack()
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.backward")
-                                .font(.body.weight(.semibold))
-                            Text(backButtonLabel)
-                                .font(.body)
-                                .lineLimit(1)
-                        }
-                        .accessibilityElement(children: .ignore)
+                        Image(systemName: "chevron.backward")
+                            .font(.body.weight(.semibold))
                     }
-                    .accessibilityLabel(backButtonLabel)
+                    .accessibilityLabel("Back")
                     .accessibilityIdentifier("nav-back-button")
-                }
-            }
-            if isRoot || firstPathSubtitle == nil {
-                ToolbarItem(placement: .principal) {
-                    Button {
-                        focusTitleTrigger += 1
-                    } label: {
-                        Text(titleText)
-                            .font(.headline)
-                            .foregroundStyle(Color(.label))
-                            .lineLimit(1)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(titleText)
-                    .accessibilityHint("Edits the note title")
-                    .accessibilityIdentifier("note-title-button")
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -429,7 +653,7 @@ struct WorkspaceDocumentScreen: View {
         }
         .confirmationDialog("Insert Photo", isPresented: $showingPhotoOptions, titleVisibility: .visible) {
             Button("Choose from Library") { showingPhotosPicker = true }
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+            if canCapturePhotoWithCamera {
                 Button("Take Photo") { showingCamera = true }
             }
             Button("Cancel", role: .cancel) {}
@@ -447,12 +671,14 @@ struct WorkspaceDocumentScreen: View {
                 }
             }
         }
+        #if !targetEnvironment(macCatalyst)
         .fullScreenCover(isPresented: $showingCamera) {
             CameraPhotoPicker { image in
                 attachImage(image)
             }
             .ignoresSafeArea()
         }
+        #endif
         .sheet(item: $lightboxItem) { item in
             PhotoLightboxView(image: store.image(for: item.assetPath), title: item.alt)
         }
@@ -520,6 +746,7 @@ struct WorkspaceDocumentScreen: View {
         let created = store.createNote(inDirectory: currentDirectory, title: title, body: draftBody)
         activePath = created
         sync.showNote(created, editing: isEditorFocused)
+        onDraftCommitted?(created)
     }
 
     private func extractedDraftTitle(from text: String) -> String {
@@ -606,6 +833,40 @@ struct WorkspaceDocumentScreen: View {
         .accessibilityIdentifier("save-failure-banner")
     }
 
+    @ViewBuilder
+    private func hierarchyMenuContent(_ hierarchy: WorkspaceNavigationHierarchy) -> some View {
+        if !hierarchy.parents.isEmpty {
+            Section("Parents") {
+                ForEach(hierarchy.parents) { item in
+                    Button {
+                        if isDraft { commitDraftIfReady(force: true) }
+                        onJumpToHierarchy(item.target)
+                    } label: {
+                        Label(item.title, systemImage: item.systemImage)
+                    }
+                }
+            }
+        }
+        if hierarchy.showsSiblings {
+            Section("Siblings") {
+                ForEach(hierarchy.siblings) { item in
+                    if item.isCurrent {
+                        Button {} label: {
+                            Label(item.title, systemImage: "checkmark")
+                        }
+                    } else {
+                        Button {
+                            if isDraft { commitDraftIfReady(force: true) }
+                            onJumpToHierarchy(item.target)
+                        } label: {
+                            Label(item.title, systemImage: item.systemImage)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private var peopleMenu: some View {
         let peers = sync.collaborators
         let names = peers.prefix(2).map(\.name)
@@ -626,33 +887,90 @@ struct WorkspaceDocumentScreen: View {
     }
 }
 
-private struct NavigationSubtitleModifier: ViewModifier {
+private struct NavigationTitleHierarchyModifier<MenuContent: View>: ViewModifier {
     let title: String
     let subtitle: String?
+    let hasHierarchyMenu: Bool
+    let onFocusTitle: () -> Void
+    @ViewBuilder let menuContent: () -> MenuContent
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if let subtitle {
-            if #available(iOS 26.0, *) {
-                content.navigationSubtitle(subtitle)
+        if hasHierarchyMenu {
+            #if targetEnvironment(macCatalyst)
+            if let subtitle {
+                content
+                    .navigationSubtitle(subtitle)
+                    .toolbarTitleMenu { menuContent() }
             } else {
+                content
+                    .toolbarTitleMenu { menuContent() }
+            }
+            #else
+            if #available(iOS 26.0, *) {
+                if let subtitle {
+                    content
+                        .navigationSubtitle(subtitle)
+                        .toolbarTitleMenu { menuContent() }
+                } else {
+                    content
+                        .toolbarTitleMenu { menuContent() }
+                }
+            } else if let subtitle {
                 content.toolbar {
                     ToolbarItem(placement: .principal) {
-                        VStack(spacing: 0) {
-                            Text(title)
-                                .font(.headline)
-                                .foregroundStyle(Color(.label))
-                                .lineLimit(1)
-                            Text(subtitle)
-                                .font(.caption)
-                                .foregroundStyle(Color(MarkdownPresentation.secondaryTextColor))
-                                .lineLimit(1)
+                        Menu {
+                            menuContent()
+                        } label: {
+                            VStack(spacing: 0) {
+                                HStack(spacing: 4) {
+                                    Text(title)
+                                        .font(.headline)
+                                        .foregroundStyle(Color(.label))
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.down")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(Color(MarkdownPresentation.secondaryTextColor))
+                                    .lineLimit(1)
+                            }
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                         }
+                        .accessibilityLabel(title)
+                        .accessibilityHint("Navigate to parents and siblings")
+                        .accessibilityIdentifier("note-title-menu")
                     }
                 }
+            } else {
+                content
+                    .toolbarTitleMenu { menuContent() }
             }
+            #endif
         } else {
+            #if !targetEnvironment(macCatalyst)
+            content.toolbar {
+                ToolbarItem(placement: .principal) {
+                    Button(action: onFocusTitle) {
+                        Text(title)
+                            .font(.headline)
+                            .foregroundStyle(Color(.label))
+                            .lineLimit(1)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(title)
+                    .accessibilityHint("Edits the note title")
+                    .accessibilityIdentifier("note-title-button")
+                }
+            }
+            #else
             content
+            #endif
         }
     }
 }

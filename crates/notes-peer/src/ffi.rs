@@ -45,6 +45,12 @@ pub struct PeerNote {
 }
 
 #[derive(uniffi::Record)]
+pub struct PeerNoteWrite {
+    pub path: String,
+    pub markdown: String,
+}
+
+#[derive(uniffi::Record)]
 pub struct PeerAsset {
     pub path: String,
     pub bytes: Vec<u8>,
@@ -152,6 +158,13 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::ApprovalRequired)
     }
 
+    pub fn set_display_name(&self, name: String) -> Result<(), WorkspaceError> {
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        self.peer
+            .set_display_name(&mut store, &name)
+            .map_err(|_| WorkspaceError::Save)
+    }
+
     pub async fn enroll(&self, token: String, local_fixture: bool) -> Result<(), WorkspaceError> {
         self.peer.enroll(&self.store, &token, local_fixture).await
     }
@@ -215,6 +228,19 @@ impl LocalNotes {
         child_markdown: String,
     ) -> Result<(), WorkspaceError> {
         self.save_notes(&[(child, child_markdown), (parent, parent_markdown)])
+            .map_err(|_| WorkspaceError::Save)
+    }
+
+    pub fn apply_workspace_changes(
+        &self,
+        writes: Vec<PeerNoteWrite>,
+        deletes: Vec<String>,
+    ) -> Result<(), WorkspaceError> {
+        let pairs: Vec<(String, String)> = writes
+            .into_iter()
+            .map(|entry| (entry.path, entry.markdown))
+            .collect();
+        self.save_and_delete_notes(&pairs, &deletes)
             .map_err(|_| WorkspaceError::Save)
     }
 
@@ -419,11 +445,29 @@ impl LocalNotes {
     }
 
     fn save_notes(&self, notes: &[(String, String)]) -> Result<()> {
+        self.save_and_delete_notes(notes, &[])
+    }
+
+    fn save_and_delete_notes(
+        &self,
+        notes: &[(String, String)],
+        deletes: &[String],
+    ) -> Result<()> {
         let mut store = self
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not save notes"))?;
         let catalog_doc = store.load(CATALOG_ROOM)?;
+        for raw_path in deletes {
+            let path = WorkspacePath::parse(raw_path)?;
+            let catalog = Catalog::load(&catalog_doc.document)?;
+            let claims = catalog.claims();
+            if let Some(matches) = claims.get(&path.comparison_key()) {
+                for entry in matches {
+                    catalog.delete(&catalog_doc.document, entry.document)?;
+                }
+            }
+        }
         let mut changed = Vec::with_capacity(notes.len());
         let now_ms = unix_timestamp_ms();
         for (path, markdown) in notes {

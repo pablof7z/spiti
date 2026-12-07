@@ -31,6 +31,8 @@ targets:
           - CFBundleTypeRole: Editor
             CFBundleURLSchemes: [spiti]
         NSCameraUsageDescription: Take photos to insert into notes or scan a Spiti+ invite QR code.
+        LSApplicationCategoryType: public.app-category.productivity
+        UIApplicationSupportsIndirectInputEvents: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -46,9 +48,16 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: app.pfer.spiti
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         MARKETING_VERSION: "1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        CURRENT_PROJECT_VERSION: "2"
+        SUPPORTS_MACCATALYST: YES
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER: NO
+        TARGETED_DEVICE_FAMILY: "1,2,6"
+        MACOSX_DEPLOYMENT_TARGET: "14.5"
         CODE_SIGN_ENTITLEMENTS: AssociatedDomains.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": SpitiMacCatalyst.entitlements
         DEVELOPMENT_TEAM: 456SHKPP26
   SpitiTests:
     type: bundle.unit-test
@@ -61,6 +70,9 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        SUPPORTS_MACCATALYST: YES
+        MACOSX_DEPLOYMENT_TARGET: "14.5"
+        DEVELOPMENT_TEAM: 456SHKPP26
         PRODUCT_BUNDLE_IDENTIFIER: app.pfer.spiti.tests
   SpitiUIReviewTests:
     type: bundle.ui-testing

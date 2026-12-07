@@ -52,6 +52,7 @@ final class BlockNoteEditorController: UIViewController,
     private let gutter = MarkdownGutter()
     private let keyboard = MarkdownKeyboard()
     private let placeholderLabel = UILabel()
+    private var placeholderLeadingConstraint: NSLayoutConstraint?
     private let impactHaptic = UIImpactFeedbackGenerator(style: .medium)
     private let selectionHaptic = UISelectionFeedbackGenerator()
 
@@ -133,6 +134,9 @@ final class BlockNoteEditorController: UIViewController,
         view.addSubview(markerOverlay)
         view.addSubview(gutter)
 
+        let leadingPlaceholder = placeholderLabel.leadingAnchor.constraint(equalTo: textView.leadingAnchor, constant: 20)
+        placeholderLeadingConstraint = leadingPlaceholder
+
         NSLayoutConstraint.activate([
             textView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             textView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -149,7 +153,7 @@ final class BlockNoteEditorController: UIViewController,
             gutter.topAnchor.constraint(equalTo: textView.topAnchor),
             gutter.bottomAnchor.constraint(equalTo: textView.bottomAnchor),
 
-            placeholderLabel.leadingAnchor.constraint(equalTo: textView.leadingAnchor, constant: 20),
+            leadingPlaceholder,
             placeholderLabel.topAnchor.constraint(equalTo: textView.safeAreaLayoutGuide.topAnchor, constant: 14),
         ])
 
@@ -169,8 +173,30 @@ final class BlockNoteEditorController: UIViewController,
         updateDirectoryCardsFooter()
     }
 
+    private func responsiveHorizontalInset(for width: CGFloat) -> CGFloat {
+        let maxReadableWidth: CGFloat = 760
+        guard width > maxReadableWidth + 40 else { return 20 }
+        return floor((width - maxReadableWidth) / 2)
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        let horizontalInset = responsiveHorizontalInset(for: textView.bounds.width)
+        if abs(textView.textContainerInset.left - horizontalInset) > 0.5
+            || abs(textView.textContainerInset.right - horizontalInset) > 0.5 {
+            var inset = textView.textContainerInset
+            inset.left = horizontalInset
+            inset.right = horizontalInset
+            textView.textContainerInset = inset
+            placeholderLeadingConstraint?.constant = horizontalInset
+            presentation.update(
+                textView,
+                sourcePath: path,
+                focusedListLine: currentFocusedListLine(),
+                assetTick: assetRevisionTick,
+                imageProvider: imageProvider
+            )
+        }
         gutter.update(
             document: presentation.document,
             blocks: blocks,
@@ -301,18 +327,31 @@ final class BlockNoteEditorController: UIViewController,
         let width = textView.bounds.width
         guard width > 0 else { return }
 
+        let horizontalInset = responsiveHorizontalInset(for: width)
+        let extraInset = max(0, horizontalInset - 20)
+        let footerWidth = max(200, width - extraInset * 2)
+
         textView.layoutManager.ensureLayout(for: textView.textContainer)
         let used = textView.layoutManager.usedRect(for: textView.textContainer)
-        let textBottomY = max(used.maxY + textView.textContainerInset.top, 88)
+        let usedBottomY = used.maxY + textView.textContainerInset.top
+        var textBottomY = max(usedBottomY, 88)
+        let nsLength = (textView.text as NSString?)?.length ?? 0
+        for span in presentation.imageSpans where span.fullRange.location < nsLength {
+            let glyphIndex = textView.layoutManager.glyphIndexForCharacter(at: span.fullRange.location)
+            guard glyphIndex < textView.layoutManager.numberOfGlyphs else { continue }
+            let lineRect = textView.layoutManager.lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+            textBottomY = max(textBottomY, lineRect.minY + textView.textContainerInset.top + span.displayHeight)
+        }
         let footerTopY = textBottomY + 28
 
-        let fitting = hosting.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
+        let fitting = hosting.sizeThatFits(in: CGSize(width: footerWidth, height: .greatestFiniteMagnitude))
         let footerHeight = max(60, ceil(fitting.height))
-        let targetFrame = CGRect(x: 0, y: footerTopY, width: width, height: footerHeight)
+        let targetFrame = CGRect(x: extraInset, y: footerTopY, width: footerWidth, height: footerHeight)
         if hosting.view.frame != targetFrame {
             hosting.view.frame = targetFrame
         }
-        let desiredBottomInset = footerHeight + 120
+        let extraImageTail = max(0, textBottomY - usedBottomY)
+        let desiredBottomInset = extraImageTail + footerHeight + 120
         if abs(textView.textContainerInset.bottom - desiredBottomInset) > 1 {
             textView.textContainerInset.bottom = desiredBottomInset
         }
@@ -735,7 +774,7 @@ final class BlockNoteEditorController: UIViewController,
         pill.layer.cornerRadius = 10
         pill.layer.masksToBounds = true
         pill.layer.borderWidth = 1
-        pill.layer.borderColor = UIColor.systemBlue.withAlphaComponent(0.5).cgColor
+        pill.layer.borderColor = UIColor.spitiAccent.withAlphaComponent(0.55).cgColor
         pill.sizeToFit()
         let width = min(view.bounds.width - 48, max(120, pill.bounds.width + 16))
         pill.frame = CGRect(x: 24, y: y - 20, width: width, height: 38)

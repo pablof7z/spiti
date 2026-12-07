@@ -142,6 +142,17 @@ final class Spec010FeatureTests: XCTestCase {
         let cards = index.directoryCards(forReadmePath: "README.md")
         XCTAssertEqual(Set(cards.map(\.path)), Set(["taxes.md", "far-future.md"]))
 
+        // Companion directory cards under a leaf note like something.md list files inside /something/
+        store.edit("something.md", text: "Something\nParent note")
+        store.edit("something/child.md", text: "Child Note\nInside something")
+        store.edit("something/nested/README.md", text: "Nested Folder\nInside something/nested")
+        let updatedIndex = store.index
+        let rootCards = updatedIndex.directoryCards(forDocumentPath: "README.md")
+        XCTAssertEqual(Set(rootCards.map(\.path)), Set(["taxes.md", "far-future.md", "something.md"]))
+        let somethingCards = updatedIndex.directoryCards(forDocumentPath: "something.md")
+        XCTAssertEqual(Set(somethingCards.map(\.path)), Set(["something/child.md", "something/nested/README.md"]))
+        XCTAssertTrue(updatedIndex.directoryCards(forDocumentPath: "crm/maria-garcia.md").isEmpty)
+
         // Binary asset round-trip through WorkspaceStore
         let sampleBytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0xFF, 0xD9])
         try store.saveAsset(path: "assets/test-photo.jpg", data: sampleBytes)

@@ -97,6 +97,44 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(scrollToFind(app.buttons["home-due-crm/maria-garcia.md"], in: app))
         XCTAssertTrue(scrollToFind(app.buttons["home-due-3.md"], in: app))
 
+        // 1b. Tapping README.md on Home switches to Notes tab at root (no back button)
+        let recentReadme = app.buttons["home-recent-README.md"]
+        XCTAssertTrue(scrollToFind(recentReadme, in: app))
+        if !recentReadme.isHittable { app.swipeUp() }
+        recentReadme.tap()
+        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.tabBars.buttons["Notes"].isSelected)
+        XCTAssertFalse(app.buttons["nav-back-button"].exists)
+        capture("Home tap README opens Notes tab at root", in: app)
+
+        // 1c. Tapping a child note on Home switches to Notes tab with back button to root
+        openHomeTab(app)
+        let dueNote = app.buttons["home-due-3.md"]
+        for _ in 0..<4 where !dueNote.isHittable {
+            app.swipeDown()
+        }
+        XCTAssertTrue(scrollToFind(dueNote, in: app))
+        dueNote.tap()
+        XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.tabBars.buttons["Notes"].isSelected)
+        app.buttons["nav-back-button"].tap()
+        XCTAssertFalse(app.buttons["nav-back-button"].exists)
+
+        // 1d. Tapping a contact on Home switches to Contacts tab with Contacts back button
+        openHomeTab(app)
+        let dueContact = app.buttons["home-due-crm/maria-garcia.md"]
+        for _ in 0..<4 where !dueContact.isHittable {
+            app.swipeDown()
+        }
+        XCTAssertTrue(scrollToFind(dueContact, in: app))
+        dueContact.tap()
+        XCTAssertTrue(app.buttons["contact-edit-fields"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.tabBars.buttons["Contacts"].isSelected)
+        XCTAssertEqual(app.buttons["nav-back-button"].label, "Back")
+        app.buttons["nav-back-button"].tap()
+        XCTAssertTrue(app.navigationBars["Contacts"].waitForExistence(timeout: 5))
+        openHomeTab(app)
+
         // 2. Workspace-wide Search + #hashtag filtering across notes and contacts
         app.buttons["home-search-button"].tap()
         XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
@@ -352,6 +390,32 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Kitchen renovation"].waitForExistence(timeout: 5))
         capture("Full-screen photo lightbox", in: app)
         app.navigationBars["Kitchen renovation"].buttons["Done"].tap()
+
+        // 3b. Top-right [+] from leaf note 3.md creates a new file inside /3/ and shows it under 3.md
+        let leafNewNoteButton = app.buttons["new-note-button"]
+        XCTAssertTrue(leafNewNoteButton.waitForExistence(timeout: 5))
+        leafNewNoteButton.tap()
+        let leafBackBeforeSave = app.buttons["nav-back-button"]
+        XCTAssertTrue(leafBackBeforeSave.waitForExistence(timeout: 5))
+        XCTAssertEqual(leafBackBeforeSave.label, "Back")
+        let subDraftEditor = app.textViews["Note text"]
+        XCTAssertTrue(subDraftEditor.waitForExistence(timeout: 5))
+        if !app.keyboards.firstMatch.exists {
+            subDraftEditor.tap()
+        }
+        subDraftEditor.typeText("Sub Idea\nNested under 3")
+        XCTAssertTrue(app.navigationBars["sub-idea"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars.staticTexts["3"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["nav-back-button"].label, "Back")
+        if app.buttons["Dismiss keyboard"].exists {
+            app.buttons["Dismiss keyboard"].tap()
+        }
+        capture("New file from leaf note saved in companion directory 3/sub-idea.md", in: app)
+        app.buttons["nav-back-button"].tap()
+        let subCard = app.buttons["directory-card-3/sub-idea.md"]
+        if !subCard.isHittable { app.textViews["Note text"].swipeUp() }
+        XCTAssertTrue(subCard.waitForExistence(timeout: 5))
+        capture("Leaf note 3.md showing companion directory card", in: app)
         app.buttons["nav-back-button"].tap()
 
         // 4. Top-right [+] creates a new file in current directory and saves under sluggified title once typed
@@ -408,8 +472,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         let backButton = app.buttons["nav-back-button"]
         XCTAssertTrue(backButton.waitForExistence(timeout: 5))
-        XCTAssertEqual(backButton.label, "item2")
-        XCTAssertTrue(app.navigationBars.staticTexts["item-2-a"].waitForExistence(timeout: 5))
+        XCTAssertEqual(backButton.label, "Back")
+        XCTAssertTrue(app.navigationBars["item-2-a"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars.staticTexts["item2"].waitForExistence(timeout: 5))
         let nestedEditor = app.textViews["Note text"]
         XCTAssertTrue(nestedEditor.waitForExistence(timeout: 5))
@@ -417,8 +481,89 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         if app.buttons["Dismiss keyboard"].exists {
             app.buttons["Dismiss keyboard"].tap()
         }
-        capture("Nested file item-2-a.md with parent directory back button and first-path subtitle", in: app)
+        capture("Nested file item-2-a.md with chevron-only back button and first-path subtitle", in: app)
         try audit(app)
+    }
+
+    @MainActor
+    func testTitleMenuNavigatesParentsAndSiblings() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
+        app.launch()
+
+        // Open Something else from Notes root, then create a second sibling Child 2 beside Child 1
+        openNotesTab(app)
+        let somethingCard = app.buttons["directory-card-something-else.md"]
+        for _ in 0..<4 where !somethingCard.isHittable {
+            app.textViews["Note text"].swipeUp()
+        }
+        XCTAssertTrue(somethingCard.waitForExistence(timeout: 8))
+        somethingCard.tap()
+
+        XCTAssertEqual(app.buttons["nav-back-button"].label, "Back")
+        let addSubNote = app.buttons["new-note-button"]
+        if addSubNote.waitForExistence(timeout: 3) {
+            addSubNote.tap()
+        } else {
+            let moreButton = app.navigationBars.buttons["More"].firstMatch
+            XCTAssertTrue(moreButton.waitForExistence(timeout: 5))
+            moreButton.tap()
+            let newNoteMenuItem = app.buttons["New note"].firstMatch
+            XCTAssertTrue(newNoteMenuItem.waitForExistence(timeout: 5))
+            newNoteMenuItem.tap()
+        }
+
+        let draftEditor = app.textViews["Note text"]
+        XCTAssertTrue(draftEditor.waitForExistence(timeout: 5))
+        if !app.keyboards.firstMatch.exists { draftEditor.tap() }
+        draftEditor.typeText("Child 2\nSecond sibling under Something else")
+        XCTAssertTrue(app.navigationBars["child-2"].waitForExistence(timeout: 5))
+        if app.buttons["Dismiss keyboard"].exists {
+            app.buttons["Dismiss keyboard"].tap()
+        }
+        XCTAssertEqual(app.buttons["nav-back-button"].label, "Back")
+        capture("Nested note child-2 with chevron-only back button and title menu", in: app)
+        try audit(app)
+
+        // Tap navigation title to open Parents & Siblings menu
+        let titleControl = app.navigationBars.buttons["child-2"].firstMatch
+        XCTAssertTrue(titleControl.waitForExistence(timeout: 5), app.navigationBars.firstMatch.debugDescription)
+        titleControl.tap()
+
+        let siblingButton = app.buttons["Child 1"].firstMatch
+        XCTAssertTrue(siblingButton.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Something else"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Household Home"].firstMatch.exists)
+        capture("Title menu showing Parents and Siblings", in: app)
+
+        // Navigate to sibling Child 1
+        siblingButton.tap()
+        XCTAssertTrue(app.navigationBars["child-1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "First-level child note"))
+            .firstMatch.waitForExistence(timeout: 5))
+        capture("Navigated to sibling Child 1 via title menu", in: app)
+
+        // Open title menu on Child 1 and jump up to parent Something else
+        let child1TitleButton = app.navigationBars.buttons["child-1"].firstMatch
+        XCTAssertTrue(child1TitleButton.waitForExistence(timeout: 5))
+        child1TitleButton.tap()
+        let parentButton = app.buttons["Something else"].firstMatch
+        XCTAssertTrue(parentButton.waitForExistence(timeout: 5))
+        parentButton.tap()
+        XCTAssertTrue(app.navigationBars["something-else"].waitForExistence(timeout: 5))
+
+        // Open title menu on Something else and jump straight to root Household Home
+        let parentTitleButton = app.navigationBars.buttons["something-else"].firstMatch
+        XCTAssertTrue(parentTitleButton.waitForExistence(timeout: 5))
+        parentTitleButton.tap()
+        let rootButton = app.buttons["Household Home"].firstMatch
+        XCTAssertTrue(rootButton.waitForExistence(timeout: 5))
+        rootButton.tap()
+        XCTAssertFalse(app.buttons["nav-back-button"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Household Home"))
+            .firstMatch.waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -484,41 +629,80 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    func testSettingsDoneSavesDisplayNameAndCancelDiscardsChanges() {
+    func testSettingsProfileSaveUpdatesGroupMembers() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "linked-settings"
         app.launch()
 
         let settings = app.buttons["Settings"]
-        let bar = app.navigationBars["Settings"]
-        let name = app.textFields["Display name"]
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.tap()
-        if !name.isHittable { app.swipeUp() }
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+
+        // iOS Settings removes Create a Group and Notes Folder
+        XCTAssertFalse(app.buttons["Create a Group"].exists)
+        XCTAssertFalse(app.staticTexts["Notes Folder"].exists)
+        XCTAssertFalse(app.staticTexts["Notes folder"].exists)
+        capture("Linked Settings", in: app)
+        try audit(app)
+
+        let profileRow = app.buttons["settings-profile-row"]
+        XCTAssertTrue(profileRow.waitForExistence(timeout: 5))
+        profileRow.tap()
+
+        let name = app.textFields["profile-display-name-field"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Save name"].exists)
+        capture("Edit Profile", in: app)
+        try audit(app)
+
         name.tap()
-        name.typeText("Casey")
-        capture("Display name with native Done", in: app)
-        bar.buttons["Done"].tap()
-        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
+        if let existing = name.value as? String, !existing.isEmpty {
+            let deleteString = String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count)
+            name.typeText(deleteString)
+        }
+        name.typeText("Pablo")
+        let save = app.buttons["profile-save-button"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        save.tap()
+
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5))
+
+        // Verify synced display name appears immediately in Settings > Group > Members
+        let groupRow = app.buttons["settings-group-row"]
+        XCTAssertTrue(groupRow.waitForExistence(timeout: 5))
+        groupRow.tap()
+        let membersRow = app.buttons["group-members-row"]
+        XCTAssertTrue(membersRow.waitForExistence(timeout: 5))
+        capture("Group Settings", in: app)
+        try audit(app)
+        membersRow.tap()
+        XCTAssertTrue(app.navigationBars["Members"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Casey"].waitForExistence(timeout: 5))
+        capture("Group Members", in: app)
+        try audit(app)
+
+        // Unsaved edits in Profile are discarded when navigating back without saving
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(profileRow.waitForExistence(timeout: 5))
+        profileRow.tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText(" Unsaved")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5))
+        app.buttons["settings-done-button"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForNonExistence(timeout: 5))
 
         app.terminate()
         app.launch()
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.tap()
-        if !name.isHittable { app.swipeUp() }
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
-        XCTAssertEqual(name.value as? String, "Casey")
-        name.tap()
-        name.typeText(" Jones")
-        bar.buttons["Cancel"].tap()
-        XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
-        settings.tap()
-        if !name.isHittable { app.swipeUp() }
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
-        XCTAssertEqual(name.value as? String, "Casey")
+        XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -526,43 +710,57 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "onboarding"
         app.launch()
 
-        let settings = app.buttons["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
-        settings.tap()
-        let create = app.buttons["Create a Group"]
-        XCTAssertTrue(create.waitForExistence(timeout: 5))
-        capture("Unlinked Settings", in: app)
+        // 1. Unlinked device opens straight to dedicated Onboarding
+        let create = app.buttons["onboarding-create-group"]
+        XCTAssertTrue(create.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["onboarding-join-group"].exists)
+        capture("Onboarding", in: app)
+        try audit(app)
         create.tap()
 
-        let groupName = app.textFields["Group name"]
+        // 2. Create a Group transitions directly into the workspace
+        let groupName = app.textFields["create-group-name"]
         XCTAssertTrue(groupName.waitForExistence(timeout: 5))
         groupName.tap()
         groupName.typeText("Family Notes")
-        let yourName = app.textFields["Your name"]
+        let yourName = app.textFields["create-group-display-name"]
         yourName.tap()
         yourName.typeText("Alex")
         capture("Create a group", in: app)
-        app.navigationBars["Create a Group"].buttons["Create"].tap()
+        app.buttons["create-group-submit"].tap()
 
-        // Write a note inside the created group so unlinking verifies offline preservation
+        // 3. Write a note inside the created group
         openNotesTab(app)
         let editor = app.textViews["Note text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         editor.tap()
-        editor.typeText("Private after unlink")
+        editor.typeText("Shared household note")
         if app.buttons["Dismiss keyboard"].exists {
             app.buttons["Dismiss keyboard"].tap()
         }
 
+        // 4. Settings > Group > Members > Invite Member
         openHomeTab(app)
+        let settings = app.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         settings.tap()
-        let invite = app.buttons["Invite someone"]
+        XCTAssertFalse(app.buttons["Create a Group"].exists)
+        XCTAssertFalse(app.staticTexts["Notes Folder"].exists)
+
+        let groupRow = app.buttons["settings-group-row"]
+        XCTAssertTrue(groupRow.waitForExistence(timeout: 5))
+        groupRow.tap()
+
+        let membersRow = app.buttons["group-members-row"]
+        XCTAssertTrue(membersRow.waitForExistence(timeout: 5))
+        membersRow.tap()
+        XCTAssertTrue(app.staticTexts["Alex"].waitForExistence(timeout: 5))
+
+        let invite = app.buttons["members-invite-button"]
         XCTAssertTrue(invite.waitForExistence(timeout: 5))
-        capture("Linked Settings", in: app)
         invite.tap()
 
         let guest = app.textFields["Recipient’s display name"]
@@ -571,29 +769,36 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         guest.typeText("Casey")
         app.buttons["Create Invite"].tap()
         XCTAssertTrue(app.images["Invite QR code for Casey"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["invite-copy-link"].exists)
         capture("Invite QR code", in: app)
-        app.navigationBars["Invite someone"].buttons["Settings"].tap()
+        try audit(app)
 
-        let unlink = app.buttons["Unlink This iPhone"]
-        XCTAssertTrue(unlink.waitForExistence(timeout: 5))
+        // Returning to Members shows the newly invited person immediately
+        app.navigationBars["Invite Member"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["Members"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Casey"].waitForExistence(timeout: 5))
+
+        // 5. Unlink from Group Settings returns directly to Onboarding
+        app.navigationBars["Members"].buttons.element(boundBy: 0).tap()
+        let unlink = app.buttons["group-unlink-button"]
+        XCTAssertTrue(scrollToFind(unlink, in: app))
         unlink.tap()
         let confirmation = app.alerts.buttons["Unlink This iPhone"]
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
         capture("Unlink confirmation", in: app)
         confirmation.tap()
-        XCTAssertTrue(app.navigationBars["Settings"].waitForNonExistence(timeout: 10))
+
+        XCTAssertTrue(create.waitForExistence(timeout: 10))
         app.terminate()
         app.launch()
-        openNotesTab(app)
-        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Private after unlink"))
-            .firstMatch.waitForExistence(timeout: 10))
-        openHomeTab(app)
-        settings.tap()
-        XCTAssertTrue(create.waitForExistence(timeout: 5))
-        app.buttons["Join a Group"].tap()
+        XCTAssertTrue(create.waitForExistence(timeout: 10))
+
+        // 6. Join a Group from Onboarding
+        app.buttons["onboarding-join-group"].tap()
         XCTAssertTrue(app.textFields["Invite link"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Paste invite link"].exists)
         capture("Join a group", in: app)
+        try audit(app)
     }
 
     @MainActor
@@ -610,6 +815,12 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
                 && issue.element?.elementType == .staticText
                 && !navBarFrame.isEmpty
                 && issue.element.map { navBarFrame.intersects($0.frame) } == true
+            let isSystemNavBarTitleMenu = issue.auditType == .hitRegion
+                && issue.element?.elementType == .button
+                && !navBarFrame.isEmpty
+                && issue.element.map {
+                    navBarFrame.intersects($0.frame) && $0.label == app.navigationBars.firstMatch.identifier
+                } == true
             let tabEdgeFadeZone = tabBarFrame.isEmpty ? .zero : tabBarFrame.insetBy(dx: 0, dy: -44)
             let isBehindFloatingTabBar = issue.auditType == .contrast
                 && !tabEdgeFadeZone.isEmpty
@@ -618,7 +829,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
                 && issue.element?.elementType == .searchField
             let isModalBackdropOCR = issue.element == nil
                 && issue.compactDescription == "Potentially inaccessible text"
-            return isSystemToolbarDone || isSystemNavBarSubtitle || isBehindFloatingTabBar || isSystemSearchField || isModalBackdropOCR
+            return isSystemToolbarDone || isSystemNavBarSubtitle || isSystemNavBarTitleMenu || isBehindFloatingTabBar || isSystemSearchField || isModalBackdropOCR
         }
     }
 

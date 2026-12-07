@@ -183,13 +183,17 @@ struct WorkspaceIndex {
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
-    /// Direct files in the directory of a README.md (sorted by most recent activity).
-    func directoryCards(forReadmePath readmePath: String) -> [WorkspaceEntrySummary] {
-        guard WorkspacePath.isReadme(readmePath) else { return [] }
-        let dir = WorkspacePath.parentDirectory(of: readmePath)
+    /// Direct child files in the companion directory of a note (sorted by most recent activity).
+    /// - For `README.md` -> sibling files in `/` and `<subdir>/README.md` (excluding `/crm/`).
+    /// - For `trips/README.md` -> sibling files in `trips/` and `trips/<subdir>/README.md`.
+    /// - For `something.md` -> child files in `something/` and `something/<subdir>/README.md`.
+    func directoryCards(forDocumentPath documentPath: String) -> [WorkspaceEntrySummary] {
+        guard !WorkspacePath.isCRMPath(documentPath) else { return [] }
+        let dir = WorkspacePath.companionDirectory(for: documentPath)
+        let lowerPaths = Set(entries.map { $0.path.lowercased() })
         return entries
             .filter { entry in
-                guard entry.path.caseInsensitiveCompare(readmePath) != .orderedSame else { return false }
+                guard entry.path.caseInsensitiveCompare(documentPath) != .orderedSame else { return false }
                 guard !entry.isContact else { return false }
                 let parent = WorkspacePath.parentDirectory(of: entry.path)
                 if parent.caseInsensitiveCompare(dir) == .orderedSame {
@@ -199,6 +203,9 @@ struct WorkspaceIndex {
                     let grandParent = WorkspacePath.parentDirectory(of: parent)
                     if grandParent.caseInsensitiveCompare(dir) == .orderedSame,
                        parent.caseInsensitiveCompare(WorkspacePath.crmDirectory) != .orderedSame {
+                        if lowerPaths.contains("\(parent.lowercased()).md") {
+                            return false
+                        }
                         return true
                     }
                 }
@@ -208,6 +215,12 @@ struct WorkspaceIndex {
                 if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
                 return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
             }
+    }
+
+    /// Direct files in the directory of a README.md (sorted by most recent activity).
+    func directoryCards(forReadmePath readmePath: String) -> [WorkspaceEntrySummary] {
+        guard WorkspacePath.isReadme(readmePath) else { return [] }
+        return directoryCards(forDocumentPath: readmePath)
     }
 
     func search(

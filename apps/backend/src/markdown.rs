@@ -65,6 +65,28 @@ impl MarkdownRoot {
         Ok(())
     }
 
+    /// Removes a projected file if it is missing or still matches the last projected fingerprint.
+    pub fn remove_if_unmodified(&self, path: &WorkspacePath, expected: Hash) -> Result<bool> {
+        let (parent, name) = match self.parent(path, false) {
+            Ok(parts) => parts,
+            Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        match fingerprint(&parent, name)? {
+            None => Ok(true),
+            Some(current) if current == expected => {
+                match fs::unlinkat(&parent, name, fs::AtFlags::empty()) {
+                    Ok(()) | Err(Errno::NOENT) => {
+                        parent.sync_all()?;
+                        Ok(true)
+                    }
+                    Err(error) => Err(error.into()),
+                }
+            }
+            Some(_) => Ok(false),
+        }
+    }
+
     pub fn list(&self) -> Result<BTreeSet<String>> {
         let mut paths = BTreeSet::new();
         list_markdown(&self.directory, "", &mut paths)?;

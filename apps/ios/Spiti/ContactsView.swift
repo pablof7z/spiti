@@ -3,9 +3,9 @@ import SwiftUI
 struct ContactsTabView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    @Binding var navPath: [WorkspaceDestination]
     let onOpenTagSearch: (String) -> Void
 
-    @State private var navPath: [WorkspaceDestination] = []
     @State private var searchQuery = ""
     @State private var selectedTag: String?
     @State private var showingNewContact = false
@@ -97,6 +97,18 @@ struct ContactsTabView: View {
                             navPath[navPath.count - 1] = replacement
                         } else {
                             navPath.append(replacement)
+                        }
+                    },
+                    onJumpToHierarchy: { target in
+                        switch target {
+                        case .contactsRoot:
+                            navPath = []
+                        case .note(let path):
+                            if WorkspacePath.isCRMPath(path) {
+                                navPath = [.file(path: path, autoFocus: false)]
+                            } else {
+                                navPath.append(.file(path: path, autoFocus: false))
+                            }
                         }
                     },
                     onOpenTagSearch: onOpenTagSearch

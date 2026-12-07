@@ -92,6 +92,38 @@ pub fn issue(
     Ok(invite)
 }
 
+pub fn rename_person(
+    store: &mut CheckpointStore,
+    endpoint: EndpointId,
+    display_name: &str,
+) -> Result<()> {
+    let trimmed = label(display_name)?;
+    if !store.contains(PEOPLE_ROOM)? {
+        return Ok(());
+    }
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    let peer = roster
+        .peers
+        .get(&endpoint)
+        .context("only a group member can update their display name")?;
+    let Some(person_id) = peer.person else {
+        return Ok(());
+    };
+    let mut person = roster
+        .people
+        .get(&person_id)
+        .cloned()
+        .context("member record is missing")?;
+    if person.name == trimmed {
+        return Ok(());
+    }
+    person.name = trimmed.to_owned();
+    People::put_person(&checkpoint.document, &person)?;
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(())
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Group {
     pub id: Uuid,

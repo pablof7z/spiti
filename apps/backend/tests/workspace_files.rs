@@ -262,3 +262,36 @@ fn projects_the_shared_people_file_and_merges_external_changes() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn tombstoned_notes_are_removed_from_disk_when_unmodified() -> Result<()> {
+    use notes_kind2::workspace_peer::FolderWorkspace;
+    use notes_peer::PeerNoteWrite;
+
+    let fixture = tempdir()?;
+    let folder_path = fixture.path().join("notes");
+    fs::create_dir(&folder_path)?;
+    let folder = FolderWorkspace::open(&fixture.path().join("peer.sqlite"), &folder_path)?;
+    let peer = folder.peer()?;
+
+    peer.save_note("manual-test.md".into(), "# Manual test\nBody".into())?;
+    folder.reconcile_files()?;
+    assert!(folder_path.join("manual-test.md").exists());
+
+    // Move manual-test.md into family/manual-test.md via atomic write + delete tombstone.
+    peer.apply_workspace_changes(
+        vec![PeerNoteWrite {
+            path: "family/manual-test.md".into(),
+            markdown: "# Manual test\nBody".into(),
+        }],
+        vec!["manual-test.md".into()],
+    )?;
+    folder.reconcile_files()?;
+
+    assert!(!folder_path.join("manual-test.md").exists());
+    assert_eq!(
+        fs::read_to_string(folder_path.join("family/manual-test.md"))?,
+        "# Manual test\nBody"
+    );
+    Ok(())
+}

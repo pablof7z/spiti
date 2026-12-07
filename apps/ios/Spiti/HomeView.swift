@@ -3,11 +3,15 @@ import SwiftUI
 struct HomeTabView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    var showsTopBarUtilities: Bool = true
     let onShowSettings: () -> Void
     let onShowSearch: (String?) -> Void
     let onJumpToNotes: () -> Void
+    let onOpenEntry: (String) -> Void
 
-    @State private var navPath: [WorkspaceDestination] = []
+    private var deviceLabel: String {
+        DevicePlatform.deviceName
+    }
 
     var body: some View {
         let _ = store.revisionTick
@@ -15,7 +19,7 @@ struct HomeTabView: View {
         let upcoming = index.upcomingDueItems(withinDays: 7)
         let recent = index.recentItems(limit: 25)
 
-        NavigationStack(path: $navPath) {
+        NavigationStack {
             Group {
                 if upcoming.isEmpty && recent.isEmpty {
                     ContentUnavailableView {
@@ -33,7 +37,7 @@ struct HomeTabView: View {
                                 Label(
                                     store.folderUnavailable
                                         ? "Notes folder unavailable. Reconnect it or choose a folder in Settings."
-                                        : "Sharing paused. Unlink this iPhone in Settings to join again.",
+                                        : "Sharing paused. Unlink this \(deviceLabel) in Settings to join again.",
                                     systemImage: "exclamationmark.triangle.fill"
                                 )
                                 .font(.footnote)
@@ -46,7 +50,7 @@ struct HomeTabView: View {
                             Section {
                                 ForEach(upcoming) { entry in
                                     Button {
-                                        navPath.append(.file(path: entry.path, autoFocus: false))
+                                        onOpenEntry(entry.path)
                                     } label: {
                                         WorkspaceEntryRow(entry: entry, showRelativeDate: false, showsDueBadge: true)
                                     }
@@ -62,7 +66,7 @@ struct HomeTabView: View {
                         Section {
                             ForEach(recent) { entry in
                                 Button {
-                                    navPath.append(.file(path: entry.path, autoFocus: false))
+                                    onOpenEntry(entry.path)
                                 } label: {
                                     WorkspaceEntryRow(entry: entry, showRelativeDate: true, showsDueBadge: true)
                                 }
@@ -79,40 +83,23 @@ struct HomeTabView: View {
             }
             .navigationTitle("Home")
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        onShowSearch(nil)
-                    } label: {
-                        Label("Search", systemImage: "magnifyingglass")
-                    }
-                    .keyboardShortcut("f", modifiers: .command)
-                    .accessibilityIdentifier("home-search-button")
-
-                    Button(action: onShowSettings) {
-                        Label("Settings", systemImage: "gearshape")
-                    }
-                    .keyboardShortcut(",", modifiers: .command)
-                    .accessibilityIdentifier("home-settings-button")
-                }
-            }
-            .navigationDestination(for: WorkspaceDestination.self) { destination in
-                WorkspaceDestinationRouter(
-                    destination: destination,
-                    store: store,
-                    sync: sync,
-                    onNavigate: { navPath.append($0) },
-                    onNavigateBack: {
-                        if !navPath.isEmpty { navPath.removeLast() }
-                    },
-                    onReplaceTop: { replacement in
-                        if !navPath.isEmpty {
-                            navPath[navPath.count - 1] = replacement
-                        } else {
-                            navPath.append(replacement)
+                if showsTopBarUtilities {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button {
+                            onShowSearch(nil)
+                        } label: {
+                            Label("Search", systemImage: "magnifyingglass")
                         }
-                    },
-                    onOpenTagSearch: { tag in onShowSearch(tag) }
-                )
+                        .keyboardShortcut("f", modifiers: .command)
+                        .accessibilityIdentifier("home-search-button")
+
+                        Button(action: onShowSettings) {
+                            Label("Settings", systemImage: "gearshape")
+                        }
+                        .keyboardShortcut(",", modifiers: .command)
+                        .accessibilityIdentifier("home-settings-button")
+                    }
+                }
             }
         }
     }

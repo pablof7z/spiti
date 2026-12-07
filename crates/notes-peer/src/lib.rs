@@ -2,7 +2,7 @@ pub mod checkpoint;
 mod ffi;
 pub mod group;
 mod group_mobile;
-pub use ffi::{LocalNotes, WorkspaceError};
+pub use ffi::{LocalNotes, PeerNoteWrite, WorkspaceError};
 mod presence;
 pub mod session;
 pub mod transport;

@@ -1,0 +1,531 @@
+import Foundation
+
+enum WorkspaceHierarchyTarget: Hashable {
+    case note(path: String)
+    case contactsRoot
+}
+
+struct WorkspaceHierarchyItem: Identifiable, Hashable {
+    let target: WorkspaceHierarchyTarget
+    let title: String
+    let systemImage: String
+    let isCurrent: Bool
+
+    var id: WorkspaceHierarchyTarget { target }
+}
+
+struct WorkspaceNavigationHierarchy: Equatable {
+    let parents: [WorkspaceHierarchyItem]
+    let siblings: [WorkspaceHierarchyItem]
+
+    var showsSiblings: Bool {
+        siblings.contains(where: { !$0.isCurrent })
+    }
+
+    var isEmpty: Bool {
+        parents.isEmpty && !showsSiblings
+    }
+}
+
+enum WorkspaceSidebarIconKind: String, Hashable {
+    case folder
+    case checklist
+    case photo
+    case document
+
+    var systemImage: String {
+        switch self {
+        case .folder: return "folder"
+        case .checklist: return "checkmark.circle"
+        case .photo: return "photo"
+        case .document: return "doc.text"
+        }
+    }
+}
+
+struct WorkspaceSidebarNode: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let notePath: String
+    let childDirectory: String
+    let isDirectory: Bool
+    let iconKind: WorkspaceSidebarIconKind
+    let children: [WorkspaceSidebarNode]?
+
+    var systemImage: String {
+        iconKind.systemImage
+    }
+}
+
+enum WorkspaceSidebarTree {
+    private final class FolderBucket {
+        let segment: String
+        let fullDirPath: String
+        var readmeEntry: WorkspaceEntrySummary?
+        var leafFiles: [WorkspaceEntrySummary] = []
+        var subfolders: [String: FolderBucket] = [:]
+
+        init(segment: String, fullDirPath: String) {
+            self.segment = segment
+            self.fullDirPath = fullDirPath
+        }
+    }
+
+    static func build(
+        from entries: [WorkspaceEntrySummary],
+        textForPath: ((String) -> String)? = nil
+    ) -> [WorkspaceSidebarNode] {
+        let root = FolderBucket(segment: "", fullDirPath: "")
+
+        for entry in entries {
+            if entry.isContact { continue }
+            if entry.path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame { continue }
+            // Skip any README inside /crm/ too — CRM belongs to Contacts.
+            if entry.path.lowercased().hasPrefix("\(WorkspacePath.crmDirectory)/") { continue }
+
+            let parts = entry.path.split(separator: "/").map(String.init)
+            guard !parts.isEmpty else { continue }
+
+            var current = root
+            if parts.count > 1 {
+                for segment in parts.dropLast() {
+                    let key = segment.lowercased()
+                    if let existing = current.subfolders[key] {
+                        current = existing
+                    } else {
+                        let nextPath = current.fullDirPath.isEmpty ? segment : "\(current.fullDirPath)/\(segment)"
+                        let bucket = FolderBucket(segment: segment, fullDirPath: nextPath)
+                        current.subfolders[key] = bucket
+                        current = bucket
+                    }
+                }
+            }
+
+            if WorkspacePath.isReadme(entry.path) {
+                current.readmeEntry = entry
+            } else {
+                current.leafFiles.append(entry)
+            }
+        }
+
+        return buildNodes(in: root, textForPath: textForPath)
+    }
+
+    static func canMove(node: WorkspaceSidebarNode, toDirectory rawDestination: String) -> Bool {
+        if node.notePath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+            return false
+        }
+        if WorkspacePath.isCRMPath(node.notePath) {
+            return false
+        }
+        let destination = rawDestination.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if destination.lowercased() == WorkspacePath.crmDirectory
+            || destination.lowercased().hasPrefix("\(WorkspacePath.crmDirectory)/") {
+            return false
+        }
+        let currentParent: String
+        if node.isDirectory {
+            currentParent = WorkspacePath.parentDirectory(of: node.childDirectory)
+        } else {
+            currentParent = WorkspacePath.parentDirectory(of: node.notePath)
+        }
+        if destination.caseInsensitiveCompare(currentParent) == .orderedSame {
+            return false
+        }
+        let ownSubtree = node.childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if !ownSubtree.isEmpty {
+            if destination.caseInsensitiveCompare(ownSubtree) == .orderedSame
+                || destination.lowercased().hasPrefix("\(ownSubtree.lowercased())/") {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static let inlineMarkdownLinkRegex = try! NSRegularExpression(
+        pattern: #"\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)"#
+    )
+    private static let inlineBareFileLinkRegex = try! NSRegularExpression(
+        pattern: #"(?<!\])\[([^\[\]\r\n]+\.md)\](?!\()"#,
+        options: .caseInsensitive
+    )
+    private static let inlineImageRegex = try! NSRegularExpression(
+        pattern: #"!\[[^\[\]\r\n]*\]\([^)\r\n]+\)"#
+    )
+
+    static func classifyIcon(
+        forPath path: String,
+        markdown: String?,
+        isDirectory: Bool,
+        hasChildren: Bool
+    ) -> WorkspaceSidebarIconKind {
+        guard let markdown else {
+            return isDirectory ? .folder : .document
+        }
+        let body = NoteDocument(markdown).body
+        let blocks = MarkdownBlocks.parse(body)
+
+        var meaningfulCount = 0
+        var checklistCount = 0
+        var internalLinkCount = 0
+        var imageCount = 0
+
+        for block in blocks {
+            if case .heading = block.kind { continue }
+            let trimmed = block.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if isTagOnlyLine(trimmed) { continue }
+
+            meaningfulCount += 1
+            if block.isChecklist {
+                checklistCount += 1
+            } else if isInternalNoteLinkBlock(block, sourcePath: path) {
+                internalLinkCount += 1
+            } else if isImageOnlyLine(trimmed) {
+                imageCount += 1
+            }
+        }
+
+        if meaningfulCount == 0 {
+            return (isDirectory || hasChildren) ? .folder : .document
+        }
+        if internalLinkCount > 0 && internalLinkCount * 2 >= meaningfulCount
+            && (isDirectory || hasChildren || internalLinkCount >= 2) {
+            return .folder
+        }
+        if checklistCount > 0 && checklistCount * 2 >= meaningfulCount {
+            return .checklist
+        }
+        if imageCount > 0 && imageCount * 2 >= meaningfulCount {
+            return .photo
+        }
+        if isDirectory {
+            return .folder
+        }
+        return .document
+    }
+
+    private static func isTagOnlyLine(_ trimmed: String) -> Bool {
+        let tokens = trimmed.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return false }
+        var hasTag = false
+        for token in tokens {
+            if token.hasPrefix("#") && token.count > 1 {
+                hasTag = true
+            } else if token == "·" || token == "•" || token == "," || token == "|" {
+                continue
+            } else {
+                return false
+            }
+        }
+        return hasTag
+    }
+
+    private static func isInternalNoteLinkBlock(_ block: MarkdownBlock, sourcePath: String) -> Bool {
+        if let target = block.linkTarget, !block.isExternalLink,
+           let resolved = WorkspacePath.resolveLink(target, from: sourcePath),
+           !WorkspacePath.isCRMPath(resolved) {
+            return true
+        }
+        let trimmed = block.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("![") else { return false }
+        let ns = trimmed as NSString
+        let full = NSRange(location: 0, length: ns.length)
+
+        var linkRanges: [NSRange] = []
+        for match in inlineMarkdownLinkRegex.matches(in: trimmed, range: full) {
+            let target = ns.substring(with: match.range(at: 2))
+            if !WorkspacePath.isExternalURL(target),
+               let resolved = WorkspacePath.resolveLink(target, from: sourcePath),
+               !WorkspacePath.isCRMPath(resolved) {
+                linkRanges.append(match.range)
+            }
+        }
+        for match in inlineBareFileLinkRegex.matches(in: trimmed, range: full) {
+            let target = ns.substring(with: match.range(at: 1))
+            if let resolved = WorkspacePath.resolveLink(target, from: sourcePath),
+               !WorkspacePath.isCRMPath(resolved) {
+                linkRanges.append(match.range)
+            }
+        }
+        guard !linkRanges.isEmpty else { return false }
+
+        let stripped = NSMutableString(string: trimmed)
+        for range in linkRanges.sorted(by: { $0.location > $1.location }) {
+            stripped.replaceCharacters(in: range, with: "")
+        }
+        let remainder = (stripped as String).trimmingCharacters(
+            in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "·•,|/-"))
+        )
+        return remainder.isEmpty
+    }
+
+    private static func isImageOnlyLine(_ trimmed: String) -> Bool {
+        let ns = trimmed as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        let matches = inlineImageRegex.matches(in: trimmed, range: full)
+        guard !matches.isEmpty else { return false }
+        let stripped = NSMutableString(string: trimmed)
+        for match in matches.reversed() {
+            stripped.replaceCharacters(in: match.range, with: "")
+        }
+        return (stripped as String).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    static func ancestorIDs(forNotePath targetPath: String, in nodes: [WorkspaceSidebarNode]) -> Set<String> {
+        var result: Set<String> = []
+        _ = collectAncestors(targetPath: targetPath, in: nodes, into: &result)
+        return result
+    }
+
+    static func node(forNotePath targetPath: String, in nodes: [WorkspaceSidebarNode]) -> WorkspaceSidebarNode? {
+        for node in nodes {
+            if node.notePath.caseInsensitiveCompare(targetPath) == .orderedSame {
+                return node
+            }
+            if let children = node.children,
+               let match = self.node(forNotePath: targetPath, in: children) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    static func navigationHierarchy(
+        forPath activePath: String?,
+        draftDirectory: String?,
+        in index: WorkspaceIndex,
+        textForPath: ((String) -> String)? = nil
+    ) -> WorkspaceNavigationHierarchy {
+        if let activePath {
+            if activePath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+                return WorkspaceNavigationHierarchy(parents: [], siblings: [])
+            }
+            if WorkspacePath.isCRMPath(activePath) {
+                let parent = WorkspaceHierarchyItem(
+                    target: .contactsRoot,
+                    title: "Contacts",
+                    systemImage: "person.crop.circle",
+                    isCurrent: false
+                )
+                let siblings = index.contacts.map { contact in
+                    WorkspaceHierarchyItem(
+                        target: .note(path: contact.path),
+                        title: contact.title,
+                        systemImage: "person",
+                        isCurrent: contact.path.caseInsensitiveCompare(activePath) == .orderedSame
+                    )
+                }
+                return WorkspaceNavigationHierarchy(parents: [parent], siblings: siblings)
+            }
+        }
+
+        let rootTitle = index.entries
+            .first { $0.path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame }?
+            .title ?? "Notes"
+        let rootItem = WorkspaceHierarchyItem(
+            target: .note(path: WorkspacePath.rootReadme),
+            title: rootTitle,
+            systemImage: "doc.text",
+            isCurrent: false
+        )
+        let tree = build(from: index.entries, textForPath: textForPath)
+
+        func makeItem(_ node: WorkspaceSidebarNode, currentPath: String?) -> WorkspaceHierarchyItem {
+            WorkspaceHierarchyItem(
+                target: .note(path: node.notePath),
+                title: node.title,
+                systemImage: node.systemImage,
+                isCurrent: currentPath.map { node.notePath.caseInsensitiveCompare($0) == .orderedSame } ?? false
+            )
+        }
+
+        if let activePath,
+           let match = findNoteLocation(forNotePath: activePath, in: tree, ancestors: []) {
+            let parents = [rootItem] + match.ancestors.map { makeItem($0, currentPath: nil) }
+            let siblings = match.siblings.map { makeItem($0, currentPath: activePath) }
+            return WorkspaceNavigationHierarchy(parents: parents, siblings: siblings)
+        }
+
+        let fallbackDirectory: String
+        if let activePath {
+            if WorkspacePath.isReadme(activePath) {
+                let dir = WorkspacePath.parentDirectory(of: activePath)
+                fallbackDirectory = WorkspacePath.parentDirectory(of: dir)
+            } else {
+                fallbackDirectory = WorkspacePath.parentDirectory(of: activePath)
+            }
+        } else {
+            fallbackDirectory = draftDirectory ?? ""
+        }
+
+        let normalizedDir = fallbackDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if normalizedDir.isEmpty {
+            let siblings = tree.map { makeItem($0, currentPath: activePath) }
+            return WorkspaceNavigationHierarchy(parents: [rootItem], siblings: siblings)
+        }
+
+        if let match = findDirectoryLocation(forChildDirectory: normalizedDir, in: tree, ancestors: []) {
+            let parents = [rootItem] + match.ancestorsIncludingNode.map { makeItem($0, currentPath: nil) }
+            let siblings = match.children.map { makeItem($0, currentPath: activePath) }
+            return WorkspaceNavigationHierarchy(parents: parents, siblings: siblings)
+        }
+
+        // Deepest existing ancestor directory fallback when nested directories aren't in the index yet.
+        var deepestParents: [WorkspaceSidebarNode] = []
+        var prefix = ""
+        for segment in normalizedDir.split(separator: "/").map(String.init) {
+            prefix = prefix.isEmpty ? segment : "\(prefix)/\(segment)"
+            if let match = findDirectoryLocation(forChildDirectory: prefix, in: tree, ancestors: []) {
+                deepestParents = match.ancestorsIncludingNode
+            }
+        }
+        let parents = [rootItem] + deepestParents.map { makeItem($0, currentPath: nil) }
+        return WorkspaceNavigationHierarchy(parents: parents, siblings: [])
+    }
+
+    private static func findNoteLocation(
+        forNotePath targetPath: String,
+        in nodes: [WorkspaceSidebarNode],
+        ancestors: [WorkspaceSidebarNode]
+    ) -> (ancestors: [WorkspaceSidebarNode], siblings: [WorkspaceSidebarNode])? {
+        for node in nodes {
+            if node.notePath.caseInsensitiveCompare(targetPath) == .orderedSame {
+                return (ancestors, nodes)
+            }
+            if let children = node.children,
+               let match = findNoteLocation(forNotePath: targetPath, in: children, ancestors: ancestors + [node]) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    private static func findDirectoryLocation(
+        forChildDirectory targetDir: String,
+        in nodes: [WorkspaceSidebarNode],
+        ancestors: [WorkspaceSidebarNode]
+    ) -> (ancestorsIncludingNode: [WorkspaceSidebarNode], children: [WorkspaceSidebarNode])? {
+        for node in nodes {
+            if node.childDirectory.caseInsensitiveCompare(targetDir) == .orderedSame {
+                return (ancestors + [node], node.children ?? [])
+            }
+            if let children = node.children,
+               let match = findDirectoryLocation(forChildDirectory: targetDir, in: children, ancestors: ancestors + [node]) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    private static func collectAncestors(
+        targetPath: String,
+        in nodes: [WorkspaceSidebarNode],
+        into result: inout Set<String>
+    ) -> Bool {
+        for node in nodes {
+            if node.notePath.caseInsensitiveCompare(targetPath) == .orderedSame {
+                return true
+            }
+            if let children = node.children,
+               collectAncestors(targetPath: targetPath, in: children, into: &result) {
+                result.insert(node.id)
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func buildNodes(
+        in bucket: FolderBucket,
+        textForPath: ((String) -> String)?
+    ) -> [WorkspaceSidebarNode] {
+        var nodes: [WorkspaceSidebarNode] = []
+        var absorbedSubfolders: Set<String> = []
+
+        for leaf in bucket.leafFiles {
+            let stemKey = WorkspacePath.fileStem(for: leaf.path).lowercased()
+            var childNodes: [WorkspaceSidebarNode] = []
+
+            if let companion = bucket.subfolders[stemKey] {
+                absorbedSubfolders.insert(stemKey)
+                if let extraReadme = companion.readmeEntry {
+                    let extraIcon = classifyIcon(
+                        forPath: extraReadme.path,
+                        markdown: textForPath?(extraReadme.path),
+                        isDirectory: false,
+                        hasChildren: false
+                    )
+                    childNodes.append(
+                        WorkspaceSidebarNode(
+                            id: extraReadme.path,
+                            title: extraReadme.title,
+                            notePath: extraReadme.path,
+                            childDirectory: companion.fullDirPath,
+                            isDirectory: false,
+                            iconKind: extraIcon,
+                            children: nil
+                        )
+                    )
+                }
+                childNodes.append(contentsOf: buildNodes(in: companion, textForPath: textForPath))
+                childNodes.sort(by: sortNodes)
+            }
+
+            let icon = classifyIcon(
+                forPath: leaf.path,
+                markdown: textForPath?(leaf.path),
+                isDirectory: false,
+                hasChildren: !childNodes.isEmpty
+            )
+            nodes.append(
+                WorkspaceSidebarNode(
+                    id: leaf.path,
+                    title: leaf.title,
+                    notePath: leaf.path,
+                    childDirectory: WorkspacePath.companionDirectory(for: leaf.path),
+                    isDirectory: false,
+                    iconKind: icon,
+                    children: childNodes.isEmpty ? nil : childNodes
+                )
+            )
+        }
+
+        for (key, subfolder) in bucket.subfolders where !absorbedSubfolders.contains(key) {
+            let subChildren = buildNodes(in: subfolder, textForPath: textForPath)
+            let fallbackReadmePath = "\(subfolder.fullDirPath)/README.md"
+            let notePath = subfolder.readmeEntry?.path ?? fallbackReadmePath
+            let title = subfolder.readmeEntry?.title ?? WorkspacePath.displayName(for: fallbackReadmePath)
+            let nodeID = subfolder.readmeEntry?.path ?? "dir:\(subfolder.fullDirPath)"
+            let readmeMarkdown = subfolder.readmeEntry.flatMap { textForPath?($0.path) }
+            let icon = classifyIcon(
+                forPath: notePath,
+                markdown: readmeMarkdown,
+                isDirectory: true,
+                hasChildren: !subChildren.isEmpty
+            )
+
+            nodes.append(
+                WorkspaceSidebarNode(
+                    id: nodeID,
+                    title: title,
+                    notePath: notePath,
+                    childDirectory: subfolder.fullDirPath,
+                    isDirectory: true,
+                    iconKind: icon,
+                    children: subChildren.isEmpty ? nil : subChildren
+                )
+            )
+        }
+
+        return nodes.sorted(by: sortNodes)
+    }
+
+    private static func sortNodes(_ lhs: WorkspaceSidebarNode, _ rhs: WorkspaceSidebarNode) -> Bool {
+        let titleOrder = lhs.title.localizedStandardCompare(rhs.title)
+        if titleOrder != .orderedSame {
+            return titleOrder == .orderedAscending
+        }
+        return lhs.notePath.localizedCaseInsensitiveCompare(rhs.notePath) == .orderedAscending
+    }
+}

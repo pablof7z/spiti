@@ -153,6 +153,26 @@ final class NotesFolder {
         fileURLs[path] = destination
     }
 
+    func delete(_ path: String) throws {
+        let target = fileURLs[path] ?? url.appendingPathComponent(path, isDirectory: false)
+        try validatePath(target)
+        var coordinationError: NSError?
+        var result: Result<Void, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: target, options: .forDeleting,
+                                       error: &coordinationError) { deletable in
+            result = Result {
+                try self.validatePath(deletable)
+                if self.manager.fileExists(atPath: deletable.path) {
+                    try self.manager.removeItem(at: deletable)
+                }
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw NotesFolderError.unavailable }
+        try result.get()
+        fileURLs.removeValue(forKey: path)
+    }
+
     private func validatePath(_ file: URL) throws {
         let root = url.standardizedFileURL.path
         var item = file.standardizedFileURL

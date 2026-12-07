@@ -245,4 +245,113 @@ enum WorkspacePath {
         guard parts.count >= 2 else { return nil }
         return parts.first
     }
+
+    /// Navigation stack trail inside the Notes tab from root `README.md` down to `targetPath`.
+    /// - `README.md` -> `[]` (stay at Notes root with no back button)
+    /// - `something.md` -> `["something.md"]`
+    /// - `something/child.md` (when `something.md` exists) -> `["something.md", "something/child.md"]`
+    /// - `trips/athens/hotels.md` (when `trips/README.md` and `trips/athens.md` exist) -> `["trips/README.md", "trips/athens.md", "trips/athens/hotels.md"]`
+    static func navigationTrail(to targetPath: String, existingPaths: Set<String>) -> [String] {
+        guard let normalized = normalize(targetPath) else { return [] }
+        if normalized.caseInsensitiveCompare(rootReadme) == .orderedSame {
+            return []
+        }
+
+        var canonicalByLower: [String: String] = [:]
+        for existing in existingPaths {
+            canonicalByLower[existing.lowercased()] = existing
+        }
+
+        let canonicalTarget = canonicalByLower[normalized.lowercased()] ?? normalized
+        let parts = canonicalTarget.split(separator: "/").map(String.init)
+        let ancestorSegments: ArraySlice<String> = isReadme(canonicalTarget)
+            ? parts.dropLast(2)
+            : parts.dropLast(1)
+
+        var trail: [String] = []
+        var prefix = ""
+        for segment in ancestorSegments {
+            prefix = prefix.isEmpty ? segment : "\(prefix)/\(segment)"
+            if let leaf = canonicalByLower["\(prefix.lowercased()).md"],
+               leaf.caseInsensitiveCompare(canonicalTarget) != .orderedSame {
+                trail.append(leaf)
+            } else if let readme = canonicalByLower["\(prefix.lowercased())/readme.md"],
+                      readme.caseInsensitiveCompare(canonicalTarget) != .orderedSame {
+                trail.append(readme)
+            }
+        }
+        trail.append(canonicalTarget)
+        return trail
+    }
+
+    private static let markdownLinkTargetRegex = try! NSRegularExpression(
+        pattern: #"(!?\[[^\[\]\r\n]*\]\()([^)\r\n]+)(\))"#
+    )
+
+    /// Rewrites relative workspace note and asset links inside a document when files move.
+    static func rewriteRelativeLinks(
+        in source: String,
+        from oldSourcePath: String,
+        to newSourcePath: String,
+        movedPaths: [String: String]
+    ) -> String {
+        let doc = NoteDocument(source)
+        let body = doc.body
+        let ns = body as NSString
+        let matches = markdownLinkTargetRegex.matches(
+            in: body,
+            range: NSRange(location: 0, length: ns.length)
+        )
+        guard !matches.isEmpty else { return source }
+
+        let movedByLower = Dictionary(
+            movedPaths.map { ($0.key.lowercased(), $0.value) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        let mutable = NSMutableString(string: body)
+        var changed = false
+
+        for match in matches.reversed() {
+            let prefix = ns.substring(with: match.range(at: 1))
+            let rawTarget = ns.substring(with: match.range(at: 2))
+            let trimmed = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !isExternalURL(trimmed) else { continue }
+
+            let isAngleWrapped = trimmed.hasPrefix("<") && trimmed.hasSuffix(">") && trimmed.count >= 2
+            let unwrapped = isAngleWrapped ? String(trimmed.dropFirst().dropLast()) : trimmed
+
+            var suffix = ""
+            var pathPart = unwrapped
+            if let hashIdx = pathPart.firstIndex(of: "#") {
+                suffix = String(pathPart[hashIdx...])
+                pathPart = String(pathPart[..<hashIdx])
+            }
+            if let queryIdx = pathPart.firstIndex(of: "?") {
+                suffix = String(pathPart[queryIdx...]) + suffix
+                pathPart = String(pathPart[..<queryIdx])
+            }
+            guard !pathPart.isEmpty else { continue }
+
+            let isImage = prefix.hasPrefix("!")
+            let updatedRelative: String
+            if isImage {
+                guard let resolvedAsset = resolveAssetLink(pathPart, from: oldSourcePath) else { continue }
+                updatedRelative = relativeLink(from: newSourcePath, to: resolvedAsset)
+            } else {
+                guard let resolvedNote = resolveLink(pathPart, from: oldSourcePath) else { continue }
+                let finalTarget = movedByLower[resolvedNote.lowercased()] ?? resolvedNote
+                updatedRelative = relativeLink(from: newSourcePath, to: finalTarget)
+            }
+
+            let rebuiltTarget = isAngleWrapped
+                ? "<\(updatedRelative)\(suffix)>"
+                : "\(updatedRelative)\(suffix)"
+            if rebuiltTarget != rawTarget {
+                mutable.replaceCharacters(in: match.range(at: 2), with: rebuiltTarget)
+                changed = true
+            }
+        }
+
+        return changed ? doc.replacingBody(with: mutable as String) : source
+    }
 }

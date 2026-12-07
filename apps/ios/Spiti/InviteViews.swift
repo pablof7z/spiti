@@ -2,13 +2,16 @@ import AVFoundation
 import CoreImage.CIFilterBuiltins
 import CoreTransferable
 import SwiftUI
+#if !targetEnvironment(macCatalyst)
 import VisionKit
+#endif
 
 struct ShareInviteView: View {
     let issue: (String) throws -> URL
     @State private var name = ""
     @State private var link: URL?
     @State private var problem: String?
+    @State private var copiedLink = false
     @FocusState private var isNameFocused: Bool
 
     private var trimmedName: String {
@@ -25,12 +28,34 @@ struct ShareInviteView: View {
                 Section {
                     InviteQRCode(link: link, recipientName: trimmedName)
                         .frame(maxWidth: .infinity)
-                    ShareLink("Share invite link", item: link)
+                        .padding(.vertical, 8)
+                    ShareLink(item: link) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "square.and.arrow.up")
+                                .accessibilityHidden(true)
+                            Text("Share Invite Link")
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    Button {
+                        UIPasteboard.general.url = link
+                        copiedLink = true
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: copiedLink ? "checkmark" : "doc.on.doc")
+                                .accessibilityHidden(true)
+                            Text(copiedLink ? "Invite Link Copied" : "Copy Invite Link")
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .accessibilityIdentifier("invite-copy-link")
                 } footer: {
                     Text("Anyone with this invite can join as \(trimmedName).")
+                        .foregroundStyle(HighContrastTint.secondaryText)
                 }
             } else {
-                Section("Recipient") {
+                Section {
                     TextField("Name", text: $name)
                         .textContentType(.name)
                         .textInputAutocapitalization(.words)
@@ -40,20 +65,28 @@ struct ShareInviteView: View {
                         .accessibilityLabel("Recipient’s display name")
                     if nameTooLong {
                         Text("Shorten the name to create an invite.")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(HighContrastTint.secondaryText)
                     } else if let problem {
                         Text(problem)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(HighContrastTint.secondaryText)
                     }
+                } header: {
+                    Text("Recipient")
+                        .foregroundStyle(HighContrastTint.secondaryText)
                 }
             }
         }
         .onChange(of: name) { _, _ in problem = nil }
-        .navigationTitle("Invite someone")
+        .navigationTitle("Invite Member")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if link == nil {
+                isNameFocused = true
+            }
+        }
         .toolbar {
             if link == nil {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("Create Invite", action: createInvite)
                         .disabled(trimmedName.isEmpty || nameTooLong)
                 }
@@ -108,8 +141,28 @@ struct InviteWelcomeView: View {
     @State private var canOpenSettings = false
     @Environment(\.openURL) private var openURL
 
+    private var isDataScannerSupported: Bool {
+        #if !targetEnvironment(macCatalyst)
+        DataScannerViewController.isSupported
+        #else
+        false
+        #endif
+    }
+
+    private var isDataScannerAvailable: Bool {
+        #if !targetEnvironment(macCatalyst)
+        DataScannerViewController.isAvailable
+        #else
+        false
+        #endif
+    }
+
+    private var isRunningOnMac: Bool {
+        ProcessInfo.processInfo.isiOSAppOnMac || ProcessInfo.processInfo.isMacCatalystApp
+    }
+
     private var canScanWithCamera: Bool {
-        DataScannerViewController.isSupported || AVCaptureDevice.default(for: .video) != nil
+        isDataScannerSupported || AVCaptureDevice.default(for: .video) != nil
     }
 
     var body: some View {
@@ -131,7 +184,7 @@ struct InviteWelcomeView: View {
                     .autocorrectionDisabled()
                     .submitLabel(.join)
                     .onSubmit(submitManualLink)
-                if ProcessInfo.processInfo.isiOSAppOnMac {
+                if isRunningOnMac {
                     Button(action: pasteFromClipboard) {
                         Label("Paste invite link", systemImage: "document.on.clipboard")
                     }
@@ -155,6 +208,7 @@ struct InviteWelcomeView: View {
         .sheet(isPresented: $scanning) {
             NavigationStack {
                 Group {
+                    #if !targetEnvironment(macCatalyst)
                     if DataScannerViewController.isSupported {
                         InviteQRScanner { url in
                             handleScanned(url)
@@ -164,6 +218,11 @@ struct InviteWelcomeView: View {
                             handleScanned(url)
                         }
                     }
+                    #else
+                    CameraQRScanner { url in
+                        handleScanned(url)
+                    }
+                    #endif
                 }
                 .ignoresSafeArea(edges: .bottom)
                 .navigationTitle("Scan invite")
@@ -223,8 +282,8 @@ struct InviteWelcomeView: View {
             _ = await AVCaptureDevice.requestAccess(for: .video)
         }
         let latest = AVCaptureDevice.authorizationStatus(for: .video)
-        let available = DataScannerViewController.isSupported
-            ? DataScannerViewController.isAvailable
+        let available = isDataScannerSupported
+            ? isDataScannerAvailable
             : (latest == .authorized && AVCaptureDevice.default(for: .video) != nil)
         guard available else {
             canOpenSettings = (latest == .denied)
@@ -341,6 +400,7 @@ private final class CameraQRScannerController: UIViewController, AVCaptureMetada
     }
 }
 
+#if !targetEnvironment(macCatalyst)
 private struct InviteQRScanner: UIViewControllerRepresentable {
     let receive: (URL) -> Bool
 
@@ -380,3 +440,4 @@ private struct InviteQRScanner: UIViewControllerRepresentable {
         }
     }
 }
+#endif

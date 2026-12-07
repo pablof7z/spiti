@@ -7,12 +7,15 @@ private enum AppLoadState {
     case failed
 }
 
-#if DEBUG && targetEnvironment(simulator)
+#if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
 private enum UIReviewScenario: String {
     case inviteWelcome = "invite-welcome"
     case shareInvite = "share-invite"
     case saveFailure = "save-failure"
     case sampleWorkspace = "sample-workspace"
+    case sidebarShowcase = "sidebar-showcase"
+    case onboarding = "onboarding"
+    case linkedSettings = "linked-settings"
 }
 
 private final class SimulatedWorkspaceSaveFault {
@@ -40,7 +43,7 @@ struct SpitiApp: App {
     private let bookmarkKey = "notes-folder-bookmark"
 
     private var preferences: UserDefaults {
-        #if DEBUG && targetEnvironment(simulator)
+        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         if let id = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_ID"],
            let defaults = UserDefaults(suiteName: "SpitiUIReview.\(id)") {
             return defaults
@@ -51,7 +54,7 @@ struct SpitiApp: App {
 
     private let sharingEnabled = true
 
-    #if DEBUG && targetEnvironment(simulator)
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     private var reviewScenario: UIReviewScenario? {
         ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"]
             .flatMap(UIReviewScenario.init(rawValue:))
@@ -61,7 +64,7 @@ struct SpitiApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                #if DEBUG && targetEnvironment(simulator)
+                #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
                 if reviewScenario == .inviteWelcome {
                     ReviewInviteWelcomeHost()
                 } else if reviewScenario == .shareInvite {
@@ -83,6 +86,12 @@ struct SpitiApp: App {
                     sync.setActive(phase == .active)
                 }
             }
+        }
+        #if targetEnvironment(macCatalyst)
+        .defaultSize(width: 1080, height: 740)
+        #endif
+        .commands {
+            SpitiCommands()
         }
     }
 
@@ -116,8 +125,10 @@ struct SpitiApp: App {
             } actions: {
                 Button("Try again", action: openNotes)
                     .buttonStyle(.borderedProminent)
-                ChooseNotesFolderButton { result in
-                    recoverFolder(result)
+                if DevicePlatform.isMac {
+                    ChooseNotesFolderButton { result in
+                        recoverFolder(result)
+                    }
                 }
                 if hasFolder {
                     Button("Use app storage") { recoverFolder(.success(nil)) }
@@ -129,7 +140,7 @@ struct SpitiApp: App {
     private var storageDirectory: URL {
         var directory = URL.applicationSupportDirectory
             .appendingPathComponent("Spiti", isDirectory: true)
-        #if DEBUG && targetEnvironment(simulator)
+        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         if let value = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_ID"],
            let reviewID = UUID(uuidString: value) {
             directory = URL.temporaryDirectory
@@ -202,7 +213,7 @@ struct SpitiApp: App {
 
     private func makeStore(folder: NotesFolder?) throws -> WorkspaceStore {
         let directory = try selectedDirectory()
-        #if DEBUG && targetEnvironment(simulator)
+        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         if folder == nil {
             let store: WorkspaceStore
             if reviewScenario == .saveFailure {
@@ -211,8 +222,68 @@ struct SpitiApp: App {
             } else {
                 store = try WorkspaceStore(rootDirectory: directory)
             }
+            if let scenario = reviewScenario,
+               scenario == .sampleWorkspace
+                || scenario == .sidebarShowcase
+                || scenario == .saveFailure
+                || scenario == .linkedSettings,
+               store.groupName == nil,
+               let notes = store.notes {
+                try? store.setDisplayName("Alex")
+                try? notes.createGroup(name: "Household", displayName: "Alex", localFixture: true)
+                if scenario == .linkedSettings {
+                    _ = try? notes.issueInvite(name: "Casey")
+                }
+                try? store.reload()
+            }
             if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_ROSTER"] == "1" {
                 store.setReviewRoster(Self.reviewRoster)
+            }
+            if reviewScenario == .sidebarShowcase, store.paths.isEmpty {
+                let calendar = Calendar.current
+                let tomorrow = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date())
+                store.edit("README.md", text: """
+                Household Home
+                Welcome to Spiti+ on Mac. #home
+                - [ ] Book summer ferry
+                - [ ] Review kitchen quote
+                """)
+                store.edit("projects/README.md", text: """
+                # Projects
+                Active household projects. #projects
+                """)
+                store.edit("projects/project-1.md", text: """
+                ---
+                due: \(tomorrow)
+                ---
+                # Project 1
+                Kitchen renovation timeline and budget notes. #home
+                - [ ] Confirm tile delivery
+                - [ ] Call Maria
+                """)
+                store.edit("something-else.md", text: """
+                # Something else
+                Parent note with nested companion sub-notes.
+                """)
+                store.edit("something-else/child-1.md", text: """
+                # Child 1
+                First-level child note.
+                """)
+                store.edit("something-else/child-1/child-1-1.md", text: """
+                # Child 1.1
+                Deep nested child note in the sidebar tree.
+                """)
+                store.edit("crm/maria-garcia.md", text: """
+                ---
+                due: \(tomorrow)
+                "phone": "+1-555-0142"
+                "email": "maria@example.com"
+                "role": "Plumber"
+                ---
+                # Maria Garcia
+
+                Fixed the kitchen sink quickly. #plumber #home
+                """)
             }
             if reviewScenario == .sampleWorkspace, store.paths.isEmpty {
                 let sampleAssetPath = "assets/sample-kitchen.jpg"
@@ -276,7 +347,7 @@ struct SpitiApp: App {
 
     private func activate(_ coordinator: WorkspaceSyncCoordinator) {
         if case .ready(let previous) = loadState { previous.setActive(false) }
-        #if DEBUG && targetEnvironment(simulator)
+        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_COLLABORATOR"] == "1" {
             let body = NoteDocument(coordinator.store.text(for: WorkspacePath.rootReadme)).body
             let ns = body as NSString
@@ -340,7 +411,7 @@ struct SpitiApp: App {
         }
     }
 
-    #if DEBUG && targetEnvironment(simulator)
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     private static func makeSamplePhotoJPEG() -> Data? {
         let size = CGSize(width: 640, height: 420)
         let renderer = UIGraphicsImageRenderer(size: size)
@@ -376,30 +447,34 @@ private struct SpitiRoot: View {
     let join: (NotesInvite) async throws -> Void
     let create: (String, String) throws -> Void
     let unlink: () async throws -> Void
-    @State private var showingNewInvite = false
     @State private var joining = false
     @State private var message: String?
 
+    private var needsOnboarding: Bool {
+        sync.sharingEnabled && !sync.isLinked && sync.store.folder == nil
+    }
+
     var body: some View {
-        WorkspaceRootView(
-            store: sync.store,
-            sync: sync,
-            changeFolder: changeFolder,
-            joinGroup: { showingNewInvite = true },
-            createGroup: create,
-            unlink: unlink
-        )
-        .sheet(isPresented: $showingNewInvite) {
-            NavigationStack {
-                inviteScreen
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") { showingNewInvite = false }
-                                .disabled(joining)
-                        }
-                    }
+        Group {
+            if needsOnboarding {
+                OnboardingView(
+                    defaultDisplayName: sync.store.displayName,
+                    joining: joining,
+                    acceptInvite: accept,
+                    onInvalidPaste: {
+                        message = "Clipboard doesn’t contain a Spiti+ invite link."
+                    },
+                    createGroup: create,
+                    openLocalFolder: DevicePlatform.isMac ? openLocalFolder : nil
+                )
+            } else {
+                WorkspaceRootView(
+                    store: sync.store,
+                    sync: sync,
+                    changeFolder: changeFolder,
+                    unlink: unlink
+                )
             }
-            .interactiveDismissDisabled(joining)
         }
         .onChange(of: incomingURL, initial: true) { _, url in
             guard let url else { return }
@@ -415,16 +490,12 @@ private struct SpitiRoot: View {
         }
     }
 
-    private var inviteScreen: some View {
-        InviteWelcomeView(accept: accept, onInvalidPaste: {
-            message = "Clipboard doesn’t contain a Spiti+ invite link."
-        })
-        .disabled(joining)
-        .safeAreaInset(edge: .bottom) {
-            if joining {
-                ProgressView("Joining group…")
-                    .padding()
-            }
+    private func openLocalFolder(_ result: Result<URL?, Error>) {
+        do {
+            try changeFolder(result.get())
+        } catch {
+            message = (error as? NotesFolderError)?.errorDescription
+                ?? NotesFolderError.unavailable.errorDescription
         }
     }
 
@@ -436,16 +507,14 @@ private struct SpitiRoot: View {
             return false
         }
         guard !sync.isLinked else {
-            message = "Unlink this iPhone in Settings before joining another group."
+            message = "Unlink this \(DevicePlatform.deviceName) in Settings before joining another group."
             return false
         }
-        showingNewInvite = true
         joining = true
         Task {
             defer { joining = false }
             do {
                 try await join(invite)
-                showingNewInvite = false
             } catch WorkspaceError.InvalidInvite {
                 message = "This invite is for a different workspace."
             } catch WorkspaceError.ApprovalRequired {
@@ -458,7 +527,7 @@ private struct SpitiRoot: View {
     }
 }
 
-#if DEBUG && targetEnvironment(simulator)
+#if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
 private struct ReviewInviteWelcomeHost: View {
     var body: some View {
         NavigationStack {

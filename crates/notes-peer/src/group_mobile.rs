@@ -122,6 +122,14 @@ impl GroupMobile {
         invite.encode()
     }
 
+    pub fn set_display_name(
+        &self,
+        store: &mut CheckpointStore,
+        display_name: &str,
+    ) -> Result<()> {
+        group::rename_person(store, self.endpoint_id(), display_name)
+    }
+
     pub async fn enroll(
         &self,
         store: &Mutex<CheckpointStore>,
@@ -846,6 +854,44 @@ mod tests {
         )
         .await;
         assert!(rejected.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn display_name_update_replicates_to_other_peers() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let open = |name| LocalNotes::open(temp.path().join(name).to_string_lossy().into_owned());
+        let founder = open("founder.sqlite")?;
+        founder.create_group("Household".into(), "Alex (iPhone)".into(), true)?;
+        founder.synchronize().await?;
+
+        let token = founder.issue_invite("Casey".into())?;
+        let guest = open("guest.sqlite")?;
+        guest.enroll(token, true).await?;
+        guest.synchronize().await?;
+
+        founder.set_display_name("  Alex  ".into())?;
+        assert!(founder.set_display_name("   ".into()).is_err());
+        let founder_roster = founder.roster()?.unwrap();
+        let current_id = founder_roster.current_member_id.unwrap();
+        assert_eq!(
+            founder_roster
+                .members
+                .iter()
+                .find(|member| member.id == current_id)
+                .map(|member| member.name.as_str()),
+            Some("Alex")
+        );
+
+        guest.synchronize().await?;
+        let guest_roster = guest.roster()?.unwrap();
+        let mut names: Vec<&str> = guest_roster
+            .members
+            .iter()
+            .map(|member| member.name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, vec!["Alex", "Casey"]);
         Ok(())
     }
     #[tokio::test]

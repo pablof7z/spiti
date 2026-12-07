@@ -50,6 +50,37 @@ final class WorkspacePathTests: XCTestCase {
         XCTAssertNil(WorkspacePath.firstPathSegment(for: "item1.md"))
     }
 
+    func testNavigationTrailFromRoot() {
+        let existing: Set<String> = [
+            "README.md",
+            "something.md",
+            "something/child.md",
+            "trips/README.md",
+            "trips/athens.md",
+            "trips/athens/hotels.md",
+            "orphan/child.md",
+        ]
+
+        XCTAssertEqual(WorkspacePath.navigationTrail(to: "README.md", existingPaths: existing), [])
+        XCTAssertEqual(WorkspacePath.navigationTrail(to: "something.md", existingPaths: existing), ["something.md"])
+        XCTAssertEqual(
+            WorkspacePath.navigationTrail(to: "something/child.md", existingPaths: existing),
+            ["something.md", "something/child.md"]
+        )
+        XCTAssertEqual(
+            WorkspacePath.navigationTrail(to: "trips/README.md", existingPaths: existing),
+            ["trips/README.md"]
+        )
+        XCTAssertEqual(
+            WorkspacePath.navigationTrail(to: "trips/athens/hotels.md", existingPaths: existing),
+            ["trips/README.md", "trips/athens.md", "trips/athens/hotels.md"]
+        )
+        XCTAssertEqual(
+            WorkspacePath.navigationTrail(to: "orphan/child.md", existingPaths: existing),
+            ["orphan/child.md"]
+        )
+    }
+
     func testResolvesAndComputesRelativeLinksSafely() {
         XCTAssertEqual(WorkspacePath.resolveLink("project1.md", from: "README.md"), "project1.md")
         XCTAssertEqual(WorkspacePath.resolveLink("project1/budget.md", from: "project1.md"), "project1/budget.md")

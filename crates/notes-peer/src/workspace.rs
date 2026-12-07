@@ -95,6 +95,16 @@ impl Catalog {
             })
     }
 
+    pub fn tombstoned_entries(&self) -> impl Iterator<Item = CatalogEntry> + '_ {
+        self.paths
+            .iter()
+            .filter(|(id, _)| self.tombstones.contains(id))
+            .map(|(id, path)| CatalogEntry {
+                document: *id,
+                path: path.clone(),
+            })
+    }
+
     pub fn claims(&self) -> BTreeMap<String, Vec<CatalogEntry>> {
         let mut claims = BTreeMap::<String, Vec<CatalogEntry>>::new();
         for entry in self.entries() {
