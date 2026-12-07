@@ -70,6 +70,16 @@ async fn exercise_folder_peer() -> Result<()> {
     phone.save_note("README.md".into(), "Written by the new member.".into())?;
     phone.synchronize().await?;
     wait_for_file(&markdown.join("README.md"), "Written by the new member.").await?;
+    phone.apply_workspace_changes(Vec::new(), vec!["README.md".into()])?;
+    phone.synchronize().await?;
+    while markdown.join("README.md").try_exists()? {
+        sleep(Duration::from_millis(100)).await;
+    }
+    creator.synchronize().await?;
+    ensure!(
+        creator.notes()?.is_empty(),
+        "the deleted note should disappear on another peer"
+    );
     folder.kill().await?;
     Ok(())
 }

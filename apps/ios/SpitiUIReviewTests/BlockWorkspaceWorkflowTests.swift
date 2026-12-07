@@ -166,7 +166,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.navigationBars["Properties"].buttons.firstMatch.tap()
         XCTAssertTrue(projects.waitForExistence(timeout: 5))
         capture("Directory emoji in Notes sidebar", in: app)
-        try audit(app, horizontalLimit: projects.frame.maxX)
+        try audit(app, region: projects.frame)
     }
 
     @MainActor
@@ -896,11 +896,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    private func audit(_ app: XCUIApplication, horizontalLimit: CGFloat? = nil) throws {
+    private func audit(_ app: XCUIApplication, region: CGRect? = nil) throws {
         let navBarFrame = app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame : .zero
         let tabBarFrame = app.tabBars.firstMatch.exists ? app.tabBars.firstMatch.frame : .zero
         try app.performAccessibilityAudit { issue in
-            if let horizontalLimit, let element = issue.element, element.frame.minX >= horizontalLimit {
+            if let region, let element = issue.element, !region.intersects(element.frame) {
                 return true
             }
             let isSystemToolbarDone = issue.element?.elementType == .button
@@ -924,13 +924,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
                 && (issue.element.map { !$0.exists || tabEdgeFadeZone.intersects($0.frame) } ?? true)
             let isSystemSearchField = issue.auditType == .textClipped
                 && issue.element?.elementType == .searchField
-            // The split-view title fits visually even when UIKit reports the intrinsic label's edge as clipped.
-            let isSystemSidebarTitle = issue.auditType == .textClipped
-                && issue.element?.label == "Spiti+"
-                && app.descendants(matching: .any)["sidebar-home"].exists
             let isModalBackdropOCR = issue.element == nil
                 && issue.compactDescription == "Potentially inaccessible text"
-            return isSystemToolbarDone || isSystemNavBarSubtitle || isSystemNavBarTitleMenu || isBehindFloatingTabBar || isSystemSearchField || isSystemSidebarTitle || isModalBackdropOCR
+            return isSystemToolbarDone || isSystemNavBarSubtitle || isSystemNavBarTitleMenu || isBehindFloatingTabBar || isSystemSearchField || isModalBackdropOCR
         }
     }
 
