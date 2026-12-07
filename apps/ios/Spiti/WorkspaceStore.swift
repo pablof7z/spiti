@@ -297,6 +297,23 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
+    func softDelete(_ rawPath: String) throws {
+        guard let path = notePath(rawPath), let saved = markdown[path] else { return }
+        guard failedDrafts[path] == nil else { throw NotesFolderError.unsavedDraft }
+        if let folder {
+            try folder.moveToTrash(path, matching: saved)
+        } else if let notes {
+            // Catalog tombstones remove the live path and retain the original document checkpoint.
+            try notes.applyWorkspaceChanges(writes: [], deletes: [path])
+        }
+        markdown.removeValue(forKey: path)
+        modifiedAtByPath.removeValue(forKey: path)
+        pendingPaths.remove(path)
+        paths = markdown.keys.sorted()
+        revisionTick += 1
+        didSave?()
+    }
+
     private func didFail(_ error: Error, path: String, draft: String) {
         failedDrafts[path] = draft
         if case NotesFolderError.changedOnDisk = error { fileConflicts.insert(path) }

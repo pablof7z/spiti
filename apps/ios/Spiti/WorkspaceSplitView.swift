@@ -68,6 +68,7 @@ struct WorkspaceSplitView: View {
     private func sidebar(tree: [WorkspaceSidebarNode]) -> some View {
         WorkspaceSidebarOutlineView(
             tree: tree,
+            rootIcon: store.index.iconsByPath[WorkspacePath.rootReadme.lowercased()],
             selection: $selection,
             expandedNodeIDs: $expandedNodeIDs,
             onSelect: { target in

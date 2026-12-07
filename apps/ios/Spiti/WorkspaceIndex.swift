@@ -21,6 +21,8 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     let email: String?
     let role: String?
     let directoryLabel: String?
+    let icon: String?
+    let isPinned: Bool
 
     var id: String { path }
 
@@ -92,6 +94,12 @@ struct WorkspaceIndex {
     let allTags: [WorkspaceTagSummary]
     let crmTags: [WorkspaceTagSummary]
 
+    var iconsByPath: [String: String] {
+        Dictionary(entries.compactMap { entry in
+            entry.icon.map { (entry.path.lowercased(), $0) }
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
     static func build(
         paths: [String],
         textForPath: (String) -> String,
@@ -132,7 +140,9 @@ struct WorkspaceIndex {
                 phone: document.propertyValue(forKey: "phone"),
                 email: document.propertyValue(forKey: "email"),
                 role: document.propertyValue(forKey: "role") ?? document.propertyValue(forKey: "company"),
-                directoryLabel: dir.isEmpty ? nil : dir
+                directoryLabel: dir.isEmpty ? nil : dir,
+                icon: document.icon,
+                isPinned: document.isPinned
             ))
         }
 
@@ -167,8 +177,16 @@ struct WorkspaceIndex {
             }
     }
 
-    func recentItems(limit: Int = 30) -> [WorkspaceEntrySummary] {
+    var pinnedItems: [WorkspaceEntrySummary] {
+        entries.filter(\.isPinned).sorted {
+            let order = $0.title.localizedStandardCompare($1.title)
+            return order == .orderedSame ? $0.path < $1.path : order == .orderedAscending
+        }
+    }
+
+    func recentItems(limit: Int = 30, excludingPinned: Bool = false) -> [WorkspaceEntrySummary] {
         entries
+            .filter { !excludingPinned || !$0.isPinned }
             .sorted { lhs, rhs in
                 if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
                 return lhs.path.localizedCaseInsensitiveCompare(rhs.path) == .orderedAscending

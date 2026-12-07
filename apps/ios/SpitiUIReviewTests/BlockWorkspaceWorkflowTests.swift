@@ -77,6 +77,99 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testPinSetIconAndDeleteNoteFromActionsMenu() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launch()
+
+        openNotesTab(app)
+        let link = app.links["Linked note"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        link.tap()
+        let menu = app.buttons["note-actions"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        XCTAssertLessThan(menu.frame.minX, app.buttons["new-note-button"].frame.minX)
+        menu.tap()
+        let pin = app.buttons["Pin"].firstMatch
+        XCTAssertTrue(pin.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Note actions", in: app)
+        pin.tap()
+
+        menu.tap()
+        let properties = app.buttons["Properties"].firstMatch
+        XCTAssertTrue(properties.waitForExistence(timeout: 5))
+        properties.tap()
+        let icon = app.buttons["note-icon-property"].firstMatch
+        XCTAssertTrue(icon.waitForExistence(timeout: 5))
+        icon.tap()
+        let construction = app.buttons["🏗️"].firstMatch
+        XCTAssertTrue(construction.waitForExistence(timeout: 5), app.debugDescription)
+        if !construction.isHittable { app.swipeUp() }
+        construction.tap()
+        capture("Choose note emoji", in: app)
+        app.buttons["Done"].firstMatch.tap()
+        app.navigationBars["Properties"].buttons.firstMatch.tap()
+        app.buttons["nav-back-button"].tap()
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        capture("Emoji beside Markdown link", in: app)
+
+        openHomeTab(app)
+        let pinned = app.buttons["home-pinned-3.md"]
+        XCTAssertTrue(pinned.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Pinned"].exists)
+        XCTAssertFalse(app.buttons["home-recent-3.md"].exists)
+        capture("Pinned item at top of Home", in: app)
+
+        pinned.tap()
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        app.buttons["Unpin"].firstMatch.tap()
+        openHomeTab(app)
+        XCTAssertFalse(pinned.exists)
+
+        let due = app.buttons["home-due-3.md"]
+        XCTAssertTrue(scrollToFind(due, in: app))
+        due.tap()
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        app.buttons["Delete"].firstMatch.tap()
+        app.buttons["Delete Note"].firstMatch.tap()
+        openHomeTab(app)
+        XCTAssertFalse(due.exists)
+        XCTAssertFalse(app.buttons["home-recent-3.md"].exists)
+        try audit(app)
+    }
+
+    @MainActor
+    func testDirectoryEmojiUpdatesSidebar() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires the regular-width sidebar.") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
+        app.launch()
+
+        let projects = app.descendants(matching: .any)["sidebar-note-projects/README.md"].firstMatch
+        XCTAssertTrue(projects.waitForExistence(timeout: 10), app.debugDescription)
+        projects.tap()
+        app.buttons["note-actions"].tap()
+        app.buttons["Properties"].firstMatch.tap()
+        let icon = app.buttons["note-icon-property"].firstMatch
+        XCTAssertTrue(icon.waitForExistence(timeout: 5))
+        icon.tap()
+        let construction = app.buttons["🏗️"].firstMatch
+        XCTAssertTrue(construction.waitForExistence(timeout: 5))
+        construction.tap()
+        app.buttons["Done"].firstMatch.tap()
+        app.navigationBars["Properties"].buttons.firstMatch.tap()
+        XCTAssertTrue(projects.waitForExistence(timeout: 5))
+        capture("Directory emoji in Notes sidebar", in: app)
+        try audit(app)
+    }
+
+    @MainActor
     func testHomeFeedSearchHashtagsAndContactsCRM() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -128,7 +221,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         }
         XCTAssertTrue(scrollToFind(dueContact, in: app))
         dueContact.tap()
-        XCTAssertTrue(app.buttons["contact-edit-fields"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.tabBars.buttons["Contacts"].isSelected)
         XCTAssertEqual(app.buttons["nav-back-button"].label, "Back")
         app.buttons["nav-back-button"].tap()
@@ -185,7 +278,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.buttons["save-contact-button"].tap()
 
         // Opens contact detail with interactive contact header card + single-UITextView editor
-        XCTAssertTrue(app.buttons["contact-edit-fields"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
         capture("Contact detail with frontmatter card and Markdown notes", in: app)
         try audit(app)
@@ -458,8 +551,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Focused list item showing far-right caret", in: app)
         caret.tap()
 
-        let properties = app.buttons["note-properties"]
-        XCTAssertTrue(properties.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
         let childEditor = app.textViews["Note text"]
         XCTAssertTrue(childEditor.waitForExistence(timeout: 5))
         XCTAssertTrue((childEditor.value as? String ?? "").contains("# item2"))
@@ -609,12 +701,14 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let note = app.links["Linked note"].firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 10))
         note.tap()
-        let properties = app.buttons["note-properties"]
+        app.buttons["note-actions"].tap()
+        let properties = app.buttons["Properties"].firstMatch
         XCTAssertTrue(properties.waitForExistence(timeout: 5))
         properties.tap()
         XCTAssertTrue(app.switches["due-date-toggle"].waitForExistence(timeout: 5))
         let picker = app.descendants(matching: .any)["assigned-to-picker"].firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        if !picker.isHittable { app.swipeUp() }
         picker.tap()
         let member = app.buttons["Alex (Garden)"].firstMatch
         XCTAssertTrue(member.waitForExistence(timeout: 5))
@@ -827,9 +921,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
                 && (issue.element.map { !$0.exists || tabEdgeFadeZone.intersects($0.frame) } ?? true)
             let isSystemSearchField = issue.auditType == .textClipped
                 && issue.element?.elementType == .searchField
+            // The split-view title fits visually even when UIKit reports the intrinsic label's edge as clipped.
+            let isSystemSidebarTitle = issue.auditType == .textClipped
+                && issue.element?.label == "Spiti+"
+                && app.descendants(matching: .any)["sidebar-home"].exists
             let isModalBackdropOCR = issue.element == nil
                 && issue.compactDescription == "Potentially inaccessible text"
-            return isSystemToolbarDone || isSystemNavBarSubtitle || isSystemNavBarTitleMenu || isBehindFloatingTabBar || isSystemSearchField || isModalBackdropOCR
+            return isSystemToolbarDone || isSystemNavBarSubtitle || isSystemNavBarTitleMenu || isBehindFloatingTabBar || isSystemSearchField || isSystemSidebarTitle || isModalBackdropOCR
         }
     }
 

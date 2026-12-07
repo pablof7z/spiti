@@ -16,12 +16,13 @@ struct HomeTabView: View {
     var body: some View {
         let _ = store.revisionTick
         let index = store.index
-        let upcoming = index.upcomingDueItems(withinDays: 7)
-        let recent = index.recentItems(limit: 25)
+        let pinned = index.pinnedItems
+        let upcoming = index.upcomingDueItems(withinDays: 7).filter { !$0.isPinned }
+        let recent = index.recentItems(limit: 25, excludingPinned: true)
 
         NavigationStack {
             Group {
-                if upcoming.isEmpty && recent.isEmpty {
+                if pinned.isEmpty && upcoming.isEmpty && recent.isEmpty {
                     ContentUnavailableView {
                         Label("Welcome Home", systemImage: "house")
                     } description: {
@@ -46,6 +47,24 @@ struct HomeTabView: View {
                             }
                         }
 
+                        if !pinned.isEmpty {
+                            Section {
+                                ForEach(pinned) { entry in
+                                    Button {
+                                        onOpenEntry(entry.path)
+                                    } label: {
+                                        WorkspaceEntryRow(entry: entry, showRelativeDate: false)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("home-pinned-\(entry.path)")
+                                }
+                            } header: {
+                                Text("Pinned")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(HighContrastTint.secondaryText)
+                            }
+                        }
+
                         if !upcoming.isEmpty {
                             Section {
                                 ForEach(upcoming) { entry in
@@ -59,23 +78,27 @@ struct HomeTabView: View {
                                 }
                             } header: {
                                 Text("Due This Week")
+                                    .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(HighContrastTint.secondaryText)
                             }
                         }
 
-                        Section {
-                            ForEach(recent) { entry in
-                                Button {
-                                    onOpenEntry(entry.path)
-                                } label: {
-                                    WorkspaceEntryRow(entry: entry, showRelativeDate: true, showsDueBadge: true)
+                        if !recent.isEmpty {
+                            Section {
+                                ForEach(recent) { entry in
+                                    Button {
+                                        onOpenEntry(entry.path)
+                                    } label: {
+                                        WorkspaceEntryRow(entry: entry)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("home-recent-\(entry.path)")
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("home-recent-\(entry.path)")
+                            } header: {
+                                Text("Recently Modified")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(HighContrastTint.secondaryText)
                             }
-                        } header: {
-                            Text("Recently Modified")
-                                .foregroundStyle(HighContrastTint.secondaryText)
                         }
                     }
                     .listStyle(.insetGrouped)

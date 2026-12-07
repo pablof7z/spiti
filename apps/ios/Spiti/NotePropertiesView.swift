@@ -6,6 +6,7 @@ struct NotePropertiesView: View {
         case remove(key: String)
         case setPerson(field: NoteDocument.PersonField, reference: String?)
         case setDueDate(String?)
+        case setIcon(String?)
 
         func applying(to source: String) throws -> String {
             let document = NoteDocument(source)
@@ -18,6 +19,8 @@ struct NotePropertiesView: View {
                 return try document.settingPerson(field, reference: reference)
             case .setDueDate(let isoDate):
                 return try document.settingDueDate(isoDate)
+            case .setIcon(let icon):
+                return try document.settingIcon(icon)
             }
         }
     }
@@ -27,6 +30,7 @@ struct NotePropertiesView: View {
     let onChange: (Change) throws -> Void
 
     @State private var draft: PropertyDraft?
+    @State private var showsIconEditor = false
     @State private var issue: String?
 
     private struct PropertyDraft: Identifiable {
@@ -38,6 +42,12 @@ struct NotePropertiesView: View {
         let document = NoteDocument(source)
         Form {
             if document.canEditProperties {
+                Section {
+                    Button { showsIconEditor = true } label: {
+                        LabeledContent("Icon", value: document.icon ?? "Choose Emoji")
+                    }
+                    .accessibilityIdentifier("note-icon-property")
+                }
                 dueDateSection(document)
                 peopleSection(document)
                 customSection(document)
@@ -54,6 +64,9 @@ struct NotePropertiesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $draft) { draft in
             PropertyEditor(property: draft.property, onChange: onChange)
+        }
+        .sheet(isPresented: $showsIconEditor) {
+            NoteIconEditor(icon: document.icon, onSave: { try onChange(.setIcon($0)) })
         }
         .alert("Couldn’t change property", isPresented: Binding(
             get: { issue != nil },
@@ -205,6 +218,71 @@ struct NotePropertiesView: View {
     private func apply(_ change: Change) {
         do { try onChange(change) }
         catch { issue = error.localizedDescription }
+    }
+}
+
+private struct NoteIconEditor: View {
+    let onSave: (String?) throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo: .title2) private var tileSize = 44.0
+    @State private var value: String
+    @State private var issue: String?
+
+    init(icon: String?, onSave: @escaping (String?) throws -> Void) {
+        self.onSave = onSave
+        _value = State(initialValue: icon ?? "")
+    }
+
+    var body: some View {
+        let emoji = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Emoji", text: $value)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("note-emoji-field")
+                } footer: {
+                    Text("Use a suggestion or your emoji keyboard.")
+                }
+                Section("Suggestions") {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: tileSize))]) {
+                        ForEach(["🏠", "🏗️", "📦", "🛠️", "🛒", "📅", "⭐", "📌", "👤", "✅", "💡", "❤️"], id: \.self) { icon in
+                            Button { value = icon } label: {
+                                Text(icon)
+                                    .font(.title2)
+                                    .frame(minWidth: tileSize, minHeight: tileSize)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityAddTraits(emoji == icon ? .isSelected : [])
+                        }
+                    }
+                }
+                if !value.isEmpty {
+                    Button("Clear Icon") { value = "" }
+                }
+                if let issue {
+                    Text(issue).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Icon")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        do {
+                            try onSave(emoji.isEmpty ? nil : emoji)
+                            dismiss()
+                        } catch {
+                            issue = error.localizedDescription
+                        }
+                    }
+                    .disabled(!emoji.isEmpty && !NoteDocument.isEmoji(emoji))
+                }
+            }
+        }
     }
 }
 

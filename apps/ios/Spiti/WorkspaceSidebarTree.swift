@@ -9,6 +9,7 @@ struct WorkspaceHierarchyItem: Identifiable, Hashable {
     let target: WorkspaceHierarchyTarget
     let title: String
     let systemImage: String
+    let icon: String?
     let isCurrent: Bool
 
     var id: WorkspaceHierarchyTarget { target }
@@ -50,6 +51,7 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
     let childDirectory: String
     let isDirectory: Bool
     let iconKind: WorkspaceSidebarIconKind
+    let icon: String?
     let children: [WorkspaceSidebarNode]?
 
     var systemImage: String {
@@ -306,6 +308,7 @@ enum WorkspaceSidebarTree {
                     target: .contactsRoot,
                     title: "Contacts",
                     systemImage: "person.crop.circle",
+                    icon: nil,
                     isCurrent: false
                 )
                 let siblings = index.contacts.map { contact in
@@ -313,6 +316,7 @@ enum WorkspaceSidebarTree {
                         target: .note(path: contact.path),
                         title: contact.title,
                         systemImage: "person",
+                        icon: contact.icon,
                         isCurrent: contact.path.caseInsensitiveCompare(activePath) == .orderedSame
                     )
                 }
@@ -320,13 +324,12 @@ enum WorkspaceSidebarTree {
             }
         }
 
-        let rootTitle = index.entries
-            .first { $0.path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame }?
-            .title ?? "Notes"
+        let root = index.entries.first { $0.path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame }
         let rootItem = WorkspaceHierarchyItem(
             target: .note(path: WorkspacePath.rootReadme),
-            title: rootTitle,
+            title: root?.title ?? "Notes",
             systemImage: "doc.text",
+            icon: root?.icon,
             isCurrent: false
         )
         let tree = build(from: index.entries, textForPath: textForPath)
@@ -336,6 +339,7 @@ enum WorkspaceSidebarTree {
                 target: .note(path: node.notePath),
                 title: node.title,
                 systemImage: node.systemImage,
+                icon: node.icon,
                 isCurrent: currentPath.map { node.notePath.caseInsensitiveCompare($0) == .orderedSame } ?? false
             )
         }
@@ -464,6 +468,7 @@ enum WorkspaceSidebarTree {
                             childDirectory: companion.fullDirPath,
                             isDirectory: false,
                             iconKind: extraIcon,
+                            icon: extraReadme.icon,
                             children: nil
                         )
                     )
@@ -486,6 +491,7 @@ enum WorkspaceSidebarTree {
                     childDirectory: WorkspacePath.companionDirectory(for: leaf.path),
                     isDirectory: false,
                     iconKind: icon,
+                    icon: leaf.icon,
                     children: childNodes.isEmpty ? nil : childNodes
                 )
             )
@@ -513,6 +519,7 @@ enum WorkspaceSidebarTree {
                     childDirectory: subfolder.fullDirPath,
                     isDirectory: true,
                     iconKind: icon,
+                    icon: subfolder.readmeEntry?.icon,
                     children: subChildren.isEmpty ? nil : subChildren
                 )
             )

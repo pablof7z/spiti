@@ -13,6 +13,7 @@ struct BlockNoteEditor: UIViewControllerRepresentable {
     let liveHighlights: [AuthoredRange]
     let localCollaboratorColor: UIColor
     let directoryCards: [WorkspaceEntrySummary]
+    let linkIcons: [String: String]
     let imageProvider: (String) -> UIImage?
     let onEdit: (String) -> Void
     let onCreateOrOpenSubNote: (MarkdownBlock) -> Void
@@ -58,6 +59,7 @@ final class BlockNoteEditorController: UIViewController,
 
     private var footerHostingController: UIHostingController<DirectoryCardsFooterView>?
     private var directoryCards: [WorkspaceEntrySummary] = []
+    private var linkIcons: [String: String] = [:]
 
     private var dragGesture: UILongPressGestureRecognizer!
     private var activeDrag: ActiveDrag?
@@ -193,6 +195,7 @@ final class BlockNoteEditorController: UIViewController,
                 textView,
                 sourcePath: path,
                 focusedListLine: currentFocusedListLine(),
+                iconsByPath: linkIcons,
                 assetTick: assetRevisionTick,
                 imageProvider: imageProvider
             )
@@ -200,6 +203,7 @@ final class BlockNoteEditorController: UIViewController,
         gutter.update(
             document: presentation.document,
             blocks: blocks,
+            linkIcons: presentation.linkIcons,
             imageSpans: presentation.imageSpans,
             imageProvider: imageProvider,
             focusedListLine: currentFocusedListLine(),
@@ -224,6 +228,7 @@ final class BlockNoteEditorController: UIViewController,
         let bodyChanged = self.latestBody != parent.body
         let assetChanged = self.assetRevisionTick != parent.assetRevisionTick
         let cardsChanged = self.directoryCards != parent.directoryCards
+        let linksChanged = self.linkIcons != parent.linkIcons
 
         self.path = parent.path
         self.latestBody = parent.body
@@ -232,6 +237,7 @@ final class BlockNoteEditorController: UIViewController,
         self.liveMarkers = parent.liveMarkers
         self.liveHighlights = parent.liveHighlights
         self.directoryCards = parent.directoryCards
+        self.linkIcons = parent.linkIcons
         self.imageProvider = parent.imageProvider
         self.onEdit = parent.onEdit
         self.onCreateOrOpenSubNote = parent.onCreateOrOpenSubNote
@@ -257,7 +263,7 @@ final class BlockNoteEditorController: UIViewController,
                 if !isUpdatingFromLocalEdit {
                     syncTextIfNeeded(force: pathChanged)
                 }
-            } else if assetChanged || isSeamlessDraftPromotion {
+            } else if assetChanged || linksChanged || isSeamlessDraftPromotion {
                 refreshPresentationAndGutter()
             }
 
@@ -426,6 +432,7 @@ final class BlockNoteEditorController: UIViewController,
             textView,
             sourcePath: path,
             focusedListLine: focusedLine,
+            iconsByPath: linkIcons,
             assetTick: assetRevisionTick,
             imageProvider: imageProvider
         )
@@ -435,6 +442,7 @@ final class BlockNoteEditorController: UIViewController,
                 textView,
                 sourcePath: path,
                 focusedListLine: verifiedFocusedLine,
+                iconsByPath: linkIcons,
                 assetTick: assetRevisionTick,
                 imageProvider: imageProvider
             )
@@ -442,6 +450,7 @@ final class BlockNoteEditorController: UIViewController,
         gutter.update(
             document: presentation.document,
             blocks: blocks,
+            linkIcons: presentation.linkIcons,
             imageSpans: presentation.imageSpans,
             imageProvider: imageProvider,
             focusedListLine: verifiedFocusedLine,
@@ -677,6 +686,7 @@ final class BlockNoteEditorController: UIViewController,
         gutter.update(
             document: presentation.document,
             blocks: blocks,
+            linkIcons: presentation.linkIcons,
             imageSpans: presentation.imageSpans,
             imageProvider: imageProvider,
             focusedListLine: currentFocusedListLine(),
@@ -826,7 +836,7 @@ private struct DirectoryCardsFooterView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             if typeSize.isAccessibilitySize {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(card.title)
+                                    Text(card.icon.map { "\($0) \(card.title)" } ?? card.title)
                                         .font(.body.weight(.semibold))
                                         .foregroundStyle(.primary)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -839,7 +849,7 @@ private struct DirectoryCardsFooterView: View {
                                 }
                             } else {
                                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    Text(card.title)
+                                    Text(card.icon.map { "\($0) \(card.title)" } ?? card.title)
                                         .font(.body.weight(.semibold))
                                         .foregroundStyle(.primary)
                                         .multilineTextAlignment(.leading)

@@ -3,6 +3,25 @@ import XCTest
 
 @MainActor
 final class WorkspaceStoreTests: XCTestCase {
+    func testFolderSoftDeleteRetainsContentsAndLeavesChildNotes() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folderURL = root.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = try NotesFolder(url: folderURL, requiresSecurityAccess: false)
+        let store = try WorkspaceStore(rootDirectory: root.appendingPathComponent("State"), folder: folder)
+        store.edit("parent.md", text: "# Parent")
+        store.edit("parent/child.md", text: "# Child")
+
+        try store.softDelete("parent.md")
+        try store.reload()
+        XCTAssertEqual(store.paths, ["parent/child.md"])
+        let recovery = folderURL.appendingPathComponent(".spiti-trash")
+        let deletions = try FileManager.default.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil)
+        let archived = try XCTUnwrap(deletions.first).appendingPathComponent("parent.md")
+        XCTAssertEqual(try String(contentsOf: archived, encoding: .utf8), "# Parent")
+    }
+
     func testWorkspaceSearchToleratesOneTypoAndRanksLiteralMatchesFirst() {
         let files = [
             "trips/family.md": "Family\nPacking list\nTrain times\n- [ ] Book **Olimpia** tickets #travel",

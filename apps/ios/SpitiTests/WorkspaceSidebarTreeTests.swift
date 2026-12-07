@@ -3,6 +3,24 @@ import XCTest
 @testable import Spiti
 
 final class WorkspaceSidebarTreeTests: XCTestCase {
+    func testPinsAndIconsIncludeDirectoryNotesAndContacts() throws {
+        let fixtures = [
+            "README.md": "---\npinned: true\n---\n# Household",
+            "build/README.md": "---\nicon: 🏗️\npinned: true\n---\n# House Construction",
+            "crm/casey.md": "---\nicon: 👤\npinned: true\n---\n# Casey",
+            "build/permits.md": "---\nicon: 📦\n---\n# Permits",
+        ]
+        let index = WorkspaceIndex.build(paths: Array(fixtures.keys), textForPath: { fixtures[$0] ?? "" },
+                                         modifiedAtForPath: { _ in .distantPast })
+        XCTAssertEqual(Set(index.pinnedItems.map(\.path)), ["README.md", "build/README.md", "crm/casey.md"])
+        XCTAssertEqual(index.recentItems(excludingPinned: true).map(\.path), ["build/permits.md"])
+        XCTAssertEqual(index.contacts.first?.icon, "👤")
+        let directory = try XCTUnwrap(WorkspaceSidebarTree.build(from: index.entries).first)
+        XCTAssertEqual(directory.icon, "🏗️")
+        XCTAssertEqual(directory.children?.first?.icon, "📦")
+        XCTAssertEqual(index.iconsByPath["build/readme.md"], "🏗️")
+    }
+
     private func makeEntry(path: String, title: String, isContact: Bool = false) -> WorkspaceEntrySummary {
         WorkspaceEntrySummary(
             path: path,
@@ -16,7 +34,9 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             phone: nil,
             email: nil,
             role: nil,
-            directoryLabel: nil
+            directoryLabel: nil,
+            icon: nil,
+            isPinned: false
         )
     }
 

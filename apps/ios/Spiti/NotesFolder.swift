@@ -173,6 +173,31 @@ final class NotesFolder {
         fileURLs.removeValue(forKey: path)
     }
 
+    func moveToTrash(_ path: String, matching markdown: String) throws {
+        let target = fileURLs[path] ?? url.appendingPathComponent(path, isDirectory: false)
+        let recovery = url.appendingPathComponent(".spiti-trash/\(UUID().uuidString)/\(path)")
+        try validatePath(target)
+        try validatePath(recovery)
+
+        var coordinationError: NSError?
+        var result: Result<Void, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: target, options: .forMoving,
+                                       error: &coordinationError) { movable in
+            result = Result {
+                try self.validatePath(movable)
+                guard try String(contentsOf: movable, encoding: .utf8) == markdown else {
+                    throw NotesFolderError.changedOnDisk
+                }
+                try self.manager.createDirectory(at: recovery.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try self.manager.moveItem(at: movable, to: recovery)
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw NotesFolderError.unavailable }
+        try result.get()
+        fileURLs.removeValue(forKey: path)
+    }
+
     private func validatePath(_ file: URL) throws {
         let root = url.standardizedFileURL.path
         var item = file.standardizedFileURL

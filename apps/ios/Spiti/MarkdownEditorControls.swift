@@ -47,6 +47,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
 
     private(set) var document = NoteMarkdown("")
     private(set) var linkSpans: [LinkSpan] = []
+    private(set) var linkIcons: [Int: String] = [:]
     private(set) var imageSpans: [ImageSpan] = []
     private var hidden = IndexSet()
     private var lastFont: UIFont?
@@ -54,6 +55,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
     private var lastSourcePath: String = ""
     private var lastAssetTick: Int = -1
     private var lastLayoutWidth: CGFloat = 0
+    private var lastIconsByPath: [String: String] = [:]
 
     private static let markdownImageRegex = try! NSRegularExpression(pattern: #"!\[([^\[\]\r\n]*)\]\(([^)\r\n]+)\)"#)
     private static let markdownLinkRegex = try! NSRegularExpression(pattern: #"(?<!\!)\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)"#)
@@ -146,6 +148,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         _ textView: UITextView,
         sourcePath: String,
         focusedListLine: Int?,
+        iconsByPath: [String: String] = [:],
         assetTick: Int = 0,
         imageProvider: ((String) -> UIImage?)? = nil
     ) {
@@ -155,7 +158,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         let titleFont = Self.boldFont(for: .title1, compatibleWith: textView.traitCollection)
         let availableWidth = max(200, textView.bounds.width - textView.textContainerInset.left - textView.textContainerInset.right)
         let changed = !document.source.utf16Equals(text)
-        guard changed || lastFont != font || lastFocusedListLine != focusedListLine || lastSourcePath != sourcePath || lastAssetTick != assetTick || abs(lastLayoutWidth - availableWidth) > 2 else {
+        guard changed || lastFont != font || lastFocusedListLine != focusedListLine || lastSourcePath != sourcePath || lastAssetTick != assetTick || lastIconsByPath != iconsByPath || abs(lastLayoutWidth - availableWidth) > 2 else {
             updateTypingAttributes(in: textView, bodyFont: font, titleFont: titleFont)
             return
         }
@@ -165,6 +168,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         lastSourcePath = sourcePath
         lastAssetTick = assetTick
         lastLayoutWidth = availableWidth
+        lastIconsByPath = iconsByPath
 
         let nsText = text as NSString
         let allRange = NSRange(location: 0, length: nsText.length)
@@ -237,6 +241,11 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             ))
         }
         linkSpans = detectedLinks
+        linkIcons = Dictionary(detectedLinks.compactMap { link -> (Int, String)? in
+            guard let path = WorkspacePath.resolveLink(link.target, from: sourcePath),
+                  let emoji = iconsByPath[path.lowercased()] else { return nil }
+            return (link.fullRange.location, emoji)
+        }, uniquingKeysWith: { first, _ in first })
 
         var suppressed = IndexSet()
         for span in document.boldSpans + document.italicSpans + document.mentionSpans {
@@ -252,7 +261,9 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         }
         for link in linkSpans {
             if link.labelRange.location > link.fullRange.location {
-                suppressed.insert(integersIn: link.fullRange.location..<link.labelRange.location)
+                // An icon uses the existing opening bracket as its layout anchor.
+                let start = link.fullRange.location + (linkIcons[link.fullRange.location] == nil ? 0 : 1)
+                suppressed.insert(integersIn: start..<link.labelRange.location)
             }
             if NSMaxRange(link.labelRange) < NSMaxRange(link.fullRange) {
                 suppressed.insert(integersIn: NSMaxRange(link.labelRange)..<NSMaxRange(link.fullRange))
@@ -393,6 +404,14 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             }
 
             for link in linkSpans where NSMaxRange(link.labelRange) <= storage.length {
+                if let emoji = linkIcons[link.fullRange.location] {
+                    let location = link.fullRange.location
+                    let face = storage.attribute(.font, at: location, effectiveRange: nil) as? UIFont ?? font
+                    let width = ((emoji + " ") as NSString).size(withAttributes: [.font: face]).width
+                    let bracketWidth = ("[" as NSString).size(withAttributes: [.font: face]).width
+                    storage.addAttributes([.foregroundColor: UIColor.clear, .kern: width - bracketWidth],
+                                          range: NSRange(location: location, length: 1))
+                }
                 let isCheckedItem: Bool = {
                     guard let item = document.listItems.first(where: { $0.line.location == link.lineLocation }),
                           case .checklist(true) = item.kind else { return false }
@@ -625,9 +644,12 @@ final class MarkdownGutter: UIView {
         }
     }
 
+    private var visibleLinkIcons: [(emoji: String, origin: CGPoint, font: UIFont)] = []
+
     func update(
         document: NoteMarkdown,
         blocks: [MarkdownBlock],
+        linkIcons: [Int: String],
         imageSpans: [MarkdownPresentation.ImageSpan] = [],
         imageProvider: ((String) -> UIImage?)? = nil,
         focusedListLine: Int?,
@@ -637,6 +659,7 @@ final class MarkdownGutter: UIView {
         var visibleImages: Set<Int> = []
         bulletMarkers.removeAll()
         visibleListHits.removeAll()
+        visibleLinkIcons.removeAll()
         var foundCaretTarget = false
 
         let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: textView.traitCollection)
@@ -647,7 +670,7 @@ final class MarkdownGutter: UIView {
             uniquingKeysWith: { first, _ in first }
         )
 
-        if !document.listItems.isEmpty && !textView.bounds.isEmpty {
+        if (!document.listItems.isEmpty || !linkIcons.isEmpty) && !textView.bounds.isEmpty {
             let layout = textView.layoutManager
             let container = textView.textContainer
             let inset = textView.textContainerInset
@@ -656,6 +679,17 @@ final class MarkdownGutter: UIView {
             let visibleBounds = textView.bounds.offsetBy(dx: -inset.left, dy: -inset.top)
             let glyphs = layout.glyphRange(forBoundingRect: visibleBounds, in: container)
             let characters = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+
+            for (location, emoji) in linkIcons where NSLocationInRange(location, characters) {
+                let glyph = layout.glyphIndexForCharacter(at: location)
+                guard glyph < layout.numberOfGlyphs else { continue }
+                let fragment = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                let glyphOrigin = layout.location(forGlyphAt: glyph)
+                let face = textView.textStorage.attribute(.font, at: location, effectiveRange: nil) as? UIFont ?? font
+                let origin = CGPoint(x: fragment.minX + glyphOrigin.x + inset.left,
+                                     y: fragment.minY + glyphOrigin.y + inset.top - face.ascender)
+                visibleLinkIcons.append((emoji, textView.convert(origin, to: self), face))
+            }
 
             for item in document.listItems where NSIntersectionRange(item.line, characters).length > 0 {
                 let glyphIndex = layout.glyphIndexForCharacter(at: item.prefix.location)
@@ -805,6 +839,9 @@ final class MarkdownGutter: UIView {
     }
 
     override func draw(_ rect: CGRect) {
+        for icon in visibleLinkIcons {
+            (icon.emoji as NSString).draw(at: icon.origin, withAttributes: [.font: icon.font])
+        }
         if let bulletImage = cachedBulletImage {
             let size = bulletImage.size
             for marker in bulletMarkers {

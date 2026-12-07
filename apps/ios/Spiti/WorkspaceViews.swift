@@ -1,3 +1,4 @@
+import NotesPeer
 import PhotosUI
 import SwiftUI
 
@@ -408,6 +409,8 @@ struct WorkspaceDocumentScreen: View {
     @State private var focusTitleTrigger = 0
     @State private var isEditorFocused = false
     @State private var showsProperties = false
+    @State private var confirmsDelete = false
+    @State private var noteActionIssue: String?
     @State private var saveErrorTrigger = 0
     @State private var saveRecoveredTrigger = 0
 
@@ -516,6 +519,7 @@ struct WorkspaceDocumentScreen: View {
         let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
         let titleText = navTitle(for: summary)
         let saveFailed = activePath.map { store.didFailSave($0) } ?? false
+        let hasSavedDocument = activePath.map { store.exists($0) } ?? false
         let directoryCards = activePath.map { store.index.directoryCards(forDocumentPath: $0) } ?? []
         let navigationHierarchy = WorkspaceSidebarTree.navigationHierarchy(
             forPath: activePath,
@@ -536,8 +540,12 @@ struct WorkspaceDocumentScreen: View {
             liveHighlights: isDraft ? [] : sync.liveHighlights,
             localCollaboratorColor: CollaboratorColor.forName(store.displayName.isEmpty ? "Me" : store.displayName),
             directoryCards: directoryCards,
+            linkIcons: store.index.iconsByPath,
             imageProvider: { store.image(for: $0) },
-            onEdit: handleBodyEdit,
+            onEdit: { body in
+                if hasSavedDocument && !store.exists(effectivePath) { return }
+                handleBodyEdit(body)
+            },
             onCreateOrOpenSubNote: handleCreateOrOpenSubNote,
             onOpenLinkedTarget: handleOpenLinkedTarget,
             onOpenTag: onOpenTagSearch,
@@ -589,9 +597,7 @@ struct WorkspaceDocumentScreen: View {
                         .accessibilityIdentifier("sync-status")
                 }
                 if isContact {
-                    ContactHeaderCard(source: currentSource) {
-                        showsProperties = true
-                    }
+                    ContactHeaderCard(source: currentSource)
                 }
             }
         }
@@ -624,11 +630,29 @@ struct WorkspaceDocumentScreen: View {
                 if !isDraft && !sync.collaborators.isEmpty {
                     peopleMenu
                 }
-                if !isRoot && !isDraft {
-                    Button { showsProperties = true } label: {
-                        Label("Properties", systemImage: "list.bullet.rectangle")
+                if let path = activePath {
+                    Menu {
+                        Button {
+                            performNoteAction {
+                                try saveMetadata(NoteDocument(currentSource).settingPinned(!document.isPinned), at: path)
+                            }
+                        } label: {
+                            Label(document.isPinned ? "Unpin" : "Pin", systemImage: document.isPinned ? "pin.slash" : "pin")
+                        }
+                        Button { showsProperties = true } label: {
+                            Label("Properties", systemImage: "list.bullet.rectangle")
+                        }
+                        .accessibilityIdentifier("note-properties")
+                        if hasSavedDocument {
+                            Divider()
+                            Button(role: .destructive) { confirmsDelete = true } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                    } label: {
+                        Label("Note Actions", systemImage: "ellipsis")
                     }
-                    .accessibilityIdentifier("note-properties")
+                    .accessibilityIdentifier("note-actions")
                 }
                 if !isContact && !isDraft {
                     Button {
@@ -644,12 +668,24 @@ struct WorkspaceDocumentScreen: View {
         .navigationDestination(isPresented: $showsProperties) {
             NotePropertiesView(source: currentSource, roster: store.roster) { change in
                 guard let activePath else { return }
-                let current = currentSource
-                let updated = try change.applying(to: current)
-                if updated != current {
-                    store.edit(activePath, text: updated)
-                }
+                try saveMetadata(change.applying(to: currentSource), at: activePath)
             }
+        }
+        .confirmationDialog("Delete this note?", isPresented: $confirmsDelete, titleVisibility: .visible) {
+            Button("Delete Note", role: .destructive) {
+                guard let activePath else { return }
+                performNoteAction { try store.softDelete(activePath) }
+            }
+        } message: {
+            Text("Linked notes will stay in the workspace.")
+        }
+        .alert("Couldn’t change note", isPresented: Binding(
+            get: { noteActionIssue != nil },
+            set: { if !$0 { noteActionIssue = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(noteActionIssue ?? "")
         }
         .confirmationDialog("Insert Photo", isPresented: $showingPhotoOptions, titleVisibility: .visible) {
             Button("Choose from Library") { showingPhotosPicker = true }
@@ -698,8 +734,24 @@ struct WorkspaceDocumentScreen: View {
             if newValue && !oldValue { saveErrorTrigger += 1 }
             else if !newValue && oldValue { saveRecoveredTrigger += 1 }
         }
+        .onChange(of: hasSavedDocument) { hadDocument, hasDocument in
+            if hadDocument && !hasDocument {
+                if let activePath { sync.hideNote(activePath) }
+                if !isRoot { onNavigateBack() }
+            }
+        }
         .sensoryFeedback(.error, trigger: saveErrorTrigger)
         .sensoryFeedback(.success, trigger: saveRecoveredTrigger)
+    }
+
+    private func saveMetadata(_ source: String, at path: String) throws {
+        store.edit(path, text: source)
+        if store.didFailSave(path) { throw WorkspaceError.Save }
+    }
+
+    private func performNoteAction(_ action: () throws -> Void) {
+        do { try action() }
+        catch { noteActionIssue = error.localizedDescription }
     }
 
     private func attachImage(_ image: UIImage) {
@@ -842,7 +894,7 @@ struct WorkspaceDocumentScreen: View {
                         if isDraft { commitDraftIfReady(force: true) }
                         onJumpToHierarchy(item.target)
                     } label: {
-                        Label(item.title, systemImage: item.systemImage)
+                        hierarchyLabel(item)
                     }
                 }
             }
@@ -859,11 +911,20 @@ struct WorkspaceDocumentScreen: View {
                             if isDraft { commitDraftIfReady(force: true) }
                             onJumpToHierarchy(item.target)
                         } label: {
-                            Label(item.title, systemImage: item.systemImage)
+                            hierarchyLabel(item)
                         }
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func hierarchyLabel(_ item: WorkspaceHierarchyItem) -> some View {
+        if let icon = item.icon {
+            Text("\(icon) \(item.title)")
+        } else {
+            Label(item.title, systemImage: item.systemImage)
         }
     }
 

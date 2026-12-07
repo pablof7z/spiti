@@ -133,12 +133,7 @@ struct WorkspaceEntryRow: View {
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        if entry.isContact {
-                            Image(systemName: "person.crop.circle.fill")
-                                .font(.subheadline)
-                                .foregroundStyle(Color(CollaboratorColor.forName(entry.title)))
-                                .accessibilityHidden(true)
-                        }
+                        leadingIcon
                         Text(entry.title)
                             .font(.body.weight(.semibold))
                             .foregroundStyle(.primary)
@@ -153,12 +148,7 @@ struct WorkspaceEntryRow: View {
                 }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if entry.isContact {
-                        Image(systemName: "person.crop.circle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(Color(CollaboratorColor.forName(entry.title)))
-                            .accessibilityHidden(true)
-                    }
+                    leadingIcon
                     Text(entry.title)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.primary)
@@ -210,6 +200,18 @@ struct WorkspaceEntryRow: View {
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var leadingIcon: some View {
+        if let icon = entry.icon {
+            Text(icon).accessibilityHidden(true)
+        } else if entry.isContact {
+            Image(systemName: "person.crop.circle.fill")
+                .font(.subheadline)
+                .foregroundStyle(Color(CollaboratorColor.forName(entry.title)))
+                .accessibilityHidden(true)
+        }
     }
 
     private var primarySubtitle: String? {

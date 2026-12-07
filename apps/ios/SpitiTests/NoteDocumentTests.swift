@@ -3,6 +3,26 @@ import XCTest
 @testable import Spiti
 
 final class NoteDocumentTests: XCTestCase {
+    func testPinAndEmojiPreserveOtherPropertiesAndMarkdown() throws {
+        let original = "---\r\ndue: 2027-01-15\r\n# keep this comment\r\n---\r\n# Plan\r\n- [ ] Call\r\n"
+        let pinned = try NoteDocument(original).settingPinned(true)
+        let changed = try NoteDocument(pinned).settingIcon("🏗️")
+        let document = NoteDocument(changed)
+        XCTAssertTrue(document.isPinned)
+        XCTAssertEqual(document.icon, "🏗️")
+        XCTAssertEqual(document.dueDateString, "2027-01-15")
+        XCTAssertFalse(document.hasUnsupportedProperties)
+        XCTAssertEqual(document.body, NoteDocument(original).body)
+        XCTAssertThrowsError(try document.settingIcon("ab"))
+        XCTAssertThrowsError(try document.settingIcon("1"))
+        XCTAssertTrue(NoteDocument.isEmoji("👨‍👩‍👧‍👦"))
+        XCTAssertTrue(NoteDocument.isEmoji("🇬🇷"))
+
+        let unpinned = try document.settingPinned(false)
+        XCTAssertFalse(NoteDocument(unpinned).isPinned)
+        XCTAssertEqual(try NoteDocument(unpinned).settingIcon(nil), original)
+    }
+
     func testPlainNoteUsesTheWholeBodyAndAcceptsAProperty() throws {
         let body = "Groceries 🥛\r\nMilk\r\n"
         let plain = NoteDocument(body)

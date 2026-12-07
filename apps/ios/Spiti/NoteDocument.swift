@@ -24,7 +24,7 @@ struct NoteDocument {
         }
 
         static func isReserved(_ key: String) -> Bool {
-            PersonField.contains(key: key) || isDueKey(key)
+            PersonField.contains(key: key) || ["due", "icon", "pinned"].contains(NoteDocument.normalizedKey(key))
         }
     }
 
@@ -35,15 +35,17 @@ struct NoteDocument {
         case duplicateKey
         case missingProperty
         case unsupportedProperty
+        case invalidIcon
 
         var errorDescription: String? {
             switch self {
             case .unavailable: return "This note’s frontmatter can’t be safely edited here."
             case .invalidKey: return "Enter a property key on a single line."
-            case .reservedKey: return "Choose a key other than Created by or Assigned to."
+            case .reservedKey: return "Choose a key that isn’t used by a built-in property."
             case .duplicateKey: return "A property with that key already exists."
             case .missingProperty: return "This property changed. Reopen it to try again."
             case .unsupportedProperty: return "This property’s value can’t be edited here."
+            case .invalidIcon: return "Enter a single emoji."
             }
         }
     }
@@ -142,11 +144,41 @@ struct NoteDocument {
     }
 
     var hasUnsupportedProperties: Bool {
-        rows.contains { $0.key != nil && $0.value == nil && !BuiltInField.isDueKey($0.key ?? "") }
+        rows.contains { row in
+            row.key != nil && row.value == nil && row.id != "due" && row.id != "pinned"
+        }
     }
 
     var createdBy: String? { personValue(.createdBy) }
     var assignedTo: String? { personValue(.assignedTo) }
+
+    var icon: String? {
+        guard let value = propertyValue(forKey: "icon"), Self.isEmoji(value) else { return nil }
+        return value
+    }
+
+    var isPinned: Bool {
+        guard let row = rows.first(where: { $0.id == "pinned" }) else { return false }
+        return (row.value ?? Self.extractRawValue(from: row.line.text))?.lowercased() == "true"
+    }
+
+    static func isEmoji(_ value: String) -> Bool {
+        value.count == 1 && value.unicodeScalars.contains {
+            $0.properties.isEmojiPresentation || $0 == "\u{FE0F}" || $0 == "\u{20E3}"
+        } && value.unicodeScalars.first?.properties.isEmoji == true
+    }
+
+    func settingIcon(_ icon: String?) throws -> String {
+        if let icon, !Self.isEmoji(icon) { throw EditError.invalidIcon }
+        let previous = rows.first { $0.id == "icon" }?.key
+        return try changingProperty(key: previous ?? "icon", value: icon, replacingKey: previous)
+    }
+
+    func settingPinned(_ pinned: Bool) throws -> String {
+        let previous = rows.first { $0.id == "pinned" }?.key
+        return try changingRawScalarProperty(key: previous ?? "pinned", rawValue: pinned ? "true" : nil,
+                                             replacingKey: previous)
+    }
 
     /// Frontmatter `due: YYYY-MM-DD` (supports both unquoted `2026-12-10` and quoted `"2026-12-10"`).
     var dueDateString: String? {

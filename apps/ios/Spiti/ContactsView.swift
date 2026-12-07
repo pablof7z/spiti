@@ -152,7 +152,11 @@ private struct ContactListRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            ContactAvatarBadge(name: contact.title, size: 40)
+            if let icon = contact.icon {
+                Text(icon).font(.title2).frame(width: 40, height: 40).accessibilityHidden(true)
+            } else {
+                ContactAvatarBadge(name: contact.title, size: 40)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 Text(contact.title)
                     .font(.body.weight(.semibold))
@@ -219,7 +223,6 @@ struct ContactAvatarBadge: View {
 
 struct ContactHeaderCard: View {
     let source: String
-    let onEditProperties: () -> Void
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -267,25 +270,6 @@ struct ContactHeaderCard: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Email \(email)")
                 }
-                Button(action: onEditProperties) {
-                    Label("Edit Fields", systemImage: "slider.horizontal.3")
-                        .font(.subheadline.weight(.medium))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .background(
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                .fill(Color(.systemBackground))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                .stroke(Color(.separator), lineWidth: 1)
-                        )
-                        .foregroundStyle(Color(.label))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("contact-edit-fields")
             }
 
             if (role != nil && !(role?.isEmpty ?? true)) || doc.dueDateString != nil || !extra.isEmpty {

@@ -3,6 +3,7 @@ import UIKit
 
 struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     let tree: [WorkspaceSidebarNode]
+    let rootIcon: String?
     @Binding var selection: WorkspaceSidebarSelection?
     @Binding var expandedNodeIDs: Set<String>
     let onSelect: (WorkspaceSidebarSelection) -> Void
@@ -19,7 +20,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
                 expandedNodeIDs = updated
             }
         }
-        controller.update(tree: tree, selection: selection, expandedNodeIDs: expandedNodeIDs)
+        controller.update(tree: tree, rootIcon: rootIcon, selection: selection, expandedNodeIDs: expandedNodeIDs)
         return controller
     }
 
@@ -32,7 +33,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
                 expandedNodeIDs = updated
             }
         }
-        controller.update(tree: tree, selection: selection, expandedNodeIDs: expandedNodeIDs)
+        controller.update(tree: tree, rootIcon: rootIcon, selection: selection, expandedNodeIDs: expandedNodeIDs)
     }
 }
 
@@ -62,6 +63,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var dataSource: UICollectionViewDiffableDataSource<Section, RowID>!
 
     private var currentTree: [WorkspaceSidebarNode] = []
+    private var rootIcon: String?
     private var nodeByID: [String: WorkspaceSidebarNode] = [:]
     private var nodeIDByLowerPath: [String: String] = [:]
     private var currentSelection: WorkspaceSidebarSelection?
@@ -80,14 +82,16 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
     func update(
         tree: [WorkspaceSidebarNode],
+        rootIcon: String?,
         selection: WorkspaceSidebarSelection?,
         expandedNodeIDs: Set<String>
     ) {
-        let treeChanged = (tree != currentTree)
+        let treeChanged = (tree != currentTree || rootIcon != self.rootIcon)
         let expandedChanged = (expandedNodeIDs != self.expandedNodeIDs)
         let selectionChanged = (selection != currentSelection)
 
         currentTree = tree
+        self.rootIcon = rootIcon
         currentSelection = selection
         self.expandedNodeIDs = expandedNodeIDs
         rebuildNodeIndex(from: tree)
@@ -203,6 +207,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private func configureCell(_ cell: UICollectionViewListCell, for itemID: RowID) {
         let title: String
         let systemImage: String
+        let icon: String?
         let accessibilityID: String
         let hasChildren: Bool
 
@@ -210,22 +215,26 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         case .home:
             title = "Home"
             systemImage = "house"
+            icon = nil
             accessibilityID = "sidebar-home"
             hasChildren = false
         case .notesRoot:
             title = "Notes"
             systemImage = "doc.text"
+            icon = rootIcon
             accessibilityID = "sidebar-notes"
             hasChildren = false
         case .contacts:
             title = "Contacts"
             systemImage = "person.crop.circle"
+            icon = nil
             accessibilityID = "sidebar-contacts"
             hasChildren = false
         case .note(let id):
             let node = nodeByID[id]
             title = node?.title ?? ""
             systemImage = node?.systemImage ?? "doc.text"
+            icon = node?.icon
             accessibilityID = "sidebar-note-\(node?.notePath ?? id)"
             hasChildren = !(node?.children?.isEmpty ?? true)
         }
@@ -245,7 +254,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
             var content = UIListContentConfiguration.sidebarCell()
             content.text = title
-            content.image = UIImage(systemName: systemImage)
+            content.image = icon.map { Self.emojiImage($0, pointSize: isAccessibility ? 20 : 15) }
+                ?? UIImage(systemName: systemImage)
             content.textProperties.numberOfLines = isAccessibility ? 3 : 1
             content.textProperties.lineBreakMode = .byTruncatingTail
 
@@ -326,6 +336,16 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         cell.setNeedsUpdateConfiguration()
     }
 
+    private static func emojiImage(_ icon: String, pointSize: CGFloat) -> UIImage {
+        let text = icon as NSString
+        let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: pointSize)]
+        let measured = text.size(withAttributes: attributes)
+        let size = CGSize(width: ceil(measured.width), height: ceil(measured.height))
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            text.draw(at: .zero, withAttributes: attributes)
+        }.withRenderingMode(.alwaysOriginal)
+    }
+
     private func toggleExpansion(nodeID: String) {
         if expandedNodeIDs.contains(nodeID) {
             expandedNodeIDs.remove(nodeID)
@@ -348,7 +368,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         applyNotesSectionSnapshot()
 
         if treeChanged {
-            let noteItems = Array(nodeByID.keys).map { RowID.note($0) }
+            let noteItems = [.notesRoot] + nodeByID.keys.map { RowID.note($0) }
             if !noteItems.isEmpty {
                 var current = dataSource.snapshot()
                 let existing = noteItems.filter { current.indexOfItem($0) != nil }
