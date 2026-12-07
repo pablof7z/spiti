@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     checkpoint::RoomStore,
     transport::PeerStream,
-    workspace::{CATALOG_ROOM, Catalog},
+    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog},
 };
 
 const FRAGMENT_SIZE: usize = 240 * 1024;
@@ -277,14 +277,22 @@ fn import_batch(
     document: &loro::LoroDoc,
     updates: &[Vec<u8>],
 ) -> Result<loro::ImportStatus> {
-    let before = if room == CATALOG_ROOM {
+    let before_catalog = if room == CATALOG_ROOM {
         Some(Catalog::load(document)?)
     } else {
         None
     };
+    let before_assets = if room == ASSETS_ROOM {
+        Some(AssetsCatalog::load(document)?)
+    } else {
+        None
+    };
     let imported = document.import_batch(updates)?;
-    if let Some(before) = before {
+    if let Some(before) = before_catalog {
         before.validate_successor(&Catalog::load(document)?)?;
+    }
+    if let Some(before) = before_assets {
+        before.validate_successor(&AssetsCatalog::load(document)?)?;
     }
     Ok(imported)
 }

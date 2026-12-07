@@ -28,6 +28,10 @@ struct Activity {
     session: Uuid,
     name: String,
     editing: bool,
+    #[serde(default)]
+    selection_start: Option<u32>,
+    #[serde(default)]
+    selection_end: Option<u32>,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -35,6 +39,8 @@ pub struct PeerPresence {
     pub endpoint: String,
     pub name: String,
     pub editing: bool,
+    pub selection_start: Option<u32>,
+    pub selection_end: Option<u32>,
 }
 
 #[derive(Default)]
@@ -49,7 +55,14 @@ struct PresenceState {
 }
 
 impl Presence {
-    pub fn edit(&self, room: Option<String>, name: &str, editing: bool) {
+    pub fn edit(
+        &self,
+        room: Option<String>,
+        name: &str,
+        editing: bool,
+        selection_start: Option<u32>,
+        selection_end: Option<u32>,
+    ) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
@@ -68,6 +81,11 @@ impl Presence {
             .filter(|c| !c.is_control())
             .take(60)
             .collect();
+        let (sel_start, sel_end) = match (selection_start, selection_end) {
+            (Some(start), Some(end)) => (Some(start.min(end)), Some(start.max(end))),
+            (Some(pos), None) => (Some(pos), Some(pos)),
+            _ => (None, None),
+        };
         state.local = room.map(|room| {
             (
                 room,
@@ -79,6 +97,8 @@ impl Presence {
                         name
                     },
                     editing,
+                    selection_start: sel_start,
+                    selection_end: sel_end,
                 },
             )
         });
@@ -105,6 +125,8 @@ impl Presence {
                 endpoint: endpoint.to_string(),
                 name: activity.name.clone(),
                 editing: activity.editing,
+                selection_start: activity.selection_start,
+                selection_end: activity.selection_end,
             })
             .collect()
     }

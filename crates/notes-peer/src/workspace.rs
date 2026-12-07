@@ -4,9 +4,10 @@ use anyhow::{Context, Result, bail, ensure};
 use loro::{LoroDoc, LoroValue};
 use uuid::Uuid;
 
-use crate::workspace_path::WorkspacePath;
+use crate::workspace_path::{AssetPath, WorkspacePath};
 
 pub const CATALOG_ROOM: &str = "catalog";
+pub const ASSETS_ROOM: &str = "assets";
 const PATHS: &str = "paths";
 const TOMBSTONES: &str = "tombstones";
 
@@ -96,6 +97,94 @@ impl Catalog {
 
     pub fn claims(&self) -> BTreeMap<String, Vec<CatalogEntry>> {
         let mut claims = BTreeMap::<String, Vec<CatalogEntry>>::new();
+        for entry in self.entries() {
+            claims
+                .entry(entry.path.comparison_key())
+                .or_default()
+                .push(entry);
+        }
+        claims
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssetEntry {
+    pub document: Uuid,
+    pub path: AssetPath,
+}
+
+pub struct AssetsCatalog {
+    paths: BTreeMap<Uuid, AssetPath>,
+    tombstones: BTreeSet<Uuid>,
+}
+
+impl AssetsCatalog {
+    pub fn load(document: &LoroDoc) -> Result<Self> {
+        let LoroValue::Map(paths) = document.get_map(PATHS).get_deep_value() else {
+            bail!("invalid assets catalog");
+        };
+        let LoroValue::Map(tombstones) = document.get_map(TOMBSTONES).get_deep_value() else {
+            bail!("invalid assets tombstones");
+        };
+        let paths = paths
+            .iter()
+            .map(|(key, value)| {
+                let id = canonical_id(key)?;
+                let LoroValue::String(path) = value else {
+                    bail!("invalid asset catalog entry");
+                };
+                Ok((id, AssetPath::parse(path)?))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let tombstones = tombstones
+            .iter()
+            .map(|(key, value)| {
+                let id = canonical_id(key)?;
+                ensure!(matches!(value, LoroValue::Bool(true)), "invalid tombstone");
+                Ok(id)
+            })
+            .collect::<Result<BTreeSet<_>>>()?;
+        Ok(Self { paths, tombstones })
+    }
+
+    pub fn validate_successor(&self, candidate: &Self) -> Result<()> {
+        ensure!(
+            self.tombstones.is_subset(&candidate.tombstones),
+            "assets catalog removed a tombstone"
+        );
+        for (id, path) in &self.paths {
+            ensure!(
+                candidate.paths.get(id) == Some(path),
+                "assets catalog changed an existing path"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn insert(&self, document: &LoroDoc, id: Uuid, path: &AssetPath) -> Result<()> {
+        ensure!(
+            !self.paths.contains_key(&id) && !self.tombstones.contains(&id),
+            "asset ID is already in use"
+        );
+        document
+            .get_map(PATHS)
+            .insert(&id.to_string(), path.as_str())?;
+        document.commit();
+        Ok(())
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = AssetEntry> + '_ {
+        self.paths
+            .iter()
+            .filter(|(id, _)| !self.tombstones.contains(id))
+            .map(|(id, path)| AssetEntry {
+                document: *id,
+                path: path.clone(),
+            })
+    }
+
+    pub fn claims(&self) -> BTreeMap<String, Vec<AssetEntry>> {
+        let mut claims = BTreeMap::<String, Vec<AssetEntry>>::new();
         for entry in self.entries() {
             claims
                 .entry(entry.path.comparison_key())

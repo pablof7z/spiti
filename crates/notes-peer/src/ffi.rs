@@ -1,9 +1,11 @@
 use std::{
     path::Path,
     sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, ensure};
+use loro::LoroValue;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
@@ -12,9 +14,11 @@ use crate::{
     group::{PEOPLE_ROOM, People, PeopleFile},
     group_mobile::GroupMobile,
     presence::PeerPresence,
-    workspace::{CATALOG_ROOM, Catalog},
-    workspace_path::WorkspacePath,
+    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog},
+    workspace_path::{AssetPath, WorkspacePath},
 };
+
+const MAX_ASSET_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum WorkspaceError {
@@ -36,6 +40,14 @@ pub enum WorkspaceError {
 pub struct PeerNote {
     pub path: String,
     pub markdown: String,
+    pub pending: bool,
+    pub updated_at_ms: i64,
+}
+
+#[derive(uniffi::Record)]
+pub struct PeerAsset {
+    pub path: String,
+    pub bytes: Vec<u8>,
     pub pending: bool,
 }
 
@@ -63,6 +75,14 @@ pub struct LocalNotes {
 pub fn normalize_note_path(path: String) -> Option<String> {
     let path: String = path.trim_start_matches('/').nfc().collect();
     WorkspacePath::parse(&path)
+        .ok()
+        .map(|valid| valid.as_str().to_owned())
+}
+
+#[uniffi::export]
+pub fn normalize_asset_path(path: String) -> Option<String> {
+    let path: String = path.trim_start_matches('/').nfc().collect();
+    AssetPath::parse(&path)
         .ok()
         .map(|valid| valid.as_str().to_owned())
 }
@@ -152,9 +172,18 @@ impl LocalNotes {
         self.peer.pause().await;
     }
 
-    pub fn set_open_note(&self, path: Option<String>, name: String, editing: bool) {
+    pub fn set_open_note(
+        &self,
+        path: Option<String>,
+        name: String,
+        editing: bool,
+        selection_start: Option<u32>,
+        selection_end: Option<u32>,
+    ) {
         let room = path.and_then(|path| self.note_room(&path).ok().flatten());
-        self.peer.presence.edit(room, &name, editing);
+        self.peer
+            .presence
+            .edit(room, &name, editing, selection_start, selection_end);
     }
 
     pub fn collaborators(&self) -> Vec<PeerPresence> {
@@ -178,6 +207,20 @@ impl LocalNotes {
         child_markdown: String,
     ) -> Result<(), WorkspaceError> {
         self.save_notes(&[(child, child_markdown), (parent, parent_markdown)])
+            .map_err(|_| WorkspaceError::Save)
+    }
+
+    pub fn assets(&self) -> Result<Vec<PeerAsset>, WorkspaceError> {
+        self.read_assets().map_err(|_| WorkspaceError::Read)
+    }
+
+    pub fn read_asset(&self, path: String) -> Result<Option<Vec<u8>>, WorkspaceError> {
+        self.read_single_asset(&path)
+            .map_err(|_| WorkspaceError::Read)
+    }
+
+    pub fn save_asset(&self, path: String, bytes: Vec<u8>) -> Result<(), WorkspaceError> {
+        self.save_binary_asset(&path, &bytes)
             .map_err(|_| WorkspaceError::Save)
     }
 }
@@ -243,9 +286,50 @@ impl LocalNotes {
             let room = format!("note/{}", entry.document);
             if store.contains(&room)? {
                 let checkpoint = store.load(&room)?;
+                let updated_at_ms = match checkpoint.document.get_map("note").get("updated_at_ms") {
+                    Some(loro::ValueOrContainer::Value(LoroValue::I64(ts))) => ts,
+                    _ => 0,
+                };
                 available.push(PeerNote {
                     path: entry.path.as_str().to_owned(),
                     markdown: checkpoint.document.get_text("content").to_string(),
+                    pending: checkpoint
+                        .confirmed_coverage
+                        .as_ref()
+                        .is_none_or(|version| {
+                            !version.includes_vv(&checkpoint.document.oplog_vv())
+                        }),
+                    updated_at_ms,
+                });
+            }
+        }
+        Ok(available)
+    }
+
+    fn read_assets(&self) -> Result<Vec<PeerAsset>> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not read assets"))?;
+        if !store.contains(ASSETS_ROOM)? {
+            return Ok(Vec::new());
+        }
+        let checkpoint = store.load(ASSETS_ROOM)?;
+        let catalog = AssetsCatalog::load(&checkpoint.document)?;
+        let mut available = Vec::new();
+        for entry in catalog.entries() {
+            let room = format!("asset/{}", entry.document);
+            if store.contains(&room)? {
+                let checkpoint = store.load(&room)?;
+                let bytes = match checkpoint.document.get_map("asset").get("data") {
+                    Some(loro::ValueOrContainer::Value(LoroValue::Binary(data))) => {
+                        data.as_slice().to_vec()
+                    }
+                    _ => continue,
+                };
+                available.push(PeerAsset {
+                    path: entry.path.as_str().to_owned(),
+                    bytes,
                     pending: checkpoint
                         .confirmed_coverage
                         .as_ref()
@@ -258,6 +342,74 @@ impl LocalNotes {
         Ok(available)
     }
 
+    fn read_single_asset(&self, raw_path: &str) -> Result<Option<Vec<u8>>> {
+        let path = AssetPath::parse(raw_path)?;
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not read asset"))?;
+        if !store.contains(ASSETS_ROOM)? {
+            return Ok(None);
+        }
+        let catalog = AssetsCatalog::load(&store.load(ASSETS_ROOM)?.document)?;
+        let Some(entry) = catalog
+            .entries()
+            .find(|entry| entry.path.comparison_key() == path.comparison_key())
+        else {
+            return Ok(None);
+        };
+        let room = format!("asset/{}", entry.document);
+        if !store.contains(&room)? {
+            return Ok(None);
+        }
+        let checkpoint = store.load(&room)?;
+        Ok(match checkpoint.document.get_map("asset").get("data") {
+            Some(loro::ValueOrContainer::Value(LoroValue::Binary(data))) => {
+                Some(data.as_slice().to_vec())
+            }
+            _ => None,
+        })
+    }
+
+    fn save_binary_asset(&self, raw_path: &str, bytes: &[u8]) -> Result<()> {
+        ensure!(
+            !bytes.is_empty() && bytes.len() <= MAX_ASSET_BYTES,
+            "asset size is out of bounds"
+        );
+        let path = AssetPath::parse(raw_path)?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not save asset"))?;
+        let catalog_doc = store.load(ASSETS_ROOM)?;
+        let catalog = AssetsCatalog::load(&catalog_doc.document)?;
+        let claims = catalog.claims();
+        let matches = claims
+            .get(&path.comparison_key())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        ensure!(matches.len() <= 1, "conflicting asset paths");
+        let id = if let Some(entry) = matches.first() {
+            ensure!(
+                entry.path == path,
+                "asset path differs from the active claim"
+            );
+            entry.document
+        } else {
+            let id = Uuid::new_v4();
+            catalog.insert(&catalog_doc.document, id, &path)?;
+            id
+        };
+        let room = format!("asset/{id}");
+        let checkpoint = store.load(&room)?;
+        checkpoint
+            .document
+            .get_map("asset")
+            .insert("data", LoroValue::from(bytes.to_vec()))?;
+        checkpoint.document.commit();
+        store.save_all(&[(room.as_str(), &checkpoint), (ASSETS_ROOM, &catalog_doc)])
+    }
+
     fn save_notes(&self, notes: &[(String, String)]) -> Result<()> {
         let mut store = self
             .store
@@ -265,6 +417,7 @@ impl LocalNotes {
             .map_err(|_| anyhow::anyhow!("could not save notes"))?;
         let catalog_doc = store.load(CATALOG_ROOM)?;
         let mut changed = Vec::with_capacity(notes.len());
+        let now_ms = unix_timestamp_ms();
         for (path, markdown) in notes {
             let path = WorkspacePath::parse(path)?;
             let catalog = Catalog::load(&catalog_doc.document)?;
@@ -296,6 +449,10 @@ impl LocalNotes {
             }
             checkpoint
                 .document
+                .get_map("note")
+                .insert("updated_at_ms", now_ms)?;
+            checkpoint
+                .document
                 .get_text("content")
                 .update(markdown, Default::default())
                 .context("update Markdown")?;
@@ -309,4 +466,11 @@ impl LocalNotes {
         writes.push((CATALOG_ROOM, &catalog_doc));
         store.save_all(&writes)
     }
+}
+
+fn unix_timestamp_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
 }

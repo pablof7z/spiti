@@ -9,28 +9,17 @@ const MAX_COMPONENT_BYTES: usize = 240;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkspacePath(String);
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssetPath(String);
+
 impl WorkspacePath {
     pub fn parse(path: &str) -> Result<Self> {
-        ensure!(
-            path.len() <= MAX_PATH_BYTES && is_nfc(path),
-            "workspace path is not a portable Unicode path"
-        );
+        validate_portable_path(path)?;
         ensure!(
             path.rsplit_once('.')
                 .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md")),
             "workspace path must name a Markdown file"
         );
-        for component in path.split('/') {
-            ensure!(
-                !component.is_empty()
-                    && component.len() <= MAX_COMPONENT_BYTES
-                    && !component.starts_with('.')
-                    && !component.ends_with(['.', ' '])
-                    && !component.contains(|c: char| c.is_control() || r#"\<>:"|?*"#.contains(c))
-                    && !reserved_device_name(component),
-                "workspace path contains an invalid component"
-            );
-        }
         Ok(Self(path.to_owned()))
     }
 
@@ -67,6 +56,49 @@ impl WorkspacePath {
         let slug = if slug.is_empty() { "note" } else { slug };
         Self::parse(&format!("{prefix}{slug}-{}.md", id.simple()))
     }
+}
+
+impl AssetPath {
+    pub fn parse(path: &str) -> Result<Self> {
+        validate_portable_path(path)?;
+        ensure!(
+            path.rsplit_once('.').is_some_and(|(_, ext)| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "jpg" | "jpeg" | "png" | "webp" | "heic"
+                )
+            }),
+            "asset path must name a supported image file"
+        );
+        Ok(Self(path.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn comparison_key(&self) -> String {
+        self.0.as_str().case_fold().nfc().collect()
+    }
+}
+
+fn validate_portable_path(path: &str) -> Result<()> {
+    ensure!(
+        path.len() <= MAX_PATH_BYTES && is_nfc(path),
+        "workspace path is not a portable Unicode path"
+    );
+    for component in path.split('/') {
+        ensure!(
+            !component.is_empty()
+                && component.len() <= MAX_COMPONENT_BYTES
+                && !component.starts_with('.')
+                && !component.ends_with(['.', ' '])
+                && !component.contains(|c: char| c.is_control() || r#"\<>:"|?*"#.contains(c))
+                && !reserved_device_name(component),
+            "workspace path contains an invalid component"
+        );
+    }
+    Ok(())
 }
 
 fn reserved_device_name(component: &str) -> bool {

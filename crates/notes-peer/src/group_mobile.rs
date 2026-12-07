@@ -22,7 +22,7 @@ use crate::{
     presence::{self, Presence},
     session::{RoomDeclined, accept_join, exchange, receive_document},
     transport::{ALPN, PeerNetwork},
-    workspace::{CATALOG_ROOM, Catalog},
+    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog},
 };
 
 const ENDPOINT_KEY: &str = "endpoint_key";
@@ -244,7 +244,7 @@ impl GroupMobile {
 
     pub async fn pause(&self) {
         let _operation = self.operation.lock().await;
-        self.presence.edit(None, "", false);
+        self.presence.edit(None, "", false, None, None);
         if let Some(active) = self.active.lock().await.take() {
             active.endpoint.close().await;
         }
@@ -323,6 +323,22 @@ async fn synchronize_with(
         )
         .await?;
     }
+    if exchange(&conn, ASSETS_ROOM, auth, true, &mut rooms)
+        .await
+        .is_ok()
+    {
+        let assets = AssetsCatalog::load(&rooms.load_room(ASSETS_ROOM)?.document)?;
+        for asset in assets.entries() {
+            let _ = exchange(
+                &conn,
+                &format!("asset/{}", asset.document),
+                auth,
+                true,
+                &mut rooms,
+            )
+            .await;
+        }
+    }
     if let Some(room) = presence.local_room() {
         let _ = presence::exchange(&conn, &room, auth, presence).await;
     }
@@ -387,20 +403,30 @@ async fn serve_peer(
             if auth != group.id.as_bytes() || !people.peers.contains_key(&remote) {
                 return Ok(None);
             }
-            if room == PEOPLE_ROOM || room == CATALOG_ROOM {
+            if room == PEOPLE_ROOM || room == CATALOG_ROOM || room == ASSETS_ROOM {
                 return Ok(Some(Permission::Write));
             }
-            let Some(id) = room
+            if let Some(id) = room
                 .strip_prefix("note/")
                 .and_then(|id| Uuid::parse_str(id).ok())
-            else {
-                return Ok(None);
-            };
-            let catalog = Catalog::load(&storage.load(CATALOG_ROOM)?.document)?;
-            Ok(catalog
-                .entries()
-                .any(|entry| entry.document == id && room == format!("note/{id}"))
-                .then_some(Permission::Write))
+            {
+                let catalog = Catalog::load(&storage.load(CATALOG_ROOM)?.document)?;
+                return Ok(catalog
+                    .entries()
+                    .any(|entry| entry.document == id && room == format!("note/{id}"))
+                    .then_some(Permission::Write));
+            }
+            if let Some(id) = room
+                .strip_prefix("asset/")
+                .and_then(|id| Uuid::parse_str(id).ok())
+            {
+                let assets = AssetsCatalog::load(&storage.load(ASSETS_ROOM)?.document)?;
+                return Ok(assets
+                    .entries()
+                    .any(|entry| entry.document == id && room == format!("asset/{id}"))
+                    .then_some(Permission::Write));
+            }
+            Ok(None)
         };
     loop {
         let join = accept_join(&connection).await?;
@@ -470,8 +496,11 @@ impl RoomStore for SharedRooms<'_> {
         let mut current = store.load(room)?;
         let version = current.document.oplog_vv();
         let coverage = current.confirmed_coverage.clone();
-        let before = (room == CATALOG_ROOM)
+        let before_catalog = (room == CATALOG_ROOM)
             .then(|| Catalog::load(&current.document))
+            .transpose()?;
+        let before_assets = (room == ASSETS_ROOM)
+            .then(|| AssetsCatalog::load(&current.document))
             .transpose()?;
         if !version.includes_vv(&candidate.document.oplog_vv()) {
             current
@@ -482,8 +511,11 @@ impl RoomStore for SharedRooms<'_> {
         if let Some(pending) = &pending {
             current.document.import(pending)?;
         }
-        if let Some(before) = before {
+        if let Some(before) = before_catalog {
             before.validate_successor(&Catalog::load(&current.document)?)?;
+        }
+        if let Some(before) = before_assets {
+            before.validate_successor(&AssetsCatalog::load(&current.document)?)?;
         }
         if room == PEOPLE_ROOM {
             let people = People::load(&current.document)?;
@@ -573,7 +605,37 @@ mod tests {
         phone.save_note("README.md".into(), "From the second phone".into())?;
         phone.synchronize().await?;
         assert_eq!(folder.notes()?[0].markdown, "From the second phone");
+        assert!(folder.notes()?[0].updated_at_ms > 0);
         assert_eq!(phone.roster()?.unwrap().members.len(), 2);
+
+        // Verify binary photo asset sync & cursor selection presence across peers.
+        let sample_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4, 0xFF, 0xD9];
+        phone.save_asset("assets/20261207-demo.jpg".into(), sample_jpeg.clone())?;
+        phone.set_open_note(
+            Some("README.md".into()),
+            "Casey".into(),
+            true,
+            Some(5),
+            Some(12),
+        );
+        folder.set_open_note(
+            Some("README.md".into()),
+            "Folder".into(),
+            false,
+            Some(0),
+            Some(0),
+        );
+        phone.synchronize().await?;
+        assert_eq!(
+            folder.read_asset("assets/20261207-demo.jpg".into())?,
+            Some(sample_jpeg)
+        );
+        let visible = folder.collaborators();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].name, "Casey");
+        assert!(visible[0].editing);
+        assert_eq!(visible[0].selection_start, Some(5));
+        assert_eq!(visible[0].selection_end, Some(12));
 
         let outsider = PeerNetwork::Loopback.bind(SecretKey::generate(), 0).await?;
         let connection = dial(&outsider, invite.addresses().next().unwrap()).await?;
