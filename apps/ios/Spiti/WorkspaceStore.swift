@@ -387,6 +387,7 @@ final class WorkspaceStore: ObservableObject {
         phone: String = "",
         email: String = "",
         role: String = "",
+        address: String = "",
         notes bodyNotes: String = ""
     ) -> String {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -402,10 +403,12 @@ final class WorkspaceStore: ObservableObject {
            let withCreator = try? NoteDocument(content).settingPerson(.createdBy, reference: creator.reference) {
             content = withCreator
         }
+        let normalizedAddress = ContactImportMapper.singleLineAddress(address)
         let fields: [(String, String)] = [
             ("phone", phone.trimmingCharacters(in: .whitespacesAndNewlines)),
             ("email", email.trimmingCharacters(in: .whitespacesAndNewlines)),
             ("role", role.trimmingCharacters(in: .whitespacesAndNewlines)),
+            ("address", normalizedAddress),
         ]
         for (key, value) in fields where !value.isEmpty {
             if let updated = try? NoteDocument(content).settingProperty(key: key, value: value) {

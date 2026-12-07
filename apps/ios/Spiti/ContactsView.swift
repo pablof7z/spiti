@@ -9,6 +9,8 @@ struct ContactsTabView: View {
     @State private var searchQuery = ""
     @State private var selectedTag: String?
     @State private var showingNewContact = false
+    @State private var showingContactPicker = false
+    @State private var pendingContactPickerAfterDismiss = false
 
     var body: some View {
         let _ = store.revisionTick
@@ -30,6 +32,14 @@ struct ContactsTabView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("empty-add-contact")
+
+                        Button {
+                            showingContactPicker = true
+                        } label: {
+                            Label("Import from Contacts", systemImage: "person.crop.circle.badge.plus")
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("empty-import-contact")
                     }
                 } else {
                     List {
@@ -75,12 +85,23 @@ struct ContactsTabView: View {
             .searchable(text: $searchQuery, prompt: "Name, phone, role, or #tag")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingNewContact = true
+                    Menu {
+                        Button {
+                            showingContactPicker = true
+                        } label: {
+                            Label("Import from Contacts", systemImage: "person.crop.circle.badge.plus")
+                        }
+                        .accessibilityIdentifier("import-contact-menu-button")
                     } label: {
                         Label("Add Contact", systemImage: "plus")
+                    } primaryAction: {
+                        showingNewContact = true
                     }
                     .accessibilityIdentifier("add-contact-button")
+                    .accessibilityHint("Double-tap to add a contact, or hold to import from Contacts.")
+                    .accessibilityAction(named: "Import from Contacts") {
+                        showingContactPicker = true
+                    }
                 }
             }
             .navigationDestination(for: WorkspaceDestination.self) { destination in
@@ -114,18 +135,41 @@ struct ContactsTabView: View {
                     onOpenTagSearch: onOpenTagSearch
                 )
             }
-            .sheet(isPresented: $showingNewContact) {
-                NewContactSheet { name, phone, email, role, notes in
+            .sheet(isPresented: $showingNewContact, onDismiss: {
+                if pendingContactPickerAfterDismiss {
+                    pendingContactPickerAfterDismiss = false
+                    showingContactPicker = true
+                }
+            }) {
+                NewContactSheet(
+                    onImportFromContacts: {
+                        pendingContactPickerAfterDismiss = true
+                    },
+                    onCreate: { name, phone, email, role, notes in
+                        let createdPath = store.createContact(
+                            name: name,
+                            phone: phone,
+                            email: email,
+                            role: role,
+                            notes: notes
+                        )
+                        navPath.append(.file(path: createdPath, autoFocus: false))
+                    }
+                )
+            }
+            .background(
+                ContactPickerPresenter(isPresented: $showingContactPicker) { imported in
                     let createdPath = store.createContact(
-                        name: name,
-                        phone: phone,
-                        email: email,
-                        role: role,
-                        notes: notes
+                        name: imported.name,
+                        phone: imported.phone,
+                        email: imported.email,
+                        role: imported.role,
+                        address: imported.address,
+                        notes: imported.notes
                     )
                     navPath.append(.file(path: createdPath, autoFocus: false))
                 }
-            }
+            )
         }
     }
 
@@ -278,6 +322,7 @@ struct ContactHeaderCard: View {
                         Text(role)
                             .font(.footnote)
                             .foregroundStyle(HighContrastTint.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if let due = doc.dueDateString {
                         HStack(spacing: 4) {
@@ -286,6 +331,7 @@ struct ContactHeaderCard: View {
                         }
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(HighContrastTint.linkText)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(extra.prefix(3)) { prop in
                         Text("\(prop.key): \(prop.value)")
@@ -304,6 +350,7 @@ struct ContactHeaderCard: View {
 }
 
 struct NewContactSheet: View {
+    let onImportFromContacts: () -> Void
     let onCreate: (String, String, String, String, String) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -320,6 +367,15 @@ struct NewContactSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Button {
+                        onImportFromContacts()
+                        dismiss()
+                    } label: {
+                        Label("Import from Contacts", systemImage: "person.crop.circle.badge.plus")
+                    }
+                    .accessibilityIdentifier("new-contact-import-button")
+                }
                 Section("Person") {
                     TextField("Full name", text: $name)
                         .textContentType(.name)

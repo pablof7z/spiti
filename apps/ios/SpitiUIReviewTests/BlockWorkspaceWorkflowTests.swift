@@ -897,6 +897,98 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
     @MainActor
     private func audit(_ app: XCUIApplication, region: CGRect? = nil) throws {
+    @MainActor
+    func testContactsLongPressImportFromSystemPicker() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launch()
+
+        let contactsTab = app.tabBars.buttons["Contacts"]
+        XCTAssertTrue(contactsTab.waitForExistence(timeout: 10))
+        contactsTab.tap()
+
+        let addButton = app.buttons["add-contact-button"]
+        XCTAssertTrue(addButton.waitForExistence(timeout: 5))
+
+        // 1. Single tap still opens blank New Contact form immediately
+        addButton.tap()
+        XCTAssertTrue(app.textFields["new-contact-name"].waitForExistence(timeout: 5))
+        app.navigationBars["New Contact"].buttons["Cancel"].tap()
+        XCTAssertTrue(addButton.waitForExistence(timeout: 5))
+
+        let openContactsPicker: (Bool) -> Void = { captureMenu in
+            addButton.press(forDuration: 1.0)
+            let importMenuItem = app.buttons["Import from Contacts"].firstMatch
+            if importMenuItem.waitForExistence(timeout: 3) {
+                if captureMenu {
+                    self.capture("Contacts plus long-press menu", in: app)
+                }
+                importMenuItem.tap()
+            } else {
+                // At Accessibility Dynamic Type sizes, iOS's Large Content Viewer intercepts
+                // long-press on toolbar items and fires primaryAction (New Contact) on release.
+                // Verify the accessible Import from Contacts fallback row inside New Contact works.
+                let fallbackImport = app.buttons["new-contact-import-button"]
+                XCTAssertTrue(fallbackImport.waitForExistence(timeout: 5), app.debugDescription)
+                if captureMenu {
+                    self.capture("New Contact accessibility import fallback", in: app)
+                }
+                fallbackImport.tap()
+            }
+        }
+
+        // 2. Open system picker via long-press menu (or AXXXL New Contact fallback) and test Cancel
+        openContactsPicker(true)
+        let pickerCancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(pickerCancel.waitForExistence(timeout: 10), app.debugDescription)
+        capture("System Contacts picker", in: app)
+        pickerCancel.tap()
+        XCTAssertTrue(addButton.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["contact-row-crm/kate-bell.md"].exists)
+
+        // 3. Open system picker again -> select built-in synthetic contact "Kate Bell"
+        openContactsPicker(false)
+
+        let kateBellCell = app.cells.containing(.staticText, identifier: "Kate Bell").firstMatch
+        let kateBellText = app.staticTexts["Kate Bell"].firstMatch
+        if !kateBellCell.waitForExistence(timeout: 5) {
+            let bannerClose = app.buttons["Close"].firstMatch
+            if bannerClose.exists && bannerClose.isHittable {
+                bannerClose.tap()
+            }
+            if !kateBellCell.waitForExistence(timeout: 3) {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+                for _ in 0..<6 where !kateBellCell.exists && !kateBellText.exists {
+                    start.press(forDuration: 0.05, thenDragTo: end)
+                }
+            }
+        }
+        if kateBellCell.exists {
+            kateBellCell.tap()
+        } else {
+            XCTAssertTrue(kateBellText.waitForExistence(timeout: 5), app.debugDescription)
+            kateBellText.tap()
+        }
+
+        // 5. Picker dismisses and Spiti+ saves immediately and opens imported contact detail
+        XCTAssertTrue(app.navigationBars["Kate Bell"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["Call (555) 564-8583"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Email kate-bell@mac.com"].exists, app.debugDescription)
+        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
+        capture("Imported contact detail", in: app)
+        try audit(app)
+
+        // 6. Navigate back to Contacts list and verify imported row exists
+        app.buttons["nav-back-button"].firstMatch.tap()
+        XCTAssertTrue(addButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(scrollToFind(app.buttons["contact-row-crm/kate-bell.md"], in: app))
+        capture("Contacts list after import", in: app)
+        try audit(app)
+    }
+
         let navBarFrame = app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame : .zero
         let tabBarFrame = app.tabBars.firstMatch.exists ? app.tabBars.firstMatch.frame : .zero
         try app.performAccessibilityAudit { issue in
