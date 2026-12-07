@@ -185,8 +185,10 @@ final class BlockNoteEditorController: UIViewController,
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if autoFocus && !didAutoFocus && latestBody.isEmpty {
+        if autoFocus && !didAutoFocus {
             didAutoFocus = true
+            let endOffset = (textView.text as NSString?)?.length ?? 0
+            textView.selectedRange = NSRange(location: endOffset, length: 0)
             textView.becomeFirstResponder()
         }
     }
@@ -776,13 +778,6 @@ private struct DirectoryCardsFooterView: View {
         VStack(alignment: .leading, spacing: 12) {
             Divider()
                 .padding(.bottom, 4)
-
-            Text("Files in This Folder")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(HighContrastTint.secondaryText)
-                .textCase(.uppercase)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
 
             VStack(spacing: 10) {
                 ForEach(cards) { card in

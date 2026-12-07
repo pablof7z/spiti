@@ -545,7 +545,7 @@ struct WorkspaceDocumentScreen: View {
             parentPath: activePath,
             block: block,
             targetPath: target,
-            initialText: ""
+            initialText: "# \(label)\n"
         )
         onNavigate(.file(path: target, autoFocus: true))
     }

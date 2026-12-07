@@ -292,6 +292,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let dirCard = app.buttons["directory-card-3.md"]
         if !dirCard.isHittable { editor.swipeUp() }
         XCTAssertTrue(dirCard.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Files in This Folder"].exists)
         dirCard.tap()
         let inlinePhoto = app.buttons["inline-photo-card"].firstMatch
         XCTAssertTrue(inlinePhoto.waitForExistence(timeout: 5))
@@ -347,6 +348,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(properties.waitForExistence(timeout: 5))
         let childEditor = app.textViews["Note text"]
         XCTAssertTrue(childEditor.waitForExistence(timeout: 5))
+        XCTAssertTrue((childEditor.value as? String ?? "").contains("# item2"))
         if !app.keyboards.firstMatch.exists {
             childEditor.tap()
         }
@@ -359,6 +361,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertEqual(backButton.label, "item2")
         XCTAssertTrue(app.navigationBars.staticTexts["item-2-a"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars.staticTexts["item2"].waitForExistence(timeout: 5))
+        let nestedEditor = app.textViews["Note text"]
+        XCTAssertTrue(nestedEditor.waitForExistence(timeout: 5))
+        XCTAssertTrue((nestedEditor.value as? String ?? "").contains("# item 2 a"))
         if app.buttons["Dismiss keyboard"].exists {
             app.buttons["Dismiss keyboard"].tap()
         }
