@@ -43,6 +43,7 @@
 		CC242611CBFD93E274081B81 /* NotesInvite.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72D8BDFB0AA33B048940540E /* NotesInvite.swift */; };
 		CDD1E410AA77D41B34231214 /* NoteMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C2A4DECB88FCEABC1C98CCB /* NoteMarkdown.swift */; };
 		D13EA8A54D85DCD21FA115AC /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D54BB992BF458B9441DDD93 /* SettingsView.swift */; };
+		D37A55EA2EDECE88451A6372 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 99F55AAEA7A38C48694AC9ED /* Assets.xcassets */; };
 		DC56935D88B980CDA736EA64 /* InviteViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0496A8F6E470B73906E3C08 /* InviteViews.swift */; };
 		E19DA36656676FEA6B2CC46F /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3458991286D6012B91D19CED /* HomeView.swift */; };
 		F4084B24270E841669A52751 /* BlockNoteEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCF4035F9A081D072DD791BB /* BlockNoteEditor.swift */; };
@@ -90,6 +91,7 @@
 		7C335B0A25878BE715A35285 /* HouseholdNotesUIReviewTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = HouseholdNotesUIReviewTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		8DBB80DE1C53F41F07E4EA67 /* ContactsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactsView.swift; sourceTree = "<group>"; };
 		9371159C12EE3CBF5A55A659 /* NoteDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteDocument.swift; sourceTree = "<group>"; };
+		99F55AAEA7A38C48694AC9ED /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		9D54BB992BF458B9441DDD93 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		A0496A8F6E470B73906E3C08 /* InviteViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InviteViews.swift; sourceTree = "<group>"; };
 		A1DCBE84279EDE86FAE7EE5D /* SettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsTests.swift; sourceTree = "<group>"; };
@@ -186,6 +188,7 @@
 		A41D08C35668B77C580459B6 /* HouseholdNotes */ = {
 			isa = PBXGroup;
 			children = (
+				99F55AAEA7A38C48694AC9ED /* Assets.xcassets */,
 				CCF4035F9A081D072DD791BB /* BlockNoteEditor.swift */,
 				4A4262B59A68404228565E13 /* CollaboratorColor.swift */,
 				8DBB80DE1C53F41F07E4EA67 /* ContactsView.swift */,
@@ -323,6 +326,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D37A55EA2EDECE88451A6372 /* Assets.xcassets in Resources */,
 				773C53F91488A900766CF242 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
