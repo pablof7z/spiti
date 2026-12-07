@@ -246,6 +246,23 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", text))
                 .firstMatch.waitForExistence(timeout: 15))
         }
+        if let fixture = environment["NOTES_PEER_REVIEW_PRESENCE_DIR"] {
+            let people = app.buttons["People in this note"]
+            XCTAssertTrue(people.waitForExistence(timeout: 5))
+            capture("Online peer and live caret", in: app)
+            people.tap()
+            let editing = app.descendants(matching: .any)["Alex, editing"].firstMatch
+            XCTAssertTrue(editing.waitForExistence(timeout: 5))
+            capture("Online peer editing", in: app)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).tap()
+            XCTAssertTrue(people.waitForExistence(timeout: 5))
+
+            let signal = URL(fileURLWithPath: fixture).appendingPathComponent("leave")
+            try Data().write(to: signal, options: .atomic)
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: people)
+            wait(for: [gone], timeout: 5)
+            capture("Live peer departed", in: app)
+        }
         capture("Enrolled workspace", in: app)
     }
 

@@ -3,10 +3,14 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use loro::{ExportMode, LoroDoc, VersionVector};
 use rusqlite::{Connection, OptionalExtension, params};
+use tokio::sync::watch;
+
+use crate::{group::PEOPLE_ROOM, workspace::CATALOG_ROOM};
 
 pub struct CheckpointStore {
     db: Connection,
     author: u64,
+    access: watch::Sender<()>,
 }
 
 pub struct RoomCheckpoint {
@@ -81,7 +85,15 @@ impl CheckpointStore {
                 .ok()
                 .context("invalid local Loro peer ID")?,
         ) & i64::MAX as u64;
-        Ok(Self { db, author })
+        Ok(Self {
+            db,
+            author,
+            access: watch::Sender::new(()),
+        })
+    }
+
+    pub(crate) fn access_changes(&self) -> watch::Receiver<()> {
+        self.access.subscribe()
     }
 
     pub fn contains(&self, room: &str) -> Result<bool> {
@@ -275,6 +287,12 @@ impl CheckpointStore {
             )?;
         }
         transaction.commit()?;
+        if checkpoints
+            .iter()
+            .any(|(room, _)| matches!(*room, PEOPLE_ROOM | CATALOG_ROOM))
+        {
+            self.access.send_replace(());
+        }
         Ok(())
     }
 }

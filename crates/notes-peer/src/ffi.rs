@@ -178,6 +178,22 @@ impl LocalNotes {
             .edit(room, &name, editing, selection_start, selection_end);
     }
 
+    pub fn update_presence_selection(&self, start: Option<u32>, end: Option<u32>) {
+        self.peer.presence.select(start, end);
+    }
+
+    pub async fn start_presence(&self) -> Result<(), WorkspaceError> {
+        self.peer.start_presence(self.store.clone()).await
+    }
+
+    pub async fn wait_for_presence_change(&self, after: u64) -> u64 {
+        self.peer.presence.changed(after).await
+    }
+
+    pub fn interrupt_presence_wait(&self) {
+        self.peer.presence.interrupt_wait();
+    }
+
     pub fn collaborators(&self) -> Vec<PeerPresence> {
         self.peer.presence.visible()
     }

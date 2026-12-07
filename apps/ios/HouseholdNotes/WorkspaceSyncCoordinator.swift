@@ -16,6 +16,8 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     let sharingEnabled: Bool
     private var active = false
     private var running: Task<Void, Never>?
+    private var pausing: Task<Void, Never>?
+    private var presenceUpdates: Task<Void, Never>?
     private var wakeup: AsyncStream<Void>.Continuation?
     private var openPath: String?
     private var editing = false
@@ -44,10 +46,8 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     func stopSharing() async {
-        active = false
-        restart()
-        collaborators = []
-        await store.notes?.pause()
+        setActive(false)
+        await pausing?.value
     }
 
     private var localFixture: Bool {
@@ -86,14 +86,15 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     func setActive(_ active: Bool) {
         guard active != self.active else { return }
         self.active = active
-        restart()
         if !active {
-            collaborators = []
-            Task { [weak self] in
-                guard let self, !self.active else { return }
-                await self.store.notes?.pause()
+            let previous = pausing
+            let notes = store.notes
+            pausing = Task {
+                await previous?.value
+                await notes?.pause()
             }
         }
+        restart()
     }
 
     func showNote(_ path: String, editing: Bool, selection: Range<Int>? = nil) {
@@ -103,9 +104,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
             if reviewOverridePath != path {
                 liveMarkers = []
                 liveHighlights = []
-                if reviewOverridePath != nil {
-                    collaborators = []
-                }
+                collaborators = []
             }
         }
         openPath = path
@@ -121,7 +120,10 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     func updateLocalSelection(_ selection: Range<Int>?, for path: String) {
         guard openPath == path, selectionRange != selection else { return }
         selectionRange = selection
-        refreshActivity()
+        store.notes?.updatePresenceSelection(
+            start: selection.map { UInt32(clamping: $0.lowerBound) },
+            end: selection.map { UInt32(clamping: $0.upperBound) }
+        )
     }
 
     func recordLocalBodyEdit(from oldBody: String, to newBody: String, for path: String) {
@@ -145,8 +147,8 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     private func refreshActivity() {
-        let start = selectionRange.map { UInt32(max(0, $0.lowerBound)) }
-        let end = selectionRange.map { UInt32(max(0, $0.upperBound)) }
+        let start = selectionRange.map { UInt32(clamping: $0.lowerBound) }
+        let end = selectionRange.map { UInt32(clamping: $0.upperBound) }
         store.notes?.setOpenNote(
             path: active ? openPath : nil,
             name: store.displayName,
@@ -166,8 +168,15 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         liveHighlights = highlightsState.ranges
     }
 
+    private func applyPresence(from notes: LocalNotes) {
+        guard openPath != nil, reviewOverridePath == nil || reviewOverridePath != openPath else { return }
+        let peers = notes.collaborators()
+        guard collaborators != peers else { return }
+        collaborators = peers
+        updateLiveMarkers(from: peers)
+    }
+
     private func updateLiveMarkers(from peers: [PeerPresence]) {
-        guard reviewOverridePath == nil || reviewOverridePath != openPath else { return }
         let now = clock.now
         var nextMarkers: [LiveCollaboratorMarker] = []
         var activeEndpoints = Set<String>()
@@ -229,11 +238,45 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     private func restart() {
         running?.cancel()
         wakeup?.finish()
+        presenceUpdates?.cancel()
         refreshActivity()
-        guard sharingEnabled, active, let notes = store.notes, store.roster?.currentMember != nil else { return }
+        guard sharingEnabled, active, let notes = store.notes, store.roster?.currentMember != nil else {
+            collaborators = []
+            liveMarkers = []
+            lastPeerSelection.removeAll()
+            return
+        }
+        let previousPause = pausing
+        presenceUpdates = Task { [weak self] in
+            await previousPause?.value
+            guard !Task.isCancelled else { return }
+            self?.refreshActivity()
+            var revision: UInt64 = 0
+            while !Task.isCancelled {
+                do {
+                    try await notes.startPresence()
+                    break
+                } catch WorkspaceError.ApprovalRequired {
+                    return
+                } catch {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
+            }
+            while !Task.isCancelled {
+                self?.applyPresence(from: notes)
+                // UniFFI's suspended Rust future needs an explicit wake on cancellation.
+                revision = await withTaskCancellationHandler {
+                    await notes.waitForPresenceChange(after: revision)
+                } onCancel: {
+                    notes.interruptPresenceWait()
+                }
+            }
+        }
         let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         wakeup = continuation
         running = Task { [weak self] in
+            await previousPause?.value
+            guard !Task.isCancelled else { return }
             let timer = Task {
                 while !Task.isCancelled {
                     let interval: Duration = (self?.editing == true || !(self?.collaborators.isEmpty ?? true))
@@ -252,20 +295,20 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                     try await notes.synchronize()
                     try Task.checkCancellation()
                     try self.store.reload()
+                    self.refreshActivity()
                     self.status = self.store.hasPendingChanges ? .waiting : .synced
                 } catch WorkspaceError.ApprovalRequired {
                     self.status = .approvalRequired
+                    self.presenceUpdates?.cancel()
                     self.collaborators = []
                     self.liveMarkers = []
+                    self.lastPeerSelection.removeAll()
                     break
                 } catch {
                     if Task.isCancelled { break }
                     try? self.store.reload()
                     self.status = .waiting
                 }
-                let peers = notes.collaborators()
-                if self.collaborators != peers { self.collaborators = peers }
-                self.updateLiveMarkers(from: peers)
             }
         }
     }

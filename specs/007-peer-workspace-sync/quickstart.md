@@ -53,6 +53,16 @@ notes-kind2 serve ~/.local/share/household-notes-mac ~/Sync/household
 
 Verify that editing or creating a `.md` file inside `~/Sync/household` (for example in Obsidian) propagates to Kind2's Markdown directory and to the enrolled iPhone, and that edits on the iPhone appear atomically inside `~/Sync/household`.
 
+Use the live presence fixture to exercise the editor without household data. Run
+`cargo run --locked -p notes-peer --example presence_review -- /absolute/path/to/fresh-fixture`
+with `umask 077`. Pass the contents of its `invite` file to
+`testFreshPeerInviteAndNoteHandoff` as `NOTES_PEER_REVIEW_INVITE`, a fresh UUID as
+`NOTES_PEER_REVIEW_ID`, and the fixture directory as `NOTES_PEER_REVIEW_PRESENCE_DIR`.
+The test joins on the simulator, opens Notes, checks Alex's presence in the
+editor, then signals Alex's departure. Keep the fixture directory private and
+discard it after the run. The public-relay engine check is
+`cargo test --locked -p notes-peer presence_pushes_over_public_relay_with_direct_udp_disabled -- --ignored --nocapture`.
+
 ## Real-device scenarios
 
 | Scenario | Exercise | Expected result |
