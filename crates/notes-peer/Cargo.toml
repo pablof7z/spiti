@@ -37,6 +37,7 @@ unicode-normalization = "0.1"
 uuid = { version = "1", features = ["serde", "v4"] }
 
 [dev-dependencies]
+postcard = { version = "1.2", features = ["alloc"] }
 tempfile = "3"
 iroh = { version = "=1.6.0", features = ["test-utils"] }
 iroh-relay = { version = "=1.6.0", features = ["test-utils"] }

@@ -26,6 +26,9 @@ use crate::{
 const KIND: CrdtType = CrdtType::LoroEphemeralStore;
 const PUSH: &[u8] = b"push/1";
 const LEASE: Duration = Duration::from_secs(8);
+// Each ordered stream frame has its own temporary codec store. The stream
+// lease expires presence using local monotonic time, regardless of clock skew.
+const FRAME_STORE_TIMEOUT: i64 = i64::MAX;
 const HEARTBEAT: Duration = Duration::from_secs(2);
 const UPDATE_INTERVAL: Duration = Duration::from_millis(16);
 const PRESENCE_LIMIT: usize = 1024;
@@ -418,7 +421,7 @@ async fn send_update(
     room: &str,
     activity: Option<&Activity>,
 ) -> Result<BatchId> {
-    let ephemeral = EphemeralStore::new(8_000);
+    let ephemeral = EphemeralStore::new(FRAME_STORE_TIMEOUT);
     if let Some(activity) = activity {
         ephemeral.set("activity", LoroValue::from(serde_json::to_vec(activity)?));
     }
@@ -441,7 +444,7 @@ fn decode(bytes: &[u8]) -> Result<Option<Activity>> {
         bytes.len() <= PRESENCE_LIMIT,
         "presence update is too large"
     );
-    let ephemeral = EphemeralStore::new(8_000);
+    let ephemeral = EphemeralStore::new(FRAME_STORE_TIMEOUT);
     ephemeral
         .apply(bytes)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -458,5 +461,38 @@ fn decode(bytes: &[u8]) -> Result<Option<Activity>> {
         }
         None => Ok(None),
         _ => bail!("invalid presence"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presence_frames_are_independent_of_the_senders_wall_clock() -> Result<()> {
+        // The serialized Loro entry carries the sender's clock in milliseconds.
+        #[derive(Serialize)]
+        struct Entry {
+            key: &'static str,
+            value: Option<LoroValue>,
+            timestamp: i64,
+        }
+
+        let activity = Activity {
+            session: Uuid::nil(),
+            name: "Editor".into(),
+            editing: true,
+            selection_start: Some(12),
+            selection_end: Some(12),
+        };
+        let entry = Entry {
+            key: "activity",
+            value: Some(LoroValue::from(serde_json::to_vec(&activity)?)),
+            timestamp: 0,
+        };
+        let frame = postcard::to_allocvec(&vec![entry])?;
+
+        assert!(decode(&frame)? == Some(activity));
+        Ok(())
     }
 }

@@ -2745,6 +2745,7 @@ dependencies = [
  "loro",
  "loro-internal",
  "loro-protocol",
+ "postcard",
  "rusqlite",
  "serde",
  "serde_json",
