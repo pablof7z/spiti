@@ -44,23 +44,35 @@ async function main(): Promise<void> {
       return;
     }
     const token = process.env.HOUSEHOLD_TELEGRAM_TOKEN ?? '';
+    const brainDump = process.env.HOUSEHOLD_BRAIN_DUMP_CHAT_ID;
+    const brainDumpId = brainDump ? Number(brainDump) : undefined;
+    if (brainDumpId !== undefined && (!Number.isSafeInteger(brainDumpId) || brainDumpId >= 0)) {
+      throw new PilotError('invalid_brain_dump_chat');
+    }
     const enrollment = {
       botId: Number(process.env.HOUSEHOLD_BOT_ID), botUsername: (process.env.HOUSEHOLD_BOT_USERNAME ?? '').toLowerCase(),
       chatId: Number(process.env.HOUSEHOLD_ENROLL_CHAT_ID),
       owner: (process.env.HOUSEHOLD_ENROLL_OWNER ?? '').toLowerCase(), directory,
       provider: process.env.HOUSEHOLD_PROVIDER ?? 'ollama', model: process.env.HOUSEHOLD_MODEL ?? 'qwen2.5:1.5b',
     };
-    let capture: Capture | undefined;
+    const routes = new Map<number, Capture>();
     const activate = async (target: Configuration, persist: boolean) => {
-      const bot = new Telegram(target, token);
-      await bot.preflight();
+      if (brainDumpId === target.chatId || (brainDumpId !== undefined && target.provider !== 'ollama')) {
+        throw new PilotError('invalid_brain_dump_configuration');
+      }
+      const chatIds = brainDumpId === undefined ? [target.chatId] : [target.chatId, brainDumpId];
+      const destinations = chatIds.map(chatId => ({ chatId, bot: new Telegram({ ...target, chatId }, token) }));
+      await Promise.all(destinations.map(({ bot }) => bot.preflight()));
       const propose = piProposer(target.provider, target.model, process.env.HOUSEHOLD_MODEL_API_KEY ?? '');
       if (persist) writeFileSync(path, `${JSON.stringify(target, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
       store = new TaskStore(target);
       store.reconcile();
       if (!store.ready() && !store.state().paused) store.pause();
-      capture = new Capture(target, store, propose, text => bot.reply(text), async voice => transcribe(await bot.downloadVoice(voice)));
-      if (persist) await bot.reply(`Group configured. The pilot is paused. Use /resume@${target.botUsername} to start.`);
+      for (const { chatId, bot } of destinations) {
+        routes.set(chatId, new Capture(target, store, propose, text => bot.reply(text),
+          async voice => transcribe(await bot.downloadVoice(voice)), undefined, chatId));
+      }
+      if (persist) await destinations[0].bot.reply(`Group configured. The pilot is paused. Use /resume@${target.botUsername} to start.`);
     };
     if (config) await activate(config, false);
     else {
@@ -71,16 +83,20 @@ async function main(): Promise<void> {
       await new Telegram(enrollment, token).preflight();
     }
     const server = webhook(process.env.HOUSEHOLD_WEBHOOK_SECRET ?? '', async update => {
-      if (capture) return capture.handle(update);
+      if (routes.size) {
+        const chatId = update.message?.chat?.id;
+        if (typeof chatId === 'number') await routes.get(chatId)?.handle(update);
+        return;
+      }
       const target = enroll(update, enrollment);
       if (target) {
         try { await activate(target, true); }
         catch (error) {
-          if (existsSync(path) && !capture) setImmediate(() => process.kill(process.pid, 'SIGTERM'));
+          if (existsSync(path) && !routes.size) setImmediate(() => process.kill(process.pid, 'SIGTERM'));
           throw error;
         }
       }
-    }, () => capture !== undefined);
+    }, () => routes.size > 0);
     const port = Number(process.env.HOUSEHOLD_WEBHOOK_PORT ?? 3417);
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new PilotError('invalid_webhook_port');
     const stopped = new Promise<void>((done, reject) => {

@@ -5,6 +5,7 @@ import { fingerprint, parseConfiguration } from '../src/config.ts';
 import { TaskStore } from '../src/task-store.ts';
 import { Capture } from '../src/capture.ts';
 import type { AgentInput } from '../src/propose.ts';
+import type { Propose } from '../src/propose.ts';
 import type { Delivery, Update, Voice } from '../src/telegram.ts';
 
 export const body = 'Refill the guest-room water jug';
@@ -23,14 +24,23 @@ export function fixture(delivery: (text: string) => Delivery = () => 'acknowledg
   const outputs: string[] = [];
   const modelInputs: AgentInput[] = [];
   const voiceInputs: Voice[] = [];
-  const bot = new Capture(config, store, async input => {
+  const propose: Propose = async input => {
     modelInputs.push(input);
     const { text } = input;
+    if (text === 'The jug is on the shelf.') return { kind: 'ignore' };
     return text === body ? { kind: 'propose', summary: text, owner: 'Sam' } : { kind: 'clarify', reason: 'ambiguous_details' };
-  }, async text => { outputs.push(text); return delivery(text); }, async voice => {
+  };
+  const transcribe = async (voice: Voice) => {
     voiceInputs.push(voice);
     return transcript;
-  }, () => now);
+  };
+  const bot = new Capture(config, store, propose, async text => { outputs.push(text); return delivery(text); }, transcribe, () => now);
+  const brainDumpId = -5550001250;
+  const brainDumpOutputs: string[] = [];
+  const brainDump = new Capture(config, store, propose, async text => {
+    brainDumpOutputs.push(text);
+    return delivery(text);
+  }, transcribe, () => now, brainDumpId);
   const update = (id: number, text: string, changes: Partial<NonNullable<Update['message']>> = {}): Update => ({
     update_id: id, message: {
       message_id: id, date: text.startsWith('/resume') ? now : now + 1, chat: { id: config.chatId, type: 'supergroup' },
@@ -39,5 +49,10 @@ export function fixture(delivery: (text: string) => Delivery = () => 'acknowledg
     },
   });
   const send = (id: number, text: string, changes?: Partial<NonNullable<Update['message']>>) => bot.handle(update(id, text, changes));
-  return { directory, path, config, store, bot, outputs, modelInputs, voiceInputs, update, send, close: () => { store.close(); rmSync(directory, { recursive: true, force: true }); } };
+  const sendBrainDump = (id: number, text: string, changes?: Partial<NonNullable<Update['message']>>) =>
+    brainDump.handle(update(id, text, { chat: { id: brainDumpId, type: 'group' }, ...changes }));
+  return {
+    directory, path, config, store, bot, outputs, modelInputs, voiceInputs, update, send, brainDumpOutputs, sendBrainDump,
+    close: () => { store.close(); rmSync(directory, { recursive: true, force: true }); },
+  };
 }

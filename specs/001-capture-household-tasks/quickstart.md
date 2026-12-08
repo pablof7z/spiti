@@ -1,6 +1,8 @@
 # Quickstart: Verify household task capture
 
-Live task commands run only in the authorized Telegram group. The shared Telegram bot delivers updates to the permanent Kind2 webhook.
+Live task commands run in the configured Telegram groups. The shared bot delivers updates to the Kind2 webhook.
+
+Set `HOUSEHOLD_BRAIN_DUMP_CHAT_ID` in the service environment to enable the dedicated Brain dump group alongside Household Mgmt. The bot needs visibility into ordinary messages in that group. Use local Ollama. Plain text and voice notes from authorized requesters can reach Pi without a command. Task confirmations must come from the group that received the preview.
 
 Voice capture uses `/usr/bin/ffmpeg` and multilingual Whisper Base on Kind2. Install whisper.cpp `v1.8.3` as `/opt/household-telegram/whisper/whisper-cli` and the [multilingual Base model](https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin) as `/opt/household-telegram/whisper/base.bin`. Use the local Ollama provider for voice capture.
 

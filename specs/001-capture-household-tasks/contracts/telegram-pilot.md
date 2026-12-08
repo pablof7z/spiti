@@ -2,12 +2,12 @@
 
 ## Routing and commands
 
-The HTTPS webhook authenticates Telegram using `X-Telegram-Bot-Api-Secret-Token`. The shared bot may receive updates from both groups. Accept new messages in the configured supergroup with topics disabled. Route by the supergroup ID. Require an actual human sender and numeric role membership. Commands use a leading Telegram `bot_command` entity and the configured bot username. Other chats, edited messages, anonymous `sender_chat`, other bots, and out-of-scope text are ignored. Telegram may deliver some ignored content to the transport. It is discarded before Pi use or storage. Always send to the configured group, with no route fallback.
+The HTTPS webhook authenticates Telegram using `X-Telegram-Bot-Api-Secret-Token`. Route new messages by exact chat ID to Household Mgmt or the optional Brain dump group. Require a human sender and numeric role membership. Commands use a leading Telegram `bot_command` entity and the configured bot username. Discard other chats, edited messages, anonymous `sender_chat`, other bots, and out-of-scope text before model use or storage. Send replies to the originating group. Accept confirmation and decline in the same group as the preview. Both groups use the same local task record and pause state.
 
 | Command | Role | Visible outcome in the designated group |
 | --- | --- | --- |
 | `/setup@<bot>` | Designated owner, or an operator after enrollment | Enrolls the configured group and starts paused. A repeat in that group reports its existing status. |
-| `/capture@<bot> <agreed task>` | Request | For approved fixture text, shows one immutable task preview and its opaque reference, or asks the requester to supply a new, complete capture with clearer wording. If the disclosure is unapproved, gives a generic explanation without calling Pi or echoing the text. |
+| `/capture@<bot> <agreed task>` | Request | Shows a preview or asks for clarification. Household Mgmt accepts approved fixture text. Brain dump accepts typed requests and plain notes, with local Pi. |
 | `/confirm@<bot> <reference>` | Confirm | Applies an eligible, previously displayed proposal once. Returns the confirmed outcome or an actionable fixture-safe failure. Repeating confirmation for an applied reference returns saved status without writing. |
 | `/decline@<bot> <reference>` | Confirm | Closes a pending proposal without a write. |
 | `/pause@<bot>` | Operate | Acknowledges durable pause and invalidates proposals that have not been applied. The webhook remains available while paused. |

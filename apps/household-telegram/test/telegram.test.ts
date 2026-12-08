@@ -29,6 +29,8 @@ test('Telegram verifies and replies to the configured supergroup', async t => {
   assert.deepEqual(calls, ['getMe', 'getChat', 'sendMessage']);
   replyChatId -= 1;
   assert.equal(await bot.reply('A task response'), 'unknown');
+  group = { ...group, type: 'group' };
+  await bot.preflight();
   group = { ...group, id: f.config.chatId - 1 };
   await assert.rejects(bot.preflight(), /telegram_403/);
   group = { ...group, id: f.config.chatId, is_forum: true };

@@ -74,7 +74,9 @@ export class Telegram {
       throw new TelegramError(401);
     }
     const chat = await this.call<{ id: number; type: string; is_forum?: boolean }>('getChat', { chat_id: this.config.chatId }, 10_000);
-    if (chat.id !== this.config.chatId || chat.type !== 'supergroup' || chat.is_forum === true) throw new TelegramError(403);
+    if (chat.id !== this.config.chatId || !['group', 'supergroup'].includes(chat.type) || chat.is_forum === true) {
+      throw new TelegramError(403);
+    }
   }
 
   async downloadVoice(voice: Voice): Promise<Buffer> {

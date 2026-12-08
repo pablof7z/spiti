@@ -77,3 +77,25 @@ test('authorized voice notes reach Pi once with speech-to-text provenance and re
   await f.send(6, `/confirm@fixturebot ${id}`);
   assert.match(readFileSync(f.path, 'utf8'), new RegExp(id));
 });
+
+test('Brain dump accepts local text and voice, with confirmation confined to the source group', async t => {
+  const f = fixture(() => 'acknowledged', 'The jug is on the shelf.'); t.after(f.close);
+  await f.send(1, '/resume@fixturebot');
+  await f.send(2, body);
+  await f.sendBrainDump(2, body, { from: { id: 11, is_bot: false } });
+  assert.equal(f.modelInputs.length, 0);
+  await f.sendBrainDump(3, 'The jug is on the shelf.');
+  await f.sendBrainDump(4, '', { voice: { file_id: 'telegram-file', duration: 6 } });
+  assert.deepEqual(f.brainDumpOutputs, []);
+  assert.deepEqual(f.modelInputs.map(input => input.source), ['telegram_text_note', 'telegram_voice_stt']);
+  await f.sendBrainDump(5, body);
+  assert.match(f.brainDumpOutputs.at(-1) ?? '', /Proposed task/);
+  assert.equal(f.outputs.length, 1);
+  const { id } = f.store.status().proposals[0];
+  await f.send(6, `/confirm@fixturebot ${id}`);
+  assert.equal(f.store.proposal(id)?.state, 'pending');
+  assert.equal(readFileSync(f.path, 'utf8'), '# Household tasks\n');
+  await f.sendBrainDump(6, `/confirm@fixturebot ${id}`);
+  assert.equal(f.store.proposal(id)?.state, 'applied');
+  assert.match(f.brainDumpOutputs.at(-1) ?? '', /Saved task/);
+});

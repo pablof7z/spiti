@@ -1,7 +1,7 @@
 import { fingerprint } from './config.ts';
 import type { Configuration } from './config.ts';
 import { describeTask, TaskStore } from './task-store.ts';
-import type { Propose, Task } from './propose.ts';
+import type { AgentInput, Propose, Task } from './propose.ts';
 import { maxVoiceSeconds } from './telegram.ts';
 import type { Reply, Update, Voice } from './telegram.ts';
 
@@ -17,9 +17,11 @@ export class Capture {
   private readonly transcribe: (voice: Voice) => Promise<string>;
   private readonly seconds: () => number;
   private readonly started: number;
+  private readonly chatId: number;
 
   constructor(config: Configuration, store: TaskStore, propose: Propose, reply: Reply,
-    transcribe: (voice: Voice) => Promise<string>, seconds = () => Math.floor(Date.now() / 1000)) {
+    transcribe: (voice: Voice) => Promise<string>, seconds = () => Math.floor(Date.now() / 1000),
+    chatId = config.chatId) {
     this.config = config;
     this.store = store;
     this.propose = propose;
@@ -27,31 +29,42 @@ export class Capture {
     this.transcribe = transcribe;
     this.seconds = seconds;
     this.started = seconds();
+    this.chatId = chatId;
   }
 
   async handle(update: Update): Promise<void> {
     const message = update.message;
     const config = this.config;
-    if (!message || message.chat?.id !== config.chatId || message.chat.type !== 'supergroup' ||
+    if (!message || message.chat?.id !== this.chatId || !['group', 'supergroup'].includes(message.chat.type) ||
       message.sender_chat !== undefined || !message.from || message.from.is_bot !== false ||
       !Number.isSafeInteger(message.from.id) || !Number.isSafeInteger(message.message_id) || message.message_id < 1 ||
       !Number.isSafeInteger(message.date)) return;
     const voice = message.voice;
-    if (voice && config.provider !== 'ollama') return;
+    const brainDump = this.chatId !== config.chatId;
+    if ((voice || brainDump) && config.provider !== 'ollama') return;
     let kind = 'capture';
     let argument = '';
+    let source: AgentInput['source'] = voice ? 'telegram_voice_stt' : 'typed_command';
     if (!voice) {
-      if (typeof message.text !== 'string' || !Array.isArray(message.entities)) return;
-      const tag = message.entities.find(entity => entity?.type === 'bot_command' && entity.offset === 0);
-      if (!tag || !Number.isInteger(tag.length) || tag.length < 1) return;
-      const command = commands.exec(message.text.slice(0, tag.length));
-      const suffix = message.text.slice(tag.length);
-      if (!command || command[2].toLowerCase() !== config.botUsername || (suffix && !/^\s/u.test(suffix))) return;
-      kind = command[1].slice(1).toLowerCase();
-      argument = suffix.trim();
+      if (typeof message.text !== 'string') return;
+      const tag = Array.isArray(message.entities) && message.entities.find(entity => entity?.type === 'bot_command' && entity.offset === 0);
+      if (tag) {
+        if (!Number.isInteger(tag.length) || tag.length < 1) return;
+        const command = commands.exec(message.text.slice(0, tag.length));
+        const suffix = message.text.slice(tag.length);
+        if (!command || command[2].toLowerCase() !== config.botUsername || (suffix && !/^\s/u.test(suffix))) return;
+        kind = command[1].slice(1).toLowerCase();
+        argument = suffix.trim();
+      } else {
+        if (!brainDump || message.text.startsWith('/')) return;
+        argument = message.text.trim();
+        if (!argument) return;
+        source = 'telegram_text_note';
+      }
     }
     const actor = message.from.id;
-    const key = `${config.botId}:${config.chatId}:${message.message_id}`;
+    const prefix = `${config.botId}:${this.chatId}:`;
+    const key = prefix + message.message_id;
     if (this.store.seen(key)) return;
     const mark = (disposition: string, reason: string, proposalId?: string) => {
       this.store.record({ messageKey: key, kind, disposition, reason, proposalId, at: this.seconds() });
@@ -62,7 +75,7 @@ export class Capture {
       if (argument) return;
       mark('completed', 'already_configured');
       const status = this.store.state().paused ? `Paused. Use /resume@${config.botUsername} to start.` : 'The pilot is active.';
-      await this.reply(`This topic is configured. ${status}`);
+      await this.reply(`This group is configured. ${status}`);
       return;
     }
     if (kind === 'pause' || kind === 'resume') {
@@ -82,9 +95,14 @@ export class Capture {
     if (state.paused || message.date <= state.earliestMessage) { mark('blocked', 'paused_or_stale'); return; }
     if (kind === 'capture') {
       if (this.store.hasProposal(key)) { mark('replayed', 'request_already_handled'); return; }
-      if (!voice && (!argument || argument.length > 160 || !config.approvedFingerprints.includes(fingerprint(argument)))) {
+      if (!brainDump && !voice && (!argument || argument.length > 160 || !config.approvedFingerprints.includes(fingerprint(argument)))) {
         mark('blocked', 'fixture_not_approved');
         await this.reply('That capture is outside the approved capture examples. Use an approved example.');
+        return;
+      }
+      if (brainDump && !voice && (!argument || argument.length > (source === 'typed_command' ? 160 : 4096))) {
+        mark('blocked', 'invalid_text_capture');
+        await this.reply('Please send a shorter task request.');
         return;
       }
       if (!this.store.ready()) {
@@ -112,7 +130,7 @@ export class Capture {
         }
       }
       try {
-        const suggestion = await this.propose({ text: argument, source: voice ? 'telegram_voice_stt' : 'typed_command' });
+        const suggestion = await this.propose({ text: argument, source });
         if (suggestion.kind === 'ignore') {
           mark('ignored', 'no_task_request');
           return;
@@ -153,7 +171,7 @@ export class Capture {
       return;
     }
     const proposal = this.store.proposal(argument);
-    if (!proposal) {
+    if (!proposal?.requestKey.startsWith(prefix)) {
       mark('blocked', 'unknown_reference');
       await this.reply('No matching proposal.');
       return;
