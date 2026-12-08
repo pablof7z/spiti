@@ -20,6 +20,7 @@ private enum UIReviewScenario: String {
     case fileCardsShowcase = "file-cards-showcase"
     case unifiedHomeShowcase = "unified-home-showcase"
     case changesShowcase = "changes-showcase"
+    case calendarShowcase = "calendar-showcase"
 }
 
 private final class SimulatedWorkspaceSaveFault {
@@ -234,7 +235,8 @@ struct SpitiApp: App {
                 || scenario == .todosShowcase
                 || scenario == .fileCardsShowcase
                 || scenario == .unifiedHomeShowcase
-                || scenario == .changesShowcase,
+                || scenario == .changesShowcase
+                || scenario == .calendarShowcase,
                store.groupName == nil,
                let notes = store.notes {
                 try? store.setDisplayName("Alex")
@@ -492,6 +494,57 @@ struct SpitiApp: App {
                 store.setReviewModifiedAt(now.addingTimeInterval(-3600), for: "3.md")
                 store.setReviewModifiedAt(now.addingTimeInterval(-600), for: "projects/project1.md")
                 store.setReviewModifiedAt(now.addingTimeInterval(-60), for: "crm/maria-garcia.md")
+            }
+            if reviewScenario == .calendarShowcase, store.paths.isEmpty {
+                let calendar = Calendar.current
+                let now = Date()
+                let todayISO = NoteDocument.formatISODate(now, calendar: calendar)
+                let yesterdayISO = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: -1, to: now) ?? now, calendar: calendar)
+                let tomorrowISO = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: now) ?? now, calendar: calendar)
+                let inThreeDaysISO = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 3, to: now) ?? now, calendar: calendar)
+
+                store.edit("README.md", text: """
+                # Household Home
+                [[calendar:|Open Calendar]] · [[todo:|Open Todos]]
+                """)
+                store.edit("events/family-dinner.md", text: """
+                ---
+                date: \(todayISO)
+                icon: "🍝"
+                ---
+                # Family Dinner
+                Cooking pasta together #family
+                """)
+                store.edit("meetings/plumber-visit.md", text: """
+                ---
+                date-range: \(todayISO) 10:00 to \(todayISO) 11:30
+                ---
+                # Plumber Visit
+                Check kitchen faucet #home
+                """)
+                store.edit("bills/water-bill.md", text: """
+                ---
+                due: \(yesterdayISO)
+                ---
+                # Water Bill
+                Pay utility invoice #bills
+                """)
+                store.edit("trips/island-weekend.md", text: """
+                ---
+                date-range: \(tomorrowISO) to \(inThreeDaysISO)
+                icon: "⛴️"
+                ---
+                # Island Weekend
+                Ferry and cabin stay #travel #family
+                """)
+                store.edit("crm/maria-garcia.md", text: """
+                ---
+                due: \(todayISO)
+                "role": "Plumber"
+                ---
+                # Maria Garcia
+                Confirm faucet gasket #home
+                """)
             }
             if reviewScenario == .changesShowcase, store.paths.isEmpty {
                 let now = Date()

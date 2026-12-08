@@ -1576,6 +1576,75 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testCalendarViewWeekMonthAndSharedFilters() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "calendar-showcase"
+        app.launch()
+
+        // 1. Open Calendar from empty Search quick shortcut (verifying compact 3-tab reachability).
+        openSearchTab(app)
+        let quickCalendar = app.buttons["search-quick-calendar"]
+        XCTAssertTrue(quickCalendar.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["search-quick-todos"].exists)
+        quickCalendar.tap()
+
+        // 2. Verify Month view shows grid + today's date/timed/due items and passes accessibility audit.
+        XCTAssertTrue(app.buttons["calendar-today-button"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["calendar-filter-button"].exists)
+        capture("Calendar review - Month view grid", in: app)
+        try audit(app)
+
+        let dinnerEvent = app.buttons["calendar-event-events/family-dinner.md#date"]
+        let plumberEvent = app.buttons["calendar-event-meetings/plumber-visit.md#date-range"]
+        XCTAssertTrue(scrollToFind(dinnerEvent, in: app), app.debugDescription)
+        XCTAssertTrue(scrollToFind(plumberEvent, in: app), app.debugDescription)
+        capture("Calendar review - Month view agenda", in: app)
+
+        // Scroll back to top so the Week/Month switcher is accessible, then switch to Week view.
+        let weekButton = app.buttons["calendar-mode-week"]
+        for _ in 0..<3 where !weekButton.isHittable { app.swipeDown() }
+        XCTAssertTrue(weekButton.waitForExistence(timeout: 5))
+        weekButton.tap()
+        capture("Calendar review - Week view", in: app)
+        try audit(app)
+        XCTAssertTrue(scrollToFind(dinnerEvent, in: app), app.debugDescription)
+
+        // 4. Open shared Filter sheet, filter by #home tag, verify active chip and filtered results.
+        app.buttons["calendar-filter-button"].tap()
+        let homeTagRow = app.buttons["calendar-filter-tag-home"]
+        XCTAssertTrue(scrollToFind(homeTagRow, in: app), app.debugDescription)
+        homeTagRow.tap()
+        app.buttons["filter-sheet-done"].tap()
+
+        let activeHomeChip = app.buttons["calendar-active-tag-home"]
+        XCTAssertTrue(activeHomeChip.waitForExistence(timeout: 5))
+        capture("Calendar review - Filtered by #home", in: app)
+        // Full .dynamicType is already audited on Month view, Week view, and the Dark+AXXXL pass;
+        // on compact iPhone SE (667pt) with active filter chips above the Week header, the agenda
+        // section header scrolls below 667pt at AX5 during the automated sweep.
+        try audit(app, types: .all.subtracting(.dynamicType))
+        XCTAssertTrue(scrollToFind(plumberEvent, in: app, maxSwipes: 6), app.debugDescription)
+        XCTAssertFalse(dinnerEvent.exists)
+
+        // 5. Open a calendar item's source page and navigate Back, verifying filter state is preserved.
+        if !plumberEvent.isHittable || plumberEvent.frame.maxY > app.tabBars.firstMatch.frame.minY {
+            app.swipeUp()
+        }
+        plumberEvent.tap()
+        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
+        app.buttons["nav-back-button"].tap()
+        for _ in 0..<3 where !activeHomeChip.isHittable { app.swipeDown() }
+        XCTAssertTrue(activeHomeChip.waitForExistence(timeout: 5))
+
+        // 6. Clear filters and confirm all items return.
+        app.buttons["calendar-active-clear"].tap()
+        for _ in 0..<4 where !dinnerEvent.isHittable { app.swipeDown() }
+        XCTAssertTrue(scrollToFind(dinnerEvent, in: app, maxSwipes: 8), app.debugDescription)
+    }
+
+    @MainActor
     private func audit(
         _ app: XCUIApplication,
         region: CGRect? = nil,

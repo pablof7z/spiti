@@ -66,6 +66,8 @@ enum NotePropertiesView {
         case remove(key: String)
         case setPerson(field: NoteDocument.PersonField, reference: String?)
         case setDueDate(String?)
+        case setCalendarDate(String?)
+        case setDateRange(WorkspaceDateRange?)
         case setIcon(String?)
 
         func applying(to source: String) throws -> String {
@@ -79,6 +81,10 @@ enum NotePropertiesView {
                 return try document.settingPerson(field, reference: reference)
             case .setDueDate(let isoDate):
                 return try document.settingDueDate(isoDate)
+            case .setCalendarDate(let isoDate):
+                return try document.settingCalendarDate(isoDate)
+            case .setDateRange(let range):
+                return try document.settingDateRange(range)
             case .setIcon(let icon):
                 return try document.settingIcon(icon)
             }
@@ -88,6 +94,8 @@ enum NotePropertiesView {
 
 private enum PropertyValueKind: Equatable {
     case due
+    case date
+    case dateRange
     case person(NoteDocument.PersonField)
     case phone
     case email
@@ -98,6 +106,12 @@ private enum PropertyValueKind: Equatable {
         let normalized = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if normalized == "due" {
             return .due
+        }
+        if normalized == "date" {
+            return .date
+        }
+        if normalized == "date-range" {
+            return .dateRange
         }
         if normalized == "created by" {
             return .person(.createdBy)
@@ -145,6 +159,9 @@ struct InlinePropertiesPanel: View {
     @State private var draftKey = ""
     @State private var draftValue = ""
     @State private var draftDate = Date()
+    @State private var draftRangeStart = Date()
+    @State private var draftRangeEnd = Calendar.current.date(byAdding: .hour, value: 1, to: Date()) ?? Date()
+    @State private var draftRangeHasTime = false
     @State private var pendingDeleteTitle: String?
     @State private var pendingDeleteAction: (() -> Void)?
     @State private var issue: String?
@@ -157,12 +174,16 @@ struct InlinePropertiesPanel: View {
 
     private enum DisplayRow: Identifiable {
         case due
+        case date
+        case dateRange
         case person(NoteDocument.PersonField)
         case custom(NoteDocument.Property)
 
         var id: String {
             switch self {
             case .due: return "builtin-due"
+            case .date: return "builtin-date"
+            case .dateRange: return "builtin-date-range"
             case .person(let field): return "builtin-\(field.rawValue.lowercased())"
             case .custom(let prop): return "custom-\(prop.id)"
             }
@@ -269,6 +290,12 @@ struct InlinePropertiesPanel: View {
             if document.dueDate != nil || !document.canEditDueDate {
                 result.append(.due)
             }
+            if document.calendarDate != nil || !document.canEditCalendarDate {
+                result.append(.date)
+            }
+            if document.dateRange != nil || !document.canEditDateRange {
+                result.append(.dateRange)
+            }
             if document.assignedTo != nil || !document.canEditPerson(.assignedTo) {
                 result.append(.person(.assignedTo))
             }
@@ -278,6 +305,12 @@ struct InlinePropertiesPanel: View {
         } else {
             if document.dueDate != nil || !document.canEditDueDate {
                 result.append(.due)
+            }
+            if document.calendarDate != nil || !document.canEditCalendarDate {
+                result.append(.date)
+            }
+            if document.dateRange != nil || !document.canEditDateRange {
+                result.append(.dateRange)
             }
             if document.assignedTo != nil || !document.canEditPerson(.assignedTo) {
                 result.append(.person(.assignedTo))
@@ -297,6 +330,10 @@ struct InlinePropertiesPanel: View {
         switch row {
         case .due:
             dueRow(document)
+        case .date:
+            calendarDateRow(document)
+        case .dateRange:
+            dateRangeRow(document)
         case .person(let field):
             personRow(field, document: document)
         case .custom(let property):
@@ -350,6 +387,140 @@ struct InlinePropertiesPanel: View {
             }
         }
         return propertyRowLayout(key: keyLabel, value: valueControl)
+    }
+
+    private func calendarDateRow(_ document: NoteDocument) -> some View {
+        let keyLabel = propertyKeyLabel(
+            title: "Date",
+            canDelete: !isReadOnly && document.canEditCalendarDate
+        ) {
+            apply(.setCalendarDate(nil))
+        }
+        let valueControl = Group {
+            if !document.canEditCalendarDate {
+                Text("Preserved")
+                    .font(.subheadline)
+                    .foregroundStyle(HighContrastTint.secondaryText)
+            } else if let currentDate = document.calendarDate {
+                if isReadOnly {
+                    Text(currentDate.formatted(date: .abbreviated, time: .omitted))
+                        .font(.subheadline)
+                        .foregroundStyle(Color(.label))
+                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                } else {
+                    HStack(spacing: 6) {
+                        DatePicker(
+                            "Date",
+                            selection: Binding(
+                                get: { currentDate },
+                                set: { apply(.setCalendarDate(NoteDocument.formatISODate($0))) }
+                            ),
+                            displayedComponents: .date
+                        )
+                        .labelsHidden()
+                        .accessibilityIdentifier("calendar-date-picker")
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+        return propertyRowLayout(key: keyLabel, value: valueControl)
+    }
+
+    private func dateRangeRow(_ document: NoteDocument) -> some View {
+        let keyLabel = propertyKeyLabel(
+            title: "Date range",
+            canDelete: !isReadOnly && document.canEditDateRange
+        ) {
+            apply(.setDateRange(nil))
+        }
+        let valueControl = Group {
+            if !document.canEditDateRange {
+                Text("Preserved")
+                    .font(.subheadline)
+                    .foregroundStyle(HighContrastTint.secondaryText)
+            } else if let range = document.dateRange {
+                if isReadOnly {
+                    Text(formattedDateRangeSummary(range))
+                        .font(.subheadline)
+                        .foregroundStyle(Color(.label))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        let components: DatePickerComponents = range.hasTime ? [.date, .hourAndMinute] : .date
+                        DatePicker(
+                            "Start",
+                            selection: Binding(
+                                get: { range.start },
+                                set: { newStart in
+                                    let adjustedEnd = max(range.end, newStart)
+                                    apply(.setDateRange(WorkspaceDateRange(start: newStart, end: adjustedEnd, hasTime: range.hasTime)))
+                                }
+                            ),
+                            displayedComponents: components
+                        )
+                        .font(.subheadline)
+                        .accessibilityIdentifier("date-range-start-picker")
+
+                        DatePicker(
+                            "End",
+                            selection: Binding(
+                                get: { range.end },
+                                set: { newEnd in
+                                    let clampedEnd = max(newEnd, range.start)
+                                    apply(.setDateRange(WorkspaceDateRange(start: range.start, end: clampedEnd, hasTime: range.hasTime)))
+                                }
+                            ),
+                            in: range.start...,
+                            displayedComponents: components
+                        )
+                        .font(.subheadline)
+                        .accessibilityIdentifier("date-range-end-picker")
+
+                        Toggle(
+                            "Include time",
+                            isOn: Binding(
+                                get: { range.hasTime },
+                                set: { includeTime in
+                                    let cal = Calendar.current
+                                    if includeTime {
+                                        let startWithTime = cal.date(bySettingHour: 9, minute: 0, second: 0, of: range.start) ?? range.start
+                                        let baseEnd = max(range.end, startWithTime)
+                                        let endWithTime: Date
+                                        if cal.isDate(startWithTime, inSameDayAs: baseEnd) {
+                                            endWithTime = cal.date(byAdding: .hour, value: 1, to: startWithTime) ?? baseEnd
+                                        } else {
+                                            endWithTime = cal.date(bySettingHour: 17, minute: 0, second: 0, of: baseEnd) ?? baseEnd
+                                        }
+                                        apply(.setDateRange(WorkspaceDateRange(start: startWithTime, end: max(endWithTime, startWithTime), hasTime: true)))
+                                    } else {
+                                        let startDay = cal.startOfDay(for: range.start)
+                                        let endDay = max(startDay, cal.startOfDay(for: range.end))
+                                        apply(.setDateRange(WorkspaceDateRange(start: startDay, end: endDay, hasTime: false)))
+                                    }
+                                }
+                            )
+                        )
+                        .font(.footnote)
+                        .tint(Color.spitiAccent)
+                        .accessibilityIdentifier("date-range-time-toggle")
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+        return propertyRowLayout(key: keyLabel, value: valueControl)
+    }
+
+    private func formattedDateRangeSummary(_ range: WorkspaceDateRange) -> String {
+        if range.hasTime {
+            return "\(range.start.formatted(date: .abbreviated, time: .shortened)) – \(range.end.formatted(date: .abbreviated, time: .shortened))"
+        }
+        if Calendar.current.isDate(range.start, inSameDayAs: range.end) {
+            return range.start.formatted(date: .abbreviated, time: .omitted)
+        }
+        return "\(range.start.formatted(date: .abbreviated, time: .omitted)) – \(range.end.formatted(date: .abbreviated, time: .omitted))"
     }
 
     private func personRow(_ field: NoteDocument.PersonField, document: NoteDocument) -> some View {
@@ -525,6 +696,9 @@ struct InlinePropertiesPanel: View {
                 draftKey = ""
                 draftValue = ""
                 draftDate = Date()
+                draftRangeStart = Calendar.current.startOfDay(for: Date())
+                draftRangeEnd = draftRangeStart
+                draftRangeHasTime = false
                 isAddingProperty = true
                 DispatchQueue.main.async {
                     focusedDraftField = .key
@@ -546,12 +720,14 @@ struct InlinePropertiesPanel: View {
     private func availableSuggestions(for document: NoteDocument) -> [String] {
         var existing = Set(document.customProperties.map(\.id))
         if document.dueDate != nil { existing.insert("due") }
+        if document.calendarDate != nil { existing.insert("date") }
+        if document.dateRange != nil { existing.insert("date-range") }
         if document.assignedTo != nil { existing.insert("assigned to") }
         if document.createdBy != nil { existing.insert("created by") }
 
         let base = isContact
-            ? ["Role", "Phone", "Email", "Company", "Address", "Website", "Due", "Assigned to", "Created by"]
-            : ["Due", "Assigned to", "Created by", "Status", "Role", "Phone", "Email"]
+            ? ["Role", "Phone", "Email", "Company", "Address", "Website", "Date", "Due", "date-range", "Assigned to", "Created by"]
+            : ["Date", "Due", "date-range", "Assigned to", "Created by", "Status", "Role", "Phone", "Email"]
         return base.filter { !existing.contains($0.lowercased()) }
     }
 
@@ -591,6 +767,12 @@ struct InlinePropertiesPanel: View {
                     if kind == .due {
                         apply(.setDueDate(NoteDocument.formatISODate(draftDate)))
                         cancelAddProperty()
+                    } else if kind == .date {
+                        apply(.setCalendarDate(NoteDocument.formatISODate(draftDate)))
+                        cancelAddProperty()
+                    } else if kind == .dateRange {
+                        apply(.setDateRange(WorkspaceDateRange(start: draftRangeStart, end: max(draftRangeEnd, draftRangeStart), hasTime: draftRangeHasTime)))
+                        cancelAddProperty()
                     } else if !trimmedKey.isEmpty {
                         focusedDraftField = .value
                     }
@@ -619,6 +801,55 @@ struct InlinePropertiesPanel: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("Save due date")
                         .accessibilityIdentifier("property-save-button")
+                    }
+                case .date:
+                    HStack(spacing: 6) {
+                        DatePicker("Date", selection: $draftDate, displayedComponents: .date)
+                            .labelsHidden()
+                            .accessibilityIdentifier("draft-calendar-date-picker")
+                        Spacer(minLength: 4)
+                        Button {
+                            apply(.setCalendarDate(NoteDocument.formatISODate(draftDate)))
+                            cancelAddProperty()
+                        } label: {
+                            Image(systemName: "checkmark")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.spitiAccent)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Save date")
+                        .accessibilityIdentifier("property-save-button")
+                    }
+                case .dateRange:
+                    VStack(alignment: .leading, spacing: 6) {
+                        let components: DatePickerComponents = draftRangeHasTime ? [.date, .hourAndMinute] : .date
+                        DatePicker("Start", selection: $draftRangeStart, displayedComponents: components)
+                            .font(.subheadline)
+                            .onChange(of: draftRangeStart) { _, next in
+                                if draftRangeEnd < next { draftRangeEnd = next }
+                            }
+                        DatePicker("End", selection: $draftRangeEnd, in: draftRangeStart..., displayedComponents: components)
+                            .font(.subheadline)
+                        HStack(spacing: 8) {
+                            Toggle("Include time", isOn: $draftRangeHasTime)
+                                .font(.footnote)
+                                .tint(Color.spitiAccent)
+                            Button {
+                                apply(.setDateRange(WorkspaceDateRange(start: draftRangeStart, end: max(draftRangeEnd, draftRangeStart), hasTime: draftRangeHasTime)))
+                                cancelAddProperty()
+                            } label: {
+                                Image(systemName: "checkmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.spitiAccent)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Save date range")
+                            .accessibilityIdentifier("property-save-button")
+                        }
                     }
                 case .person(let field):
                     HStack(spacing: 6) {
@@ -754,6 +985,13 @@ struct InlinePropertiesPanel: View {
         case .due:
             apply(.setDueDate(NoteDocument.formatISODate(Date())))
             cancelAddProperty()
+        case .date:
+            apply(.setCalendarDate(NoteDocument.formatISODate(Date())))
+            cancelAddProperty()
+        case .dateRange:
+            let today = Calendar.current.startOfDay(for: Date())
+            apply(.setDateRange(WorkspaceDateRange(start: today, end: today, hasTime: false)))
+            cancelAddProperty()
         case .person:
             draftKey = suggestion
             draftValue = ""
@@ -771,6 +1009,12 @@ struct InlinePropertiesPanel: View {
         switch kind {
         case .due:
             apply(.setDueDate(NoteDocument.formatISODate(draftDate)))
+            cancelAddProperty()
+        case .date:
+            apply(.setCalendarDate(NoteDocument.formatISODate(draftDate)))
+            cancelAddProperty()
+        case .dateRange:
+            apply(.setDateRange(WorkspaceDateRange(start: draftRangeStart, end: max(draftRangeEnd, draftRangeStart), hasTime: draftRangeHasTime)))
             cancelAddProperty()
         case .person:
             break
@@ -1031,7 +1275,7 @@ private struct InlineCustomPropertyRow: View {
                 .accessibilityLabel("Open \(trimmed)")
                 .accessibilityIdentifier("property-open-\(property.id)")
             }
-        case .due, .person, .text:
+        case .due, .date, .dateRange, .person, .text:
             EmptyView()
         }
     }

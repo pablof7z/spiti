@@ -181,4 +181,44 @@ final class NoteDocumentTests: XCTestCase {
         XCTAssertTrue(try document.settingProperty(key: "Saved", value: "")
             .contains("Assigned to: [Marina, Jordan]\n"))
     }
+
+    func testCalendarDateAndDateRangeFrontmatterRoundTripWithoutUnsupportedWarning() throws {
+        let source = """
+        ---
+        date: 2026-12-15
+        date-range: 2026-12-20 09:30 to 2026-12-20 11:00
+        due: 2026-12-10
+        ---
+        # Event
+        """
+        let doc = NoteDocument(source)
+        XCTAssertFalse(doc.hasUnsupportedProperties)
+        XCTAssertEqual(doc.calendarDateString, "2026-12-15")
+        XCTAssertEqual(doc.dueDateString, "2026-12-10")
+        XCTAssertNotNil(doc.dateRange)
+        XCTAssertEqual(doc.dateRange?.hasTime, true)
+        XCTAssertTrue(doc.canEditCalendarDate)
+        XCTAssertTrue(doc.canEditDateRange)
+
+        // Alternative syntax: ISO slash, dots, same-day shorthand, inline YAML array, quoted
+        XCTAssertNotNil(WorkspaceDateRange.parse("2026-12-20..2026-12-24"))
+        XCTAssertNotNil(WorkspaceDateRange.parse("2026-12-20T09:00/2026-12-20T10:30"))
+        XCTAssertNotNil(WorkspaceDateRange.parse("2026-12-20 09:30 - 11:00"))
+        XCTAssertNotNil(WorkspaceDateRange.parse("[2026-12-20, 2026-12-24]"))
+        XCTAssertNil(WorkspaceDateRange.parse("2026-12-24 to 2026-12-20"))
+        XCTAssertNil(WorkspaceDateRange.parse("not-a-date"))
+
+        // Programmatic write and clear
+        let setDate = try NoteDocument("# Plan\n").settingCalendarDate("2026-12-18")
+        XCTAssertEqual(NoteDocument(setDate).calendarDateString, "2026-12-18")
+        XCTAssertTrue(setDate.contains("date: 2026-12-18"))
+        let clearedDate = try NoteDocument(setDate).settingCalendarDate(nil)
+        XCTAssertNil(NoteDocument(clearedDate).calendarDateString)
+        XCTAssertEqual(clearedDate, "# Plan\n")
+
+        let range = WorkspaceDateRange.parse("2026-12-20 to 2026-12-24")!
+        let setRange = try NoteDocument("# Trip\n").settingDateRange(range)
+        XCTAssertTrue(setRange.contains("date-range: 2026-12-20 to 2026-12-24"))
+        XCTAssertEqual(NoteDocument(setRange).dateRange?.hasTime, false)
+    }
 }

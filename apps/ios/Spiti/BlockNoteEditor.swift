@@ -38,6 +38,7 @@ struct BlockNoteEditor: UIViewControllerRepresentable {
     let onOpenLinkedTarget: (String, Bool) -> Void
     let onOpenTag: (String) -> Void
     var onOpenTodoLink: ((TodoViewLaunch) -> Void)? = nil
+    var onOpenCalendarLink: ((CalendarViewLaunch) -> Void)? = nil
     var onOpenWidgetEntry: ((String) -> Void)? = nil
     var onToggleWidgetTodo: ((EmbeddedWidgetTodoRow) -> Void)? = nil
     var onConfigureWidget: ((EmbeddedWidgetBlock) -> Void)? = nil
@@ -129,6 +130,7 @@ final class BlockNoteEditorController: UIViewController,
     private var onOpenLinkedTarget: ((String, Bool) -> Void)?
     private var onOpenTag: ((String) -> Void)?
     private var onOpenTodoLink: ((TodoViewLaunch) -> Void)?
+    private var onOpenCalendarLink: ((CalendarViewLaunch) -> Void)?
     private var onOpenWidgetEntry: ((String) -> Void)?
     private var onToggleWidgetTodo: ((EmbeddedWidgetTodoRow) -> Void)?
     private var onConfigureWidget: ((EmbeddedWidgetBlock) -> Void)?
@@ -577,6 +579,7 @@ final class BlockNoteEditorController: UIViewController,
         self.onOpenLinkedTarget = parent.onOpenLinkedTarget
         self.onOpenTag = parent.onOpenTag
         self.onOpenTodoLink = parent.onOpenTodoLink
+        self.onOpenCalendarLink = parent.onOpenCalendarLink
         self.onOpenWidgetEntry = parent.onOpenWidgetEntry
         self.onToggleWidgetTodo = parent.onToggleWidgetTodo
         self.onConfigureWidget = parent.onConfigureWidget
@@ -1320,6 +1323,8 @@ final class BlockNoteEditorController: UIViewController,
                 self?.onOpenTag?(tag)
             case .todo(let launch):
                 self?.onOpenTodoLink?(launch)
+            case .calendar(let launch):
+                self?.onOpenCalendarLink?(launch)
             }
         }
     }

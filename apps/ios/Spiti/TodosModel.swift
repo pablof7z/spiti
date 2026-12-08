@@ -52,152 +52,6 @@ struct WorkspaceTodoPageGroup: Equatable, Identifiable, Hashable {
     }
 }
 
-struct WorkspaceTodoPageOption: Equatable, Identifiable, Hashable {
-    let path: String
-    let title: String
-    let count: Int
-
-    var id: String { path }
-}
-
-enum TodoDueFilter: String, CaseIterable, Identifiable, Hashable {
-    case all
-    case overdue
-    case dueThisWeek
-    case hasDueDate
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .all: return "Any Due Date"
-        case .overdue: return "Overdue"
-        case .dueThisWeek: return "Due This Week"
-        case .hasDueDate: return "Has Due Date"
-        }
-    }
-
-    var chipLabel: String {
-        switch self {
-        case .all: return "Any Due"
-        case .overdue: return "Overdue"
-        case .dueThisWeek: return "Due Soon"
-        case .hasDueDate: return "Has Due Date"
-        }
-    }
-}
-
-enum TodoPersonFilter: Equatable, Hashable {
-    case all
-    case member(UUID)
-    case unassigned
-}
-
-enum TodoScopeFilter: Equatable, Hashable {
-    case all
-    case notesOnly
-    case contactsOnly
-    case folder(String)
-    case page(String)
-}
-
-struct TodoFilterState: Equatable, Hashable {
-    var searchQuery: String = ""
-    var due: TodoDueFilter = .all
-    var selectedTags: Set<String> = []
-    var person: TodoPersonFilter = .all
-    var scope: TodoScopeFilter = .all
-    var pathPattern: TodoPathPatternFilter? = nil
-    var propertyFilters: [TodoPropertyFilter] = []
-
-    init(
-        searchQuery: String = "",
-        due: TodoDueFilter = .all,
-        selectedTags: Set<String> = [],
-        person: TodoPersonFilter = .all,
-        scope: TodoScopeFilter = .all,
-        pathPattern: TodoPathPatternFilter? = nil,
-        propertyFilters: [TodoPropertyFilter] = []
-    ) {
-        self.searchQuery = searchQuery
-        self.due = due
-        self.selectedTags = selectedTags
-        self.person = person
-        self.scope = scope
-        self.pathPattern = pathPattern
-        self.propertyFilters = propertyFilters
-    }
-
-    init(
-        searchQuery: String = "",
-        due: TodoDueFilter = .all,
-        selectedTag: String?,
-        person: TodoPersonFilter = .all,
-        scope: TodoScopeFilter = .all,
-        pathPattern: TodoPathPatternFilter? = nil,
-        propertyFilters: [TodoPropertyFilter] = []
-    ) {
-        self.init(
-            searchQuery: searchQuery,
-            due: due,
-            selectedTags: selectedTag.map { [$0] } ?? [],
-            person: person,
-            scope: scope,
-            pathPattern: pathPattern,
-            propertyFilters: propertyFilters
-        )
-    }
-
-    var selectedTag: String? {
-        get { selectedTags.sorted().first }
-        set {
-            if let value = newValue?.trimmingCharacters(in: CharacterSet(charactersIn: "# ")).lowercased(),
-               !value.isEmpty {
-                selectedTags = [value]
-            } else {
-                selectedTags = []
-            }
-        }
-    }
-
-    var sortedSelectedTags: [String] {
-        selectedTags.sorted()
-    }
-
-    var trimmedQuery: String {
-        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    var activeFacetCount: Int {
-        var count = 0
-        if due != .all { count += 1 }
-        count += selectedTags.count
-        if person != .all { count += 1 }
-        if scope != .all { count += 1 }
-        if pathPattern != nil { count += 1 }
-        count += propertyFilters.count
-        return count
-    }
-
-    var hasFacetFilters: Bool {
-        activeFacetCount > 0
-    }
-
-    var hasAnyFilter: Bool {
-        hasFacetFilters || !trimmedQuery.isEmpty
-    }
-
-    mutating func reset() {
-        searchQuery = ""
-        due = .all
-        selectedTags = []
-        person = .all
-        scope = .all
-        pathPattern = nil
-        propertyFilters = []
-    }
-}
-
 enum TodoSortOption: String, CaseIterable, Identifiable, Hashable {
     case mostRecent
     case oldestFirst
@@ -242,67 +96,117 @@ struct WorkspaceTodoSnapshot: Equatable {
     static let empty = WorkspaceTodoSnapshot(
         groups: [],
         totalOpenCount: 0,
-        todoTags: [],
-        todoFolders: [],
-        todoPages: [],
-        todoMentionedMemberIDs: [],
-        fallbackNamesByMemberID: [:]
+        facets: .empty
     )
 
     let groups: [WorkspaceTodoPageGroup]
     let totalOpenCount: Int
-    let todoTags: [WorkspaceTagSummary]
-    let todoFolders: [String]
-    let todoPages: [WorkspaceTodoPageOption]
-    let todoMentionedMemberIDs: Set<UUID>
-    let fallbackNamesByMemberID: [UUID: String]
+    let facets: WorkspaceFilterFacets
+
+    var todoTags: [WorkspaceTagSummary] { facets.tags }
+    var todoFolders: [String] { facets.folders }
+    var todoPages: [WorkspaceTodoPageOption] { facets.pages }
+    var todoMentionedMemberIDs: Set<UUID> { facets.mentionedMemberIDs }
+    var fallbackNamesByMemberID: [UUID: String] { facets.fallbackNamesByMemberID }
+
+    init(
+        groups: [WorkspaceTodoPageGroup],
+        totalOpenCount: Int,
+        facets: WorkspaceFilterFacets
+    ) {
+        self.groups = groups
+        self.totalOpenCount = totalOpenCount
+        self.facets = facets
+    }
+
+    init(
+        groups: [WorkspaceTodoPageGroup],
+        totalOpenCount: Int,
+        todoTags: [WorkspaceTagSummary],
+        todoFolders: [String],
+        todoPages: [WorkspaceTodoPageOption],
+        todoMentionedMemberIDs: Set<UUID>,
+        fallbackNamesByMemberID: [UUID: String]
+    ) {
+        self.init(
+            groups: groups,
+            totalOpenCount: totalOpenCount,
+            facets: WorkspaceFilterFacets(
+                tags: todoTags,
+                folders: todoFolders,
+                pages: todoPages,
+                mentionedMemberIDs: todoMentionedMemberIDs,
+                fallbackNamesByMemberID: fallbackNamesByMemberID
+            )
+        )
+    }
 
     func filteredAndSorted(
-        filter: TodoFilterState,
+        filter: WorkspaceFilterState,
         sort: TodoSortOption,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> [WorkspaceTodoPageGroup] {
-        let query = filter.trimmedQuery
-        let queryTag = query.hasPrefix("#") ? String(query.dropFirst()).lowercased() : nil
-        let typoQuery = query.isEmpty ? nil : TypoQuery(query)
-        let normalizedTags = Set(
-            filter.selectedTags
-                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "# ")).lowercased() }
-                .filter { !$0.isEmpty }
-        )
-
-        let startOfToday = calendar.startOfDay(for: now)
-        let weekCutoff = calendar.date(byAdding: .day, value: 7, to: startOfToday) ?? startOfToday
+        let prepared = WorkspaceFilterMatcher.PreparedQuery(filter: filter, now: now, calendar: calendar)
 
         var matchedGroups: [WorkspaceTodoPageGroup] = []
         matchedGroups.reserveCapacity(groups.count)
 
         for group in groups {
-            guard matchesScope(group, scope: filter.scope) else { continue }
-            guard matchesDue(group, due: filter.due, startOfToday: startOfToday, weekCutoff: weekCutoff, calendar: calendar) else { continue }
-            if let pathPattern = filter.pathPattern, !pathPattern.matches(group.pagePath) {
-                continue
-            }
-            if !filter.propertyFilters.isEmpty {
-                let matchesAllProperties = filter.propertyFilters.allSatisfy { prop in
-                    guard let value = group.frontmatterProperties[prop.normalizedKey] else { return false }
-                    return value.caseInsensitiveCompare(prop.value) == .orderedSame
-                }
-                if !matchesAllProperties { continue }
-            }
+            guard WorkspaceFilterMatcher.matchesScope(
+                isContact: group.isContact,
+                topLevelFolder: group.topLevelFolder,
+                pagePath: group.pagePath,
+                scope: filter.scope
+            ) else { continue }
 
-            let pageMatchesQuery = query.isEmpty ? false : matchesPageMetadata(group, query: query, queryTag: queryTag, typoQuery: typoQuery)
+            guard WorkspaceFilterMatcher.matchesDue(
+                dueDate: group.dueDate,
+                due: filter.due,
+                prepared: prepared,
+                calendar: calendar
+            ) else { continue }
+
+            guard WorkspaceFilterMatcher.matchesPathPattern(
+                pagePath: group.pagePath,
+                pathPattern: filter.pathPattern
+            ) else { continue }
+
+            guard WorkspaceFilterMatcher.matchesPropertyFilters(
+                frontmatterProperties: group.frontmatterProperties,
+                propertyFilters: filter.propertyFilters
+            ) else { continue }
+
+            let pageExactFields = [group.title, group.pagePath]
+                + [group.directoryLabel, group.assignedToFallbackName].compactMap { $0 }
+                + group.pageTags
+            let pageTypoFields = [group.title, group.pagePath]
+                + [group.directoryLabel, group.assignedToFallbackName].compactMap { $0 }
+            let pageMatchesQuery = prepared.query.isEmpty
+                ? false
+                : WorkspaceFilterMatcher.matchesSearchFields(
+                    prepared: prepared,
+                    tags: group.pageTags,
+                    exactFields: pageExactFields,
+                    typoFields: pageTypoFields
+                )
 
             let filteredItems = group.items.filter { item in
-                if !normalizedTags.isEmpty && normalizedTags.isDisjoint(with: item.effectiveTags) {
+                guard WorkspaceFilterMatcher.matchesTags(effectiveTags: item.effectiveTags, prepared: prepared) else {
                     return false
                 }
-                if !matchesPerson(item, person: filter.person) {
+                guard WorkspaceFilterMatcher.matchesPerson(effectiveMemberIDs: item.effectiveMemberIDs, person: filter.person) else {
                     return false
                 }
-                if !query.isEmpty && !pageMatchesQuery {
-                    if !matchesItemQuery(item, query: query, queryTag: queryTag, typoQuery: typoQuery) {
+                if !prepared.query.isEmpty && !pageMatchesQuery {
+                    let itemExactFields = [item.displayText] + item.itemTags + item.mentionedFallbackNames
+                    let itemTypoFields = [item.displayText] + item.mentionedFallbackNames
+                    guard WorkspaceFilterMatcher.matchesSearchFields(
+                        prepared: prepared,
+                        tags: item.effectiveTags,
+                        exactFields: itemExactFields,
+                        typoFields: itemTypoFields
+                    ) else {
                         return false
                     }
                 }
@@ -329,106 +233,6 @@ struct WorkspaceTodoSnapshot: Equatable {
         }
 
         return sortGroups(matchedGroups, by: sort)
-    }
-
-    private func matchesScope(_ group: WorkspaceTodoPageGroup, scope: TodoScopeFilter) -> Bool {
-        switch scope {
-        case .all:
-            return true
-        case .notesOnly:
-            return !group.isContact
-        case .contactsOnly:
-            return group.isContact
-        case .folder(let folder):
-            return group.topLevelFolder?.caseInsensitiveCompare(folder) == .orderedSame
-        case .page(let path):
-            return group.pagePath.caseInsensitiveCompare(path) == .orderedSame
-        }
-    }
-
-    private func matchesDue(
-        _ group: WorkspaceTodoPageGroup,
-        due: TodoDueFilter,
-        startOfToday: Date,
-        weekCutoff: Date,
-        calendar: Calendar
-    ) -> Bool {
-        switch due {
-        case .all:
-            return true
-        case .hasDueDate:
-            return group.dueDate != nil
-        case .overdue:
-            guard let dueDate = group.dueDate else { return false }
-            return calendar.startOfDay(for: dueDate) < startOfToday
-        case .dueThisWeek:
-            guard let dueDate = group.dueDate else { return false }
-            return calendar.startOfDay(for: dueDate) <= weekCutoff
-        }
-    }
-
-    private func matchesPerson(_ item: WorkspaceTodoItem, person: TodoPersonFilter) -> Bool {
-        switch person {
-        case .all:
-            return true
-        case .member(let id):
-            return item.effectiveMemberIDs.contains(id)
-        case .unassigned:
-            return item.effectiveMemberIDs.isEmpty
-        }
-    }
-
-    private func matchesPageMetadata(
-        _ group: WorkspaceTodoPageGroup,
-        query: String,
-        queryTag: String?,
-        typoQuery: TypoQuery?
-    ) -> Bool {
-        if let queryTag, !queryTag.isEmpty,
-           group.pageTags.contains(where: { $0.contains(queryTag) }) {
-            return true
-        }
-        let fields = [group.title, group.pagePath]
-            + [group.directoryLabel, group.assignedToFallbackName].compactMap { $0 }
-            + group.pageTags
-        if fields.contains(where: { $0.localizedCaseInsensitiveContains(query) }) {
-            return true
-        }
-        if let typoQuery {
-            let typoFields = [group.title, group.pagePath] + [group.directoryLabel, group.assignedToFallbackName].compactMap { $0 }
-            if typoFields.contains(where: typoQuery.matches) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private func matchesItemQuery(
-        _ item: WorkspaceTodoItem,
-        query: String,
-        queryTag: String?,
-        typoQuery: TypoQuery?
-    ) -> Bool {
-        if let queryTag, !queryTag.isEmpty,
-           item.effectiveTags.contains(where: { $0.contains(queryTag) }) {
-            return true
-        }
-        if item.displayText.localizedCaseInsensitiveContains(query) {
-            return true
-        }
-        if item.itemTags.contains(where: { $0.localizedCaseInsensitiveContains(query) }) {
-            return true
-        }
-        if item.mentionedFallbackNames.contains(where: { $0.localizedCaseInsensitiveContains(query) }) {
-            return true
-        }
-        if let typoQuery {
-            let typoFields = [item.displayText] + item.mentionedFallbackNames
-            if typoFields.contains(where: typoQuery.matches) {
-                return true
-            }
-        }
-        return false
     }
 
     private func sortGroups(_ groups: [WorkspaceTodoPageGroup], by option: TodoSortOption) -> [WorkspaceTodoPageGroup] {
@@ -472,37 +276,17 @@ struct WorkspaceTodoSnapshot: Equatable {
 }
 
 enum WorkspaceTodoExtractor {
-    private static let mentionRegex = try! NSRegularExpression(
-        pattern: #"\[@([^\[\]\r\n]+)\]\(household-member:([0-9a-fA-F-]{36})\)"#
-    )
-
     static func extractPageGroup(
         summary: WorkspaceEntrySummary,
-        document: NoteDocument
+        document: NoteDocument,
+        pageMetadata: WorkspacePageFilterMetadata? = nil
     ) -> (group: WorkspaceTodoPageGroup, fallbackNames: [UUID: String])? {
-        let blocks = MarkdownBlocks.parse(document.body)
-        let assignedRef = document.assignedTo
-        let assignedID = assignedRef.flatMap(HouseholdMember.id(for:))
-        let assignedFallback = assignedRef.map(HouseholdMember.fallbackName(for:))
-        var pageLevelTagsOrdered: [String] = []
-        var pageTagSet = Set<String>()
-        for block in blocks where !block.isChecklist && block.kind != .codeBlock {
-            for tag in WorkspaceHashtags.extract(from: block.rawText) {
-                if pageTagSet.insert(tag).inserted {
-                    pageLevelTagsOrdered.append(tag)
-                }
-            }
-        }
-
-        var fallbackNames: [UUID: String] = [:]
-        if let assignedID, let assignedFallback, !assignedFallback.isEmpty {
-            fallbackNames[assignedID] = assignedFallback
-        }
-
+        let metadata = pageMetadata ?? WorkspacePageFilterMetadata.extract(summary: summary, document: document)
+        var fallbackNames = metadata.fallbackNames
         var items: [WorkspaceTodoItem] = []
         var occurrence = 0
 
-        for block in blocks {
+        for block in metadata.blocks {
             guard case .checklist(let checked, let indentLevel) = block.kind, !checked else {
                 continue
             }
@@ -519,9 +303,9 @@ enum WorkspaceTodoExtractor {
             guard !display.isEmpty else { continue }
 
             let itemTags = WorkspaceHashtags.extract(from: rawContent)
-            let effectiveTags = pageTagSet.union(itemTags)
+            let effectiveTags = metadata.nonChecklistTagSet.union(itemTags)
 
-            let mentions = extractMentions(from: rawContent)
+            let mentions = WorkspacePageFilterMetadata.extractMentions(from: rawContent)
             var mentionedIDs: [UUID] = []
             var mentionedNames: [String] = []
             for mention in mentions {
@@ -535,7 +319,7 @@ enum WorkspaceTodoExtractor {
             }
 
             var effectiveMemberIDs = Set(mentionedIDs)
-            if let assignedID {
+            if let assignedID = metadata.assignedToMemberID {
                 effectiveMemberIDs.insert(assignedID)
             }
 
@@ -558,38 +342,19 @@ enum WorkspaceTodoExtractor {
 
         guard !items.isEmpty else { return nil }
 
-        var frontmatterProperties: [String: String] = [:]
-        for prop in document.customProperties {
-            let key = prop.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let val = prop.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !key.isEmpty && !val.isEmpty {
-                frontmatterProperties[key] = val
-            }
-        }
-        if let dueStr = document.dueDateString {
-            frontmatterProperties["due"] = dueStr
-        }
-        if document.isPinned {
-            frontmatterProperties["pinned"] = "true"
-        }
-        if let icon = document.icon {
-            frontmatterProperties["icon"] = icon
-        }
-
-        let topFolder = topLevelFolder(for: summary.path)
         let group = WorkspaceTodoPageGroup(
             pagePath: summary.path,
             title: summary.title,
             icon: summary.icon,
             isContact: summary.isContact,
             directoryLabel: summary.directoryLabel,
-            topLevelFolder: topFolder,
+            topLevelFolder: metadata.topLevelFolder,
             updatedAt: summary.updatedAt,
             dueDate: summary.dueDate,
-            pageTags: pageLevelTagsOrdered,
-            assignedToMemberID: assignedID,
-            assignedToFallbackName: assignedFallback,
-            frontmatterProperties: frontmatterProperties,
+            pageTags: metadata.nonChecklistTags,
+            assignedToMemberID: metadata.assignedToMemberID,
+            assignedToFallbackName: metadata.assignedToFallbackName,
+            frontmatterProperties: metadata.frontmatterProperties,
             items: items
         )
         return (group, fallbackNames)
@@ -603,11 +368,11 @@ enum WorkspaceTodoExtractor {
         var tagCounts: [String: Int] = [:]
         var folderSet = Set<String>()
         var memberIDs = Set<UUID>()
-        var pageOptions: [WorkspaceTodoPageOption] = []
+        var pageOptions: [WorkspaceFilterPageOption] = []
 
         for group in groups {
             totalOpen += group.items.count
-            pageOptions.append(WorkspaceTodoPageOption(
+            pageOptions.append(WorkspaceFilterPageOption(
                 path: group.pagePath,
                 title: group.title,
                 count: group.items.count
@@ -638,32 +403,17 @@ enum WorkspaceTodoExtractor {
         return WorkspaceTodoSnapshot(
             groups: groups,
             totalOpenCount: totalOpen,
-            todoTags: todoTags,
-            todoFolders: todoFolders,
-            todoPages: todoPages,
-            todoMentionedMemberIDs: memberIDs,
-            fallbackNamesByMemberID: fallbackNames
+            facets: WorkspaceFilterFacets(
+                tags: todoTags,
+                folders: todoFolders,
+                pages: todoPages,
+                mentionedMemberIDs: memberIDs,
+                fallbackNamesByMemberID: fallbackNames
+            )
         )
     }
 
     static func cleanDisplayText(from rawContent: String) -> String {
         NoteSummary.plainLine(from: Substring(rawContent))
-    }
-
-    private static func extractMentions(from text: String) -> [(id: UUID, name: String)] {
-        let ns = text as NSString
-        let matches = mentionRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
-        return matches.compactMap { match in
-            let name = ns.substring(with: match.range(at: 1))
-            let uuidString = ns.substring(with: match.range(at: 2))
-            guard let id = UUID(uuidString: uuidString) else { return nil }
-            return (id, name)
-        }
-    }
-
-    private static func topLevelFolder(for path: String) -> String? {
-        let parts = path.split(separator: "/").map(String.init)
-        guard parts.count >= 2 else { return nil }
-        return parts.first
     }
 }

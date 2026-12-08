@@ -94,17 +94,20 @@ struct WorkspaceIndex {
     let allTags: [WorkspaceTagSummary]
     let crmTags: [WorkspaceTagSummary]
     let todos: WorkspaceTodoSnapshot
+    let calendar: WorkspaceCalendarSnapshot
 
     init(
         entries: [WorkspaceEntrySummary],
         allTags: [WorkspaceTagSummary],
         crmTags: [WorkspaceTagSummary],
-        todos: WorkspaceTodoSnapshot = .empty
+        todos: WorkspaceTodoSnapshot = .empty,
+        calendar: WorkspaceCalendarSnapshot = .empty
     ) {
         self.entries = entries
         self.allTags = allTags
         self.crmTags = crmTags
         self.todos = todos
+        self.calendar = calendar
     }
 
     var iconsByPath: [String: String] {
@@ -123,6 +126,8 @@ struct WorkspaceIndex {
         var crmTagCounts: [String: Int] = [:]
         var todoGroups: [WorkspaceTodoPageGroup] = []
         var todoFallbackNames: [UUID: String] = [:]
+        var calendarItems: [WorkspaceCalendarItem] = []
+        var calendarFallbackNames: [UUID: String] = [:]
 
         for path in paths {
             let source = textForPath(path)
@@ -161,10 +166,28 @@ struct WorkspaceIndex {
             )
             summaries.append(summary)
 
-            if let extracted = WorkspaceTodoExtractor.extractPageGroup(summary: summary, document: document) {
+            let pageMetadata = WorkspacePageFilterMetadata.extract(summary: summary, document: document)
+
+            if let extracted = WorkspaceTodoExtractor.extractPageGroup(
+                summary: summary,
+                document: document,
+                pageMetadata: pageMetadata
+            ) {
                 todoGroups.append(extracted.group)
                 for (id, name) in extracted.fallbackNames where todoFallbackNames[id] == nil {
                     todoFallbackNames[id] = name
+                }
+            }
+
+            let extractedCalendar = WorkspaceCalendarExtractor.extractItems(
+                summary: summary,
+                document: document,
+                pageMetadata: pageMetadata
+            )
+            if !extractedCalendar.items.isEmpty {
+                calendarItems.append(contentsOf: extractedCalendar.items)
+                for (id, name) in extractedCalendar.fallbackNames where calendarFallbackNames[id] == nil {
+                    calendarFallbackNames[id] = name
                 }
             }
         }
@@ -176,8 +199,9 @@ struct WorkspaceIndex {
             .map { WorkspaceTagSummary(tag: $0.key, count: $0.value) }
             .sorted { ($0.count, $1.tag) > ($1.count, $0.tag) }
         let todos = WorkspaceTodoExtractor.buildSnapshot(groups: todoGroups, fallbackNames: todoFallbackNames)
+        let calendar = WorkspaceCalendarExtractor.buildSnapshot(items: calendarItems, fallbackNames: calendarFallbackNames)
 
-        return WorkspaceIndex(entries: summaries, allTags: allTags, crmTags: crmTags, todos: todos)
+        return WorkspaceIndex(entries: summaries, allTags: allTags, crmTags: crmTags, todos: todos, calendar: calendar)
     }
 
     func upcomingDueItems(

@@ -94,6 +94,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
     private enum RowID: Hashable {
         case home
+        case calendar
+        case todos
         case contacts
         case search
         case pinned(String)
@@ -209,7 +211,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 stillMatchesSelection = pinnedPath.caseInsensitiveCompare(path) == .orderedSame
             case .contacts:
                 stillMatchesSelection = WorkspacePath.isCRMPath(pinnedPath)
-            case .search, .newDraft, .none:
+            case .calendar, .todos, .search, .newDraft, .none:
                 stillMatchesSelection = false
             }
             if !stillPinned || (selectionChanged && !stillMatchesSelection) {
@@ -355,6 +357,18 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             systemImage = "house"
             icon = rootIcon
             accessibilityID = "sidebar-home"
+            hasChildren = false
+        case .calendar:
+            title = "Calendar"
+            systemImage = "calendar"
+            icon = nil
+            accessibilityID = "sidebar-calendar"
+            hasChildren = false
+        case .todos:
+            title = "Todos"
+            systemImage = "checklist"
+            icon = nil
+            accessibilityID = "sidebar-todos"
             hasChildren = false
         case .contacts:
             title = "Contacts"
@@ -525,7 +539,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         }
 
         var topSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
-        topSnapshot.append([.home, .contacts, .search])
+        topSnapshot.append([.home, .calendar, .todos, .contacts, .search])
         dataSource.apply(topSnapshot, to: .top, animatingDifferences: false)
 
         if !currentPinnedItems.isEmpty {
@@ -583,6 +597,10 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 return .pinned(pinnedPath)
             }
             return .home
+        case .calendar:
+            return .calendar
+        case .todos:
+            return .todos
         case .contacts:
             if let pinnedPath = lastSelectedPinnedPath,
                WorkspacePath.isCRMPath(pinnedPath),
@@ -677,6 +695,14 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             lastSelectedPinnedPath = nil
             selectionAnchorNoteID = nil
             onSelect?(.home)
+        case .calendar:
+            lastSelectedPinnedPath = nil
+            selectionAnchorNoteID = nil
+            onSelect?(.calendar)
+        case .todos:
+            lastSelectedPinnedPath = nil
+            selectionAnchorNoteID = nil
+            onSelect?(.todos)
         case .contacts:
             lastSelectedPinnedPath = nil
             selectionAnchorNoteID = nil
@@ -819,7 +845,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     ) -> UIContextMenuConfiguration? {
         guard let itemID = dataSource.itemIdentifier(for: indexPath) else { return nil }
         switch itemID {
-        case .contacts, .search:
+        case .calendar, .todos, .contacts, .search:
             return nil
         case .pinned(let path):
             guard let entry = pinnedByPath[path] else { return nil }
@@ -935,7 +961,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             return ("", .home, nil)
         }
         switch itemID {
-        case .contacts, .search, .pinned:
+        case .calendar, .todos, .contacts, .search, .pinned:
             return nil
         case .home:
             return ("", .home, nil)

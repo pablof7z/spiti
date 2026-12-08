@@ -2,6 +2,8 @@ import SwiftUI
 
 enum WorkspaceSidebarSelection: Hashable {
     case home
+    case calendar
+    case todos
     case contacts
     case search
     case note(path: String)
@@ -13,7 +15,7 @@ enum WorkspaceSidebarSelection: Hashable {
             return WorkspacePath.rootReadme
         case .note(let path):
             return path
-        case .contacts, .search, .newDraft:
+        case .calendar, .todos, .contacts, .search, .newDraft:
             return nil
         }
     }
@@ -171,6 +173,56 @@ struct WorkspaceSplitView: View {
                 }
             }
 
+        case .calendar:
+            NavigationStack(path: $detailNavPath) {
+                CalendarView(
+                    store: store,
+                    sync: sync,
+                    launch: .unfiltered,
+                    onOpenPage: { path in
+                        detailNavPath.append(.file(path: path, autoFocus: false))
+                    },
+                    onJumpToHome: {
+                        detailNavPath = []
+                        onSelectHistoryTarget(.home)
+                    }
+                )
+                .modifier(DetailHistoryToolbarModifier(
+                    canGoBack: canGoBack,
+                    canGoForward: canGoForward,
+                    onGoBack: onGoBack,
+                    onGoForward: onGoForward
+                ))
+                .navigationDestination(for: WorkspaceDestination.self) { destination in
+                    detailDestinationRouter(for: destination)
+                }
+            }
+
+        case .todos:
+            NavigationStack(path: $detailNavPath) {
+                TodosView(
+                    store: store,
+                    sync: sync,
+                    launch: .unfiltered,
+                    onOpenPage: { path in
+                        detailNavPath.append(.file(path: path, autoFocus: false))
+                    },
+                    onJumpToNotes: {
+                        detailNavPath = []
+                        onSelectHistoryTarget(.home)
+                    }
+                )
+                .modifier(DetailHistoryToolbarModifier(
+                    canGoBack: canGoBack,
+                    canGoForward: canGoForward,
+                    onGoBack: onGoBack,
+                    onGoForward: onGoForward
+                ))
+                .navigationDestination(for: WorkspaceDestination.self) { destination in
+                    detailDestinationRouter(for: destination)
+                }
+            }
+
         case .contacts:
             ContactsTabView(
                 store: store,
@@ -188,6 +240,9 @@ struct WorkspaceSplitView: View {
                     pendingFocus: $pendingSearchFocus,
                     usesBottomSearchTabPlacement: false,
                     onSelectPath: onOpenEntry,
+                    onOpenCalendar: {
+                        detailNavPath.append(.calendar(.unfiltered))
+                    },
                     onOpenTodos: {
                         detailNavPath.append(.todos(.unfiltered))
                     }
@@ -317,6 +372,8 @@ struct WorkspaceSplitView: View {
             onCreateNote(directory)
         case .todos(let launch):
             detailNavPath.append(.todos(launch))
+        case .calendar(let launch):
+            detailNavPath.append(.calendar(launch))
         }
     }
 

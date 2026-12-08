@@ -6,6 +6,7 @@ enum WorkspaceDestination: Hashable {
     case file(path: String, autoFocus: Bool, pendingSubNote: PendingSubNote? = nil)
     case newDraft(directory: String)
     case todos(TodoViewLaunch)
+    case calendar(CalendarViewLaunch)
 }
 
 struct PendingSubNote: Hashable {
@@ -71,7 +72,7 @@ struct WorkspaceRootView: View {
                 return WorkspacePath.companionDirectory(for: path)
             case .newDraft(let directory):
                 return directory
-            case .home, .contacts, .search:
+            case .home, .calendar, .todos, .contacts, .search:
                 return ""
             }
         }
@@ -81,7 +82,7 @@ struct WorkspaceRootView: View {
                 return WorkspacePath.companionDirectory(for: path)
             case .newDraft(let directory):
                 return directory
-            case .todos:
+            case .todos, .calendar:
                 return ""
             }
         }
@@ -133,6 +134,22 @@ struct WorkspaceRootView: View {
                 } else {
                     homeNavPath = []
                     selectedTab = .home
+                }
+            },
+            showCalendar: {
+                if usesSidebarNavigation {
+                    splitDetailNavPath = []
+                    navigateSidebar(to: .calendar)
+                } else {
+                    openCalendar(.unfiltered)
+                }
+            },
+            showTodos: {
+                if usesSidebarNavigation {
+                    splitDetailNavPath = []
+                    navigateSidebar(to: .todos)
+                } else {
+                    openTodos(.unfiltered)
                 }
             },
             showContacts: {
@@ -263,6 +280,9 @@ struct WorkspaceRootView: View {
                 onSelectPath: { selectedPath in
                     searchNavPath.append(.file(path: selectedPath, autoFocus: false))
                 },
+                onOpenCalendar: {
+                    searchNavPath.append(.calendar(.unfiltered))
+                },
                 onOpenTodos: {
                     searchNavPath.append(.todos(.unfiltered))
                 }
@@ -308,6 +328,25 @@ struct WorkspaceRootView: View {
         } else {
             searchNavPath = []
             selectedTab = .search
+        }
+    }
+
+    private func openCalendar(_ launch: CalendarViewLaunch) {
+        if usesSidebarNavigation {
+            if sidebarSelection == .contacts {
+                contactsNavPath.append(.calendar(launch))
+            } else {
+                splitDetailNavPath.append(.calendar(launch))
+            }
+            return
+        }
+        switch selectedTab {
+        case .contacts:
+            contactsNavPath.append(.calendar(launch))
+        case .search:
+            searchNavPath.append(.calendar(launch))
+        case .home:
+            homeNavPath.append(.calendar(launch))
         }
     }
 
@@ -415,6 +454,12 @@ struct WorkspaceRootView: View {
         case .home:
             selectedTab = .home
             homeNavPath = []
+        case .calendar:
+            selectedTab = .home
+            homeNavPath = [.calendar(.unfiltered)]
+        case .todos:
+            selectedTab = .home
+            homeNavPath = [.todos(.unfiltered)]
         case .contacts:
             selectedTab = .contacts
         case .search:
@@ -449,8 +494,21 @@ struct WorkspaceRootView: View {
                 case .newDraft(let directory):
                     sidebarSelection = .newDraft(directory: directory)
                 case .todos(let launch):
-                    sidebarSelection = .home
-                    splitDetailNavPath = [.todos(launch)]
+                    if launch == .unfiltered {
+                        sidebarSelection = .todos
+                        splitDetailNavPath = []
+                    } else {
+                        sidebarSelection = .home
+                        splitDetailNavPath = [.todos(launch)]
+                    }
+                case .calendar(let launch):
+                    if launch == .unfiltered {
+                        sidebarSelection = .calendar
+                        splitDetailNavPath = []
+                    } else {
+                        sidebarSelection = .home
+                        splitDetailNavPath = [.calendar(launch)]
+                    }
                 }
             } else {
                 sidebarSelection = .home
@@ -509,6 +567,17 @@ struct WorkspaceDestinationRouter: View {
                     onNavigate(.file(path: path, autoFocus: false))
                 },
                 onJumpToNotes: onJumpToHome
+            )
+            .id(destination)
+        case .calendar(let launch):
+            CalendarView(
+                store: store,
+                sync: sync,
+                launch: launch,
+                onOpenPage: { path in
+                    onNavigate(.file(path: path, autoFocus: false))
+                },
+                onJumpToHome: onJumpToHome
             )
             .id(destination)
         }
@@ -751,6 +820,9 @@ struct WorkspaceDocumentScreen: View {
             onOpenTodoLink: { launch in
                 onNavigate(.todos(launch))
             },
+            onOpenCalendarLink: { launch in
+                onNavigate(.calendar(launch))
+            },
             onOpenWidgetEntry: { targetPath in
                 onNavigate(.file(path: targetPath, autoFocus: false))
             },
@@ -934,6 +1006,11 @@ struct WorkspaceDocumentScreen: View {
                                         Label("Due Soon Widget", systemImage: "calendar")
                                     }
                                     Divider()
+                                    Button {
+                                        insertSnippet(CalendarLinkParser.defaultSnippet)
+                                    } label: {
+                                        Label("Calendar Link", systemImage: "calendar")
+                                    }
                                     Button {
                                         insertSnippet(TodoLinkParser.defaultSnippet)
                                     } label: {

@@ -213,6 +213,7 @@ struct NoteMarkdown {
         mentionSpans = Self.mention.matches(in: text, range: all).filter { !isLiteral($0.range) }
         let mentionRanges = mentionSpans.map(\.range)
         let todoRanges = TodoLinkParser.spans(in: text, excluding: literalRanges + mentionRanges).map(\.fullRange)
+            + CalendarLinkParser.spans(in: text, excluding: literalRanges + mentionRanges).map(\.fullRange)
         func overlapsMentionOrTodo(_ range: NSRange) -> Bool {
             mentionRanges.contains { NSIntersectionRange($0, range).length > 0 }
                 || todoRanges.contains { NSIntersectionRange($0, range).length > 0 }

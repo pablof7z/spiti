@@ -2,6 +2,8 @@ import SwiftUI
 
 struct WorkspaceCommandActions {
     let showHome: () -> Void
+    let showCalendar: () -> Void
+    let showTodos: () -> Void
     let showContacts: () -> Void
     let newNote: () -> Void
     let showSearch: () -> Void
@@ -63,16 +65,28 @@ struct SpitiCommands: Commands {
             .keyboardShortcut("1", modifiers: .command)
             .disabled(actions == nil)
 
+            Button("Calendar") {
+                actions?.showCalendar()
+            }
+            .keyboardShortcut("2", modifiers: .command)
+            .disabled(actions == nil)
+
+            Button("Todos") {
+                actions?.showTodos()
+            }
+            .keyboardShortcut("3", modifiers: .command)
+            .disabled(actions == nil)
+
             Button("Contacts") {
                 actions?.showContacts()
             }
-            .keyboardShortcut("2", modifiers: .command)
+            .keyboardShortcut("4", modifiers: .command)
             .disabled(actions == nil)
 
             Button("Search") {
                 actions?.showSearch()
             }
-            .keyboardShortcut("3", modifiers: .command)
+            .keyboardShortcut("5", modifiers: .command)
             .disabled(actions == nil)
 
             Divider()

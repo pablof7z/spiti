@@ -1,5 +1,217 @@
 import Foundation
 
+struct WorkspaceDateRange: Equatable, Hashable {
+    let start: Date
+    let end: Date
+    let hasTime: Bool
+    let rawValue: String
+
+    init(start: Date, end: Date, hasTime: Bool, rawValue: String? = nil, calendar: Calendar = .current) {
+        self.start = start
+        self.end = end
+        self.hasTime = hasTime
+        if let rawValue {
+            self.rawValue = rawValue
+        } else {
+            self.rawValue = Self.formatYAML(start: start, end: end, hasTime: hasTime, calendar: calendar)
+        }
+    }
+
+    func formattedYAML(calendar: Calendar = .current) -> String {
+        Self.formatYAML(start: start, end: end, hasTime: hasTime, calendar: calendar)
+    }
+
+    private static func formatYAML(start: Date, end: Date, hasTime: Bool, calendar: Calendar) -> String {
+        if hasTime {
+            return "\(NoteDocument.formatISODateTime(start, calendar: calendar)) to \(NoteDocument.formatISODateTime(end, calendar: calendar))"
+        }
+        return "\(NoteDocument.formatISODate(start, calendar: calendar)) to \(NoteDocument.formatISODate(end, calendar: calendar))"
+    }
+
+    private static let wordToRegex = try! NSRegularExpression(pattern: #"\s+to\s+"#, options: .caseInsensitive)
+    private static let dotsRegex = try! NSRegularExpression(pattern: #"\s*\.\.\s*"#)
+    private static let slashRegex = try! NSRegularExpression(pattern: #"\s*/\s*"#)
+    private static let spacedDashRegex = try! NSRegularExpression(pattern: #"\s+[–—-]\s+"#)
+    private static let dateTimeEndpointRegex = try! NSRegularExpression(
+        pattern: #"^(\d{4}-\d{2}-\d{2})(?:[Tt ](\d{1,2}):(\d{2})(?::(\d{2}))?)?(?:[Zz]|[+-]\d{2}:?\d{2})?$"#
+    )
+    private static let timeOnlyEndpointRegex = try! NSRegularExpression(
+        pattern: #"^(\d{1,2}):(\d{2})(?::(\d{2}))?$"#
+    )
+
+    static func parse(_ raw: String, calendar: Calendar = .current) -> WorkspaceDateRange? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let unquoted = stripOuterQuotes(trimmed)
+        guard let (lhsRaw, rhsRaw) = splitEndpoints(unquoted) else { return nil }
+        let lhs = stripOuterQuotes(lhsRaw)
+        let rhs = stripOuterQuotes(rhsRaw)
+
+        guard let startParsed = parseDateTimeEndpoint(lhs, isEnd: false, calendar: calendar) else {
+            return nil
+        }
+
+        let endParsed: ParsedEndpoint
+        if let fullEnd = parseDateTimeEndpoint(rhs, isEnd: true, calendar: calendar) {
+            endParsed = fullEnd
+        } else if startParsed.hasTime,
+                  let sameDayEnd = parseTimeOnlyEndpoint(rhs, baseYear: startParsed.year, baseMonth: startParsed.month, baseDay: startParsed.day, calendar: calendar) {
+            endParsed = sameDayEnd
+        } else {
+            return nil
+        }
+
+        let hasTime = startParsed.hasTime || endParsed.hasTime
+        let finalStart: Date
+        let finalEnd: Date
+
+        if hasTime {
+            finalStart = startParsed.date
+            if endParsed.hasTime {
+                finalEnd = endParsed.date
+            } else {
+                var comps = DateComponents(year: endParsed.year, month: endParsed.month, day: endParsed.day, hour: 23, minute: 59)
+                comps.calendar = calendar
+                guard let endOfDay = calendar.date(from: comps) else { return nil }
+                finalEnd = endOfDay
+            }
+        } else {
+            finalStart = calendar.startOfDay(for: startParsed.date)
+            finalEnd = calendar.startOfDay(for: endParsed.date)
+        }
+
+        guard finalEnd >= finalStart else { return nil }
+        return WorkspaceDateRange(start: finalStart, end: finalEnd, hasTime: hasTime, rawValue: unquoted)
+    }
+
+    private struct ParsedEndpoint {
+        let date: Date
+        let year: Int
+        let month: Int
+        let day: Int
+        let hasTime: Bool
+    }
+
+    private static func stripOuterQuotes(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return trimmed }
+        if (trimmed.first == "\"" && trimmed.last == "\"") || (trimmed.first == "'" && trimmed.last == "'") {
+            return String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed
+    }
+
+    private static func splitEndpoints(_ text: String) -> (String, String)? {
+        if text.hasPrefix("[") && text.hasSuffix("]") {
+            let inner = String(text.dropFirst().dropLast())
+            let parts = inner.split(separator: ",", omittingEmptySubsequences: false).map {
+                String($0).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+            return (parts[0], parts[1])
+        }
+
+        let ns = text as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+        for regex in [wordToRegex, dotsRegex, slashRegex, spacedDashRegex] {
+            let matches = regex.matches(in: text, range: fullRange)
+            if matches.count == 1, let match = matches.first {
+                let lhs = ns.substring(to: match.range.location).trimmingCharacters(in: .whitespacesAndNewlines)
+                let rhs = ns.substring(from: NSMaxRange(match.range)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !lhs.isEmpty && !rhs.isEmpty {
+                    return (lhs, rhs)
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func parseDateTimeEndpoint(_ text: String, isEnd: Bool, calendar: Calendar) -> ParsedEndpoint? {
+        let ns = text as NSString
+        guard let match = dateTimeEndpointRegex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else {
+            return nil
+        }
+        let dateStr = ns.substring(with: match.range(at: 1))
+        guard NoteDocument.isValidISODate(dateStr) else { return nil }
+        let parts = dateStr.split(separator: "-")
+        guard parts.count == 3,
+              let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]) else { return nil }
+
+        let hourRange = match.range(at: 2)
+        let minuteRange = match.range(at: 3)
+        if hourRange.location == NSNotFound || minuteRange.location == NSNotFound {
+            var comps = DateComponents(year: year, month: month, day: day)
+            comps.calendar = calendar
+            guard let date = calendar.date(from: comps) else { return nil }
+            return ParsedEndpoint(date: date, year: year, month: month, day: day, hasTime: false)
+        }
+
+        guard let hour = Int(ns.substring(with: hourRange)),
+              let minute = Int(ns.substring(with: minuteRange)) else { return nil }
+        let secRange = match.range(at: 4)
+        let second = secRange.location != NSNotFound ? (Int(ns.substring(with: secRange)) ?? -1) : 0
+        guard (0...59).contains(minute), (0...59).contains(second) else { return nil }
+
+        if hour == 24 && minute == 0 && second == 0 && isEnd {
+            var base = DateComponents(year: year, month: month, day: day)
+            base.calendar = calendar
+            guard let dayStart = calendar.date(from: base),
+                  let nextDay = calendar.date(byAdding: .day, value: 1, to: dayStart) else { return nil }
+            let nextComps = calendar.dateComponents([.year, .month, .day], from: nextDay)
+            return ParsedEndpoint(
+                date: nextDay,
+                year: nextComps.year ?? year,
+                month: nextComps.month ?? month,
+                day: nextComps.day ?? day,
+                hasTime: true
+            )
+        }
+
+        guard (0...23).contains(hour) else { return nil }
+        var comps = DateComponents(year: year, month: month, day: day, hour: hour, minute: minute, second: second)
+        comps.calendar = calendar
+        guard let date = calendar.date(from: comps) else { return nil }
+        return ParsedEndpoint(date: date, year: year, month: month, day: day, hasTime: true)
+    }
+
+    private static func parseTimeOnlyEndpoint(
+        _ text: String,
+        baseYear: Int,
+        baseMonth: Int,
+        baseDay: Int,
+        calendar: Calendar
+    ) -> ParsedEndpoint? {
+        let ns = text as NSString
+        guard let match = timeOnlyEndpointRegex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
+              let hour = Int(ns.substring(with: match.range(at: 1))),
+              let minute = Int(ns.substring(with: match.range(at: 2))) else { return nil }
+        let secRange = match.range(at: 3)
+        let second = secRange.location != NSNotFound ? (Int(ns.substring(with: secRange)) ?? -1) : 0
+        guard (0...59).contains(minute), (0...59).contains(second) else { return nil }
+
+        if hour == 24 && minute == 0 && second == 0 {
+            var base = DateComponents(year: baseYear, month: baseMonth, day: baseDay)
+            base.calendar = calendar
+            guard let dayStart = calendar.date(from: base),
+                  let nextDay = calendar.date(byAdding: .day, value: 1, to: dayStart) else { return nil }
+            let nextComps = calendar.dateComponents([.year, .month, .day], from: nextDay)
+            return ParsedEndpoint(
+                date: nextDay,
+                year: nextComps.year ?? baseYear,
+                month: nextComps.month ?? baseMonth,
+                day: nextComps.day ?? baseDay,
+                hasTime: true
+            )
+        }
+
+        guard (0...23).contains(hour) else { return nil }
+        var comps = DateComponents(year: baseYear, month: baseMonth, day: baseDay, hour: hour, minute: minute, second: second)
+        comps.calendar = calendar
+        guard let date = calendar.date(from: comps) else { return nil }
+        return ParsedEndpoint(date: date, year: baseYear, month: baseMonth, day: baseDay, hasTime: true)
+    }
+}
+
 struct NoteDocument {
     struct Property: Identifiable, Equatable {
         let key: String
@@ -23,8 +235,16 @@ struct NoteDocument {
             NoteDocument.normalizedKey(key) == "due"
         }
 
+        static func isDateKey(_ key: String) -> Bool {
+            NoteDocument.normalizedKey(key) == "date"
+        }
+
+        static func isDateRangeKey(_ key: String) -> Bool {
+            NoteDocument.normalizedKey(key) == "date-range"
+        }
+
         static func isReserved(_ key: String) -> Bool {
-            PersonField.contains(key: key) || ["due", "icon", "pinned", "lock"].contains(NoteDocument.normalizedKey(key))
+            PersonField.contains(key: key) || ["due", "date", "date-range", "icon", "pinned", "lock"].contains(NoteDocument.normalizedKey(key))
         }
     }
 
@@ -145,7 +365,17 @@ struct NoteDocument {
 
     var hasUnsupportedProperties: Bool {
         rows.contains { row in
-            row.key != nil && row.value == nil && row.id != "due" && row.id != "pinned" && row.id != "lock"
+            guard row.key != nil && row.value == nil else { return false }
+            switch row.id {
+            case "due", "pinned", "lock":
+                return false
+            case "date":
+                return calendarDateString == nil
+            case "date-range":
+                return dateRange == nil
+            default:
+                return true
+            }
         }
     }
 
@@ -208,6 +438,52 @@ struct NoteDocument {
         return dueDateString != nil || row.value != nil
     }
 
+    /// Frontmatter `date: YYYY-MM-DD` (whole-day calendar date; supports unquoted, quoted, or ISO timestamp prefix).
+    var calendarDateString: String? {
+        guard let row = dateRow else { return nil }
+        if let value = row.value, let normalized = Self.extractCalendarISODate(from: value) { return normalized }
+        if let raw = Self.extractRawValue(from: row.line.text), let normalized = Self.extractCalendarISODate(from: raw) { return normalized }
+        return nil
+    }
+
+    var calendarDate: Date? {
+        calendarDateString.flatMap { Self.parseISODate($0) }
+    }
+
+    var canEditCalendarDate: Bool {
+        guard let row = dateRow else { return canEditProperties }
+        return calendarDateString != nil || row.value != nil
+    }
+
+    func settingCalendarDate(_ isoDate: String?) throws -> String {
+        if let isoDate {
+            guard Self.isValidISODate(isoDate) else { throw EditError.unsupportedProperty }
+        }
+        return try changingRawScalarProperty(key: dateRow?.key ?? "date", rawValue: isoDate, replacingKey: dateRow?.key)
+    }
+
+    /// Frontmatter `date-range:` (inclusive date-only span or timed start/end range).
+    var dateRange: WorkspaceDateRange? {
+        guard let row = dateRangeRow else { return nil }
+        if let value = row.value, let parsed = WorkspaceDateRange.parse(value) { return parsed }
+        if let raw = Self.extractRawValue(from: row.line.text), let parsed = WorkspaceDateRange.parse(raw) { return parsed }
+        return nil
+    }
+
+    var dateRangeString: String? {
+        dateRange?.rawValue
+    }
+
+    var canEditDateRange: Bool {
+        guard let row = dateRangeRow else { return canEditProperties }
+        return dateRange != nil || row.value != nil
+    }
+
+    func settingDateRange(_ range: WorkspaceDateRange?) throws -> String {
+        let formatted = range?.formattedYAML()
+        return try changingRawScalarProperty(key: dateRangeRow?.key ?? "date-range", rawValue: formatted, replacingKey: dateRangeRow?.key)
+    }
+
     func propertyValue(forKey key: String) -> String? {
         let target = Self.normalizedKey(key)
         return rows.first(where: { $0.id == target })?.value
@@ -224,6 +500,32 @@ struct NoteDocument {
         let comps = calendar.dateComponents([.year, .month, .day], from: date)
         guard let y = comps.year, let m = comps.month, let d = comps.day else { return "" }
         return String(format: "%04d-%02d-%02d", y, m, d)
+    }
+
+    static func formatISODateTime(_ date: Date, calendar: Calendar = .current) -> String {
+        let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        guard let y = comps.year, let m = comps.month, let d = comps.day,
+              let h = comps.hour, let min = comps.minute else { return "" }
+        return String(format: "%04d-%02d-%02d %02d:%02d", y, m, d, h, min)
+    }
+
+    static func extractCalendarISODate(from raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let unquoted: String
+        if trimmed.count >= 2 && ((trimmed.first == "\"" && trimmed.last == "\"") || (trimmed.first == "'" && trimmed.last == "'")) {
+            unquoted = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            unquoted = trimmed
+        }
+        if isValidISODate(unquoted) {
+            return unquoted
+        }
+        guard unquoted.count > 10 else { return nil }
+        let prefix = String(unquoted.prefix(10))
+        let sepIndex = unquoted.index(unquoted.startIndex, offsetBy: 10)
+        let sep = unquoted[sepIndex]
+        guard (sep == "T" || sep == "t" || sep == " "), isValidISODate(prefix) else { return nil }
+        return prefix
     }
 
     static func parseISODate(_ string: String, calendar: Calendar = .current) -> Date? {
@@ -273,6 +575,12 @@ struct NoteDocument {
         guard Self.isValidKey(key) else { throw EditError.invalidKey }
         if BuiltInField.isDueKey(key), oldKey == nil, Self.isValidISODate(value) {
             return try settingDueDate(value)
+        }
+        if BuiltInField.isDateKey(key), oldKey == nil, let iso = Self.extractCalendarISODate(from: value) {
+            return try settingCalendarDate(iso)
+        }
+        if BuiltInField.isDateRangeKey(key), oldKey == nil, let range = WorkspaceDateRange.parse(value) {
+            return try settingDateRange(range)
         }
         guard !BuiltInField.isReserved(key), oldKey.map(BuiltInField.isReserved) != true else {
             throw EditError.reservedKey
@@ -345,6 +653,16 @@ struct NoteDocument {
                       let result = try? updatedDoc.settingDueDate(parsed.value) else { return nil }
                 return (result, "due")
             }
+            if BuiltInField.isDateKey(parsed.key) {
+                guard let iso = Self.extractCalendarISODate(from: parsed.value),
+                      let result = try? updatedDoc.settingCalendarDate(iso) else { return nil }
+                return (result, "date")
+            }
+            if BuiltInField.isDateRangeKey(parsed.key) {
+                guard let range = WorkspaceDateRange.parse(parsed.value),
+                      let result = try? updatedDoc.settingDateRange(range) else { return nil }
+                return (result, "date-range")
+            }
             if PersonField.contains(key: parsed.key) {
                 let field: PersonField = normalized == Self.normalizedKey(PersonField.createdBy.rawValue) ? .createdBy : .assignedTo
                 guard let reference = Self.resolvePersonReference(parsed.value, roster: roster),
@@ -371,11 +689,11 @@ struct NoteDocument {
         "profession", "job", "iban", "vat", "afm", "tax id", "whatsapp",
         "viber", "instagram", "linkedin", "handle", "rate", "price",
         "relation", "relationship", "referred by", "source", "status",
-        "category", "due", "assigned to", "created by"
+        "category", "due", "date", "date-range", "assigned to", "created by"
     ]
 
     private static let noteInlinePropertyKeys: Set<String> = [
-        "due", "assigned to", "created by", "status", "role", "phone",
+        "due", "date", "date-range", "assigned to", "created by", "status", "role", "phone",
         "email", "address", "company", "website"
     ]
 
@@ -401,7 +719,7 @@ struct NoteDocument {
         guard allowed.contains(normalized) else { return nil }
         let canonicalKey: String
         switch normalized {
-        case "phone", "email", "role", "address", "company", "website", "url", "due":
+        case "phone", "email", "role", "address", "company", "website", "url", "due", "date", "date-range":
             canonicalKey = normalized
         case "assigned to":
             canonicalKey = PersonField.assignedTo.rawValue
@@ -450,6 +768,14 @@ struct NoteDocument {
         rows.first { $0.id == "due" }
     }
 
+    private var dateRow: Row? {
+        rows.first { $0.id == "date" }
+    }
+
+    private var dateRangeRow: Row? {
+        rows.first { $0.id == "date-range" }
+    }
+
     private static func extractRawValue(from lineText: String) -> String? {
         guard let colon = lineText.firstIndex(of: ":") else { return nil }
         let tail = lineText[lineText.index(after: colon)...].trimmingCharacters(in: horizontalWhitespace)
@@ -470,9 +796,16 @@ struct NoteDocument {
 
         let previousID = replacingKey.map(Self.normalizedKey)
         let index = previousID.flatMap { previous in frontmatter.rows.firstIndex { $0.id == previous } }
-        if let index, let existing = frontmatter.rows[index].key, BuiltInField.isDueKey(existing),
-           dueDateString == nil, frontmatter.rows[index].value == nil {
-            throw EditError.unsupportedProperty
+        if let index, let existing = frontmatter.rows[index].key {
+            if BuiltInField.isDueKey(existing), dueDateString == nil, frontmatter.rows[index].value == nil {
+                throw EditError.unsupportedProperty
+            }
+            if BuiltInField.isDateKey(existing), calendarDateString == nil, frontmatter.rows[index].value == nil {
+                throw EditError.unsupportedProperty
+            }
+            if BuiltInField.isDateRangeKey(existing), dateRange == nil, frontmatter.rows[index].value == nil {
+                throw EditError.unsupportedProperty
+            }
         }
 
         if let rawValue {

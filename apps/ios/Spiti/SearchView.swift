@@ -7,6 +7,7 @@ struct WorkspaceSearchView: View {
     @Binding var pendingFocus: Bool
     var usesBottomSearchTabPlacement: Bool = false
     let onSelectPath: (String) -> Void
+    let onOpenCalendar: (() -> Void)?
     let onOpenTodos: (() -> Void)?
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -20,6 +21,7 @@ struct WorkspaceSearchView: View {
         pendingFocus: Binding<Bool> = .constant(false),
         usesBottomSearchTabPlacement: Bool = false,
         onSelectPath: @escaping (String) -> Void,
+        onOpenCalendar: (() -> Void)? = nil,
         onOpenTodos: (() -> Void)? = nil
     ) {
         self.store = store
@@ -28,6 +30,7 @@ struct WorkspaceSearchView: View {
         self._pendingFocus = pendingFocus
         self.usesBottomSearchTabPlacement = usesBottomSearchTabPlacement
         self.onSelectPath = onSelectPath
+        self.onOpenCalendar = onOpenCalendar
         self.onOpenTodos = onOpenTodos
     }
 
@@ -73,54 +76,30 @@ struct WorkspaceSearchView: View {
                 }
             }
 
-            if !hasActiveFilter, let onOpenTodos {
-                let openCount = index.todos.totalOpenCount
+            if !hasActiveFilter, (onOpenCalendar != nil || onOpenTodos != nil) {
                 Section {
-                    Button {
-                        onOpenTodos()
-                    } label: {
-                        Group {
-                            if typeSize.isAccessibilitySize {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: "checklist")
-                                            .font(.body)
-                                            .foregroundStyle(Color.spitiAccent)
-                                            .accessibilityHidden(true)
-                                        Text("Todos")
-                                            .font(.headline)
-                                            .foregroundStyle(.primary)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                    }
-                                    Text("\(openCount) open")
-                                        .font(.subheadline)
-                                        .foregroundStyle(HighContrastTint.secondaryText)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            } else {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "checklist")
-                                        .font(.body)
-                                        .foregroundStyle(Color.spitiAccent)
-                                        .accessibilityHidden(true)
-                                    Text("Todos")
-                                        .font(.headline)
-                                        .foregroundStyle(.primary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    Spacer(minLength: 8)
-                                    Text("\(openCount)")
-                                        .font(.subheadline)
-                                        .foregroundStyle(HighContrastTint.secondaryText)
-                                        .fixedSize(horizontal: true, vertical: true)
-                                }
-                            }
-                        }
-                        .padding(.vertical, 4)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
+                    if let onOpenCalendar {
+                        let scheduledCount = index.calendar.totalItemCount
+                        quickViewShortcutRow(
+                            title: "Calendar",
+                            systemImage: "calendar",
+                            count: scheduledCount,
+                            accessibilityCountSuffix: "scheduled",
+                            accessibilityID: "search-quick-calendar",
+                            action: onOpenCalendar
+                        )
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("search-quick-todos")
+                    if let onOpenTodos {
+                        let openCount = index.todos.totalOpenCount
+                        quickViewShortcutRow(
+                            title: "Todos",
+                            systemImage: "checklist",
+                            count: openCount,
+                            accessibilityCountSuffix: "open",
+                            accessibilityID: "search-quick-todos",
+                            action: onOpenTodos
+                        )
+                    }
                 }
             }
 
@@ -211,6 +190,59 @@ struct WorkspaceSearchView: View {
                 isSearchFieldPresented = true
             }
         }
+    }
+
+    private func quickViewShortcutRow(
+        title: String,
+        systemImage: String,
+        count: Int,
+        accessibilityCountSuffix: String,
+        accessibilityID: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Group {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 10) {
+                            Image(systemName: systemImage)
+                                .font(.body)
+                                .foregroundStyle(Color.spitiAccent)
+                                .accessibilityHidden(true)
+                            Text(title)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text("\(count) \(accessibilityCountSuffix)")
+                            .font(.subheadline)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    HStack(spacing: 12) {
+                        Image(systemName: systemImage)
+                            .font(.body)
+                            .foregroundStyle(Color.spitiAccent)
+                            .accessibilityHidden(true)
+                        Text(title)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Text("\(count)")
+                            .font(.subheadline)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                            .fixedSize(horizontal: true, vertical: true)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(accessibilityID)
     }
 }
 

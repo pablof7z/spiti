@@ -63,8 +63,11 @@ struct TodosView: View {
         let groups = snapshot.filteredAndSorted(filter: filter, sort: sortOption)
         let matchingCount = groups.reduce(0) { $0 + $1.items.count }
         let currentMember = store.roster?.currentMember
-        let personChoices = availablePersonChoices(snapshot: snapshot)
-        let showsPersonFilter = store.roster != nil || !snapshot.todoMentionedMemberIDs.isEmpty
+        let personChoices = WorkspaceFilterHelpers.availablePersonChoices(
+            roster: store.roster,
+            facets: snapshot.facets
+        )
+        let showsPersonFilter = store.roster != nil || !snapshot.facets.mentionedMemberIDs.isEmpty
 
         Group {
             if snapshot.totalOpenCount == 0 {
@@ -157,7 +160,12 @@ struct TodosView: View {
         .onAppear {
             if !didResolveLaunchPerson {
                 didResolveLaunchPerson = true
-                resolveLaunchPersonFilter(snapshot: snapshot)
+                WorkspaceFilterHelpers.resolveLaunchPersonFilter(
+                    pendingPersonQuery: launch.pendingPersonQuery,
+                    roster: store.roster,
+                    facets: snapshot.facets,
+                    filter: &filter
+                )
             }
         }
         .searchable(
@@ -172,13 +180,14 @@ struct TodosView: View {
             }
         }
         .sheet(isPresented: $showingFilterSheet) {
-            TodosFilterSheet(
+            WorkspaceFilterSheet(
+                title: "Filter Todos",
                 filter: $filter,
-                snapshot: snapshot,
+                facets: snapshot.facets,
                 currentMember: currentMember,
                 personChoices: personChoices,
                 showsPersonFilter: showsPersonFilter,
-                scopeLabel: { scopeLabel($0, snapshot: snapshot) }
+                accessibilityIDPrefix: "todos"
             )
         }
         .safeAreaInset(edge: .bottom) {
@@ -221,84 +230,12 @@ struct TodosView: View {
             Section {
                 EmptyView()
             } header: {
-                TagFlowLayout(spacing: 8) {
-                    if filter.due != .all {
-                        ActiveFilterChip(
-                            title: filter.due.chipLabel,
-                            accessibilityID: "todos-active-due"
-                        ) {
-                            filter.due = .all
-                        }
-                    }
-
-                    ForEach(filter.sortedSelectedTags, id: \.self) { tag in
-                        ActiveFilterChip(
-                            title: "#\(tag)",
-                            accessibilityID: "todos-active-tag-\(tag)"
-                        ) {
-                            filter.selectedTags.remove(tag)
-                        }
-                    }
-
-                    if case .unassigned = filter.person {
-                        ActiveFilterChip(
-                            title: "Unassigned",
-                            accessibilityID: "todos-active-person"
-                        ) {
-                            filter.person = .all
-                        }
-                    } else if case .member(let id) = filter.person {
-                        let name = personChoices.first(where: { $0.id == id })?.label ?? "Person"
-                        ActiveFilterChip(
-                            title: "@\(name)",
-                            accessibilityID: "todos-active-person"
-                        ) {
-                            filter.person = .all
-                        }
-                    }
-
-                    if filter.scope != .all {
-                        ActiveFilterChip(
-                            title: scopeLabel(filter.scope, snapshot: snapshot),
-                            accessibilityID: "todos-active-scope"
-                        ) {
-                            filter.scope = .all
-                        }
-                    }
-
-                    if let pathPattern = filter.pathPattern {
-                        ActiveFilterChip(
-                            title: pathPattern.chipLabel,
-                            accessibilityID: "todos-active-path"
-                        ) {
-                            filter.pathPattern = nil
-                        }
-                    }
-
-                    ForEach(filter.propertyFilters) { prop in
-                        ActiveFilterChip(
-                            title: prop.chipLabel,
-                            accessibilityID: "todos-active-prop-\(prop.normalizedKey)"
-                        ) {
-                            filter.propertyFilters.removeAll { $0.normalizedKey == prop.normalizedKey }
-                        }
-                    }
-
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
-                            filter.reset()
-                        }
-                    } label: {
-                        Text("Clear")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(HighContrastTint.accent)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Clear all filters")
-                    .accessibilityIdentifier("todos-active-clear")
-                }
+                WorkspaceActiveFilterChips(
+                    filter: $filter,
+                    facets: snapshot.facets,
+                    personChoices: personChoices,
+                    accessibilityIDPrefix: "todos"
+                )
                 .textCase(nil)
                 .padding(.vertical, 2)
             } footer: {
@@ -324,19 +261,12 @@ struct TodosView: View {
     // MARK: - Toolbar Controls
 
     private var filterButton: some View {
-        Button {
+        WorkspaceFilterButton(
+            filter: filter,
+            accessibilityID: "todos-filter-button"
+        ) {
             showingFilterSheet = true
-        } label: {
-            Label(
-                "Filter",
-                systemImage: filter.hasFacetFilters
-                    ? "line.3.horizontal.decrease.circle.fill"
-                    : "line.3.horizontal.decrease.circle"
-            )
         }
-        .tint(filter.hasFacetFilters ? HighContrastTint.accent : nil)
-        .accessibilityValue(filter.hasFacetFilters ? "\(filter.activeFacetCount) active" : "None")
-        .accessibilityIdentifier("todos-filter-button")
     }
 
     private var sortMenu: some View {
@@ -613,273 +543,5 @@ struct TodosView: View {
         )
         .shadow(color: Color.black.opacity(0.12), radius: 8, y: 4)
         .accessibilityElement(children: .contain)
-    }
-
-    // MARK: - Facet Helpers
-
-    private func availablePersonChoices(snapshot: WorkspaceTodoSnapshot) -> [(id: UUID, label: String)] {
-        var choicesByID: [UUID: String] = [:]
-        if let roster = store.roster {
-            for member in roster.choices {
-                choicesByID[member.id] = member.choiceLabel(in: roster)
-            }
-        }
-        for id in snapshot.todoMentionedMemberIDs where choicesByID[id] == nil {
-            if let member = store.roster?.members.first(where: { $0.id == id }) {
-                let name = store.roster.map { member.choiceLabel(in: $0) } ?? member.name
-                choicesByID[id] = member.active ? name : "\(name) (former)"
-            } else if let fallback = snapshot.fallbackNamesByMemberID[id] {
-                choicesByID[id] = fallback
-            }
-        }
-        return choicesByID
-            .map { (id: $0.key, label: $0.value) }
-            .sorted { lhs, rhs in
-                let order = lhs.label.localizedCaseInsensitiveCompare(rhs.label)
-                return order == .orderedSame ? lhs.id.uuidString < rhs.id.uuidString : order == .orderedAscending
-            }
-    }
-
-    private func resolveLaunchPersonFilter(snapshot: WorkspaceTodoSnapshot) {
-        guard let rawQuery = launch.pendingPersonQuery?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawQuery.isEmpty else { return }
-        let lower = rawQuery.lowercased()
-        if lower == "me" || lower == "mine" {
-            if let me = store.roster?.currentMember {
-                filter.person = .member(me.id)
-            }
-            return
-        }
-        if let member = store.roster?.members.first(where: { $0.name.lowercased() == lower }) {
-            filter.person = .member(member.id)
-            return
-        }
-        if let match = snapshot.fallbackNamesByMemberID.first(where: { $0.value.lowercased() == lower }) {
-            filter.person = .member(match.key)
-        }
-    }
-
-    private func scopeLabel(_ scope: TodoScopeFilter, snapshot: WorkspaceTodoSnapshot) -> String {
-        switch scope {
-        case .all:
-            return "All Pages"
-        case .notesOnly:
-            return "Notes"
-        case .contactsOnly:
-            return "Contacts"
-        case .folder(let folder):
-            return folder
-        case .page(let path):
-            return snapshot.todoPages.first(where: { $0.path.caseInsensitiveCompare(path) == .orderedSame })?.title
-                ?? WorkspacePath.displayName(for: path)
-        }
-    }
-}
-
-private struct TodosFilterSheet: View {
-    @Binding var filter: TodoFilterState
-    let snapshot: WorkspaceTodoSnapshot
-    let currentMember: HouseholdMember?
-    let personChoices: [(id: UUID, label: String)]
-    let showsPersonFilter: Bool
-    let scopeLabel: (TodoScopeFilter) -> String
-
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if !snapshot.todoTags.isEmpty {
-                    Section("Tags") {
-                        ForEach(snapshot.todoTags) { tag in
-                            let isSelected = filter.selectedTags.contains(tag.tag)
-                            TagCheckboxRow(
-                                tagSummary: tag,
-                                isSelected: isSelected,
-                                accessibilityID: "todos-filter-tag-\(tag.tag)"
-                            ) {
-                                if isSelected {
-                                    filter.selectedTags.remove(tag.tag)
-                                } else {
-                                    filter.selectedTags.insert(tag.tag)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Section("Due") {
-                    ForEach(TodoDueFilter.allCases) { option in
-                        checkmarkRow(
-                            title: option.label,
-                            isSelected: filter.due == option,
-                            accessibilityID: "todos-filter-due-\(option.rawValue)"
-                        ) {
-                            filter.due = option
-                        }
-                    }
-                }
-
-                if showsPersonFilter {
-                    Section("Person") {
-                        checkmarkRow(
-                            title: "Anyone",
-                            isSelected: filter.person == .all,
-                            accessibilityID: "todos-filter-person-all"
-                        ) {
-                            filter.person = .all
-                        }
-
-                        if let me = currentMember {
-                            checkmarkRow(
-                                title: "Mine (\(me.name))",
-                                isSelected: filter.person == .member(me.id),
-                                accessibilityID: "todos-filter-person-mine"
-                            ) {
-                                filter.person = .member(me.id)
-                            }
-                        }
-
-                        ForEach(personChoices.filter { $0.id != currentMember?.id }, id: \.id) { choice in
-                            checkmarkRow(
-                                title: choice.label,
-                                isSelected: filter.person == .member(choice.id),
-                                accessibilityID: "todos-filter-person-\(choice.id.uuidString)"
-                            ) {
-                                filter.person = .member(choice.id)
-                            }
-                        }
-
-                        checkmarkRow(
-                            title: "Unassigned",
-                            isSelected: filter.person == .unassigned,
-                            accessibilityID: "todos-filter-person-unassigned"
-                        ) {
-                            filter.person = .unassigned
-                        }
-                    }
-                }
-
-                Section("Scope") {
-                    checkmarkRow(
-                        title: "All Pages",
-                        isSelected: filter.scope == .all,
-                        accessibilityID: "todos-filter-scope-all"
-                    ) {
-                        filter.scope = .all
-                    }
-                    checkmarkRow(
-                        title: "Notes Only",
-                        isSelected: filter.scope == .notesOnly,
-                        accessibilityID: "todos-filter-scope-notes"
-                    ) {
-                        filter.scope = .notesOnly
-                    }
-                    checkmarkRow(
-                        title: "Contacts Only",
-                        isSelected: filter.scope == .contactsOnly,
-                        accessibilityID: "todos-filter-scope-contacts"
-                    ) {
-                        filter.scope = .contactsOnly
-                    }
-
-                    ForEach(snapshot.todoFolders, id: \.self) { folder in
-                        checkmarkRow(
-                            title: "Folder: \(folder)",
-                            isSelected: filter.scope == .folder(folder),
-                            accessibilityID: "todos-filter-scope-folder-\(folder)"
-                        ) {
-                            filter.scope = .folder(folder)
-                        }
-                    }
-
-                    if !snapshot.todoPages.isEmpty {
-                        NavigationLink {
-                            List {
-                                ForEach(snapshot.todoPages) { page in
-                                    checkmarkRow(
-                                        title: "\(page.title) (\(page.count))",
-                                        isSelected: filter.scope == .page(page.path),
-                                        accessibilityID: "todos-filter-scope-page-\(page.path)"
-                                    ) {
-                                        filter.scope = .page(page.path)
-                                    }
-                                }
-                            }
-                            .listStyle(.insetGrouped)
-                            .navigationTitle("Page")
-                            .navigationBarTitleDisplayMode(.inline)
-                        } label: {
-                            HStack {
-                                Text("Page")
-                                    .foregroundStyle(.primary)
-                                Spacer(minLength: 8)
-                                if case .page = filter.scope {
-                                    Text(scopeLabel(filter.scope))
-                                        .foregroundStyle(HighContrastTint.secondaryText)
-                                        .lineLimit(1)
-                                }
-                            }
-                            .frame(minHeight: 44)
-                        }
-                    }
-                }
-            }
-            .listStyle(.insetGrouped)
-            .navigationTitle("Filter Todos")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Reset") {
-                        filter.due = .all
-                        filter.selectedTags = []
-                        filter.person = .all
-                        filter.scope = .all
-                        filter.pathPattern = nil
-                        filter.propertyFilters = []
-                    }
-                    .disabled(!filter.hasFacetFilters)
-                    .accessibilityIdentifier("todos-filter-reset")
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                    .accessibilityIdentifier("filter-sheet-done")
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-    }
-
-    private func checkmarkRow(
-        title: String,
-        isSelected: Bool,
-        accessibilityID: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Text(title)
-                    .font(.body.weight(isSelected ? .semibold : .regular))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(HighContrastTint.accent)
-                        .accessibilityHidden(true)
-                }
-            }
-            .padding(.vertical, 4)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityIdentifier(accessibilityID)
     }
 }

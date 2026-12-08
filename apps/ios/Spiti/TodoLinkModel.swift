@@ -1,97 +1,14 @@
 import Foundation
 
-struct TodoPropertyFilter: Equatable, Hashable, Identifiable {
-    let key: String
-    let normalizedKey: String
-    let value: String
-
-    var id: String { "\(normalizedKey)=\(value.lowercased())" }
-
-    var chipLabel: String {
-        "\(key): \(value)"
-    }
-
-    init?(key: String, value: String) {
-        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedKey.isEmpty, !trimmedValue.isEmpty else { return nil }
-        self.key = trimmedKey
-        self.normalizedKey = trimmedKey.lowercased()
-        self.value = trimmedValue
-    }
-}
-
-struct TodoPathPatternFilter: Equatable, Hashable {
-    let rawPattern: String
-    let normalizedPattern: String
-    let usesFallbackPrefix: Bool
-    private let regex: NSRegularExpression?
-    private let fallbackPrefix: String
-
-    init?(_ raw: String) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        self.rawPattern = trimmed
-
-        let strippedCaret = trimmed.hasPrefix("^") ? String(trimmed.dropFirst()) : trimmed
-        let cleanedPrefix = strippedCaret.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
-        self.fallbackPrefix = cleanedPrefix
-        self.normalizedPattern = trimmed.hasPrefix("^/")
-            ? "^/?" + String(trimmed.dropFirst(2))
-            : trimmed
-
-        if let compiled = try? NSRegularExpression(pattern: trimmed, options: [.caseInsensitive]) {
-            self.regex = compiled
-            self.usesFallbackPrefix = false
-        } else {
-            self.regex = nil
-            self.usesFallbackPrefix = true
-        }
-    }
-
-    var chipLabel: String {
-        let clean = rawPattern.hasPrefix("^") ? String(rawPattern.dropFirst()) : rawPattern
-        return clean.hasPrefix("/") ? clean : "/\(clean)"
-    }
-
-    func matches(_ workspacePath: String) -> Bool {
-        let relative = workspacePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let rooted = "/\(relative)"
-
-        if let regex {
-            let rootedRange = NSRange(location: 0, length: (rooted as NSString).length)
-            if regex.firstMatch(in: rooted, range: rootedRange) != nil {
-                return true
-            }
-            let relRange = NSRange(location: 0, length: (relative as NSString).length)
-            if regex.firstMatch(in: relative, range: relRange) != nil {
-                return true
-            }
-            return false
-        }
-
-        guard !fallbackPrefix.isEmpty else { return true }
-        return relative.lowercased().hasPrefix(fallbackPrefix)
-    }
-
-    static func == (lhs: TodoPathPatternFilter, rhs: TodoPathPatternFilter) -> Bool {
-        lhs.rawPattern == rhs.rawPattern
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(rawPattern)
-    }
-}
-
 struct TodoViewLaunch: Equatable, Hashable {
     let title: String?
-    let initialFilter: TodoFilterState
+    let initialFilter: WorkspaceFilterState
     let initialSort: TodoSortOption?
     let pendingPersonQuery: String?
 
     static let unfiltered = TodoViewLaunch(
         title: nil,
-        initialFilter: TodoFilterState(),
+        initialFilter: WorkspaceFilterState(),
         initialSort: nil,
         pendingPersonQuery: nil
     )
@@ -155,104 +72,31 @@ enum TodoLinkParser {
     static func parseLaunch(rawQuery: String, label: String?) -> TodoViewLaunch {
         let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveTitle = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
-        let trimmedQuery = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = WorkspaceFilterQueryParser.parse(rawQuery: rawQuery, reservedExtraKeys: ["sort"])
 
-        var filter = TodoFilterState()
         var initialSort: TodoSortOption?
-        var pendingPersonQuery: String?
-
-        guard !trimmedQuery.isEmpty else {
-            return TodoViewLaunch(
-                title: effectiveTitle,
-                initialFilter: filter,
-                initialSort: nil,
-                pendingPersonQuery: nil
-            )
-        }
-
-        let segments = trimmedQuery.split { $0 == "," || $0 == "&" }
-        for segment in segments {
-            guard let eq = segment.firstIndex(of: "=") else { continue }
-            let rawKey = String(segment[..<eq]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawValue = String(segment[segment.index(after: eq)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !rawKey.isEmpty, !rawValue.isEmpty else { continue }
-
-            let key = rawKey.lowercased()
-            switch key {
-            case "path":
-                filter.pathPattern = TodoPathPatternFilter(rawValue)
-            case "tag", "hashtag":
-                let tag = rawValue.trimmingCharacters(in: CharacterSet(charactersIn: "# ")).lowercased()
-                if !tag.isEmpty { filter.selectedTags.insert(tag) }
-            case "due":
-                switch rawValue.lowercased() {
-                case "overdue":
-                    filter.due = .overdue
-                case "week", "duethisweek", "soon", "7d":
-                    filter.due = .dueThisWeek
-                case "any", "hasduedate", "yes", "true":
-                    filter.due = .hasDueDate
-                case "all":
-                    filter.due = .all
-                default:
-                    break
-                }
-            case "person", "assignee", "assigned":
-                let lower = rawValue.lowercased()
-                if lower == "unassigned" || lower == "none" {
-                    filter.person = .unassigned
-                    pendingPersonQuery = nil
-                } else {
-                    pendingPersonQuery = rawValue
-                }
-            case "scope":
-                switch rawValue.lowercased() {
-                case "notes", "notesonly":
-                    filter.scope = .notesOnly
-                case "contacts", "contactsonly", "crm":
-                    filter.scope = .contactsOnly
-                case "all":
-                    filter.scope = .all
-                default:
-                    let cleaned = rawValue.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                    if !cleaned.isEmpty { filter.scope = .folder(cleaned) }
-                }
-            case "folder":
-                let cleaned = rawValue.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                if !cleaned.isEmpty { filter.scope = .folder(cleaned) }
-            case "page":
-                let cleaned = rawValue.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                if !cleaned.isEmpty { filter.scope = .page(cleaned) }
-            case "q", "query", "search":
-                filter.searchQuery = rawValue
-            case "sort":
-                switch rawValue.lowercased() {
-                case "recent", "mostrecent":
-                    initialSort = .mostRecent
-                case "oldest", "oldestfirst":
-                    initialSort = .oldestFirst
-                case "due", "duedate":
-                    initialSort = .dueDate
-                case "name", "pagename", "title":
-                    initialSort = .pageName
-                case "count", "mosttodos":
-                    initialSort = .mostTodos
-                default:
-                    break
-                }
+        if let rawSort = parsed.extraParams["sort"]?.lowercased() {
+            switch rawSort {
+            case "recent", "mostrecent":
+                initialSort = .mostRecent
+            case "oldest", "oldestfirst":
+                initialSort = .oldestFirst
+            case "due", "duedate":
+                initialSort = .dueDate
+            case "name", "pagename", "title":
+                initialSort = .pageName
+            case "count", "mosttodos":
+                initialSort = .mostTodos
             default:
-                if let prop = TodoPropertyFilter(key: rawKey, value: rawValue) {
-                    filter.propertyFilters.removeAll { $0.normalizedKey == prop.normalizedKey }
-                    filter.propertyFilters.append(prop)
-                }
+                break
             }
         }
 
         return TodoViewLaunch(
             title: effectiveTitle,
-            initialFilter: filter,
+            initialFilter: parsed.filter,
             initialSort: initialSort,
-            pendingPersonQuery: pendingPersonQuery
+            pendingPersonQuery: parsed.pendingPersonQuery
         )
     }
 
