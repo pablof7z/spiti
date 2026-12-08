@@ -1,0 +1,179 @@
+use anyhow::Result;
+use iroh::SecretKey;
+use loro::LoroDoc;
+use notes_peer::{
+    LocalNotes,
+    checkpoint::CheckpointStore,
+    group::{self, PEOPLE_ROOM, People},
+    history::extract_note_changes,
+};
+use tempfile::tempdir;
+
+#[tokio::test]
+async fn synced_edits_attribute_each_change_to_its_household_member_and_support_restore()
+-> Result<()> {
+    let fixture = tempdir()?;
+    let open = |name: &str| {
+        LocalNotes::open(fixture.path().join(name).to_string_lossy().into_owned())
+    };
+
+    let alex = open("alex.sqlite")?;
+    alex.create_group("Household".into(), "Alex".into(), true)?;
+    alex.synchronize().await?;
+    alex.save_note("README.md".into(), "# Home\n- [ ] Buy milk".into())?;
+
+    let casey_invite = alex.issue_invite("Casey".into())?;
+    let casey = open("casey.sqlite")?;
+    casey.enroll(casey_invite, true).await?;
+    casey.synchronize().await?;
+
+    casey.save_note(
+        "README.md".into(),
+        "# Home\n- [ ] Buy milk\n- [ ] Call plumber".into(),
+    )?;
+    casey.synchronize().await?;
+    alex.synchronize().await?;
+
+    let alex_changes = alex.note_changes("README.md".into())?;
+    assert_eq!(alex_changes.len(), 2);
+    assert_eq!(alex_changes[0].author_name.as_deref(), Some("Casey"));
+    assert!(alex_changes[0].author_id.is_some());
+    assert!(!alex_changes[0].is_local_device);
+    assert!(!alex_changes[0].is_restore);
+    assert_eq!(alex_changes[0].added_lines, 1);
+    assert_eq!(alex_changes[0].removed_lines, 0);
+    assert_eq!(
+        alex_changes[0].previous_markdown.as_deref(),
+        Some("# Home\n- [ ] Buy milk")
+    );
+    assert_eq!(
+        alex_changes[0].markdown,
+        "# Home\n- [ ] Buy milk\n- [ ] Call plumber"
+    );
+    assert!(alex_changes[0].timestamp_ms > 0);
+
+    assert_eq!(alex_changes[1].author_name.as_deref(), Some("Alex"));
+    assert!(alex_changes[1].is_local_device);
+    assert_eq!(alex_changes[1].previous_markdown, None);
+    assert_eq!(alex_changes[1].added_lines, 2);
+
+    // Folder peer edits should be attributed to Folder sync.
+    let folder_invite = alex.issue_folder_invite()?;
+    let folder = open("folder.sqlite")?;
+    folder.enroll(folder_invite, true).await?;
+    folder.synchronize().await?;
+    folder.save_note("README.md".into(), "# Home\n- [x] Buy milk".into())?;
+    folder.synchronize().await?;
+    alex.synchronize().await?;
+
+    let after_folder = alex.note_changes("README.md".into())?;
+    assert_eq!(after_folder.len(), 3);
+    assert_eq!(after_folder[0].author_name.as_deref(), Some("Folder sync"));
+    assert!(after_folder[0].is_folder_sync);
+    assert_eq!(after_folder[0].author_id, None);
+
+    // Restoring Alex's original version rolls forward as a distinct restore commit.
+    alex.restore_note("README.md".into(), alex_changes[1].markdown.clone())?;
+    let after_restore = alex.note_changes("README.md".into())?;
+    assert_eq!(after_restore.len(), 4);
+    assert!(after_restore[0].is_restore);
+    assert_eq!(after_restore[0].author_name.as_deref(), Some("Alex"));
+    assert_eq!(after_restore[0].markdown, "# Home\n- [ ] Buy milk");
+    assert_eq!(
+        after_restore[0].previous_markdown.as_deref(),
+        Some("# Home\n- [x] Buy milk")
+    );
+
+    alex.pause().await;
+    casey.pause().await;
+    folder.pause().await;
+    Ok(())
+}
+
+#[test]
+fn coalesces_rapid_same_peer_edits_and_preserves_distinct_sessions() -> Result<()> {
+    let doc = LoroDoc::new();
+    doc.set_peer_id(42)?;
+    doc.set_record_timestamp(true);
+    doc.set_change_merge_interval(30);
+
+    // Three keystrokes 1 second apart -> 1 coalesced version.
+    doc.get_text("content").update("H", Default::default())?;
+    doc.set_next_commit_timestamp(1_700_000_000);
+    doc.commit();
+
+    doc.get_text("content").update("He", Default::default())?;
+    doc.set_next_commit_timestamp(1_700_000_001);
+    doc.commit();
+
+    doc.get_text("content")
+        .update("Hello", Default::default())?;
+    doc.set_next_commit_timestamp(1_700_000_002);
+    doc.commit();
+
+    // Two minutes later -> separate version.
+    doc.get_text("content")
+        .update("Hello\nWorld", Default::default())?;
+    doc.set_next_commit_timestamp(1_700_000_120);
+    doc.commit();
+
+    // Restore 2 seconds later -> never coalesced.
+    doc.get_text("content")
+        .update("Hello", Default::default())?;
+    doc.set_next_commit_timestamp(1_700_000_122);
+    doc.set_next_commit_message("restore");
+    doc.commit();
+
+    let endpoint = SecretKey::generate().public();
+    let changes = extract_note_changes(&doc, 42, endpoint, None)?;
+    assert_eq!(changes.len(), 3);
+    assert!(changes[0].is_restore);
+    assert_eq!(changes[0].markdown, "Hello");
+    assert_eq!(changes[0].previous_markdown.as_deref(), Some("Hello\nWorld"));
+    assert_eq!(changes[0].added_lines, 0);
+    assert_eq!(changes[0].removed_lines, 1);
+
+    assert!(!changes[1].is_restore);
+    assert_eq!(changes[1].markdown, "Hello\nWorld");
+    assert_eq!(changes[1].previous_markdown.as_deref(), Some("Hello"));
+    assert_eq!(changes[1].added_lines, 1);
+    assert_eq!(changes[1].removed_lines, 0);
+
+    assert_eq!(changes[2].markdown, "Hello");
+    assert_eq!(changes[2].previous_markdown, None);
+    assert_eq!(changes[2].added_lines, 1);
+    Ok(())
+}
+
+#[test]
+fn existing_peer_without_loro_peer_id_backfills_on_register() -> Result<()> {
+    let fixture = tempdir()?;
+    let mut store = CheckpointStore::open(&fixture.path().join("legacy.sqlite"))?;
+    let endpoint = SecretKey::generate().public();
+    group::create(&mut store, "Home", endpoint, "Pablo")?;
+
+    // Simulate a legacy peer record without loro_peer_id.
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let people = People::load(&checkpoint.document)?;
+    let mut legacy_peer = people.peers[&endpoint].clone();
+    assert_eq!(legacy_peer.loro_peer_id, Some(store.author()));
+    legacy_peer.loro_peer_id = None;
+    People::put_peer(&checkpoint.document, &legacy_peer)?;
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+
+    let before = People::load(&store.load(PEOPLE_ROOM)?.document)?;
+    assert_eq!(before.peers[&endpoint].loro_peer_id, None);
+    assert!(before.author_for_peer_id(store.author()).is_none());
+
+    assert!(group::register_peer_author(&mut store, endpoint)?);
+    assert!(!group::register_peer_author(&mut store, endpoint)?);
+
+    let after = People::load(&store.load(PEOPLE_ROOM)?.document)?;
+    assert_eq!(after.peers[&endpoint].loro_peer_id, Some(store.author()));
+    let author = after.author_for_peer_id(store.author());
+    assert!(matches!(
+        author,
+        Some(group::PeerAuthor::Person(person)) if person.name == "Pablo"
+    ));
+    Ok(())
+}

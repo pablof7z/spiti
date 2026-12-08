@@ -1,0 +1,353 @@
+use std::ops::ControlFlow;
+
+use anyhow::Result;
+use iroh::EndpointId;
+use loro::{ID, LoroDoc, LoroValue, ValueOrContainer, VersionVector};
+
+use crate::group::{PeerAuthor, People};
+
+pub const RESTORE_COMMIT_MESSAGE: &str = "restore";
+const COALESCE_GAP_MS: i64 = 30_000;
+const MAX_BURST_SPAN_MS: i64 = 300_000;
+const DEFAULT_HISTORY_LIMIT: usize = 100;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NoteChange {
+    pub id: String,
+    pub timestamp_ms: i64,
+    pub author_id: Option<String>,
+    pub author_name: Option<String>,
+    pub is_local_device: bool,
+    pub is_folder_sync: bool,
+    pub is_restore: bool,
+    pub markdown: String,
+    pub previous_markdown: Option<String>,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+}
+
+#[derive(Clone)]
+struct RawBucket {
+    tip_id: ID,
+    peer_id: u64,
+    start_ts_ms: i64,
+    end_ts_ms: i64,
+    is_restore: bool,
+    vv: VersionVector,
+}
+
+struct MaterializedVersion {
+    tip_id: ID,
+    peer_id: u64,
+    start_ts_ms: i64,
+    end_ts_ms: i64,
+    is_restore: bool,
+    markdown: String,
+}
+
+pub fn extract_note_changes(
+    doc: &LoroDoc,
+    local_author: u64,
+    local_endpoint: EndpointId,
+    people: Option<&People>,
+) -> Result<Vec<NoteChange>> {
+    extract_note_changes_with_limit(
+        doc,
+        local_author,
+        local_endpoint,
+        people,
+        DEFAULT_HISTORY_LIMIT,
+    )
+}
+
+pub fn extract_note_changes_with_limit(
+    doc: &LoroDoc,
+    local_author: u64,
+    local_endpoint: EndpointId,
+    people: Option<&People>,
+    limit: usize,
+) -> Result<Vec<NoteChange>> {
+    let tips: Vec<ID> = doc.oplog_frontiers().iter().collect();
+    if tips.is_empty() || limit == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut raw = Vec::new();
+    doc.travel_change_ancestors(&tips, &mut |meta| {
+        raw.push(meta);
+        ControlFlow::Continue(())
+    })?;
+    raw.reverse(); // ascending causal/Lamport order (oldest -> newest)
+
+    // First pass: coalesce consecutive same-peer commits that already have Loro commit timestamps
+    // within COALESCE_GAP_MS (so rapid keystrokes don't trigger hundreds of checkouts).
+    let mut buckets: Vec<RawBucket> = Vec::with_capacity(raw.len());
+    let mut vv = VersionVector::new();
+    for meta in raw {
+        let end_counter = meta.id.counter.saturating_add(meta.len as i32);
+        let prev_counter = vv.get(&meta.id.peer).copied().unwrap_or(0);
+        if end_counter > prev_counter {
+            vv.insert(meta.id.peer, end_counter);
+        }
+        let is_restore = meta.message.as_deref() == Some(RESTORE_COMMIT_MESSAGE);
+        let ts_ms = if meta.timestamp > 0 {
+            meta.timestamp.saturating_mul(1000)
+        } else {
+            0
+        };
+        let tip_id = ID::new(meta.id.peer, end_counter.saturating_sub(1));
+
+        let should_merge = buckets.last().is_some_and(|last| {
+            !is_restore
+                && !last.is_restore
+                && last.peer_id == meta.id.peer
+                && last.end_ts_ms > 0
+                && ts_ms > 0
+                && ts_ms.saturating_sub(last.end_ts_ms) <= COALESCE_GAP_MS
+                && ts_ms.saturating_sub(last.start_ts_ms) <= MAX_BURST_SPAN_MS
+        });
+
+        if should_merge {
+            if let Some(last) = buckets.last_mut() {
+                last.end_ts_ms = ts_ms;
+                last.tip_id = tip_id;
+                last.vv = vv.clone();
+            }
+        } else {
+            buckets.push(RawBucket {
+                tip_id,
+                peer_id: meta.id.peer,
+                start_ts_ms: ts_ms,
+                end_ts_ms: ts_ms,
+                is_restore,
+                vv: vv.clone(),
+            });
+        }
+    }
+
+    // Bound checkout work while keeping enough headroom for legacy coalescing & one baseline entry.
+    let window = limit.saturating_mul(4).max(limit + 2);
+    let start_index = buckets.len().saturating_sub(window);
+    let slice = &buckets[start_index..];
+
+    let mut versions: Vec<MaterializedVersion> = Vec::with_capacity(slice.len());
+    let mut prev_map_ts: Option<i64> = None;
+
+    for bucket in slice {
+        let frontiers = doc.vv_to_frontiers(&bucket.vv);
+        doc.checkout(&frontiers)?;
+        let markdown = doc.get_text("content").to_string();
+        let map_ts = match doc.get_map("note").get("updated_at_ms") {
+            Some(ValueOrContainer::Value(LoroValue::I64(ts))) if ts > 0 => Some(ts),
+            _ => None,
+        };
+        let map_ts_changed = map_ts.is_some() && map_ts != prev_map_ts;
+        prev_map_ts = map_ts;
+
+        let effective_ts = if bucket.end_ts_ms > 0 {
+            if map_ts_changed {
+                let ts = map_ts.unwrap_or(bucket.end_ts_ms);
+                if (ts - bucket.end_ts_ms).abs() <= 5_000 {
+                    ts
+                } else {
+                    bucket.end_ts_ms
+                }
+            } else {
+                bucket.end_ts_ms
+            }
+        } else if map_ts_changed {
+            map_ts.unwrap_or(0)
+        } else {
+            0
+        };
+
+        // Skip pure metadata/no-op commits that left note text unchanged (keep initial & restores).
+        if let Some(last) = versions.last()
+            && !bucket.is_restore
+            && last.markdown == markdown
+        {
+            continue;
+        }
+
+        // Second pass coalesce for legacy commits whose timestamp came from note.updated_at_ms.
+        let should_merge_legacy = versions.last().is_some_and(|last| {
+            !bucket.is_restore
+                && !last.is_restore
+                && last.peer_id == bucket.peer_id
+                && last.end_ts_ms > 0
+                && effective_ts > 0
+                && effective_ts.saturating_sub(last.end_ts_ms) <= COALESCE_GAP_MS
+                && effective_ts.saturating_sub(last.start_ts_ms) <= MAX_BURST_SPAN_MS
+        });
+
+        if should_merge_legacy {
+            if let Some(last) = versions.last_mut() {
+                last.end_ts_ms = effective_ts;
+                last.tip_id = bucket.tip_id;
+                last.markdown = markdown;
+            }
+        } else {
+            versions.push(MaterializedVersion {
+                tip_id: bucket.tip_id,
+                peer_id: bucket.peer_id,
+                start_ts_ms: effective_ts,
+                end_ts_ms: effective_ts,
+                is_restore: bucket.is_restore,
+                markdown,
+            });
+        }
+    }
+
+    doc.try_checkout_to_latest()?;
+
+    let total = versions.len();
+    let keep_from = total.saturating_sub(limit);
+    let mut changes = Vec::with_capacity(total - keep_from);
+
+    for index in keep_from..total {
+        let current = &versions[index];
+        let previous_markdown = if index > 0 {
+            Some(versions[index - 1].markdown.clone())
+        } else {
+            None
+        };
+        let (added_lines, removed_lines) = line_diff_counts(
+            previous_markdown.as_deref(),
+            &current.markdown,
+        );
+        let (author_id, author_name, is_folder_sync) =
+            resolve_author(current.peer_id, local_author, local_endpoint, people);
+
+        changes.push(NoteChange {
+            id: format!("{}:{}", current.tip_id.peer, current.tip_id.counter),
+            timestamp_ms: current.end_ts_ms,
+            author_id,
+            author_name,
+            is_local_device: current.peer_id == local_author,
+            is_folder_sync,
+            is_restore: current.is_restore,
+            markdown: current.markdown.clone(),
+            previous_markdown,
+            added_lines,
+            removed_lines,
+        });
+    }
+
+    changes.reverse(); // newest -> oldest
+    Ok(changes)
+}
+
+fn resolve_author(
+    peer_id: u64,
+    local_author: u64,
+    local_endpoint: EndpointId,
+    people: Option<&People>,
+) -> (Option<String>, Option<String>, bool) {
+    if let Some(people) = people {
+        if let Some(author) = people.author_for_peer_id(peer_id) {
+            return match author {
+                PeerAuthor::Person(person) => (
+                    Some(person.id.to_string()),
+                    Some(person.name.clone()),
+                    false,
+                ),
+                PeerAuthor::FolderPeer => (None, Some("Folder sync".to_owned()), true),
+            };
+        }
+        if peer_id == local_author
+            && let Some(person) = people
+                .peers
+                .get(&local_endpoint)
+                .and_then(|peer| peer.person)
+                .and_then(|id| people.people.get(&id))
+        {
+            return (
+                Some(person.id.to_string()),
+                Some(person.name.clone()),
+                false,
+            );
+        }
+    }
+    (None, None, false)
+}
+
+fn split_lines(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    text.split('\n').collect()
+}
+
+fn line_diff_counts(previous: Option<&str>, current: &str) -> (u32, u32) {
+    let new_lines = split_lines(current);
+    let Some(previous) = previous else {
+        return (new_lines.len() as u32, 0);
+    };
+    let old_lines = split_lines(previous);
+
+    // Strip common prefix and suffix before DP.
+    let mut prefix = 0;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix + prefix < old_lines.len()
+        && suffix + prefix < new_lines.len()
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let old_mid = &old_lines[prefix..old_lines.len() - suffix];
+    let new_mid = &new_lines[prefix..new_lines.len() - suffix];
+
+    if old_mid.is_empty() {
+        return (new_mid.len() as u32, 0);
+    }
+    if new_mid.is_empty() {
+        return (0, old_mid.len() as u32);
+    }
+
+    // Exact LCS for ordinary notes; fast frequency fallback for very large diffs.
+    if old_mid.len().saturating_mul(new_mid.len()) <= 160_000 {
+        let cols = new_mid.len() + 1;
+        let mut prev_row = vec![0u32; cols];
+        let mut curr_row = vec![0u32; cols];
+        for old_line in old_mid {
+            curr_row[0] = 0;
+            for (j, new_line) in new_mid.iter().enumerate() {
+                curr_row[j + 1] = if old_line == new_line {
+                    prev_row[j] + 1
+                } else {
+                    prev_row[j + 1].max(curr_row[j])
+                };
+            }
+            std::mem::swap(&mut prev_row, &mut curr_row);
+        }
+        let lcs = prev_row[new_mid.len()] as usize;
+        let added = (new_mid.len() - lcs) as u32;
+        let removed = (old_mid.len() - lcs) as u32;
+        (added, removed)
+    } else {
+        let mut counts = std::collections::HashMap::<&str, isize>::new();
+        for line in old_mid {
+            *counts.entry(line).or_insert(0) -= 1;
+        }
+        for line in new_mid {
+            *counts.entry(line).or_insert(0) += 1;
+        }
+        let mut added = 0u32;
+        let mut removed = 0u32;
+        for delta in counts.into_values() {
+            if delta > 0 {
+                added = added.saturating_add(delta as u32);
+            } else if delta < 0 {
+                removed = removed.saturating_add((-delta) as u32);
+            }
+        }
+        (added, removed)
+    }
+}

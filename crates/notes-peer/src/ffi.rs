@@ -11,8 +11,9 @@ use uuid::Uuid;
 
 use crate::{
     checkpoint::CheckpointStore,
-    group::{PEOPLE_ROOM, People, PeopleFile},
+    group::{self, PEOPLE_ROOM, People, PeopleFile},
     group_mobile::GroupMobile,
+    history::{self, RESTORE_COMMIT_MESSAGE},
     presence::PeerPresence,
     workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog},
     workspace_path::{AssetPath, WorkspacePath},
@@ -48,6 +49,21 @@ pub struct PeerNote {
 pub struct PeerNoteWrite {
     pub path: String,
     pub markdown: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct PeerNoteChange {
+    pub id: String,
+    pub timestamp_ms: i64,
+    pub author_id: Option<String>,
+    pub author_name: Option<String>,
+    pub is_local_device: bool,
+    pub is_folder_sync: bool,
+    pub is_restore: bool,
+    pub markdown: String,
+    pub previous_markdown: Option<String>,
+    pub added_lines: u32,
+    pub removed_lines: u32,
 }
 
 #[derive(uniffi::Record)]
@@ -220,6 +236,16 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)
     }
 
+    pub fn restore_note(&self, path: String, markdown: String) -> Result<(), WorkspaceError> {
+        self.save_notes_with_message(&[(path, markdown)], &[], Some(RESTORE_COMMIT_MESSAGE))
+            .map_err(|_| WorkspaceError::Save)
+    }
+
+    pub fn note_changes(&self, path: String) -> Result<Vec<PeerNoteChange>, WorkspaceError> {
+        self.read_note_changes(&path)
+            .map_err(|_| WorkspaceError::Read)
+    }
+
     pub fn save_linked_note(
         &self,
         parent: String,
@@ -262,10 +288,12 @@ impl LocalNotes {
 impl LocalNotes {
     pub fn from_store(store: Arc<Mutex<CheckpointStore>>) -> Result<Self> {
         let peer = {
-            let checkpoint = store
+            let mut checkpoint = store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("could not open notes"))?;
-            GroupMobile::new(&checkpoint)?
+            let peer = GroupMobile::new(&checkpoint)?;
+            let _ = group::register_peer_author(&mut checkpoint, peer.endpoint_id());
+            peer
         };
         Ok(Self { store, peer })
     }
@@ -444,6 +472,52 @@ impl LocalNotes {
         store.save_all(&[(room.as_str(), &checkpoint), (ASSETS_ROOM, &catalog_doc)])
     }
 
+    fn read_note_changes(&self, raw_path: &str) -> Result<Vec<PeerNoteChange>> {
+        let path = WorkspacePath::parse(raw_path)?;
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not read note changes"))?;
+        if !store.contains(CATALOG_ROOM)? {
+            return Ok(Vec::new());
+        }
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        let Some(entry) = catalog
+            .entries()
+            .find(|entry| entry.path.comparison_key() == path.comparison_key())
+        else {
+            return Ok(Vec::new());
+        };
+        let room = format!("note/{}", entry.document);
+        if !store.contains(&room)? {
+            return Ok(Vec::new());
+        }
+        let checkpoint = store.load(&room)?;
+        let people = GroupMobile::people(&store)?;
+        let changes = history::extract_note_changes(
+            &checkpoint.document,
+            store.author(),
+            self.peer.endpoint_id(),
+            people.as_ref(),
+        )?;
+        Ok(changes
+            .into_iter()
+            .map(|change| PeerNoteChange {
+                id: change.id,
+                timestamp_ms: change.timestamp_ms,
+                author_id: change.author_id,
+                author_name: change.author_name,
+                is_local_device: change.is_local_device,
+                is_folder_sync: change.is_folder_sync,
+                is_restore: change.is_restore,
+                markdown: change.markdown,
+                previous_markdown: change.previous_markdown,
+                added_lines: change.added_lines,
+                removed_lines: change.removed_lines,
+            })
+            .collect())
+    }
+
     fn save_notes(&self, notes: &[(String, String)]) -> Result<()> {
         self.save_and_delete_notes(notes, &[])
     }
@@ -452,6 +526,15 @@ impl LocalNotes {
         &self,
         notes: &[(String, String)],
         deletes: &[String],
+    ) -> Result<()> {
+        self.save_notes_with_message(notes, deletes, None)
+    }
+
+    fn save_notes_with_message(
+        &self,
+        notes: &[(String, String)],
+        deletes: &[String],
+        commit_message: Option<&str>,
     ) -> Result<()> {
         let mut store = self
             .store
@@ -508,6 +591,9 @@ impl LocalNotes {
                 .get_text("content")
                 .update(markdown, Default::default())
                 .context("update Markdown")?;
+            if let Some(message) = commit_message {
+                checkpoint.document.set_next_commit_message(message);
+            }
             checkpoint.document.commit();
             changed.push((room, checkpoint));
         }

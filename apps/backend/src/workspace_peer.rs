@@ -241,6 +241,12 @@ impl Projection<'_> {
         let branch = checkpoint
             .document
             .fork_at(&checkpoint.document.vv_to_frontiers(&base))?;
+        let author = checkpoint.document.peer_id();
+        if checkpoint.document.oplog_vv().get(&author) == base.get(&author) {
+            branch.set_peer_id(author)?;
+        }
+        branch.set_record_timestamp(true);
+        branch.set_change_merge_interval(30);
         branch
             .get_text("content")
             .update(&text, Default::default())?;

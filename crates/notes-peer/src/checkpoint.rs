@@ -92,6 +92,10 @@ impl CheckpointStore {
         })
     }
 
+    pub fn author(&self) -> u64 {
+        self.author
+    }
+
     pub(crate) fn access_changes(&self) -> watch::Receiver<()> {
         self.access.subscribe()
     }
@@ -151,6 +155,8 @@ impl CheckpointStore {
             .optional()?;
         let document = LoroDoc::new();
         document.set_peer_id(self.author)?;
+        document.set_record_timestamp(true);
+        document.set_change_merge_interval(30);
         let confirmed_coverage =
             if let Some((snapshot, pending, applied_version, coverage)) = record {
                 document.import(&snapshot)?;

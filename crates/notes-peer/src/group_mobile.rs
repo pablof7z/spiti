@@ -157,7 +157,11 @@ impl GroupMobile {
             {
                 return Err(error);
             }
-            *self.key.write().expect("endpoint key lock") = key;
+            *self.key.write().expect("endpoint key lock") = key.clone();
+            {
+                let mut storage = lock(store)?;
+                let _ = group::register_peer_author(&mut storage, key.public());
+            }
             Ok(())
         }
         .await;
@@ -171,6 +175,10 @@ impl GroupMobile {
         let generation = self.active.lock().await.generation;
         let _operation = self.operation.lock().await;
         let result = async {
+            {
+                let mut storage = lock(&store)?;
+                let _ = group::register_peer_author(&mut storage, self.endpoint_id());
+            }
             let (group, network, addresses) = self.routes(&store)?;
             let endpoint = self
                 .endpoint(&network, store.clone(), group.clone(), generation, false)

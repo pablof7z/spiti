@@ -40,6 +40,7 @@ pub fn create(
         &GroupPeer {
             endpoint,
             person: Some(person.id),
+            loro_peer_id: Some(store.author()),
         },
     )?;
     store.save(PEOPLE_ROOM, &checkpoint)?;
@@ -75,6 +76,7 @@ pub fn issue(
         &GroupPeer {
             endpoint: key.public(),
             person: person.map(|entry| entry.id),
+            loro_peer_id: None,
         },
     )?;
     let invite = GroupInvite {
@@ -124,6 +126,27 @@ pub fn rename_person(
     Ok(())
 }
 
+/// Records this device's local Loro `peer_id` on its `GroupPeer` entry in `.household.json`
+/// so all household members can attribute historical CRDT edits to the right person.
+pub fn register_peer_author(store: &mut CheckpointStore, endpoint: EndpointId) -> Result<bool> {
+    if !store.contains(PEOPLE_ROOM)? {
+        return Ok(false);
+    }
+    let author = store.author();
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    let Some(mut peer) = roster.peers.get(&endpoint).cloned() else {
+        return Ok(false);
+    };
+    if peer.loro_peer_id == Some(author) {
+        return Ok(false);
+    }
+    peer.loro_peer_id = Some(author);
+    People::put_peer(&checkpoint.document, &peer)?;
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(true)
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Group {
     pub id: Uuid,
@@ -143,6 +166,18 @@ pub struct GroupPeer {
     pub endpoint: EndpointId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<Uuid>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "optional_peer_id"
+    )]
+    pub loro_peer_id: Option<u64>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PeerAuthor<'a> {
+    Person(&'a GroupPerson),
+    FolderPeer,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -212,6 +247,17 @@ impl People {
         PeopleFile {
             people: self.people.values().cloned().collect(),
             peers: self.peers.values().cloned().collect(),
+        }
+    }
+
+    pub fn author_for_peer_id(&self, peer_id: u64) -> Option<PeerAuthor<'_>> {
+        let peer = self
+            .peers
+            .values()
+            .find(|peer| peer.loro_peer_id == Some(peer_id))?;
+        match peer.person.and_then(|id| self.people.get(&id)) {
+            Some(person) => Some(PeerAuthor::Person(person)),
+            None => Some(PeerAuthor::FolderPeer),
         }
     }
 
@@ -390,4 +436,38 @@ fn write(document: &LoroDoc, map: &str, key: &str, value: &impl Serialize) -> Re
         .insert(key, serde_json::to_string(value)?)?;
     document.commit();
     Ok(())
+}
+
+mod optional_peer_id {
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    pub fn serialize<S>(value: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(id) => serializer.serialize_str(&id.to_string()),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum PeerIdRepr {
+            String(String),
+            Number(u64),
+        }
+
+        match Option::<PeerIdRepr>::deserialize(deserializer)? {
+            None => Ok(None),
+            Some(PeerIdRepr::Number(id)) => Ok(Some(id)),
+            Some(PeerIdRepr::String(text)) => {
+                text.parse::<u64>().map(Some).map_err(de::Error::custom)
+            }
+        }
+    }
 }
