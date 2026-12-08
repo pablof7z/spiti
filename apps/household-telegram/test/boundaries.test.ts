@@ -86,8 +86,9 @@ test('Brain dump accepts local text and voice, with confirmation confined to the
   assert.equal(f.modelInputs.length, 0);
   await f.sendBrainDump(3, 'The jug is on the shelf.');
   await f.sendBrainDump(4, '', { voice: { file_id: 'telegram-file', duration: 6 } });
+  await f.sendBrainDump(7, 'Something unclear');
   assert.deepEqual(f.brainDumpOutputs, []);
-  assert.deepEqual(f.modelInputs.map(input => input.source), ['telegram_text_note', 'telegram_voice_stt']);
+  assert.deepEqual(f.modelInputs.map(input => input.source), ['telegram_text_note', 'telegram_voice_stt', 'telegram_text_note']);
   await f.sendBrainDump(5, body);
   assert.match(f.brainDumpOutputs.at(-1) ?? '', /Proposed task/);
   assert.equal(f.outputs.length, 1);

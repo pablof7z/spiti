@@ -137,7 +137,7 @@ export class Capture {
         }
         if (suggestion.kind === 'clarify') {
           mark('blocked', suggestion.reason);
-          await this.reply('Please send a new, clearer capture request for one agreed task.');
+          if (source !== 'telegram_text_note') await this.reply('Please send a new, clearer capture request for one agreed task.');
           return;
         }
         const { summary, owner, timing, context } = suggestion;

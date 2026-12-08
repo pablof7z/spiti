@@ -79,7 +79,7 @@ As a household tester, I want to know whether a confirmed task was saved and be 
 - **FR-009**: Verify the workflow through the authorized group with repeatable checks for successful edits and reply routing, blocked requests, pause, failure, replay, and conflicting edits. Verify that another chat cannot invoke the workflow or receive its replies and that production records are inaccessible to the pilot.
 
 - **FR-010**: While active, the pilot MUST transcribe new voice notes from authorized requesters on Kind2 and pass the text to local Pi with speech-to-text provenance. Pi can ignore ordinary voice conversation, ask for clarification, or propose a task. A voice-derived preview identifies its source and requires explicit confirmation. Temporary audio and transcripts are removed after the attempt.
-- **FR-011**: While active, the pilot MUST pass new plain text from authorized requesters in Brain dump to local Pi as `telegram_text_note`. Pi can ignore notes with no task, ask for clarification, or propose a task. Confirmation or decline is accepted in the source group.
+- **FR-011**: While active, the pilot MUST pass new plain text from authorized requesters in Brain dump to local Pi as `telegram_text_note`. The bot shows a preview for a clear task and stays quiet for text notes that do not yield a proposal. Confirmation or decline is accepted in the source group.
 
 ### Key Entities *(include if feature involves data)*
 
