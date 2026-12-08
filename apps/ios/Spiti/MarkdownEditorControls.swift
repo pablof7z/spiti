@@ -1006,7 +1006,7 @@ final class MarkdownGutter: UIView {
                         if trailingCaretButton.image(for: .normal) !== cachedCaretImage {
                             trailingCaretButton.setImage(cachedCaretImage, for: .normal)
                         }
-                        let a11yLabel = isLinked ? "Open \(displayLabel)" : "Create note \(displayLabel)"
+                        let a11yLabel = "Open \(displayLabel)"
                         if trailingCaretButton.accessibilityLabel != a11yLabel {
                             trailingCaretButton.accessibilityLabel = a11yLabel
                         }

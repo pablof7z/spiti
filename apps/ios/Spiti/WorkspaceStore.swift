@@ -552,6 +552,14 @@ final class WorkspaceStore: ObservableObject {
         return candidate
     }
 
+    func proposedSubNotePath(for draft: PendingSubNote) -> String {
+        WorkspacePath.proposeChildPath(
+            for: draft.title,
+            from: draft.parentPath,
+            existingPaths: Set(paths).union(failedDrafts.keys)
+        )
+    }
+
     func promotePendingSubNote(
         parentPath rawParent: String,
         block: MarkdownBlock,
@@ -569,12 +577,16 @@ final class WorkspaceStore: ObservableObject {
         }
         let parentSource = text(for: parentPath)
         let parentDoc = NoteDocument(parentSource)
-        let currentBlocks = MarkdownBlocks.parse(parentDoc.body)
-        // Re-locate the block in case the parent shifted slightly.
-        let matchingBlock = currentBlocks.first(where: { $0.rawRange == block.rawRange && $0.rawText == block.rawText })
-            ?? currentBlocks.first(where: { $0.isListItem && $0.linkTarget == nil && $0.displayText == block.displayText })
-            ?? block
-
+        let candidates = MarkdownBlocks.parse(parentDoc.body).filter {
+            $0.isListItem && $0.linkTarget == nil && $0.rawText == block.rawText
+        }
+        let matchingBlock = candidates.first(where: { $0.rawRange == block.rawRange })
+            ?? (candidates.count == 1 ? candidates.first : nil)
+        guard !parentDoc.isLocked, let matchingBlock else {
+            failedLinkSaves.removeValue(forKey: targetPath)
+            edit(targetPath, text: childContent)
+            return
+        }
         let relLink = WorkspacePath.relativeLink(from: parentPath, to: targetPath)
         let updatedBody = MarkdownBlocks.promoteItemToLink(in: parentDoc.body, block: matchingBlock, relativeLink: relLink)
         let updatedParent = parentDoc.replacingBody(with: updatedBody)

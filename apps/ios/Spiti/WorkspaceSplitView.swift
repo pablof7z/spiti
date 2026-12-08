@@ -301,7 +301,9 @@ struct WorkspaceSplitView: View {
 
     private func handleDocumentNavigate(_ destination: WorkspaceDestination) {
         switch destination {
-        case .file(let path, let autoFocus):
+        case .file(_, _, .some):
+            detailNavPath.append(destination)
+        case .file(let path, let autoFocus, nil):
             pendingAutoFocusPath = autoFocus ? path : nil
             if WorkspacePath.isCRMPath(path) {
                 contactsNavPath = [.file(path: path, autoFocus: autoFocus)]

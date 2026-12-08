@@ -3,9 +3,20 @@ import PhotosUI
 import SwiftUI
 
 enum WorkspaceDestination: Hashable {
-    case file(path: String, autoFocus: Bool)
+    case file(path: String, autoFocus: Bool, pendingSubNote: PendingSubNote? = nil)
     case newDraft(directory: String)
     case todos(TodoViewLaunch)
+}
+
+struct PendingSubNote: Hashable {
+    let parentPath: String
+    let block: MarkdownBlock
+
+    var title: String {
+        block.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var initialBody: String { "# \(title)\n" }
 }
 
 enum WorkspaceTab: Hashable {
@@ -66,7 +77,7 @@ struct WorkspaceRootView: View {
         }
         if selectedTab == .home, let last = homeNavPath.last {
             switch last {
-            case .file(let path, _):
+            case .file(let path, _, _):
                 return WorkspacePath.companionDirectory(for: path)
             case .newDraft(let directory):
                 return directory
@@ -428,10 +439,13 @@ struct WorkspaceRootView: View {
         case .home:
             if let last = homeNavPath.last {
                 switch last {
-                case .file(let path, _):
-                    sidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                case .file(let path, _, let pendingSubNote):
+                    let isPending = pendingSubNote != nil && !store.exists(path)
+                    let sidebarPath = isPending ? (pendingSubNote?.parentPath ?? path) : path
+                    sidebarSelection = sidebarPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
                         ? .home
-                        : .note(path: path)
+                        : .note(path: sidebarPath)
+                    if isPending { splitDetailNavPath = [last] }
                 case .newDraft(let directory):
                     sidebarSelection = .newDraft(directory: directory)
                 case .todos(let launch):
@@ -458,9 +472,10 @@ struct WorkspaceDestinationRouter: View {
 
     var body: some View {
         switch destination {
-        case .file(let path, let autoFocus):
+        case .file(let path, let autoFocus, let pendingSubNote):
             WorkspaceDocumentScreen(
                 path: path,
+                pendingSubNote: pendingSubNote,
                 isRoot: false,
                 autoFocus: autoFocus,
                 store: store,
@@ -503,6 +518,7 @@ struct WorkspaceDestinationRouter: View {
 struct WorkspaceDocumentScreen: View {
     let initialPath: String?
     let draftDirectory: String?
+    let pendingSubNote: PendingSubNote?
     let isRoot: Bool
     let autoFocus: Bool
     let showsBackButton: Bool
@@ -517,7 +533,7 @@ struct WorkspaceDocumentScreen: View {
     let onDraftCommitted: ((String) -> Void)?
 
     @State private var activePath: String?
-    @State private var draftBody = ""
+    @State private var draftBody: String
     @State private var pendingDraftSaveTask: Task<Void, Never>?
     @State private var focusTitleTrigger = 0
     @State private var isEditorFocused = false
@@ -555,6 +571,7 @@ struct WorkspaceDocumentScreen: View {
     init(
         path: String?,
         draftDirectory: String? = nil,
+        pendingSubNote: PendingSubNote? = nil,
         isRoot: Bool,
         autoFocus: Bool,
         showsBackButton: Bool = true,
@@ -570,6 +587,7 @@ struct WorkspaceDocumentScreen: View {
     ) {
         self.initialPath = path
         self.draftDirectory = draftDirectory
+        self.pendingSubNote = pendingSubNote
         self.isRoot = isRoot
         self.autoFocus = autoFocus
         self.showsBackButton = showsBackButton
@@ -582,7 +600,10 @@ struct WorkspaceDocumentScreen: View {
         self.onOpenTagSearch = onOpenTagSearch
         self.onShowSettings = onShowSettings
         self.onDraftCommitted = onDraftCommitted
-        _activePath = State(initialValue: path)
+        let isUnwrittenSubNote = pendingSubNote != nil
+            && !(path.map { store.exists($0) || store.didFailSave($0) } ?? false)
+        _activePath = State(initialValue: isUnwrittenSubNote ? nil : path)
+        _draftBody = State(initialValue: pendingSubNote?.initialBody ?? "")
         _showsProperties = State(initialValue: path.map { WorkspacePath.isCRMPath($0) } ?? false)
     }
 
@@ -600,6 +621,7 @@ struct WorkspaceDocumentScreen: View {
 
     private var effectivePath: String {
         if let activePath { return activePath }
+        if let initialPath { return initialPath }
         let dir = draftDirectory ?? ""
         return dir.isEmpty ? "__draft__.md" : "\(dir)/__draft__.md"
     }
@@ -628,27 +650,27 @@ struct WorkspaceDocumentScreen: View {
     }
 
     private var currentDirectory: String {
-        if let activePath {
-            return WorkspacePath.companionDirectory(for: activePath)
+        if let path = activePath ?? initialPath {
+            return WorkspacePath.companionDirectory(for: path)
         }
         return draftDirectory ?? ""
     }
 
     private func navTitle(for summary: NoteSummary) -> String {
-        guard let activePath else { return "New Note" }
+        guard let path = activePath ?? initialPath else { return "New Note" }
         if isRoot || isContact {
             if !summary.isUntitled {
                 return summary.title.count > 24 ? String(summary.title.prefix(23)) + "…" : summary.title
             }
-            return WorkspacePath.displayName(for: activePath)
+            return WorkspacePath.displayName(for: path)
         }
-        let stem = WorkspacePath.fileStem(for: activePath)
+        let stem = WorkspacePath.fileStem(for: path)
         return stem.count > 24 ? String(stem.prefix(23)) + "…" : stem
     }
 
     private var firstPathSubtitle: String? {
-        guard !isRoot, !isContact, let activePath else { return nil }
-        return WorkspacePath.firstPathSegment(for: activePath)
+        guard !isRoot, !isContact, let path = activePath ?? initialPath else { return nil }
+        return WorkspacePath.firstPathSegment(for: path)
     }
 
     var body: some View {
@@ -688,8 +710,8 @@ struct WorkspaceDocumentScreen: View {
             linkIcons: store.index.iconsByPath,
             workspaceRevisionTick: store.revisionTick,
             pageIcon: document.icon,
-            showsProperties: showsProperties && (!isLocked || isContact),
-            canShowProperties: activePath != nil,
+            showsProperties: !isDraft && showsProperties && (!isLocked || isContact),
+            canShowProperties: !isDraft,
             propertiesSource: currentSource,
             roster: store.roster,
             isContact: isContact,
@@ -1071,6 +1093,9 @@ struct WorkspaceDocumentScreen: View {
             else if !newValue && oldValue { saveRecoveredTrigger += 1 }
         }
         .onChange(of: hasSavedDocument) { hadDocument, hasDocument in
+            if !hadDocument && hasDocument, let activePath, pendingSubNote != nil {
+                sync.showNote(activePath, editing: isEditorFocused)
+            }
             if hadDocument && !hasDocument {
                 if let activePath { sync.hideNote(activePath) }
                 if !isRoot { onNavigateBack() }
@@ -1211,18 +1236,33 @@ struct WorkspaceDocumentScreen: View {
     }
 
     private func attachImage(_ image: UIImage) {
-        if isDraft {
+        if isDraft && pendingSubNote == nil {
             commitDraftIfReady(force: true)
             if activePath == nil {
                 activePath = store.createNote(inDirectory: currentDirectory, title: "Photo", body: draftBody)
             }
         }
-        guard let activePath, let markdown = store.savePhoto(image, forNotePath: activePath) else { return }
+        guard let markdown = store.savePhoto(image, forNotePath: effectivePath) else { return }
         pendingInsertText = markdown
         pendingInsertToken += 1
     }
 
     private func handleBodyEdit(_ newBody: String) {
+        if let pendingSubNote, isDraft {
+            draftBody = newBody
+            let content = newBody.trimmingCharacters(in: .whitespacesAndNewlines)
+            let prefilledTitle = pendingSubNote.initialBody.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !content.isEmpty, content != prefilledTitle else { return }
+            let target = store.proposedSubNotePath(for: pendingSubNote)
+            activePath = target
+            store.promotePendingSubNote(
+                parentPath: pendingSubNote.parentPath,
+                block: pendingSubNote.block,
+                targetPath: target,
+                initialText: newBody
+            )
+            return
+        }
         if let activePath {
             let doc = NoteDocument(currentSource)
             if let promoted = doc.promotingLeadingInlineProperty(
@@ -1261,7 +1301,7 @@ struct WorkspaceDocumentScreen: View {
     }
 
     private func commitDraftIfReady(force: Bool) {
-        guard activePath == nil else { return }
+        guard isDraft, pendingSubNote == nil else { return }
         let title = extractedDraftTitle(from: draftBody)
         guard !title.isEmpty else { return }
         if !force && title.count < 2 && !draftBody.contains("\n") { return }
@@ -1283,20 +1323,9 @@ struct WorkspaceDocumentScreen: View {
     private func handleCreateOrOpenSubNote(_ block: MarkdownBlock) {
         if isDraft { commitDraftIfReady(force: true) }
         guard let activePath, !NoteDocument(currentSource).isLocked else { return }
-        let label = block.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !label.isEmpty else { return }
-        let target = WorkspacePath.proposeChildPath(
-            for: label,
-            from: activePath,
-            existingPaths: Set(store.paths)
-        )
-        store.promotePendingSubNote(
-            parentPath: activePath,
-            block: block,
-            targetPath: target,
-            initialText: "# \(label)\n"
-        )
-        onNavigate(.file(path: target, autoFocus: true))
+        let draft = PendingSubNote(parentPath: activePath, block: block)
+        guard !draft.title.isEmpty else { return }
+        onNavigate(.file(path: store.proposedSubNotePath(for: draft), autoFocus: true, pendingSubNote: draft))
     }
 
     private func handleOpenLinkedTarget(_ target: String, _ isExternal: Bool) {

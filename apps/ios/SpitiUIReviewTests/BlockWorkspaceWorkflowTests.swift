@@ -640,7 +640,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("New file saved under sluggified title garden-plan", in: app)
         app.buttons["nav-back-button"].tap()
 
-        // 5. Far-right caret on focused bullet creates /item2.md and nested /item2/item-2-a.md
+        // 5. The caret opens a draft. Writing creates and links the child note.
         if !app.links["Linked note"].firstMatch.isHittable { editor.swipeDown() }
         let linkedLink = app.links["Linked note"].firstMatch
         XCTAssertTrue(linkedLink.waitForExistence(timeout: 5))
@@ -656,10 +656,20 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Focused list item showing far-right caret", in: app)
         caret.tap()
 
-        XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
-        let childEditor = app.textViews["Note text"]
+        let childEditor = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "# item2")).firstMatch
         XCTAssertTrue(childEditor.waitForExistence(timeout: 5))
-        XCTAssertTrue((childEditor.value as? String ?? "").contains("# item2"))
+        app.buttons["nav-back-button"].tap()
+        XCTAssertTrue(linkedLink.waitForExistence(timeout: 5))
+        XCTAssertFalse((editor.value as? String ?? "").contains("[item2]("))
+        XCTAssertFalse(app.buttons["directory-card-item2.md"].exists)
+
+        // Refocus the untouched item and open the same draft again.
+        linkedLink.coordinate(withNormalizedOffset: CGVector(dx: 1.5, dy: 1.5)).tap()
+        XCTAssertTrue(caret.waitForExistence(timeout: 5))
+        XCTAssertEqual(caret.label, "Open item2")
+        caret.tap()
+        XCTAssertTrue(app.navigationBars["item2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(childEditor.waitForExistence(timeout: 5))
         if !app.keyboards.firstMatch.exists {
             childEditor.tap()
         }
@@ -678,8 +688,19 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         if app.buttons["Dismiss keyboard"].exists {
             app.buttons["Dismiss keyboard"].tap()
         }
-        capture("Nested file item-2-a.md with chevron-only back button and first-path subtitle", in: app)
+        capture("Nested draft with back button and first-path subtitle", in: app)
         try audit(app)
+        if !app.keyboards.firstMatch.exists { nestedEditor.tap() }
+        nestedEditor.typeText("Nested content")
+        app.buttons["nav-back-button"].tap()
+        XCTAssertTrue(app.links["item 2 a"].waitForExistence(timeout: 5))
+        app.buttons["nav-back-button"].tap()
+        XCTAssertTrue(app.links["item2"].waitForExistence(timeout: 5))
+        app.links["item2"].tap()
+        XCTAssertTrue(childEditor.waitForExistence(timeout: 5))
+        app.links["item 2 a"].tap()
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Nested content"))
+            .firstMatch.waitForExistence(timeout: 5))
     }
 
     @MainActor

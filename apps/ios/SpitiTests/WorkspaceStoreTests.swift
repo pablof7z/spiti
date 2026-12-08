@@ -129,10 +129,16 @@ final class WorkspaceStoreTests: XCTestCase {
         store.edit("README.md", text: "Home\n* project1")
 
         let blocks = MarkdownBlocks.parse(store.text(for: "README.md"))
+        let draft = PendingSubNote(parentPath: "README.md", block: blocks[1])
+        let target = store.proposedSubNotePath(for: draft)
+        XCTAssertEqual(target, "project1.md")
+        XCTAssertEqual(store.text(for: "README.md"), "Home\n* project1")
+        XCTAssertFalse(store.exists(target))
+
         store.promotePendingSubNote(
-            parentPath: "README.md",
-            block: blocks[1],
-            targetPath: "project1.md",
+            parentPath: draft.parentPath,
+            block: draft.block,
+            targetPath: target,
             initialText: "Project 1\n* budget"
         )
 

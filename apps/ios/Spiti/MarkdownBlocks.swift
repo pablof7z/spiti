@@ -1,7 +1,7 @@
 import Foundation
 
-struct MarkdownBlock: Equatable, Identifiable {
-    enum Kind: Equatable {
+struct MarkdownBlock: Hashable, Identifiable {
+    enum Kind: Hashable {
         case heading(level: Int, isImplicitTitle: Bool)
         case paragraph
         case bullet(indentLevel: Int, marker: String)
