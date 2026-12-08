@@ -486,7 +486,7 @@ final class BlockNoteEditorController: UIViewController,
         let widgetWidthChanged = !widgetHostingControllers.isEmpty && abs(textView.bounds.width - lastWidgetMeasureWidth) > 2
         let propertiesWidthChanged = propertiesHostingController != nil && abs(textView.bounds.width - lastPropertiesMeasureWidth) > 2
         let categoryChanged = lastContentSizeCategory != textView.traitCollection.preferredContentSizeCategory
-        if insetChanged || widgetWidthChanged || propertiesWidthChanged || categoryChanged {
+        if insetChanged || widgetWidthChanged || propertiesWidthChanged || categoryChanged || presentation.needsImageLayout(in: textView) {
             if insetChanged {
                 var inset = textView.textContainerInset
                 inset.left = horizontalInset

@@ -88,7 +88,7 @@ struct PhotoLightboxView: View {
                                 }
                             }
                         }
-                        .padding()
+                        .accessibilityLabel(title.isEmpty ? "Photo" : title)
                 } else {
                     ContentUnavailableView(
                         "Photo unavailable",
@@ -97,6 +97,8 @@ struct PhotoLightboxView: View {
                     )
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
             .navigationTitle(title.isEmpty ? "Photo" : title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

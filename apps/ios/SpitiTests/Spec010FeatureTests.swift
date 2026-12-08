@@ -4,6 +4,29 @@ import XCTest
 @testable import Spiti
 
 final class Spec010FeatureTests: XCTestCase {
+    @MainActor
+    func testInlinePhotoReservesNewSpaceWhenAssetArrivesAndEditorResizes() {
+        let editor = MarkdownTextView(usingTextLayoutManager: false)
+        editor.frame = CGRect(x: 0, y: 0, width: 340, height: 600)
+        editor.textContainerInset = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
+        editor.text = "![Portrait](assets/portrait.jpg)\n\nAfter the photo"
+        let presentation = MarkdownPresentation()
+        editor.layoutManager.delegate = presentation
+        presentation.update(editor, sourcePath: "README.md", focusedListLine: nil)
+        XCTAssertEqual(presentation.imageSpans.first?.displayHeight, 140)
+
+        let size = CGSize(width: 100, height: 200)
+        let image = UIGraphicsImageRenderer(size: size).image { _ in }
+        presentation.update(editor, sourcePath: "README.md", focusedListLine: nil, assetTick: 1, imageProvider: { _ in image })
+        XCTAssertEqual(presentation.imageSpans.first?.displayHeight, 600)
+
+        editor.bounds.size.width = 240
+        XCTAssertTrue(presentation.needsImageLayout(in: editor))
+        presentation.update(editor, sourcePath: "README.md", focusedListLine: nil, assetTick: 1, imageProvider: { _ in image })
+        XCTAssertEqual(presentation.imageSpans.first?.displayHeight, 400)
+        XCTAssertFalse(presentation.needsImageLayout(in: editor))
+    }
+
     func testNoteDocumentDueDateParsingAndEditing() throws {
         // Unquoted YAML ISO date
         let unquoted = "---\ndue: 2026-12-10\n---\nPay electric bill"

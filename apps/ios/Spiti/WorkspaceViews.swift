@@ -1138,7 +1138,7 @@ struct WorkspaceDocumentScreen: View {
             .ignoresSafeArea()
         }
         #endif
-        .sheet(item: $lightboxItem) { item in
+        .fullScreenCover(item: $lightboxItem) { item in
             PhotoLightboxView(image: store.image(for: item.assetPath), title: item.alt)
         }
         .sheet(item: $configuringWidget) { block in

@@ -536,6 +536,60 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testInlinePhotoFitsAndOpensFullScreen() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "note-image-display"
+        app.launch()
+
+        let editor = app.textViews["Note text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        let photoCards = app.buttons.matching(identifier: "inline-photo-card")
+        let tallPhoto = photoCards.matching(NSPredicate(format: "label == %@", "Tall photo")).firstMatch
+        XCTAssertTrue(tallPhoto.waitForExistence(timeout: 5))
+        capture("Tall image inline, top edge", in: app)
+        let tallFrame = tallPhoto.frame
+        XCTAssertEqual(tallFrame.height, tallFrame.width * 560 / 320, accuracy: 2)
+
+        let noteBarTop = app.navigationBars["Photo review"].frame.minY
+        tallPhoto.tap()
+        let viewer = app.navigationBars["Tall photo"]
+        XCTAssertTrue(viewer.waitForExistence(timeout: 5))
+        capture("Tall image in full-screen viewer", in: app)
+        XCTAssertLessThanOrEqual(viewer.frame.minY, noteBarTop + 10)
+        XCTAssertFalse(editor.isHittable)
+        XCTAssertTrue(viewer.buttons["Share"].exists)
+        let image = app.images["Tall photo"]
+        XCTAssertTrue(image.exists)
+        try audit(app)
+        image.doubleTap()
+        capture("Tall image zoomed", in: app)
+        viewer.buttons["Done"].tap()
+        XCTAssertTrue(tallPhoto.waitForExistence(timeout: 5))
+        XCTAssertEqual(tallPhoto.frame.minY, tallFrame.minY, accuracy: 2)
+
+        let widePhoto = photoCards.matching(NSPredicate(format: "label == %@", "Wide photo")).firstMatch
+        for _ in 0..<4 where !widePhoto.isHittable {
+            editor.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(widePhoto.isHittable)
+        XCTAssertEqual(widePhoto.frame.height, widePhoto.frame.width * 120 / 480, accuracy: 2)
+        capture("Note after scrolling over the tall image", in: app)
+
+        let missingPhoto = photoCards.matching(NSPredicate(format: "label == %@", "Missing photo")).firstMatch
+        for _ in 0..<4 where !missingPhoto.isHittable {
+            editor.swipeUp()
+        }
+        XCTAssertTrue(missingPhoto.isHittable)
+        missingPhoto.tap()
+        XCTAssertTrue(app.staticTexts["Photo unavailable"].waitForExistence(timeout: 5))
+        capture("Unavailable full-screen photo", in: app)
+        app.navigationBars["Missing photo"].buttons["Done"].tap()
+        XCTAssertTrue(missingPhoto.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testReadmeDirectoryCardsAutoSortNewFileCaretAndPhotos() throws {
         continueAfterFailure = false
         let reviewID = UUID().uuidString
@@ -1518,10 +1572,12 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         // Focus editor at the end (below the photo) and press Backspace: the photo block must disappear cleanly.
         let noteEditor = app.textViews["Note text"]
         XCTAssertTrue(noteEditor.waitForExistence(timeout: 5))
-        if inlinePhoto.frame.maxY + 32 > noteEditor.frame.maxY - 24 {
-            noteEditor.swipeUp()
+        let tabBar = app.tabBars.firstMatch
+        let editorBottom = tabBar.exists ? min(noteEditor.frame.maxY, tabBar.frame.minY) : noteEditor.frame.maxY
+        if inlinePhoto.frame.maxY + 32 > editorBottom - 24 {
+            noteEditor.swipeUp(velocity: .slow)
         }
-        let targetY = min(noteEditor.frame.maxY - 18, inlinePhoto.frame.maxY + 28)
+        let targetY = min(editorBottom - 18, inlinePhoto.frame.maxY + 28)
         let normalizedY = max(0.1, min(0.95, (targetY - noteEditor.frame.minY) / max(1, noteEditor.frame.height)))
         noteEditor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: normalizedY)).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))

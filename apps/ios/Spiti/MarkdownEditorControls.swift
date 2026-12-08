@@ -1,5 +1,7 @@
 import UIKit
 
+private final class InlinePhotoButton: UIButton {}
+
 @MainActor
 final class MarkdownTextView: UITextView {
     var boldCommand: (() -> Void)?
@@ -12,6 +14,9 @@ final class MarkdownTextView: UITextView {
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is UITapGestureRecognizer || gestureRecognizer is UILongPressGestureRecognizer {
+            if hitTest(gestureRecognizer.location(in: self), with: nil) is InlinePhotoButton {
+                return false
+            }
             for overlay in interactiveOverlayViews where !overlay.isHidden && overlay.superview != nil {
                 let point = gestureRecognizer.location(in: overlay)
                 if overlay.bounds.contains(point) {
@@ -20,6 +25,10 @@ final class MarkdownTextView: UITextView {
             }
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        view is InlinePhotoButton || super.touchesShouldCancel(in: view)
     }
 
     override var keyCommands: [UIKeyCommand]? {
@@ -202,6 +211,15 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         return nil
     }
 
+    static func imageLayoutWidth(in textView: UITextView) -> CGFloat {
+        let inset = textView.textContainerInset
+        return max(0, textView.bounds.width - inset.left - inset.right)
+    }
+
+    func needsImageLayout(in textView: UITextView) -> Bool {
+        !imageSpans.isEmpty && Self.imageLayoutWidth(in: textView) != lastLayoutWidth
+    }
+
     func update(
         _ textView: UITextView,
         sourcePath: String,
@@ -219,7 +237,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         let text = textView.text ?? ""
         let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: textView.traitCollection)
         let titleFont = Self.boldFont(for: .title1, compatibleWith: textView.traitCollection)
-        let availableWidth = max(200, textView.bounds.width - textView.textContainerInset.left - textView.textContainerInset.right)
+        let availableWidth = Self.imageLayoutWidth(in: textView)
         let changed = !document.source.utf16Equals(text)
 
         let allWidgets = isOutlineMode ? [] : EmbeddedWidgetParser.parse(text)
@@ -252,7 +270,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         let widgetHeightsChanged = lastWidgetHeights != widgetHeights
         let titleLayoutChanged = abs(lastTitleLeadingIndent - titleLeadingIndent) > 0.5
             || abs(lastTitleBottomSpacing - titleBottomSpacing) > 0.5
-        guard changed || fontChanged || lastFocusedListLine != focusedListLine || lastSourcePath != sourcePath || lastAssetTick != assetTick || lastIconsByPath != iconsByPath || lastIsOutlineMode != isOutlineMode || lastEditingWidgetLocation != editingWidgetLocation || lastEditingTodoLinkLocation != editingTodoLinkLocation || widgetHeightsChanged || titleLayoutChanged || abs(lastLayoutWidth - availableWidth) > 2 else {
+        guard changed || fontChanged || lastFocusedListLine != focusedListLine || lastSourcePath != sourcePath || lastAssetTick != assetTick || lastIconsByPath != iconsByPath || lastIsOutlineMode != isOutlineMode || lastEditingWidgetLocation != editingWidgetLocation || lastEditingTodoLinkLocation != editingTodoLinkLocation || widgetHeightsChanged || titleLayoutChanged || needsImageLayout(in: textView) else {
             updateTypingAttributes(in: textView, bodyFont: font, titleFont: titleFont)
             return
         }
@@ -298,7 +316,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             let displayHeight: CGFloat
             if let resolved, let image = imageProvider?(resolved), image.size.width > 0, image.size.height > 0 {
                 let ratio = image.size.height / image.size.width
-                displayHeight = min(260, max(120, round(availableWidth * ratio)))
+                displayHeight = max(44, ceil(availableWidth * ratio))
             } else {
                 displayHeight = 140
             }
@@ -1133,21 +1151,21 @@ final class MarkdownGutter: UIView {
             let container = textView.textContainer
             let inset = textView.textContainerInset
             layout.ensureLayout(for: container)
-            let cardWidth = max(120, textView.bounds.width - inset.left - inset.right)
+            let cardWidth = MarkdownPresentation.imageLayoutWidth(in: textView)
             for span in imageSpans {
                 guard span.fullRange.location < (textView.text as NSString).length else { continue }
                 let glyphIndex = layout.glyphIndexForCharacter(at: span.fullRange.location)
                 guard glyphIndex < layout.numberOfGlyphs else { continue }
                 let lineRect = layout.lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: nil)
-                let origin = textView.convert(CGPoint(x: inset.left, y: lineRect.minY + inset.top), to: self)
-                let frame = CGRect(x: origin.x, y: origin.y, width: cardWidth, height: span.displayHeight)
-                guard frame.intersects(bounds.insetBy(dx: 0, dy: -40)) else { continue }
+                let frame = CGRect(x: inset.left, y: lineRect.minY + inset.top, width: cardWidth, height: span.displayHeight)
+                guard frame.intersects(textView.bounds.insetBy(dx: 0, dy: -40)) else { continue }
                 let key = span.fullRange.location
                 visibleImages.insert(key)
                 let loadedImage = span.resolvedAssetPath.flatMap { imageProvider?($0) }
                 updateImageCardButton(
                     at: key,
                     in: frame,
+                    textView: textView,
                     image: loadedImage,
                     assetPath: span.resolvedAssetPath ?? span.target,
                     alt: span.alt
@@ -1169,7 +1187,6 @@ final class MarkdownGutter: UIView {
         }
 
         var elements: [Any] = checkboxButtons.keys.sorted().compactMap { checkboxButtons[$0] }
-        elements.append(contentsOf: imageCardButtons.keys.sorted().compactMap { imageCardButtons[$0] })
         if !trailingCaretButton.isHidden {
             elements.append(trailingCaretButton)
         }
@@ -1179,9 +1196,6 @@ final class MarkdownGutter: UIView {
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         if !trailingCaretButton.isHidden && trailingCaretButton.frame.contains(point) {
-            return true
-        }
-        if imageCardButtons.values.contains(where: { $0.frame.contains(point) }) {
             return true
         }
         return checkboxButtons.values.contains { $0.isUserInteractionEnabled && $0.frame.contains(point) }
@@ -1271,37 +1285,36 @@ final class MarkdownGutter: UIView {
         if button.frame != rect { button.frame = rect }
     }
 
-    private func updateImageCardButton(at location: Int, in rect: CGRect, image: UIImage?, assetPath: String, alt: String) {
+    private func updateImageCardButton(at location: Int, in rect: CGRect, textView: UITextView, image: UIImage?, assetPath: String, alt: String) {
         let button: UIButton
         if let existing = imageCardButtons[location] {
             button = existing
         } else {
-            button = UIButton(type: .custom)
+            button = InlinePhotoButton(type: .custom)
             button.clipsToBounds = true
-            button.layer.cornerRadius = 12
             button.layer.borderWidth = 0.5
-            button.imageView?.contentMode = .scaleAspectFill
-            button.contentHorizontalAlignment = .fill
-            button.contentVerticalAlignment = .fill
             button.accessibilityIdentifier = "inline-photo-card"
             button.addAction(UIAction { [weak self] _ in
                 guard let self, let info = self.imageCardPaths[location] else { return }
                 self.onTapImage?(info.path, info.alt)
             }, for: .touchUpInside)
-            addSubview(button)
+            // The editor's scroll gesture must receive swipes that begin on a photo.
+            textView.addSubview(button)
             imageCardButtons[location] = button
         }
         imageCardPaths[location] = (assetPath, alt)
         button.layer.borderColor = UIColor.separator.cgColor
+        button.backgroundColor = .secondarySystemBackground
         if let image {
-            button.backgroundColor = .secondarySystemBackground
+            button.layer.cornerRadius = 0
             if button.image(for: .normal) !== image {
                 button.setImage(image, for: .normal)
             }
-            button.setTitle(nil, for: .normal)
-            button.imageView?.contentMode = .scaleAspectFill
+            button.imageView?.contentMode = .scaleAspectFit
+            button.contentHorizontalAlignment = .fill
+            button.contentVerticalAlignment = .fill
         } else {
-            button.backgroundColor = .secondarySystemBackground
+            button.layer.cornerRadius = 12
             let placeholder = UIImage(systemName: "photo", withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .regular))
             button.setImage(placeholder, for: .normal)
             button.tintColor = MarkdownPresentation.secondaryTextColor

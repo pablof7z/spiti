@@ -21,6 +21,7 @@ private enum UIReviewScenario: String {
     case unifiedHomeShowcase = "unified-home-showcase"
     case changesShowcase = "changes-showcase"
     case calendarShowcase = "calendar-showcase"
+    case noteImageDisplay = "note-image-display"
 }
 
 private final class SimulatedWorkspaceSaveFault {
@@ -236,7 +237,8 @@ struct SpitiApp: App {
                 || scenario == .fileCardsShowcase
                 || scenario == .unifiedHomeShowcase
                 || scenario == .changesShowcase
-                || scenario == .calendarShowcase,
+                || scenario == .calendarShowcase
+                || scenario == .noteImageDisplay,
                store.groupName == nil,
                let notes = store.notes {
                 try? store.setDisplayName("Alex")
@@ -339,6 +341,24 @@ struct SpitiApp: App {
                 # Maria Garcia
 
                 Fixed the kitchen sink quickly. #plumber #home
+                """)
+            }
+            if reviewScenario == .noteImageDisplay, store.paths.isEmpty {
+                for (name, size) in [("tall", CGSize(width: 320, height: 560)), ("wide", CGSize(width: 480, height: 120))] {
+                    if let data = Self.makeEdgeMarkedPhotoJPEG(size: size) {
+                        try? store.saveAsset(path: "assets/\(name).jpg", data: data)
+                    }
+                }
+                store.edit("README.md", text: """
+                # Photo review
+
+                ![Tall photo](assets/tall.jpg)
+
+                After the tall photo
+
+                ![Wide photo](assets/wide.jpg)
+
+                ![Missing photo](assets/missing.jpg)
                 """)
             }
             if reviewScenario == .sampleWorkspace, store.paths.isEmpty {
@@ -708,6 +728,24 @@ struct SpitiApp: App {
     }
 
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+    private static func makeEdgeMarkedPhotoJPEG(size: CGSize) -> Data? {
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            UIColor(white: 0.94, alpha: 1).setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.boldSystemFont(ofSize: 24),
+                .foregroundColor: UIColor.black,
+            ]
+            for (text, color, y) in [("Top edge", UIColor.systemYellow, CGFloat.zero),
+                                     ("Bottom edge", UIColor.systemMint, size.height - 44)] {
+                color.setFill()
+                context.fill(CGRect(x: 0, y: y, width: size.width, height: 44))
+                (text as NSString).draw(at: CGPoint(x: 12, y: y + 7), withAttributes: attributes)
+            }
+        }
+        return WorkspaceMedia.prepareJPEGData(from: image)
+    }
+
     private static func makeSamplePhotoJPEG() -> Data? {
         let size = CGSize(width: 640, height: 420)
         let renderer = UIGraphicsImageRenderer(size: size)
