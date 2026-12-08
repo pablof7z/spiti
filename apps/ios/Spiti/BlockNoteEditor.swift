@@ -252,12 +252,13 @@ final class BlockNoteEditorController: UIViewController,
     }
 
     @objc private func handleTapTitleIcon() {
+        guard !isReadOnly else { return }
         view.endEditing(true)
         onTapIcon?()
     }
 
     private var shouldShowTitleIcon: Bool {
-        !isOutlineMode && (pageIcon != nil || (showsProperties && canShowProperties))
+        !isOutlineMode && (pageIcon != nil || (!isReadOnly && showsProperties && canShowProperties))
     }
 
     private var shouldShowPropertiesPanel: Bool {
@@ -275,8 +276,8 @@ final class BlockNoteEditorController: UIViewController,
 
     private func computedTitleBottomSpacing() -> CGFloat {
         guard shouldShowPropertiesPanel else { return 10 }
-        let height = measuredPropertiesHeight > 0 ? measuredPropertiesHeight : 108
-        return height + 24
+        let height = measuredPropertiesHeight > 0 ? measuredPropertiesHeight : 48
+        return height + 16
     }
 
     private func refreshInteractiveOverlayViews() {
@@ -296,12 +297,13 @@ final class BlockNoteEditorController: UIViewController,
             return
         }
         titleIconButton.isHidden = false
+        titleIconButton.isUserInteractionEnabled = !isReadOnly
         let titleFont = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: textView.traitCollection)
         if let icon = pageIcon {
             titleIconButton.setTitle(icon, for: .normal)
             titleIconButton.titleLabel?.font = titleFont
             titleIconButton.setImage(nil, for: .normal)
-            titleIconButton.accessibilityLabel = "Change icon, \(icon)"
+            titleIconButton.accessibilityLabel = isReadOnly ? "Icon, \(icon)" : "Change icon, \(icon)"
             titleIconPlaceholderBorder.isHidden = true
         } else {
             titleIconButton.setTitle(nil, for: .normal)
@@ -381,7 +383,7 @@ final class BlockNoteEditorController: UIViewController,
             lastPropertiesMeasureWidth = width
             if measuredPropertiesHeight <= 0 {
                 let fitting = hosting.sizeThatFits(in: CGSize(width: cardWidth, height: .greatestFiniteMagnitude))
-                measuredPropertiesHeight = max(56, ceil(fitting.height))
+                measuredPropertiesHeight = max(44, ceil(fitting.height))
             }
             let targetFrame = CGRect(
                 x: horizontalInset,
@@ -415,6 +417,7 @@ final class BlockNoteEditorController: UIViewController,
             source: propertiesSource,
             roster: roster,
             isContact: isContact,
+            isReadOnly: isReadOnly,
             onChange: { [weak self] change in
                 try self?.onPropertyChange?(change)
             },
@@ -424,7 +427,7 @@ final class BlockNoteEditorController: UIViewController,
             },
             onHeightChange: { [weak self] newHeight in
                 guard let self else { return }
-                let rounded = max(56, ceil(newHeight))
+                let rounded = max(44, ceil(newHeight))
                 if abs(self.measuredPropertiesHeight - rounded) > 1 {
                     self.measuredPropertiesHeight = rounded
                     DispatchQueue.main.async { [weak self] in
@@ -458,7 +461,7 @@ final class BlockNoteEditorController: UIViewController,
         let cardWidth = max(200, containerWidth - horizontalInset * 2)
         let fitting = hosting.sizeThatFits(in: CGSize(width: cardWidth, height: .greatestFiniteMagnitude))
         if fitting.height > 10 {
-            measuredPropertiesHeight = max(56, ceil(fitting.height))
+            measuredPropertiesHeight = max(44, ceil(fitting.height))
         }
         refreshInteractiveOverlayViews()
     }

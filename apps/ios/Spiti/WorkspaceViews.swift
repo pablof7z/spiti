@@ -688,7 +688,7 @@ struct WorkspaceDocumentScreen: View {
             linkIcons: store.index.iconsByPath,
             workspaceRevisionTick: store.revisionTick,
             pageIcon: document.icon,
-            showsProperties: showsProperties,
+            showsProperties: showsProperties && (!isLocked || isContact),
             canShowProperties: activePath != nil,
             propertiesSource: currentSource,
             roster: store.roster,
@@ -870,7 +870,11 @@ struct WorkspaceDocumentScreen: View {
                             }
                             Button {
                                 performNoteAction {
-                                    try saveMetadata(NoteDocument(currentSource).settingLocked(!isLocked), at: path)
+                                    let nextLocked = !isLocked
+                                    try saveMetadata(NoteDocument(currentSource).settingLocked(nextLocked), at: path)
+                                    if nextLocked && !isContact {
+                                        showsProperties = false
+                                    }
                                     lockToggleTrigger += 1
                                 }
                             } label: {
@@ -918,13 +922,15 @@ struct WorkspaceDocumentScreen: View {
                                 }
                                 .accessibilityIdentifier("note-insert-menu")
                             }
-                            Button { showsProperties.toggle() } label: {
-                                Label(
-                                    showsProperties ? "Hide Properties" : "Properties",
-                                    systemImage: "list.bullet.rectangle"
-                                )
+                            if !isLocked {
+                                Button { showsProperties.toggle() } label: {
+                                    Label(
+                                        showsProperties ? "Hide Properties" : "Properties",
+                                        systemImage: "list.bullet.rectangle"
+                                    )
+                                }
+                                .accessibilityIdentifier("note-properties")
                             }
-                            .accessibilityIdentifier("note-properties")
                             if hasSavedDocument && !isLocked {
                                 Divider()
                                 Button(role: .destructive) { confirmsDelete = true } label: {
@@ -932,7 +938,7 @@ struct WorkspaceDocumentScreen: View {
                                 }
                             }
                         } label: {
-                            Label("Note Actions", systemImage: isLocked ? "lock.fill" : "ellipsis")
+                            Label("Note Actions", systemImage: "ellipsis")
                         }
                         .accessibilityValue(isLocked ? "Locked" : "")
                         .accessibilityIdentifier("note-actions")

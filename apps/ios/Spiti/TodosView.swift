@@ -284,15 +284,18 @@ struct TodosView: View {
                         }
                     }
 
-                    Button("Clear") {
+                    Button {
                         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
                             filter.reset()
                         }
+                    } label: {
+                        Text("Clear")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(HighContrastTint.accent)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(HighContrastTint.accent)
                     .buttonStyle(.borderless)
-                    .frame(minWidth: 44, minHeight: 44)
                     .accessibilityLabel("Clear all filters")
                     .accessibilityIdentifier("todos-active-clear")
                 }

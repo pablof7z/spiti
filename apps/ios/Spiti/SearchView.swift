@@ -55,13 +55,16 @@ struct WorkspaceSearchView: View {
                             }
                         }
 
-                        Button("Clear") {
+                        Button {
                             selectedTags.removeAll()
+                        } label: {
+                            Text("Clear")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(HighContrastTint.accent)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(HighContrastTint.accent)
                         .buttonStyle(.borderless)
-                        .frame(minWidth: 44, minHeight: 44)
                         .accessibilityLabel("Clear tag filters")
                         .accessibilityIdentifier("search-active-clear")
                     }

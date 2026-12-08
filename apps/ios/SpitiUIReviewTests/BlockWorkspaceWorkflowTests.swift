@@ -816,6 +816,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         addProperty.tap()
         let assignedSuggestion = app.buttons["property-suggestion-assigned-to"].firstMatch
         XCTAssertTrue(assignedSuggestion.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Inline note properties key picker list", in: app)
         assignedSuggestion.tap()
         let picker = app.descendants(matching: .any)["assigned-to-picker"].firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 5), app.debugDescription)
@@ -1421,15 +1422,16 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         editor.tap()
         XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 1.5))
         XCTAssertEqual(editor.value as? String ?? "", originalText)
-        capture("Lock flow - locked document with lock icon", in: app)
+        capture("Lock flow - locked document with ellipsis menu", in: app)
         try audit(app)
 
-        // Locked menu hides Outline Mode, Insert, and Delete while keeping Pin, Unlock, and Properties
+        // Locked menu hides Outline Mode, Insert, Properties, and Delete while keeping Pin and Unlock
         menu.tap()
         let unlockButton = app.buttons["Unlock"].firstMatch
         XCTAssertTrue(unlockButton.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["Pin"].firstMatch.exists || app.buttons["Unpin"].firstMatch.exists)
-        XCTAssertTrue(app.buttons["Properties"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Properties"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Hide Properties"].firstMatch.exists)
         XCTAssertFalse(app.buttons["Outline Mode"].firstMatch.exists)
         XCTAssertFalse(app.buttons["Insert"].firstMatch.exists)
         XCTAssertFalse(app.buttons["note-insert-menu"].firstMatch.exists)
