@@ -106,6 +106,316 @@ final class NoteMarkdownTests: XCTestCase {
         XCTAssertEqual((text as NSString).substring(with: md.titleSelectionRange()), "Weekend plan")
     }
 
+    func testBackspaceRemovesImageBlockAtomicallyWithoutBreakingMarkdown() throws {
+        // After inserting a photo, cursor sits on the line immediately after `![Photo](...)\n`.
+        let withTrailingNewline = "Use Contacts.\n![Photo](assets/20261208-b78b2a82.jpg)\n"
+        let end = withTrailingNewline.utf16.count
+        let edit1 = try XCTUnwrap(
+            NoteMarkdown(withTrailingNewline).editForChange(
+                in: NSRange(location: end - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: end, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(edit1, to: withTrailingNewline), "Use Contacts.\n")
+        XCTAssertEqual(edit1.selection, NSRange(location: "Use Contacts.\n".utf16.count, length: 0))
+
+        // Without trailing newline, cursor at end of `![Photo](...)` also removes the whole image.
+        let noTrailingNewline = "Use Contacts.\n![Photo](assets/20261208-b78b2a82.jpg)"
+        let end2 = noTrailingNewline.utf16.count
+        let edit2 = try XCTUnwrap(
+            NoteMarkdown(noTrailingNewline).editForChange(
+                in: NSRange(location: end2 - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: end2, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(edit2, to: noTrailingNewline), "Use Contacts.\n")
+
+        // Backspace at start of text line right below an image removes the image block instead of merging behind it.
+        let withFollowingText = "Use Contacts.\n![Photo](assets/a.jpg)\nNext line"
+        let nextLineStart = "Use Contacts.\n![Photo](assets/a.jpg)\n".utf16.count
+        let edit3 = try XCTUnwrap(
+            NoteMarkdown(withFollowingText).editForChange(
+                in: NSRange(location: nextLineStart - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: nextLineStart, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(edit3, to: withFollowingText), "Use Contacts.\nNext line")
+
+        // Inline image preserves text on the same line.
+        let inline = "Look ![Photo](assets/a.jpg)"
+        let inlineEnd = inline.utf16.count
+        let edit4 = try XCTUnwrap(
+            NoteMarkdown(inline).editForChange(
+                in: NSRange(location: inlineEnd - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: inlineEnd, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(edit4, to: inline), "Look ")
+
+        // Forward delete right before a photo removes the whole photo block.
+        let imgStart = "Use Contacts.\n".utf16.count
+        let forwardEdit = try XCTUnwrap(
+            NoteMarkdown(withTrailingNewline).editForChange(
+                in: NSRange(location: imgStart, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: imgStart, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(forwardEdit, to: withTrailingNewline), "Use Contacts.\n")
+
+        // Typing at the end of a standalone photo without a trailing newline inserts on a new line below.
+        let typeBelow = try XCTUnwrap(
+            NoteMarkdown(noTrailingNewline).editForChange(
+                in: NSRange(location: end2, length: 0),
+                replacementText: "Caption",
+                currentSelection: NSRange(location: end2, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(typeBelow, to: noTrailingNewline), "Use Contacts.\n![Photo](assets/20261208-b78b2a82.jpg)\nCaption")
+    }
+
+    func testBackspaceEditsAndRemovesLinksWithoutBreakingMarkdown() throws {
+        // Backspace right after `)` deletes the last character of the visible label, keeping link syntax valid.
+        let line = "- [Deliveries and errands](deliveries-and-errands.md)current"
+        let linkEnd = "- [Deliveries and errands](deliveries-and-errands.md)".utf16.count
+        let edit1 = try XCTUnwrap(
+            NoteMarkdown(line).editForChange(
+                in: NSRange(location: linkEnd - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: linkEnd, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(edit1, to: line), "- [Deliveries and errand](deliveries-and-errands.md)current")
+        XCTAssertEqual(edit1.selection, NSRange(location: "- [Deliveries and errand".utf16.count, length: 0))
+
+        // Deleting the last remaining character of a link label removes the entire link cleanly.
+        let oneCharLink = "- [D](deliveries-and-errands.md)current"
+        let afterD = "- [D".utf16.count
+        let edit2 = try XCTUnwrap(
+            NoteMarkdown(oneCharLink).editForChange(
+                in: NSRange(location: afterD - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: afterD, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(edit2, to: oneCharLink), "- current")
+        XCTAssertEqual(edit2.selection, NSRange(location: 2, length: 0))
+
+        // Backspace at the start of a link label in a bullet strips the bullet prefix instead of deleting `[`.
+        let bulletLink = "- [Family](family.md)"
+        let beforeF = "- [".utf16.count
+        let edit3 = try XCTUnwrap(
+            NoteMarkdown(bulletLink).editForChange(
+                in: NSRange(location: beforeF - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: beforeF, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(edit3, to: bulletLink), "[Family](family.md)")
+
+        // Backspace at the start of a link at index 0 never deletes `[`.
+        let docStartLink = "[Family](family.md)"
+        let edit4 = try XCTUnwrap(
+            NoteMarkdown(docStartLink).editForChange(
+                in: NSRange(location: 0, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: 1, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(edit4, to: docStartLink), docStartLink)
+
+        // Backspace at start of inline link deletes the space before `[`, not `[`.
+        let inlineLink = "See [Family](family.md)"
+        let inlineBeforeF = "See [".utf16.count
+        let edit5 = try XCTUnwrap(
+            NoteMarkdown(inlineLink).editForChange(
+                in: NSRange(location: inlineBeforeF - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: inlineBeforeF, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(edit5, to: inlineLink), "See[Family](family.md)")
+
+        // Bare file link deletes atomically instead of breaking `.md`.
+        let bare = "Open [notes.md] now"
+        let bareEnd = "Open [notes.md]".utf16.count
+        let edit6 = try XCTUnwrap(
+            NoteMarkdown(bare).editForChange(
+                in: NSRange(location: bareEnd - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: bareEnd, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(edit6, to: bare), "Open  now")
+    }
+
+    func testSelectionAndWordDeletionPreserveLinkAndStyledMarkdown() throws {
+        // Selecting the whole link label and pressing Backspace removes the entire link.
+        let text = "See [Family](family.md) now"
+        let labelRange = NSRange(location: "See [".utf16.count, length: "Family".utf16.count)
+        let delLabel = try XCTUnwrap(
+            NoteMarkdown(text).editForChange(in: labelRange, replacementText: "", currentSelection: labelRange)
+        )
+        XCTAssertEqual(applying(delLabel, to: text), "See  now")
+
+        // Typing over the selected link label updates the label while keeping the link target intact.
+        let renameLabel = try XCTUnwrap(
+            NoteMarkdown(text).editForChange(in: labelRange, replacementText: "Home", currentSelection: labelRange)
+        )
+        XCTAssertEqual(applying(renameLabel, to: text), "See [Home](family.md) now")
+
+        // Selecting across hidden `](target)` from inside label into following text never leaves an orphan `[`.
+        let cross = "[Deliveries and errands](deliveries-and-errands.md) · current"
+        let crossStart = "[Deliveries and ".utf16.count
+        let crossEnd = cross.utf16.count
+        let crossEdit = try XCTUnwrap(
+            NoteMarkdown(cross).editForChange(
+                in: NSRange(location: crossStart, length: crossEnd - crossStart),
+                replacementText: "",
+                currentSelection: NSRange(location: crossStart, length: crossEnd - crossStart)
+            )
+        )
+        XCTAssertEqual(applying(crossEdit, to: cross), "[Deliveries and ](deliveries-and-errands.md)")
+
+        // Option+Backspace hitting hidden `](target)` deletes the last word of the visible label.
+        let linkOnly = "[Deliveries and errands](deliveries-and-errands.md)"
+        let optStart = "[Deliveries and errands](deliveries-and-errands.".utf16.count
+        let optEnd = linkOnly.utf16.count
+        let optEdit = try XCTUnwrap(
+            NoteMarkdown(linkOnly).editForChange(
+                in: NSRange(location: optStart, length: optEnd - optStart),
+                replacementText: "",
+                currentSelection: NSRange(location: optEnd, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(optEdit, to: linkOnly), "[Deliveries and ](deliveries-and-errands.md)")
+    }
+
+    func testBackspaceOnBoldItalicHeadingsWidgetsAndTodoLinksNeverBreaksMarkdown() throws {
+        // Bold: backspace at end deletes last char; trailing whitespace hoists outside `**`; empty removes `**`.
+        let bold = "Hello **big a**!"
+        let boldEnd = "Hello **big a**".utf16.count
+        let edit1 = try XCTUnwrap(
+            NoteMarkdown(bold).editForChange(
+                in: NSRange(location: boldEnd - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: boldEnd, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(edit1, to: bold), "Hello **big** !")
+
+        let oneBold = "Hi **x**"
+        let edit2 = try XCTUnwrap(
+            NoteMarkdown(oneBold).editForChange(
+                in: NSRange(location: oneBold.utf16.count - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: oneBold.utf16.count, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(edit2, to: oneBold), "Hi ")
+
+        // Bold: backspace right after opening `**` deletes preceding space instead of `*`.
+        let beforeBoldLabel = "Hello **".utf16.count
+        let edit3 = try XCTUnwrap(
+            NoteMarkdown(bold).editForChange(
+                in: NSRange(location: beforeBoldLabel - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: beforeBoldLabel, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(edit3, to: bold), "Hello**big a**!")
+
+        // Italic: backspace at end deletes last char and hoists trailing space cleanly.
+        let italic = "Note *one a*"
+        let italicEdit = try XCTUnwrap(
+            NoteMarkdown(italic).editForChange(
+                in: NSRange(location: italic.utf16.count - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: italic.utf16.count, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(italicEdit, to: italic), "Note *one* ")
+
+        // Heading: backspace at start of heading content strips `# ` instead of producing `#Day`.
+        let heading = "# Day to day"
+        let editHeading = try XCTUnwrap(
+            NoteMarkdown(heading).editForChange(
+                in: NSRange(location: 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: 2, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(editHeading, to: heading), "Day to day")
+
+        // Rendered embedded widget: backspace on the line immediately after deletes the whole widget block.
+        let withWidget = "# Home\n```recent\nlimit: 10\n```\n"
+        let widgets = EmbeddedWidgetParser.parse(withWidget)
+        XCTAssertEqual(widgets.count, 1)
+        let ctx = NoteMarkdown.DeletionContext(
+            renderedWidgetRanges: [
+                NoteMarkdown.DeletionContext.WidgetRange(fullRange: widgets[0].fullRange, lineRange: widgets[0].lineRange)
+            ],
+            renderedTodoLinkRanges: [],
+            hiddenProseIndentRanges: []
+        )
+        let widgetEnd = withWidget.utf16.count
+        let editWidget = try XCTUnwrap(
+            NoteMarkdown(withWidget).editForChange(
+                in: NSRange(location: widgetEnd - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: widgetEnd, length: 0),
+                context: ctx
+            )
+        )
+        XCTAssertEqual(applying(editWidget, to: withWidget), "# Home\n")
+
+        // Rendered [[todo:...]] link: backspace right after deletes the entire token atomically.
+        let withTodo = "Check [[todo:|Open Todos]] now"
+        let todoSpans = TodoLinkParser.spans(in: withTodo)
+        XCTAssertEqual(todoSpans.count, 1)
+        let todoCtx = NoteMarkdown.DeletionContext(
+            renderedWidgetRanges: [],
+            renderedTodoLinkRanges: [todoSpans[0].fullRange],
+            hiddenProseIndentRanges: []
+        )
+        let todoEnd = NSMaxRange(todoSpans[0].fullRange)
+        let editTodo = try XCTUnwrap(
+            NoteMarkdown(withTodo).editForChange(
+                in: NSRange(location: todoEnd - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: todoEnd, length: 0),
+                context: todoCtx
+            )
+        )
+        XCTAssertEqual(applying(editTodo, to: withTodo), "Check  now")
+
+        // Return at visual end of bold advances past `**` so Return never splits bold syntax.
+        let boldLine = "**Title**"
+        let beforeCloseStars = "**Title".utf16.count
+        XCTAssertEqual(
+            NoteMarkdown(boldLine).returnRangeAdjustedForHiddenSuffix(NSRange(location: beforeCloseStars, length: 0)),
+            NSRange(location: boldLine.utf16.count, length: 0)
+        )
+    }
+
+    func testNormalizesCaretOutOfHiddenHeadingBoldImageAndBareLinkSyntax() {
+        let heading = "## Section"
+        XCTAssertEqual(NoteMarkdown(heading).normalizedSelection(NSRange(location: 1, length: 0)).location, 3)
+
+        let bold = "**hello**"
+        XCTAssertEqual(NoteMarkdown(bold).normalizedSelection(NSRange(location: 1, length: 0)).location, 2)
+        XCTAssertEqual(NoteMarkdown(bold).normalizedSelection(NSRange(location: 8, length: 0)).location, 7)
+
+        let img = "Top\n![Photo](assets/a.jpg)\nBottom"
+        let insideImg = "Top\n![Pho".utf16.count
+        XCTAssertEqual(NoteMarkdown(img).normalizedSelection(NSRange(location: insideImg, length: 0)).location,
+                       "Top\n![Photo](assets/a.jpg)\n".utf16.count)
+    }
+
     private func applying(_ edit: MarkdownEdit, to text: String) -> String {
         (text as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
     }

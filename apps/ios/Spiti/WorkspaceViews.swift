@@ -34,7 +34,7 @@ struct WorkspaceRootView: View {
     @State private var pendingAutoFocusPath: String?
     @State private var showingSettings = false
     @State private var searchQuery = ""
-    @State private var searchSelectedTag: String?
+    @State private var searchSelectedTags: Set<String> = []
     @State private var pendingSearchFocus = false
 
     private var usesSidebarNavigation: Bool {
@@ -88,7 +88,7 @@ struct WorkspaceRootView: View {
                     contactsNavPath: $contactsNavPath,
                     pendingAutoFocusPath: $pendingAutoFocusPath,
                     searchQuery: $searchQuery,
-                    searchSelectedTag: $searchSelectedTag,
+                    searchSelectedTags: $searchSelectedTags,
                     pendingSearchFocus: $pendingSearchFocus,
                     onShowSettings: { showingSettings = true },
                     onShowSearch: openSearch(tag:focusField:),
@@ -246,7 +246,7 @@ struct WorkspaceRootView: View {
             WorkspaceSearchView(
                 store: store,
                 query: $searchQuery,
-                selectedTag: $searchSelectedTag,
+                selectedTags: $searchSelectedTags,
                 pendingFocus: $pendingSearchFocus,
                 usesBottomSearchTabPlacement: true,
                 onSelectPath: { selectedPath in
@@ -285,7 +285,7 @@ struct WorkspaceRootView: View {
 
     private func openSearch(tag: String?, focusField: Bool) {
         if let tag {
-            searchSelectedTag = tag
+            searchSelectedTags = [tag]
             searchQuery = ""
         }
         if focusField {
@@ -522,8 +522,11 @@ struct WorkspaceDocumentScreen: View {
     @State private var focusTitleTrigger = 0
     @State private var isEditorFocused = false
     @State private var showsProperties = false
+    @State private var showsIconEditor = false
+    @State private var showsChanges = false
     @State private var confirmsDelete = false
     @State private var noteActionIssue: String?
+    @State private var lockToggleTrigger = 0
     @State private var saveErrorTrigger = 0
     @State private var saveRecoveredTrigger = 0
 
@@ -543,6 +546,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var pendingInsertToken = 0
     @State private var pendingInsertText: String?
     @State private var lightboxItem: PhotoLightboxItem?
+    @State private var configuringWidget: EmbeddedWidgetBlock?
 
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
@@ -579,6 +583,7 @@ struct WorkspaceDocumentScreen: View {
         self.onShowSettings = onShowSettings
         self.onDraftCommitted = onDraftCommitted
         _activePath = State(initialValue: path)
+        _showsProperties = State(initialValue: path.map { WorkspacePath.isCRMPath($0) } ?? false)
     }
 
     private var canCapturePhotoWithCamera: Bool {
@@ -650,6 +655,7 @@ struct WorkspaceDocumentScreen: View {
         let _ = store.revisionTick
         let assetTick = store.assetRevisionTick
         let document = NoteDocument(currentSource)
+        let isLocked = document.isLocked
         let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
         let titleText = navTitle(for: summary)
         let saveFailed = activePath.map { store.didFailSave($0) } ?? false
@@ -669,7 +675,8 @@ struct WorkspaceDocumentScreen: View {
             path: effectivePath,
             body: isOutlineMode ? outlineBuffer : document.body,
             mode: isOutlineMode ? .outline : .standard,
-            autoFocus: autoFocus,
+            isReadOnly: isLocked && !isOutlineMode,
+            autoFocus: autoFocus && !isLocked,
             focusTitleTrigger: focusTitleTrigger,
             assetRevisionTick: assetTick,
             pendingInsertToken: pendingInsertToken,
@@ -680,11 +687,28 @@ struct WorkspaceDocumentScreen: View {
             directoryCards: directoryCards,
             linkIcons: store.index.iconsByPath,
             workspaceRevisionTick: store.revisionTick,
+            pageIcon: document.icon,
+            showsProperties: showsProperties,
+            canShowProperties: activePath != nil,
+            propertiesSource: currentSource,
+            roster: store.roster,
+            isContact: isContact,
+            onTapIcon: {
+                if !isLocked { showsIconEditor = true }
+            },
+            onHideProperties: {
+                showsProperties = false
+            },
+            onPropertyChange: { change in
+                guard let activePath else { return }
+                try saveMetadata(change.applying(to: currentSource), at: activePath)
+            },
             imageProvider: { store.image(for: $0) },
-            widgetEntriesProvider: { block, hasPinned in
-                EmbeddedWidgetEvaluator.entries(
+            widgetContentProvider: { block, hasPinned in
+                EmbeddedWidgetEvaluator.content(
                     for: block,
                     in: store.index,
+                    roster: store.roster,
                     hostingPath: activePath,
                     documentHasPinnedWidget: hasPinned
                 )
@@ -695,6 +719,7 @@ struct WorkspaceDocumentScreen: View {
                     outlineSaveError = nil
                     return
                 }
+                if isLocked { return }
                 if hasSavedDocument && !store.exists(effectivePath) { return }
                 handleBodyEdit(body)
             },
@@ -707,10 +732,24 @@ struct WorkspaceDocumentScreen: View {
             onOpenWidgetEntry: { targetPath in
                 onNavigate(.file(path: targetPath, autoFocus: false))
             },
+            onToggleWidgetTodo: { row in
+                _ = store.setTodoChecked(
+                    pagePath: row.pagePath,
+                    lineLocation: row.item.lineLocation,
+                    expectedRawLine: row.item.rawLineText,
+                    displayText: row.item.displayText,
+                    checked: true
+                )
+            },
+            onConfigureWidget: { block in
+                guard !isLocked else { return }
+                configuringWidget = block
+            },
             onTapImage: { assetPath, alt in
                 lightboxItem = PhotoLightboxItem(assetPath: assetPath, alt: alt)
             },
             onInsertPhoto: {
+                guard !isLocked else { return }
                 commitDraftIfReady(force: true)
                 if canCapturePhotoWithCamera {
                     showingPhotoOptions = true
@@ -759,9 +798,6 @@ struct WorkspaceDocumentScreen: View {
                             .overlay(alignment: .bottom) { Divider() }
                             .accessibilityIdentifier("sync-status")
                     }
-                    if isContact {
-                        ContactHeaderCard(source: currentSource)
-                    }
                 }
             }
         }
@@ -771,11 +807,15 @@ struct WorkspaceDocumentScreen: View {
         .modifier(NavigationTitleHierarchyModifier(
             title: titleText,
             subtitle: isOutlineMode ? "Outline Mode" : firstPathSubtitle,
-            hasHierarchyMenu: isOutlineMode ? false : !navigationHierarchy.isEmpty,
-            onFocusTitle: { focusTitleTrigger += 1 }
-        ) {
-            hierarchyMenuContent(navigationHierarchy)
-        })
+            hierarchy: (isOutlineMode || navigationHierarchy.isEmpty) ? nil : navigationHierarchy,
+            onFocusTitle: {
+                if !isLocked { focusTitleTrigger += 1 }
+            },
+            onSelectHierarchy: { target in
+                if isDraft { commitDraftIfReady(force: true) }
+                onJumpToHierarchy(target)
+            }
+        ))
         .toolbar {
             if isOutlineMode {
                 ToolbarItem(placement: .topBarLeading) {
@@ -827,7 +867,22 @@ struct WorkspaceDocumentScreen: View {
                             } label: {
                                 Label(document.isPinned ? "Unpin" : "Pin", systemImage: document.isPinned ? "pin.slash" : "pin")
                             }
-                            if !isContact {
+                            Button {
+                                performNoteAction {
+                                    try saveMetadata(NoteDocument(currentSource).settingLocked(!isLocked), at: path)
+                                    lockToggleTrigger += 1
+                                }
+                            } label: {
+                                Label(isLocked ? "Unlock" : "Lock", systemImage: isLocked ? "lock.open" : "lock")
+                            }
+                            .accessibilityIdentifier("note-lock-toggle")
+                            if hasSavedDocument && store.supportsChangeHistory {
+                                Button { showsChanges = true } label: {
+                                    Label("Changes", systemImage: "clock.arrow.circlepath")
+                                }
+                                .accessibilityIdentifier("note-changes")
+                            }
+                            if !isContact && !isLocked {
                                 Button {
                                     enterOutlineMode(for: path)
                                 } label: {
@@ -862,19 +917,23 @@ struct WorkspaceDocumentScreen: View {
                                 }
                                 .accessibilityIdentifier("note-insert-menu")
                             }
-                            Button { showsProperties = true } label: {
-                                Label("Properties", systemImage: "list.bullet.rectangle")
+                            Button { showsProperties.toggle() } label: {
+                                Label(
+                                    showsProperties ? "Hide Properties" : "Properties",
+                                    systemImage: "list.bullet.rectangle"
+                                )
                             }
                             .accessibilityIdentifier("note-properties")
-                            if hasSavedDocument {
+                            if hasSavedDocument && !isLocked {
                                 Divider()
                                 Button(role: .destructive) { confirmsDelete = true } label: {
                                     Label("Delete", systemImage: "trash")
                                 }
                             }
                         } label: {
-                            Label("Note Actions", systemImage: "ellipsis")
+                            Label("Note Actions", systemImage: isLocked ? "lock.fill" : "ellipsis")
                         }
+                        .accessibilityValue(isLocked ? "Locked" : "")
                         .accessibilityIdentifier("note-actions")
                     }
                     if !isContact && !isDraft {
@@ -889,10 +948,22 @@ struct WorkspaceDocumentScreen: View {
                 }
             }
         }
-        .navigationDestination(isPresented: $showsProperties) {
-            NotePropertiesView(source: currentSource, roster: store.roster) { change in
+        .sheet(isPresented: $showsIconEditor) {
+            NoteIconEditor(icon: document.icon) { icon in
                 guard let activePath else { return }
-                try saveMetadata(change.applying(to: currentSource), at: activePath)
+                try saveMetadata(NotePropertiesView.Change.setIcon(icon).applying(to: currentSource), at: activePath)
+            }
+        }
+        .sheet(isPresented: $showsChanges) {
+            if let activePath {
+                NoteChangesSheet(
+                    store: store,
+                    path: activePath,
+                    noteTitle: titleText,
+                    isLocked: isLocked
+                ) { restored in
+                    try store.restoreVersion(of: activePath, markdown: restored)
+                }
             }
         }
         .confirmationDialog("Delete this note?", isPresented: $confirmsDelete, titleVisibility: .visible) {
@@ -964,6 +1035,15 @@ struct WorkspaceDocumentScreen: View {
         .sheet(item: $lightboxItem) { item in
             PhotoLightboxView(image: store.image(for: item.assetPath), title: item.alt)
         }
+        .sheet(item: $configuringWidget) { block in
+            RecentWidgetConfigSheet(
+                block: block,
+                availableTags: store.index.allTags,
+                roster: store.roster
+            ) { updatedConfig in
+                applyWidgetConfigUpdate(block: block, config: updatedConfig)
+            }
+        }
         .onAppear {
             if let activePath {
                 sync.showNote(activePath, editing: isEditorFocused)
@@ -989,6 +1069,7 @@ struct WorkspaceDocumentScreen: View {
                 if !isRoot { onNavigateBack() }
             }
         }
+        .sensoryFeedback(.selection, trigger: lockToggleTrigger)
         .sensoryFeedback(.error, trigger: saveErrorTrigger)
         .sensoryFeedback(.success, trigger: saveRecoveredTrigger)
         .sensoryFeedback(.success, trigger: outlineCommitSuccessTrigger)
@@ -1112,6 +1193,16 @@ struct WorkspaceDocumentScreen: View {
         pendingInsertToken += 1
     }
 
+    private func applyWidgetConfigUpdate(block: EmbeddedWidgetBlock, config: EmbeddedWidgetConfig) {
+        let doc = NoteDocument(currentSource)
+        let nsBody = doc.body as NSString
+        guard block.fullRange.location >= 0,
+              NSMaxRange(block.fullRange) <= nsBody.length else { return }
+        let replacement = config.serializedMarkdown(kind: block.kind)
+        let updatedBody = nsBody.replacingCharacters(in: block.fullRange, with: replacement)
+        handleBodyEdit(updatedBody)
+    }
+
     private func attachImage(_ image: UIImage) {
         if isDraft {
             commitDraftIfReady(force: true)
@@ -1127,6 +1218,20 @@ struct WorkspaceDocumentScreen: View {
     private func handleBodyEdit(_ newBody: String) {
         if let activePath {
             let doc = NoteDocument(currentSource)
+            if let promoted = doc.promotingLeadingInlineProperty(
+                in: newBody,
+                previousBody: doc.body,
+                isContact: isContact,
+                roster: store.roster
+            ) {
+                let promotedDoc = NoteDocument(promoted.source)
+                sync.recordLocalBodyEdit(from: doc.body, to: promotedDoc.body, for: activePath)
+                store.edit(activePath, text: promoted.source)
+                if !showsProperties {
+                    showsProperties = true
+                }
+                return
+            }
             sync.recordLocalBodyEdit(from: doc.body, to: newBody, for: activePath)
             store.edit(activePath, text: doc.replacingBody(with: newBody))
             return
@@ -1170,7 +1275,7 @@ struct WorkspaceDocumentScreen: View {
 
     private func handleCreateOrOpenSubNote(_ block: MarkdownBlock) {
         if isDraft { commitDraftIfReady(force: true) }
-        guard let activePath else { return }
+        guard let activePath, !NoteDocument(currentSource).isLocked else { return }
         let label = block.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty else { return }
         let target = WorkspacePath.proposeChildPath(
@@ -1243,49 +1348,6 @@ struct WorkspaceDocumentScreen: View {
         .accessibilityIdentifier("save-failure-banner")
     }
 
-    @ViewBuilder
-    private func hierarchyMenuContent(_ hierarchy: WorkspaceNavigationHierarchy) -> some View {
-        if !hierarchy.parents.isEmpty {
-            Section("Parents") {
-                ForEach(hierarchy.parents) { item in
-                    Button {
-                        if isDraft { commitDraftIfReady(force: true) }
-                        onJumpToHierarchy(item.target)
-                    } label: {
-                        hierarchyLabel(item)
-                    }
-                }
-            }
-        }
-        if hierarchy.showsSiblings {
-            Section("Siblings") {
-                ForEach(hierarchy.siblings) { item in
-                    if item.isCurrent {
-                        Button {} label: {
-                            Label(item.title, systemImage: "checkmark")
-                        }
-                    } else {
-                        Button {
-                            if isDraft { commitDraftIfReady(force: true) }
-                            onJumpToHierarchy(item.target)
-                        } label: {
-                            hierarchyLabel(item)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func hierarchyLabel(_ item: WorkspaceHierarchyItem) -> some View {
-        if let icon = item.icon {
-            Text("\(icon) \(item.title)")
-        } else {
-            Label(item.title, systemImage: item.systemImage)
-        }
-    }
-
     private var peopleMenu: some View {
         let peers = sync.collaborators
         let names = peers.prefix(2).map(\.name)
@@ -1306,69 +1368,58 @@ struct WorkspaceDocumentScreen: View {
     }
 }
 
-private struct NavigationTitleHierarchyModifier<MenuContent: View>: ViewModifier {
+private struct NavigationTitleHierarchyModifier: ViewModifier {
     let title: String
     let subtitle: String?
-    let hasHierarchyMenu: Bool
+    let hierarchy: WorkspaceNavigationHierarchy?
     let onFocusTitle: () -> Void
-    @ViewBuilder let menuContent: () -> MenuContent
+    let onSelectHierarchy: (WorkspaceHierarchyTarget) -> Void
+
+    @State private var showingHierarchy = false
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if hasHierarchyMenu {
-            #if targetEnvironment(macCatalyst)
-            if let subtitle {
-                content
-                    .navigationSubtitle(subtitle)
-                    .toolbarTitleMenu { menuContent() }
-            } else {
-                content
-                    .toolbarTitleMenu { menuContent() }
-            }
-            #else
-            if #available(iOS 26.0, *) {
-                if let subtitle {
-                    content
-                        .navigationSubtitle(subtitle)
-                        .toolbarTitleMenu { menuContent() }
-                } else {
-                    content
-                        .toolbarTitleMenu { menuContent() }
-                }
-            } else if let subtitle {
-                content.toolbar {
-                    ToolbarItem(placement: .principal) {
-                        Menu {
-                            menuContent()
-                        } label: {
-                            VStack(spacing: 0) {
-                                HStack(spacing: 4) {
-                                    Text(title)
-                                        .font(.headline)
-                                        .foregroundStyle(Color(.label))
-                                        .lineLimit(1)
-                                    Image(systemName: "chevron.down")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                }
+        if let hierarchy {
+            content.toolbar {
+                ToolbarItem(placement: .principal) {
+                    Button {
+                        showingHierarchy = true
+                    } label: {
+                        VStack(spacing: 0) {
+                            HStack(spacing: 4) {
+                                Text(title)
+                                    .font(.headline)
+                                    .foregroundStyle(Color(.label))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let subtitle {
                                 Text(subtitle)
                                     .font(.caption)
                                     .foregroundStyle(Color(MarkdownPresentation.secondaryTextColor))
                                     .lineLimit(1)
                             }
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
                         }
-                        .accessibilityLabel(title)
-                        .accessibilityHint("Navigate to parents and siblings")
-                        .accessibilityIdentifier("note-title-menu")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(title)
+                    .accessibilityHint("Navigate to parents and siblings")
+                    .accessibilityIdentifier("note-title-menu")
+                    .popover(isPresented: $showingHierarchy, arrowEdge: .top) {
+                        HierarchyTreePopover(hierarchy: hierarchy) { target in
+                            showingHierarchy = false
+                            if let target {
+                                onSelectHierarchy(target)
+                            }
+                        }
+                        .presentationCompactAdaptation(.popover)
                     }
                 }
-            } else {
-                content
-                    .toolbarTitleMenu { menuContent() }
             }
-            #endif
         } else {
             #if !targetEnvironment(macCatalyst)
             if #available(iOS 26.0, *), let subtitle {
@@ -1417,6 +1468,100 @@ private struct NavigationTitleHierarchyModifier<MenuContent: View>: ViewModifier
                 content
             }
             #endif
+        }
+    }
+}
+
+private struct HierarchyTreePopover: View {
+    let hierarchy: WorkspaceNavigationHierarchy
+    let onFinish: (WorkspaceHierarchyTarget?) -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .subheadline) private var iconWidth: CGFloat = 20
+
+    private struct TreeRow: Identifiable {
+        let id: String
+        let item: WorkspaceHierarchyItem
+        let depth: Int
+    }
+
+    private var rows: [TreeRow] {
+        var result: [TreeRow] = []
+        for (index, parent) in hierarchy.parents.enumerated() {
+            result.append(TreeRow(id: "parent-\(index)-\(parent.title)", item: parent, depth: index))
+        }
+        let siblingDepth = hierarchy.parents.count
+        for (index, sibling) in hierarchy.siblings.enumerated() {
+            result.append(TreeRow(id: "sibling-\(index)-\(sibling.title)", item: sibling, depth: siblingDepth))
+        }
+        return result
+    }
+
+    var body: some View {
+        let indentStep: CGFloat = typeSize.isAccessibilitySize ? 14 : 18
+        let maxHeight: CGFloat = typeSize.isAccessibilitySize ? 420 : 340
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(rows) { row in
+                    let indent = CGFloat(min(row.depth, 5)) * indentStep
+                    Button {
+                        onFinish(row.item.isCurrent ? nil : row.item.target)
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            rowIcon(for: row.item)
+                            Text(row.item.title)
+                                .font(.body.weight(row.item.isCurrent ? .semibold : .regular))
+                                .foregroundStyle(row.item.isCurrent ? HighContrastTint.accent : Color(.label))
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            if row.item.isCurrent {
+                                Image(systemName: "checkmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(HighContrastTint.accent)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .padding(.leading, 12 + indent)
+                        .padding(.trailing, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(row.item.isCurrent ? HighContrastTint.accent.opacity(0.12) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(row.item.title)
+                    .accessibilityValue(row.item.isCurrent ? "Current page, level \(row.depth + 1)" : "Level \(row.depth + 1)")
+                    .accessibilityAddTraits(row.item.isCurrent ? .isSelected : [])
+                }
+            }
+            .padding(8)
+        }
+        .frame(
+            minWidth: typeSize.isAccessibilitySize ? 280 : 250,
+            idealWidth: typeSize.isAccessibilitySize ? 320 : 280,
+            maxWidth: 360
+        )
+        .frame(maxHeight: maxHeight)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func rowIcon(for item: WorkspaceHierarchyItem) -> some View {
+        if let icon = item.icon {
+            Text(icon)
+                .font(.body)
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: item.systemImage)
+                .font(.subheadline)
+                .foregroundStyle(item.isCurrent ? HighContrastTint.accent : Color.spitiAccent)
+                .frame(minWidth: iconWidth, alignment: .center)
+                .accessibilityHidden(true)
         }
     }
 }

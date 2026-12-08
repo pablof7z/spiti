@@ -183,7 +183,7 @@ enum TodoLinkParser {
                 filter.pathPattern = TodoPathPatternFilter(rawValue)
             case "tag", "hashtag":
                 let tag = rawValue.trimmingCharacters(in: CharacterSet(charactersIn: "# ")).lowercased()
-                if !tag.isEmpty { filter.selectedTag = tag }
+                if !tag.isEmpty { filter.selectedTags.insert(tag) }
             case "due":
                 switch rawValue.lowercased() {
                 case "overdue":

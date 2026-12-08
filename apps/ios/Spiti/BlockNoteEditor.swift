@@ -10,6 +10,7 @@ struct BlockNoteEditor: UIViewControllerRepresentable {
     let path: String
     let body: String
     var mode: BlockNoteEditorMode = .standard
+    var isReadOnly: Bool = false
     let autoFocus: Bool
     let focusTitleTrigger: Int
     let assetRevisionTick: Int
@@ -21,14 +22,25 @@ struct BlockNoteEditor: UIViewControllerRepresentable {
     let directoryCards: [WorkspaceEntrySummary]
     let linkIcons: [String: String]
     var workspaceRevisionTick: Int = 0
+    var pageIcon: String? = nil
+    var showsProperties: Bool = false
+    var canShowProperties: Bool = false
+    var propertiesSource: String = ""
+    var roster: HouseholdRoster? = nil
+    var isContact: Bool = false
+    var onTapIcon: (() -> Void)? = nil
+    var onHideProperties: (() -> Void)? = nil
+    var onPropertyChange: ((NotePropertiesView.Change) throws -> Void)? = nil
     let imageProvider: (String) -> UIImage?
-    var widgetEntriesProvider: ((EmbeddedWidgetBlock, Bool) -> [WorkspaceEntrySummary])? = nil
+    var widgetContentProvider: ((EmbeddedWidgetBlock, Bool) -> EmbeddedWidgetContent)? = nil
     let onEdit: (String) -> Void
     let onCreateOrOpenSubNote: (MarkdownBlock) -> Void
     let onOpenLinkedTarget: (String, Bool) -> Void
     let onOpenTag: (String) -> Void
     var onOpenTodoLink: ((TodoViewLaunch) -> Void)? = nil
     var onOpenWidgetEntry: ((String) -> Void)? = nil
+    var onToggleWidgetTodo: ((EmbeddedWidgetTodoRow) -> Void)? = nil
+    var onConfigureWidget: ((EmbeddedWidgetBlock) -> Void)? = nil
     let onTapImage: (String, String) -> Void
     let onInsertPhoto: () -> Void
     let onOpenDirectoryCard: (String) -> Void
@@ -68,6 +80,12 @@ final class BlockNoteEditorController: UIViewController,
     private let selectionHaptic = UISelectionFeedbackGenerator()
 
     private var footerHostingController: UIHostingController<DirectoryCardsFooterView>?
+    private var propertiesHostingController: UIHostingController<InlinePropertiesPanel>?
+    private var measuredPropertiesHeight: CGFloat = 0
+    private var lastPropertiesMeasureWidth: CGFloat = 0
+    private var userDidScroll = false
+    private let titleIconButton = UIButton(type: .system)
+    private let titleIconPlaceholderBorder = CAShapeLayer()
     private var widgetHostingControllers: [Int: UIHostingController<EmbeddedWidgetCardView>] = [:]
     private var measuredWidgetHeights: [Int: CGFloat] = [:]
     private var lastWidgetMeasureWidth: CGFloat = 0
@@ -75,6 +93,15 @@ final class BlockNoteEditorController: UIViewController,
     private var directoryCards: [WorkspaceEntrySummary] = []
     private var linkIcons: [String: String] = [:]
     private var workspaceRevisionTick = 0
+    private var pageIcon: String?
+    private var showsProperties = false
+    private var canShowProperties = false
+    private var propertiesSource = ""
+    private var roster: HouseholdRoster?
+    private var isContact = false
+    private var onTapIcon: (() -> Void)?
+    private var onHideProperties: (() -> Void)?
+    private var onPropertyChange: ((NotePropertiesView.Change) throws -> Void)?
 
     private var dragGesture: UILongPressGestureRecognizer!
     private var activeDrag: ActiveDrag?
@@ -83,6 +110,7 @@ final class BlockNoteEditorController: UIViewController,
     private var path: String = WorkspacePath.rootReadme
     private var latestBody: String = ""
     private var mode: BlockNoteEditorMode = .standard
+    private var isReadOnly = false
     private var blocks: [MarkdownBlock] = []
     private var autoFocus = false
     private var didAutoFocus = false
@@ -95,13 +123,15 @@ final class BlockNoteEditorController: UIViewController,
     private var isUpdatingFromLocalEdit = false
 
     private var imageProvider: ((String) -> UIImage?)?
-    private var widgetEntriesProvider: ((EmbeddedWidgetBlock, Bool) -> [WorkspaceEntrySummary])?
+    private var widgetContentProvider: ((EmbeddedWidgetBlock, Bool) -> EmbeddedWidgetContent)?
     private var onEdit: ((String) -> Void)?
     private var onCreateOrOpenSubNote: ((MarkdownBlock) -> Void)?
     private var onOpenLinkedTarget: ((String, Bool) -> Void)?
     private var onOpenTag: ((String) -> Void)?
     private var onOpenTodoLink: ((TodoViewLaunch) -> Void)?
     private var onOpenWidgetEntry: ((String) -> Void)?
+    private var onToggleWidgetTodo: ((EmbeddedWidgetTodoRow) -> Void)?
+    private var onConfigureWidget: ((EmbeddedWidgetBlock) -> Void)?
     private var onTapImage: ((String, String) -> Void)?
     private var onInsertPhoto: (() -> Void)?
     private var onOpenDirectoryCard: ((String) -> Void)?
@@ -120,11 +150,11 @@ final class BlockNoteEditorController: UIViewController,
         textView.keyboardDismissMode = .interactive
         textView.adjustsFontForContentSizeCategory = true
         textView.smartDashesType = .no
-        textView.isEditable = true
+        textView.isEditable = !isReadOnly
         textView.isSelectable = true
         textView.layoutManager.delegate = presentation
         textView.delegate = self
-        textView.inputAccessoryView = keyboard
+        textView.inputAccessoryView = isReadOnly ? nil : keyboard
         textView.accessibilityLabel = "Note text"
         textView.accessibilityIdentifier = "Note text"
 
@@ -154,6 +184,19 @@ final class BlockNoteEditorController: UIViewController,
         view.addSubview(placeholderLabel)
         view.addSubview(markerOverlay)
         view.addSubview(gutter)
+
+        titleIconButton.isHidden = true
+        titleIconButton.backgroundColor = .clear
+        titleIconButton.contentHorizontalAlignment = .center
+        titleIconButton.contentVerticalAlignment = .center
+        titleIconButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        titleIconButton.addTarget(self, action: #selector(handleTapTitleIcon), for: .touchUpInside)
+        titleIconButton.accessibilityIdentifier = "note-icon-property"
+        titleIconPlaceholderBorder.fillColor = UIColor.clear.cgColor
+        titleIconPlaceholderBorder.lineWidth = 1.25
+        titleIconPlaceholderBorder.lineDashPattern = [4, 3]
+        titleIconButton.layer.addSublayer(titleIconPlaceholderBorder)
+        textView.addSubview(titleIconButton)
 
         let leadingPlaceholder = placeholderLabel.leadingAnchor.constraint(equalTo: textView.leadingAnchor, constant: 20)
         placeholderLeadingConstraint = leadingPlaceholder
@@ -202,8 +245,221 @@ final class BlockNoteEditorController: UIViewController,
             handleTraitChange()
         }
 
+        updatePropertiesHeader()
         syncTextIfNeeded(force: true)
         updateDirectoryCardsFooter()
+    }
+
+    @objc private func handleTapTitleIcon() {
+        view.endEditing(true)
+        onTapIcon?()
+    }
+
+    private var shouldShowTitleIcon: Bool {
+        !isOutlineMode && (pageIcon != nil || (showsProperties && canShowProperties))
+    }
+
+    private var shouldShowPropertiesPanel: Bool {
+        !isOutlineMode && showsProperties && canShowProperties
+    }
+
+    private func computedTitleIconSize() -> CGFloat {
+        let titleFont = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: textView.traitCollection)
+        return max(44, min(58, round(titleFont.lineHeight * 1.05)))
+    }
+
+    private func computedTitleLeadingIndent() -> CGFloat {
+        shouldShowTitleIcon ? computedTitleIconSize() + 8 : 0
+    }
+
+    private func computedTitleBottomSpacing() -> CGFloat {
+        guard shouldShowPropertiesPanel else { return 10 }
+        let height = measuredPropertiesHeight > 0 ? measuredPropertiesHeight : 108
+        return height + 24
+    }
+
+    private func refreshInteractiveOverlayViews() {
+        var overlays: [UIView] = [titleIconButton]
+        if let propsView = propertiesHostingController?.view {
+            overlays.append(propsView)
+        }
+        textView.interactiveOverlayViews = overlays
+    }
+
+    private func updateTitleIconButton() {
+        guard isViewLoaded else { return }
+        guard shouldShowTitleIcon else {
+            titleIconButton.isHidden = true
+            titleIconPlaceholderBorder.isHidden = true
+            refreshInteractiveOverlayViews()
+            return
+        }
+        titleIconButton.isHidden = false
+        let titleFont = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: textView.traitCollection)
+        if let icon = pageIcon {
+            titleIconButton.setTitle(icon, for: .normal)
+            titleIconButton.titleLabel?.font = titleFont
+            titleIconButton.setImage(nil, for: .normal)
+            titleIconButton.accessibilityLabel = "Change icon, \(icon)"
+            titleIconPlaceholderBorder.isHidden = true
+        } else {
+            titleIconButton.setTitle(nil, for: .normal)
+            let symbolConfig = UIImage.SymbolConfiguration(textStyle: .title2)
+            titleIconButton.setImage(UIImage(systemName: "face.smiling", withConfiguration: symbolConfig), for: .normal)
+            titleIconButton.tintColor = .secondaryLabel
+            titleIconButton.accessibilityLabel = "Add icon"
+            titleIconPlaceholderBorder.isHidden = false
+            titleIconPlaceholderBorder.strokeColor = UIColor.tertiaryLabel.resolvedColor(with: textView.traitCollection).cgColor
+        }
+        refreshInteractiveOverlayViews()
+    }
+
+    private func layoutTitleIconAndProperties() {
+        guard isViewLoaded else { return }
+        let width = textView.bounds.width
+        guard width > 0 else { return }
+        let horizontalInset = responsiveHorizontalInset(for: width)
+        let titleFont = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: textView.traitCollection)
+        let iconSize = computedTitleIconSize()
+
+        textView.layoutManager.ensureLayout(for: textView.textContainer)
+        let nsText = (textView.text ?? "") as NSString
+
+        let firstTitleMidY: CGFloat
+        let titleBottomY: CGFloat
+        if let titleRange = presentation.document.leadingTitleRange,
+           titleRange.length > 0,
+           nsText.length > 0,
+           textView.layoutManager.numberOfGlyphs > 0 {
+            let firstGlyph = min(
+                textView.layoutManager.glyphIndexForCharacter(at: titleRange.location),
+                textView.layoutManager.numberOfGlyphs - 1
+            )
+            let firstLineRect = textView.layoutManager.lineFragmentUsedRect(forGlyphAt: firstGlyph, effectiveRange: nil)
+            firstTitleMidY = firstLineRect.midY + textView.textContainerInset.top
+
+            var lastChar = NSMaxRange(titleRange) - 1
+            while lastChar > titleRange.location {
+                let ch = nsText.character(at: lastChar)
+                if ch == 0x0A || ch == 0x0D { lastChar -= 1 } else { break }
+            }
+            let lastGlyph = min(
+                textView.layoutManager.glyphIndexForCharacter(at: max(0, lastChar)),
+                textView.layoutManager.numberOfGlyphs - 1
+            )
+            let lastLineRect = textView.layoutManager.lineFragmentUsedRect(forGlyphAt: lastGlyph, effectiveRange: nil)
+            titleBottomY = lastLineRect.maxY + textView.textContainerInset.top
+        } else {
+            let estimatedHeight = ceil(titleFont.lineHeight)
+            firstTitleMidY = textView.textContainerInset.top + estimatedHeight / 2
+            titleBottomY = textView.textContainerInset.top + estimatedHeight
+        }
+
+        if shouldShowTitleIcon {
+            let iconOriginY = max(4, round(firstTitleMidY - iconSize / 2))
+            let targetFrame = CGRect(x: horizontalInset, y: iconOriginY, width: iconSize, height: iconSize)
+            if titleIconButton.frame != targetFrame {
+                titleIconButton.frame = targetFrame
+            }
+            let boxSize = min(36, iconSize - 6)
+            let boxRect = CGRect(
+                x: (iconSize - boxSize) / 2,
+                y: (iconSize - boxSize) / 2,
+                width: boxSize,
+                height: boxSize
+            )
+            titleIconPlaceholderBorder.frame = titleIconButton.bounds
+            titleIconPlaceholderBorder.path = UIBezierPath(roundedRect: boxRect, cornerRadius: 9).cgPath
+            titleIconPlaceholderBorder.strokeColor = UIColor.tertiaryLabel.resolvedColor(with: textView.traitCollection).cgColor
+        }
+
+        placeholderLeadingConstraint?.constant = horizontalInset + computedTitleLeadingIndent()
+
+        if let hosting = propertiesHostingController, shouldShowPropertiesPanel {
+            let cardWidth = max(200, width - horizontalInset * 2)
+            lastPropertiesMeasureWidth = width
+            if measuredPropertiesHeight <= 0 {
+                let fitting = hosting.sizeThatFits(in: CGSize(width: cardWidth, height: .greatestFiniteMagnitude))
+                measuredPropertiesHeight = max(56, ceil(fitting.height))
+            }
+            let targetFrame = CGRect(
+                x: horizontalInset,
+                y: ceil(titleBottomY) + 10,
+                width: cardWidth,
+                height: measuredPropertiesHeight
+            )
+            if hosting.view.frame != targetFrame {
+                hosting.view.frame = targetFrame
+            }
+        }
+    }
+
+    private func updatePropertiesHeader() {
+        guard isViewLoaded else { return }
+        updateTitleIconButton()
+
+        guard shouldShowPropertiesPanel else {
+            if let hosting = propertiesHostingController {
+                hosting.willMove(toParent: nil)
+                hosting.view.removeFromSuperview()
+                hosting.removeFromParent()
+                propertiesHostingController = nil
+            }
+            measuredPropertiesHeight = 0
+            refreshInteractiveOverlayViews()
+            return
+        }
+
+        let panel = InlinePropertiesPanel(
+            source: propertiesSource,
+            roster: roster,
+            isContact: isContact,
+            onChange: { [weak self] change in
+                try self?.onPropertyChange?(change)
+            },
+            onHide: { [weak self] in
+                self?.view.endEditing(true)
+                self?.onHideProperties?()
+            },
+            onHeightChange: { [weak self] newHeight in
+                guard let self else { return }
+                let rounded = max(56, ceil(newHeight))
+                if abs(self.measuredPropertiesHeight - rounded) > 1 {
+                    self.measuredPropertiesHeight = rounded
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.isViewLoaded else { return }
+                        self.refreshPresentationAndGutter()
+                        self.layoutDirectoryCardsFooter()
+                        self.pinToTopIfUntouched()
+                    }
+                }
+            }
+        )
+
+        let hosting: UIHostingController<InlinePropertiesPanel>
+        if let existing = propertiesHostingController {
+            existing.rootView = panel
+            hosting = existing
+        } else {
+            let created = UIHostingController(rootView: panel)
+            created.view.backgroundColor = .clear
+            created.view.isOpaque = false
+            created.safeAreaRegions = []
+            addChild(created)
+            textView.addSubview(created.view)
+            created.didMove(toParent: self)
+            propertiesHostingController = created
+            hosting = created
+        }
+
+        let containerWidth = max(textView.bounds.width, 320)
+        let horizontalInset = responsiveHorizontalInset(for: containerWidth)
+        let cardWidth = max(200, containerWidth - horizontalInset * 2)
+        let fitting = hosting.sizeThatFits(in: CGSize(width: cardWidth, height: .greatestFiniteMagnitude))
+        if fitting.height > 10 {
+            measuredPropertiesHeight = max(56, ceil(fitting.height))
+        }
+        refreshInteractiveOverlayViews()
     }
 
     private func responsiveHorizontalInset(for width: CGFloat) -> CGFloat {
@@ -222,14 +478,18 @@ final class BlockNoteEditorController: UIViewController,
         let insetChanged = abs(textView.textContainerInset.left - horizontalInset) > 0.5
             || abs(textView.textContainerInset.right - horizontalInset) > 0.5
         let widgetWidthChanged = !widgetHostingControllers.isEmpty && abs(textView.bounds.width - lastWidgetMeasureWidth) > 2
+        let propertiesWidthChanged = propertiesHostingController != nil && abs(textView.bounds.width - lastPropertiesMeasureWidth) > 2
         let categoryChanged = lastContentSizeCategory != textView.traitCollection.preferredContentSizeCategory
-        if insetChanged || widgetWidthChanged || categoryChanged {
+        if insetChanged || widgetWidthChanged || propertiesWidthChanged || categoryChanged {
             if insetChanged {
                 var inset = textView.textContainerInset
                 inset.left = horizontalInset
                 inset.right = horizontalInset
                 textView.textContainerInset = inset
-                placeholderLeadingConstraint?.constant = horizontalInset
+                placeholderLeadingConstraint?.constant = horizontalInset + computedTitleLeadingIndent()
+            }
+            if propertiesWidthChanged || categoryChanged {
+                updatePropertiesHeader()
             }
             refreshPresentationAndGutter()
         } else {
@@ -240,10 +500,12 @@ final class BlockNoteEditorController: UIViewController,
                 todoLinkIcons: presentation.todoLinkIcons,
                 imageSpans: presentation.imageSpans,
                 imageProvider: imageProvider,
-                focusedListLine: isOutlineMode ? nil : currentFocusedListLine(),
+                focusedListLine: (isOutlineMode || isReadOnly) ? nil : currentFocusedListLine(),
                 in: textView,
-                isOutlineMode: isOutlineMode
+                isOutlineMode: isOutlineMode,
+                isReadOnly: isReadOnly
             )
+            layoutTitleIconAndProperties()
             layoutEmbeddedWidgetViews()
             markerOverlay.setNeedsDisplay()
         }
@@ -260,7 +522,7 @@ final class BlockNoteEditorController: UIViewController,
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if autoFocus && !didAutoFocus {
+        if autoFocus && !didAutoFocus && !isReadOnly {
             didAutoFocus = true
             let endOffset = (textView.text as NSString?)?.length ?? 0
             textView.selectedRange = NSRange(location: endOffset, length: 0)
@@ -271,30 +533,49 @@ final class BlockNoteEditorController: UIViewController,
     func configure(from parent: BlockNoteEditor) {
         let pathChanged = self.path != parent.path
         let modeChanged = self.mode != parent.mode
+        let readOnlyChanged = self.isReadOnly != parent.isReadOnly
         let bodyChanged = self.latestBody != parent.body
         let assetChanged = self.assetRevisionTick != parent.assetRevisionTick
         let cardsChanged = self.directoryCards != parent.directoryCards
         let linksChanged = self.linkIcons != parent.linkIcons
         let workspaceChanged = self.workspaceRevisionTick != parent.workspaceRevisionTick
+        let headerChanged = self.pageIcon != parent.pageIcon
+            || self.showsProperties != parent.showsProperties
+            || self.canShowProperties != parent.canShowProperties
+            || self.propertiesSource != parent.propertiesSource
+            || self.isContact != parent.isContact
+            || (self.roster == nil) != (parent.roster == nil)
 
         self.path = parent.path
         self.mode = parent.mode
+        self.isReadOnly = parent.isReadOnly
         self.latestBody = parent.body
         self.autoFocus = parent.autoFocus
         self.assetRevisionTick = parent.assetRevisionTick
         self.workspaceRevisionTick = parent.workspaceRevisionTick
+        self.pageIcon = parent.pageIcon
+        self.showsProperties = parent.showsProperties
+        self.canShowProperties = parent.canShowProperties
+        self.propertiesSource = parent.propertiesSource
+        self.roster = parent.roster
+        self.isContact = parent.isContact
+        self.onTapIcon = parent.onTapIcon
+        self.onHideProperties = parent.onHideProperties
+        self.onPropertyChange = parent.onPropertyChange
         self.liveMarkers = parent.liveMarkers
         self.liveHighlights = parent.liveHighlights
         self.directoryCards = parent.directoryCards
         self.linkIcons = parent.linkIcons
         self.imageProvider = parent.imageProvider
-        self.widgetEntriesProvider = parent.widgetEntriesProvider
+        self.widgetContentProvider = parent.widgetContentProvider
         self.onEdit = parent.onEdit
         self.onCreateOrOpenSubNote = parent.onCreateOrOpenSubNote
         self.onOpenLinkedTarget = parent.onOpenLinkedTarget
         self.onOpenTag = parent.onOpenTag
         self.onOpenTodoLink = parent.onOpenTodoLink
         self.onOpenWidgetEntry = parent.onOpenWidgetEntry
+        self.onToggleWidgetTodo = parent.onToggleWidgetTodo
+        self.onConfigureWidget = parent.onConfigureWidget
         self.onTapImage = parent.onTapImage
         self.onInsertPhoto = parent.onInsertPhoto
         self.onOpenDirectoryCard = parent.onOpenDirectoryCard
@@ -303,11 +584,14 @@ final class BlockNoteEditorController: UIViewController,
 
         if pathChanged {
             self.didAutoFocus = false
+            self.userDidScroll = false
         }
 
         if isViewLoaded {
             textView.tintColor = parent.localCollaboratorColor
             textView.isOutlineMode = isOutlineMode
+            textView.isEditable = !isReadOnly
+            textView.inputAccessoryView = isReadOnly ? nil : keyboard
             keyboard.setOutlineMode(isOutlineMode)
             textView.accessibilityLabel = isOutlineMode ? "Outline editor" : "Note text"
             textView.accessibilityIdentifier = isOutlineMode ? "outline-editor" : "Note text"
@@ -315,14 +599,17 @@ final class BlockNoteEditorController: UIViewController,
             // When a deferred `+` draft saves to its sluggified path, the body is already identical:
             // avoid resetting textView/selection so typing continues uninterrupted without losing keystrokes.
             let isSeamlessDraftPromotion = pathChanged && !modeChanged && !bodyChanged && (textView.text ?? "") == parent.body
-            if modeChanged {
+            if modeChanged || (readOnlyChanged && isReadOnly) {
                 view.endEditing(true)
+            }
+            if headerChanged || pathChanged || modeChanged {
+                updatePropertiesHeader()
             }
             if (pathChanged || modeChanged || bodyChanged) && !isSeamlessDraftPromotion {
                 if !isUpdatingFromLocalEdit || modeChanged {
                     syncTextIfNeeded(force: pathChanged || modeChanged)
                 }
-            } else if assetChanged || linksChanged || workspaceChanged || isSeamlessDraftPromotion {
+            } else if assetChanged || linksChanged || workspaceChanged || headerChanged || readOnlyChanged || isSeamlessDraftPromotion {
                 refreshPresentationAndGutter()
             }
 
@@ -340,16 +627,18 @@ final class BlockNoteEditorController: UIViewController,
 
             if lastInsertToken != parent.pendingInsertToken {
                 lastInsertToken = parent.pendingInsertToken
-                if let snippet = parent.pendingInsertText, !snippet.isEmpty {
+                if !isReadOnly, let snippet = parent.pendingInsertText, !snippet.isEmpty {
                     insertSnippetAtCursor(snippet)
                 }
             }
 
             if lastFocusTitleTrigger != parent.focusTitleTrigger {
                 lastFocusTitleTrigger = parent.focusTitleTrigger
-                let titleRange = presentation.document.titleSelectionRange()
-                textView.becomeFirstResponder()
-                textView.selectedRange = titleRange
+                if !isReadOnly {
+                    let titleRange = presentation.document.titleSelectionRange()
+                    textView.becomeFirstResponder()
+                    textView.selectedRange = titleRange
+                }
             }
         }
     }
@@ -363,6 +652,7 @@ final class BlockNoteEditorController: UIViewController,
     }
 
     private func beginEditingWidget(_ block: EmbeddedWidgetBlock) {
+        guard !isReadOnly else { return }
         let nsLen = (textView.text as NSString?)?.length ?? 0
         guard block.fullRange.location <= nsLen else { return }
         let targetLoc = min(nsLen, block.fullRange.location + min(3, max(0, block.fullRange.length)))
@@ -405,15 +695,22 @@ final class BlockNoteEditorController: UIViewController,
         for block in allWidgets where block.fullRange.location != editingLocation {
             let key = block.fullRange.location
             activeKeys.insert(key)
-            let entries = widgetEntriesProvider?(block, hasPinned) ?? []
+            let content = widgetContentProvider?(block, hasPinned) ?? .entries([])
             let cardView = EmbeddedWidgetCardView(
                 block: block,
-                entries: entries,
+                content: content,
                 onSelectEntry: { [weak self] targetPath in
                     self?.view.endEditing(true)
                     self?.onOpenWidgetEntry?(targetPath)
                 },
-                onEditSource: { [weak self] in
+                onToggleTodo: { [weak self] row in
+                    self?.onToggleWidgetTodo?(row)
+                },
+                onConfigure: (!isReadOnly && block.kind == .recent) ? { [weak self] in
+                    self?.view.endEditing(true)
+                    self?.onConfigureWidget?(block)
+                } : nil,
+                onEditSource: isReadOnly ? nil : { [weak self] in
                     self?.beginEditingWidget(block)
                 }
             )
@@ -542,6 +839,9 @@ final class BlockNoteEditorController: UIViewController,
         let used = textView.layoutManager.usedRect(for: textView.textContainer)
         let usedBottomY = used.maxY + textView.textContainerInset.top
         var textBottomY = max(usedBottomY, 88)
+        if let propsView = propertiesHostingController?.view, shouldShowPropertiesPanel {
+            textBottomY = max(textBottomY, propsView.frame.maxY + 12)
+        }
         let nsLength = (textView.text as NSString?)?.length ?? 0
         for span in presentation.imageSpans where span.fullRange.location < nsLength {
             let glyphIndex = textView.layoutManager.glyphIndexForCharacter(at: span.fullRange.location)
@@ -646,11 +946,13 @@ final class BlockNoteEditorController: UIViewController,
         let titleFont = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: textView.traitCollection)
         let desc = titleFont.fontDescriptor.withSymbolicTraits(.traitBold) ?? titleFont.fontDescriptor
         placeholderLabel.font = UIFont(descriptor: desc, size: titleFont.pointSize)
-        placeholderLabel.isHidden = !(textView.text ?? "").isEmpty
+        placeholderLabel.isHidden = isReadOnly || !(textView.text ?? "").isEmpty
 
         measuredWidgetHeights = updateEmbeddedWidgetControllers()
-        let focusedSel = isOutlineMode ? nil : currentFocusedSelection()
-        let focusedLine = isOutlineMode ? nil : currentFocusedListLine()
+        let focusedSel = (isOutlineMode || isReadOnly) ? nil : currentFocusedSelection()
+        let focusedLine = (isOutlineMode || isReadOnly) ? nil : currentFocusedListLine()
+        let titleIndent = computedTitleLeadingIndent()
+        let titleSpacing = computedTitleBottomSpacing()
         presentation.update(
             textView,
             sourcePath: path,
@@ -660,9 +962,11 @@ final class BlockNoteEditorController: UIViewController,
             imageProvider: imageProvider,
             isOutlineMode: isOutlineMode,
             focusedSelection: focusedSel,
-            widgetHeights: measuredWidgetHeights
+            widgetHeights: measuredWidgetHeights,
+            titleLeadingIndent: titleIndent,
+            titleBottomSpacing: titleSpacing
         )
-        let verifiedFocusedLine = isOutlineMode ? nil : currentFocusedListLine()
+        let verifiedFocusedLine = (isOutlineMode || isReadOnly) ? nil : currentFocusedListLine()
         if verifiedFocusedLine != focusedLine {
             presentation.update(
                 textView,
@@ -673,7 +977,9 @@ final class BlockNoteEditorController: UIViewController,
                 imageProvider: imageProvider,
                 isOutlineMode: isOutlineMode,
                 focusedSelection: focusedSel,
-                widgetHeights: measuredWidgetHeights
+                widgetHeights: measuredWidgetHeights,
+                titleLeadingIndent: titleIndent,
+                titleBottomSpacing: titleSpacing
             )
         }
         gutter.update(
@@ -685,8 +991,10 @@ final class BlockNoteEditorController: UIViewController,
             imageProvider: imageProvider,
             focusedListLine: verifiedFocusedLine,
             in: textView,
-            isOutlineMode: isOutlineMode
+            isOutlineMode: isOutlineMode,
+            isReadOnly: isReadOnly
         )
+        layoutTitleIconAndProperties()
         layoutEmbeddedWidgetViews()
         markerOverlay.setNeedsDisplay()
         keyboard.updateActiveFormats(presentation.document.activeFormats(at: textView.selectedRange))
@@ -709,6 +1017,7 @@ final class BlockNoteEditorController: UIViewController,
     }
 
     private func insertSnippetAtCursor(_ snippet: String) {
+        guard !isReadOnly else { return }
         let current = (textView.text ?? "") as NSString
         let sel = textView.selectedRange
         let insertLoc = sel.location == NSNotFound ? current.length : min(sel.location, current.length)
@@ -728,6 +1037,7 @@ final class BlockNoteEditorController: UIViewController,
     }
 
     private func applyMarkdownEdit(_ edit: MarkdownEdit) {
+        guard !isReadOnly else { return }
         let current = (textView.text ?? "") as NSString
         guard edit.range.location != NSNotFound,
               edit.range.location <= current.length,
@@ -775,6 +1085,7 @@ final class BlockNoteEditorController: UIViewController,
     }
 
     private func toggleChecklist(atMarkerLocation markerLocation: Int) {
+        guard !isReadOnly else { return }
         let ns = latestBody as NSString
         guard markerLocation >= 0, markerLocation <= ns.length else { return }
         let lineRange = ns.lineRange(for: NSRange(location: min(markerLocation, max(0, ns.length - 1)), length: 0))
@@ -878,6 +1189,7 @@ final class BlockNoteEditorController: UIViewController,
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
         guard !isProgrammaticUpdate, textView.markedTextRange == nil else { return true }
+        guard !isReadOnly else { return false }
 
         if isOutlineMode && text == "\t" {
             applyIndent(outdent: false)
@@ -885,15 +1197,16 @@ final class BlockNoteEditorController: UIViewController,
         }
 
         if text == "\n" {
-            // If the caret sits at the visual end of a Markdown link (`[label](target)`),
-            // advance past the hidden `](target)` suffix so Return never splits link syntax onto the next line.
-            var effectiveRange = range
-            if range.length == 0,
-               let link = presentation.linkSpans.first(where: {
-                   range.location >= NSMaxRange($0.labelRange) && range.location < NSMaxRange($0.fullRange)
-               }) {
-                effectiveRange = NSRange(location: NSMaxRange(link.fullRange), length: 0)
+            if range.length > 0,
+               let edit = presentation.editForChange(in: range, replacementText: "\n", currentSelection: textView.selectedRange) {
+                applyMarkdownEdit(edit)
+                return false
             }
+            // If the caret sits at the visual end of hidden closing syntax (links, bold, italic),
+            // advance past it so Return never splits syntax onto the next line.
+            let effectiveRange = range.length == 0
+                ? presentation.document.returnRangeAdjustedForHiddenSuffix(range)
+                : range
             if let edit = presentation.document.returnEdit(at: effectiveRange, preserveParagraphIndent: isOutlineMode) {
                 applyMarkdownEdit(edit)
                 return false
@@ -908,8 +1221,17 @@ final class BlockNoteEditorController: UIViewController,
                 return false
             }
         }
-        if text.isEmpty && range.length == 1 && textView.selectedRange.length == 0,
-           let edit = presentation.document.backspaceEdit(at: textView.selectedRange) {
+        if let edit = presentation.editForChange(in: range, replacementText: text, currentSelection: textView.selectedRange) {
+            if edit.range.length == 0 && edit.replacement.isEmpty {
+                if edit.selection != textView.selectedRange {
+                    isProgrammaticUpdate = true
+                    textView.selectedRange = edit.selection
+                    isProgrammaticUpdate = false
+                    reportSelection()
+                    refreshPresentationAndGutter()
+                }
+                return false
+            }
             applyMarkdownEdit(edit)
             return false
         }
@@ -933,6 +1255,18 @@ final class BlockNoteEditorController: UIViewController,
         layoutDirectoryCardsFooter()
     }
 
+    private func pinToTopIfUntouched() {
+        guard !userDidScroll, !textView.isFirstResponder else { return }
+        let topY = -textView.adjustedContentInset.top
+        if abs(textView.contentOffset.y - topY) > 1 {
+            textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: topY), animated: false)
+        }
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        userDidScroll = true
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         gutter.update(
             document: presentation.document,
@@ -941,9 +1275,10 @@ final class BlockNoteEditorController: UIViewController,
             todoLinkIcons: presentation.todoLinkIcons,
             imageSpans: presentation.imageSpans,
             imageProvider: imageProvider,
-            focusedListLine: isOutlineMode ? nil : currentFocusedListLine(),
+            focusedListLine: (isOutlineMode || isReadOnly) ? nil : currentFocusedListLine(),
             in: textView,
-            isOutlineMode: isOutlineMode
+            isOutlineMode: isOutlineMode,
+            isReadOnly: isReadOnly
         )
         layoutEmbeddedWidgetViews()
         markerOverlay.setNeedsDisplay()
@@ -978,6 +1313,7 @@ final class BlockNoteEditorController: UIViewController,
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === dragGesture else { return true }
+        guard !isReadOnly else { return false }
         let point = gestureRecognizer.location(in: gutter)
         return gutter.hitTestListGutter(at: point) != nil
     }

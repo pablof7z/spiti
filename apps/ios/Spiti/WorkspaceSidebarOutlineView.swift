@@ -11,6 +11,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     let onOpenPinned: (WorkspaceEntrySummary) -> Void
     let onSetPinned: (String, Bool) -> Void
     let onCreateNote: (String) -> Void
+    let onDeleteNotes: ([String]) -> Void
     let onMoveNode: (WorkspaceSidebarNode, String, String?) -> Void
 
     func makeUIViewController(context: Context) -> WorkspaceSidebarOutlineController {
@@ -19,6 +20,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onOpenPinned = onOpenPinned
         controller.onSetPinned = onSetPinned
         controller.onCreateNote = onCreateNote
+        controller.onDeleteNotes = onDeleteNotes
         controller.onMoveNode = onMoveNode
         controller.onExpandedChange = { updated in
             if expandedNodeIDs != updated {
@@ -40,6 +42,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onOpenPinned = onOpenPinned
         controller.onSetPinned = onSetPinned
         controller.onCreateNote = onCreateNote
+        controller.onDeleteNotes = onDeleteNotes
         controller.onMoveNode = onMoveNode
         controller.onExpandedChange = { updated in
             if expandedNodeIDs != updated {
@@ -56,10 +59,32 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     }
 }
 
+private final class ModifierFlagsTrackingGestureRecognizer: UIGestureRecognizer {
+    var latestModifierFlags: UIKeyModifierFlags = []
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        latestModifierFlags = event.modifierFlags
+        state = .failed
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        latestModifierFlags = event.modifierFlags
+        state = .failed
+    }
+}
+
 final class WorkspaceSidebarOutlineController: UIViewController,
     UICollectionViewDelegate,
     UICollectionViewDragDelegate,
-    UICollectionViewDropDelegate {
+    UICollectionViewDropDelegate,
+    UIGestureRecognizerDelegate {
 
     private enum Section: Int, Hashable {
         case top
@@ -79,11 +104,17 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var onOpenPinned: ((WorkspaceEntrySummary) -> Void)?
     var onSetPinned: ((String, Bool) -> Void)?
     var onCreateNote: ((String) -> Void)?
+    var onDeleteNotes: (([String]) -> Void)?
     var onMoveNode: ((WorkspaceSidebarNode, String, String?) -> Void)?
     var onExpandedChange: ((Set<String>) -> Void)?
 
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Section, RowID>!
+    private lazy var modifierTracker: ModifierFlagsTrackingGestureRecognizer = {
+        let recognizer = ModifierFlagsTrackingGestureRecognizer(target: nil, action: nil)
+        recognizer.delegate = self
+        return recognizer
+    }()
 
     private var currentTree: [WorkspaceSidebarNode] = []
     private var currentPinnedItems: [WorkspaceEntrySummary] = []
@@ -93,9 +124,42 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var nodeIDByLowerPath: [String: String] = [:]
     private var currentSelection: WorkspaceSidebarSelection?
     private var lastSelectedPinnedPath: String?
+    private var multiSelectedNoteIDs: Set<String> = []
+    private var selectionAnchorNoteID: String?
     private var expandedNodeIDs: Set<String> = []
     private var highlightedDropRowID: RowID?
     private var isApplyingProgrammaticState = false
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard multiSelectedNoteIDs.count > 1 else { return nil }
+        return [
+            UIKeyCommand(
+                input: "\u{8}",
+                modifierFlags: .command,
+                action: #selector(handleDeleteSelectedNotesShortcut)
+            ),
+            UIKeyCommand(
+                input: UIKeyCommand.inputDelete,
+                modifierFlags: [],
+                action: #selector(handleDeleteSelectedNotesShortcut)
+            ),
+        ]
+    }
+
+    @objc private func handleDeleteSelectedNotesShortcut() {
+        let paths = orderedSelectedNotePaths()
+        guard !paths.isEmpty else { return }
+        onDeleteNotes?(paths)
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -125,6 +189,15 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         currentSelection = selection
         self.expandedNodeIDs = expandedNodeIDs
         rebuildNodeIndex(from: tree)
+        multiSelectedNoteIDs = multiSelectedNoteIDs.filter { nodeByID[$0] != nil }
+        if selectionChanged {
+            multiSelectedNoteIDs.removeAll()
+            if case .note(let path) = selection {
+                selectionAnchorNoteID = nodeIDByLowerPath[path.lowercased()]
+            } else {
+                selectionAnchorNoteID = nil
+            }
+        }
 
         if let pinnedPath = lastSelectedPinnedPath {
             let stillPinned = pinnedByPath[pinnedPath] != nil
@@ -213,8 +286,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         collectionView.dropDelegate = self
         collectionView.dragInteractionEnabled = true
         collectionView.allowsSelection = true
-        collectionView.allowsMultipleSelection = false
+        collectionView.allowsMultipleSelection = true
         collectionView.alwaysBounceVertical = true
+        collectionView.addGestureRecognizer(modifierTracker)
         view.addSubview(collectionView)
     }
 
@@ -537,20 +611,91 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         isApplyingProgrammaticState = true
         defer { isApplyingProgrammaticState = false }
 
-        let targetRow = rowID(for: currentSelection)
-        let targetIndexPath = targetRow.flatMap { dataSource.indexPath(for: $0) }
-        let selectedIndexPaths = collectionView.indexPathsForSelectedItems ?? []
-
-        if let targetIndexPath {
-            if selectedIndexPaths != [targetIndexPath] {
-                for existing in selectedIndexPaths where existing != targetIndexPath {
-                    collectionView.deselectItem(at: existing, animated: false)
-                }
-                collectionView.selectItem(at: targetIndexPath, animated: false, scrollPosition: [])
-            }
+        let targetIndexPaths: [IndexPath]
+        if multiSelectedNoteIDs.count > 1 {
+            targetIndexPaths = multiSelectedNoteIDs.compactMap { dataSource.indexPath(for: .note($0)) }
+        } else if let targetRow = rowID(for: currentSelection),
+                  let targetIndexPath = dataSource.indexPath(for: targetRow) {
+            targetIndexPaths = [targetIndexPath]
         } else {
-            for existing in selectedIndexPaths {
-                collectionView.deselectItem(at: existing, animated: false)
+            targetIndexPaths = []
+        }
+
+        let targetSet = Set(targetIndexPaths)
+        let selectedIndexPaths = collectionView.indexPathsForSelectedItems ?? []
+        for existing in selectedIndexPaths where !targetSet.contains(existing) {
+            collectionView.deselectItem(at: existing, animated: false)
+        }
+        for target in targetIndexPaths where !selectedIndexPaths.contains(target) {
+            collectionView.selectItem(at: target, animated: false, scrollPosition: [])
+        }
+    }
+
+    private func orderedSelectedNotePaths() -> [String] {
+        let selectedIndexPaths = (collectionView.indexPathsForSelectedItems ?? []).sorted()
+        var paths: [String] = []
+        var seen = Set<String>()
+        for indexPath in selectedIndexPaths {
+            guard let itemID = dataSource.itemIdentifier(for: indexPath),
+                  case .note(let id) = itemID,
+                  let node = nodeByID[id],
+                  seen.insert(node.notePath.lowercased()).inserted else {
+                continue
+            }
+            paths.append(node.notePath)
+        }
+        return paths
+    }
+
+    private func applyMultiSelection(noteIDs: Set<String>) {
+        isApplyingProgrammaticState = true
+        defer { isApplyingProgrammaticState = false }
+        multiSelectedNoteIDs = noteIDs
+        let targetIndexPaths = Set(noteIDs.compactMap { dataSource.indexPath(for: .note($0)) })
+        for existing in collectionView.indexPathsForSelectedItems ?? [] where !targetIndexPaths.contains(existing) {
+            collectionView.deselectItem(at: existing, animated: false)
+        }
+        for target in targetIndexPaths {
+            collectionView.selectItem(at: target, animated: false, scrollPosition: [])
+        }
+        if noteIDs.count > 1 {
+            becomeFirstResponder()
+        }
+    }
+
+    private func selectSingleRow(at indexPath: IndexPath, itemID: RowID) {
+        multiSelectedNoteIDs.removeAll()
+        isApplyingProgrammaticState = true
+        for existing in collectionView.indexPathsForSelectedItems ?? [] where existing != indexPath {
+            collectionView.deselectItem(at: existing, animated: false)
+        }
+        collectionView.selectItem(at: indexPath, animated: false, scrollPosition: [])
+        isApplyingProgrammaticState = false
+
+        switch itemID {
+        case .home:
+            lastSelectedPinnedPath = nil
+            selectionAnchorNoteID = nil
+            onSelect?(.home)
+        case .contacts:
+            lastSelectedPinnedPath = nil
+            selectionAnchorNoteID = nil
+            onSelect?(.contacts)
+        case .search:
+            lastSelectedPinnedPath = nil
+            selectionAnchorNoteID = nil
+            onSelect?(.search)
+        case .pinned(let path):
+            lastSelectedPinnedPath = path
+            selectionAnchorNoteID = nil
+            if let entry = pinnedByPath[path] {
+                onOpenPinned?(entry)
+            }
+        case .note(let id):
+            lastSelectedPinnedPath = nil
+            selectionAnchorNoteID = id
+            if let node = nodeByID[id] {
+                onSelect?(.note(path: node.notePath))
             }
         }
     }
@@ -569,29 +714,101 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
     // MARK: - UICollectionViewDelegate
 
+    func collectionView(_ collectionView: UICollectionView, shouldDeselectItemAt indexPath: IndexPath) -> Bool {
+        guard !isApplyingProgrammaticState else { return true }
+        guard let itemID = dataSource.itemIdentifier(for: indexPath) else { return true }
+        let modifiers = modifierTracker.latestModifierFlags
+        let isCommand = modifiers.contains(.command)
+        let isShift = modifiers.contains(.shift)
+
+        if case .note(let id) = itemID {
+            if isCommand {
+                var updated = currentMultiSelectedNoteIDs()
+                if updated.count > 1 {
+                    updated.remove(id)
+                    multiSelectedNoteIDs = updated.count > 1 ? updated : []
+                    return true
+                }
+                return false
+            }
+            if isShift {
+                handleShiftSelection(to: indexPath, targetNoteID: id)
+                return false
+            }
+            if multiSelectedNoteIDs.count > 1 {
+                selectSingleRow(at: indexPath, itemID: itemID)
+                return false
+            }
+        }
+        return false
+    }
+
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard !isApplyingProgrammaticState else { return }
         guard let itemID = dataSource.itemIdentifier(for: indexPath) else { return }
-        switch itemID {
-        case .home:
-            lastSelectedPinnedPath = nil
-            onSelect?(.home)
-        case .contacts:
-            lastSelectedPinnedPath = nil
-            onSelect?(.contacts)
-        case .search:
-            lastSelectedPinnedPath = nil
-            onSelect?(.search)
-        case .pinned(let path):
-            lastSelectedPinnedPath = path
-            if let entry = pinnedByPath[path] {
-                onOpenPinned?(entry)
+        let modifiers = modifierTracker.latestModifierFlags
+        let isShift = modifiers.contains(.shift)
+        let isCommand = modifiers.contains(.command)
+
+        if case .note(let id) = itemID {
+            if isShift {
+                handleShiftSelection(to: indexPath, targetNoteID: id)
+                return
             }
-        case .note(let id):
-            lastSelectedPinnedPath = nil
-            if let node = nodeByID[id] {
-                onSelect?(.note(path: node.notePath))
+            if isCommand {
+                var updated = currentMultiSelectedNoteIDs()
+                updated.insert(id)
+                selectionAnchorNoteID = id
+                if updated.count > 1 {
+                    applyMultiSelection(noteIDs: updated)
+                    return
+                }
             }
+        }
+
+        selectSingleRow(at: indexPath, itemID: itemID)
+    }
+
+    private func currentMultiSelectedNoteIDs() -> Set<String> {
+        if !multiSelectedNoteIDs.isEmpty {
+            return multiSelectedNoteIDs
+        }
+        if case .note(let path) = currentSelection,
+           let id = nodeIDByLowerPath[path.lowercased()] {
+            return [id]
+        }
+        return []
+    }
+
+    private func handleShiftSelection(to indexPath: IndexPath, targetNoteID: String) {
+        let anchorID = selectionAnchorNoteID ?? {
+            if case .note(let path) = currentSelection {
+                return nodeIDByLowerPath[path.lowercased()]
+            }
+            return nil
+        }()
+
+        guard let anchorID,
+              let anchorIndexPath = dataSource.indexPath(for: .note(anchorID)),
+              anchorIndexPath.section == indexPath.section else {
+            selectSingleRow(at: indexPath, itemID: .note(targetNoteID))
+            return
+        }
+
+        let lower = min(anchorIndexPath.item, indexPath.item)
+        let upper = max(anchorIndexPath.item, indexPath.item)
+        var rangedIDs: Set<String> = []
+        for row in lower...upper {
+            let candidate = IndexPath(item: row, section: indexPath.section)
+            if let candidateItem = dataSource.itemIdentifier(for: candidate),
+               case .note(let candidateID) = candidateItem {
+                rangedIDs.insert(candidateID)
+            }
+        }
+        if rangedIDs.count <= 1 {
+            selectSingleRow(at: indexPath, itemID: .note(targetNoteID))
+        } else {
+            applyMultiSelection(noteIDs: rangedIDs)
         }
     }
 
@@ -628,6 +845,21 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }
         case .note(let id):
             guard let node = nodeByID[id] else { return nil }
+            if multiSelectedNoteIDs.count > 1 && multiSelectedNoteIDs.contains(id) {
+                let paths = orderedSelectedNotePaths()
+                let count = paths.count
+                return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                    let deleteAll = UIAction(
+                        title: "Delete \(count) Notes",
+                        image: UIImage(systemName: "trash"),
+                        attributes: .destructive
+                    ) { _ in
+                        self?.onDeleteNotes?(paths)
+                    }
+                    return UIMenu(children: [deleteAll])
+                }
+            }
+
             let isPinned = pinnedByPath[node.notePath] != nil
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 var actions: [UIAction] = [
@@ -641,7 +873,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     ) { _ in
                         self?.onSetPinned?(node.notePath, !isPinned)
                     },
-                    UIAction(title: "New Sub-note", image: UIImage(systemName: "plus")) { _ in
+                    UIAction(title: "New note in \(node.title)", image: UIImage(systemName: "plus")) { _ in
                         self?.onCreateNote?(node.childDirectory)
                     },
                 ]
@@ -655,7 +887,17 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         }
                     )
                 }
-                return UIMenu(children: actions)
+                let deleteAction = UIAction(
+                    title: "Delete",
+                    image: UIImage(systemName: "trash"),
+                    attributes: .destructive
+                ) { _ in
+                    self?.onDeleteNotes?([node.notePath])
+                }
+                return UIMenu(children: [
+                    UIMenu(options: .displayInline, children: actions),
+                    deleteAction,
+                ])
             }
         }
     }

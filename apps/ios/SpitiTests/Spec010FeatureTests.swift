@@ -189,4 +189,65 @@ final class Spec010FeatureTests: XCTestCase {
         let allRecent = index.recentItems(limit: 25, excludingPinned: true)
         XCTAssertTrue(allRecent.contains(where: { $0.path == "crm/maria-garcia.md" }))
     }
+
+    @MainActor
+    func testMultiTagFilteringAndBatchSoftDelete() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("a.md", text: "# Alpha\n- [ ] Task A #alpha")
+        store.edit("b.md", text: "# Beta\n- [ ] Task B #beta")
+        store.edit("c.md", text: "# Gamma\n- [ ] Task C #gamma")
+
+        let index = store.index
+        let multiSearch = index.search(query: "", selectedTags: ["alpha", "gamma"]) { store.text(for: $0) }
+        XCTAssertEqual(Set(multiSearch.map(\.path)), Set(["a.md", "c.md"]))
+
+        let todoFilter = TodoFilterState(selectedTags: ["alpha", "beta"])
+        XCTAssertEqual(todoFilter.activeFacetCount, 2)
+        let filteredGroups = index.todos.filteredAndSorted(filter: todoFilter, sort: .pageName)
+        XCTAssertEqual(Set(filteredGroups.map(\.pagePath)), Set(["a.md", "b.md"]))
+
+        try store.softDelete(["a.md", "b.md", "a.md"])
+        XCTAssertFalse(store.exists("a.md"))
+        XCTAssertFalse(store.exists("b.md"))
+        XCTAssertTrue(store.exists("c.md"))
+    }
+
+    func testContactMessagingURLsAndLeadingInlinePropertyPromotion() {
+        XCTAssertEqual(ContactMessagingURL.call(phone: "+30 697 688-7165")?.absoluteString, "tel:+306976887165")
+        XCTAssertEqual(ContactMessagingURL.whatsApp(phone: "+30 697 688-7165")?.absoluteString, "https://wa.me/306976887165")
+        XCTAssertEqual(ContactMessagingURL.viber(phone: "+30 697 688-7165")?.absoluteString, "viber://chat?number=%2B306976887165")
+        XCTAssertEqual(ContactMessagingURL.sms(phone: "(555) 564-8583")?.absoluteString, "sms:5555648583")
+        XCTAssertEqual(ContactMessagingURL.email("kate@example.com")?.absoluteString, "mailto:kate@example.com")
+
+        let initialSource = "---\n\"phone\": \"+306976887165\"\n---\n# Κατίνα Katina Γιαννούλη\n"
+        let doc = NoteDocument(initialSource)
+
+        // Mid-line typing before pressing Return should not promote yet.
+        let midLineBody = "# Κατίνα Katina Γιαννούλη\nRole: civil engineer"
+        XCTAssertNil(doc.promotingLeadingInlineProperty(in: midLineBody, previousBody: doc.body, isContact: true))
+
+        // Pressing Return after `Role: civil engineer` promotes it cleanly into frontmatter and strips the body line.
+        let completedBody = "# Κατίνα Katina Γιαννούλη\nRole: civil engineer\n"
+        let promoted = doc.promotingLeadingInlineProperty(in: completedBody, previousBody: midLineBody, isContact: true)
+        XCTAssertNotNil(promoted)
+        XCTAssertEqual(promoted?.key, "role")
+        let updatedDoc = NoteDocument(promoted?.source ?? "")
+        XCTAssertEqual(updatedDoc.propertyValue(forKey: "role"), "civil engineer")
+        XCTAssertEqual(updatedDoc.propertyValue(forKey: "phone"), "+306976887165")
+        XCTAssertEqual(updatedDoc.body, "# Κατίνα Katina Γιαννούλη\n")
+
+        // Prose lines like `Note: call her tomorrow` are NOT promoted.
+        let proseBody = "# Κατίνα Katina Γιαννούλη\nNote: call her tomorrow\n"
+        XCTAssertNil(doc.promotingLeadingInlineProperty(in: proseBody, previousBody: doc.body, isContact: true))
+
+        // Valid ISO due date promotes as frontmatter due date on regular notes too.
+        let noteDoc = NoteDocument("# Kitchen\n")
+        let dueBody = "# Kitchen\nDue: 2026-12-20\n"
+        let promotedDue = noteDoc.promotingLeadingInlineProperty(in: dueBody, previousBody: noteDoc.body, isContact: false)
+        XCTAssertEqual(NoteDocument(promotedDue?.source ?? "").dueDateString, "2026-12-20")
+        XCTAssertEqual(NoteDocument(promotedDue?.source ?? "").body, "# Kitchen\n")
+    }
 }

@@ -115,7 +115,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         menu.tap()
         let properties = app.buttons["Properties"].firstMatch
-        XCTAssertTrue(properties.waitForExistence(timeout: 5))
+        if !properties.waitForExistence(timeout: 3) {
+            menu.tap()
+        }
+        XCTAssertTrue(properties.waitForExistence(timeout: 5), app.debugDescription)
         properties.tap()
         let icon = app.buttons["note-icon-property"].firstMatch
         XCTAssertTrue(icon.waitForExistence(timeout: 5))
@@ -126,7 +129,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         construction.tap()
         capture("Choose note emoji", in: app)
         app.buttons["Done"].firstMatch.tap()
-        app.navigationBars["Properties"].buttons.firstMatch.tap()
         app.buttons["nav-back-button"].tap()
         XCTAssertTrue(link.waitForExistence(timeout: 5))
         capture("Emoji beside Markdown link", in: app)
@@ -186,7 +188,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(construction.waitForExistence(timeout: 5))
         construction.tap()
         app.buttons["Done"].firstMatch.tap()
-        app.navigationBars["Properties"].buttons.firstMatch.tap()
         XCTAssertTrue(projects.waitForExistence(timeout: 5))
         capture("Directory emoji in Notes sidebar", in: app)
         try audit(app, region: projects.frame)
@@ -318,42 +319,52 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             app.buttons["Dismiss keyboard"].tap()
         }
 
-        // 2. Workspace-wide Search tab (non-modal) + quick Todos shortcut + #hashtag filtering across notes and contacts
+        // 2. Workspace-wide Search tab (non-modal) + quick Todos shortcut + Filter sheet with tag checkboxes
         openSearchTab(app)
         XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.navigationBars["Search"].buttons["Done"].exists)
         XCTAssertTrue(app.buttons["search-quick-todos"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["search-tag-home"].exists)
+        let searchFilterButton = app.buttons["search-filter-button"]
+        XCTAssertTrue(searchFilterButton.waitForExistence(timeout: 5))
+        searchFilterButton.tap()
         let homeTag = app.buttons["search-tag-home"]
-        XCTAssertTrue(scrollToFind(homeTag, in: app))
+        XCTAssertTrue(homeTag.waitForExistence(timeout: 5), app.debugDescription)
         homeTag.tap()
+        capture("Search tag filter checkbox sheet", in: app)
+        app.buttons["filter-sheet-done"].tap()
         capture("Workspace search filtered by #home", in: app)
         try audit(app)
         XCTAssertTrue(scrollToFind(app.buttons["search-result-README.md"], in: app))
         XCTAssertTrue(scrollToFind(app.buttons["search-result-crm/maria-garcia.md"], in: app))
-        if app.buttons["search-clear-tag"].exists {
-            app.buttons["search-clear-tag"].tap()
+        let activeHomeTag = app.buttons["search-active-tag-home"]
+        for _ in 0..<4 where !activeHomeTag.exists {
+            app.swipeDown()
+        }
+        if activeHomeTag.waitForExistence(timeout: 3) {
+            activeHomeTag.tap()
         }
 
-        // 3. Contacts tab (Markdown CRM under /crm/) with tag filter and New Contact creation
+        // 3. Contacts tab (Markdown CRM under /crm/) with Filter sheet and New Contact creation
         openContactsTab(app)
         XCTAssertTrue(app.navigationBars["Contacts"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["crm-tag-plumber"].exists)
         capture("Contacts CRM list", in: app)
         try audit(app)
         XCTAssertTrue(scrollToFind(app.buttons["contact-row-crm/maria-garcia.md"], in: app))
         XCTAssertTrue(scrollToFind(app.buttons["contact-row-crm/dr-patel.md"], in: app))
-        // Scroll back to top for tag chips if we had to scroll at AXXXL
-        let plumberChip = app.buttons["crm-tag-plumber"]
-        for _ in 0..<4 where !plumberChip.exists {
-            app.swipeDown()
-        }
-        XCTAssertTrue(plumberChip.waitForExistence(timeout: 5))
-        plumberChip.tap()
+        let contactsFilterButton = app.buttons["contacts-filter-button"]
+        XCTAssertTrue(contactsFilterButton.waitForExistence(timeout: 5))
+        contactsFilterButton.tap()
+        let plumberCheckbox = app.buttons["crm-tag-plumber"]
+        XCTAssertTrue(plumberCheckbox.waitForExistence(timeout: 5), app.debugDescription)
+        plumberCheckbox.tap()
+        app.buttons["filter-sheet-done"].tap()
         XCTAssertTrue(scrollToFind(app.buttons["contact-row-crm/maria-garcia.md"], in: app))
         XCTAssertFalse(app.buttons["contact-row-crm/dr-patel.md"].exists)
-        for _ in 0..<4 where !plumberChip.exists {
-            app.swipeDown()
-        }
-        plumberChip.tap()
+        let activePlumberTag = app.buttons["crm-active-tag-plumber"]
+        XCTAssertTrue(activePlumberTag.waitForExistence(timeout: 5))
+        activePlumberTag.tap()
 
         // Create a new contact -> saves /crm/carlos-vega.md with frontmatter + notes
         app.buttons["add-contact-button"].tap()
@@ -799,21 +810,30 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let properties = app.buttons["Properties"].firstMatch
         XCTAssertTrue(properties.waitForExistence(timeout: 5))
         properties.tap()
-        XCTAssertTrue(app.switches["due-date-toggle"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["due-date-picker"].waitForExistence(timeout: 5), app.debugDescription)
+        let addProperty = app.buttons["add-property-button"].firstMatch
+        XCTAssertTrue(addProperty.waitForExistence(timeout: 5), app.debugDescription)
+        addProperty.tap()
+        let assignedSuggestion = app.buttons["property-suggestion-assigned-to"].firstMatch
+        XCTAssertTrue(assignedSuggestion.waitForExistence(timeout: 5), app.debugDescription)
+        assignedSuggestion.tap()
         let picker = app.descendants(matching: .any)["assigned-to-picker"].firstMatch
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        if !picker.isHittable { app.swipeUp() }
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), app.debugDescription)
+        for _ in 0..<3 where !picker.isHittable { app.swipeUp() }
+        if !picker.isHittable {
+            for _ in 0..<3 where !picker.isHittable { app.swipeDown() }
+        }
         picker.tap()
         let member = app.buttons["Alex (Garden)"].firstMatch
-        XCTAssertTrue(member.waitForExistence(timeout: 5))
+        XCTAssertTrue(member.waitForExistence(timeout: 5), app.debugDescription)
         member.tap()
         XCTAssertTrue(picker.label.contains("Alex (Garden)") || picker.value as? String == "Alex (Garden)")
-        capture("Native note assignment picker and due date", in: app)
+        capture("Inline note properties with assignment picker and due date", in: app)
         picker.tap()
         let clear = app.buttons["Not set"].firstMatch
         XCTAssertTrue(clear.waitForExistence(timeout: 5))
         clear.tap()
-        XCTAssertTrue(picker.label.contains("Not set") || picker.value as? String == "Not set")
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
     }
 
     @MainActor
@@ -1037,6 +1057,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(pickerCancel.waitForExistence(timeout: 10), app.debugDescription)
         capture("System Contacts picker", in: app)
         pickerCancel.tap()
+        if !pickerCancel.waitForNonExistence(timeout: 3) && pickerCancel.exists {
+            pickerCancel.tap()
+            _ = pickerCancel.waitForNonExistence(timeout: 5)
+        }
         XCTAssertTrue(addButton.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["contact-row-crm/kate-bell.md"].exists)
 
@@ -1067,11 +1091,22 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         // 5. Picker dismisses and Spiti+ saves immediately and opens imported contact detail
         XCTAssertTrue(app.navigationBars["Kate Bell"].waitForExistence(timeout: 10), app.debugDescription)
+        _ = app.buttons["Cancel"].firstMatch.waitForNonExistence(timeout: 5)
+        _ = app.searchFields["Search"].firstMatch.waitForNonExistence(timeout: 5)
         XCTAssertTrue(app.buttons["Call (555) 564-8583"].waitForExistence(timeout: 5), app.debugDescription)
+        let messageButton = app.buttons["Message (555) 564-8583"].firstMatch
+        XCTAssertTrue(messageButton.exists, app.debugDescription)
         XCTAssertTrue(app.buttons["Email kate-bell@mac.com"].exists, app.debugDescription)
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
         capture("Imported contact detail", in: app)
         try audit(app)
+
+        // Verify Message dropdown offers WhatsApp and Viber
+        messageButton.tap()
+        XCTAssertTrue(app.buttons["WhatsApp"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Viber"].exists, app.debugDescription)
+        capture("Contact phone message dropdown", in: app)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).tap()
 
         // 6. Navigate back to Contacts list and verify imported row exists
         app.buttons["nav-back-button"].firstMatch.tap()
@@ -1097,10 +1132,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Unified Home with special Todos link", in: app)
         try audit(app)
 
-        // 2. Open Todos view; verify grouped pages, unchecked items shown, checked & code-block items excluded
+        // 2. Open Todos view; verify clean list (no wrapping tag chip wall), grouped pages, unchecked items shown
         todosLink.tap()
         XCTAssertTrue(app.navigationBars["Open TODO view"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["todos-chip-all"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["todos-filter-button"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["todos-chip-all"].exists)
         capture("Todos grouped by page (Most Recent)", in: app)
         try audit(app)
 
@@ -1131,11 +1167,18 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(scrollToFind(kitchenHeader, in: app, maxSwipes: 6))
         capture("Todos sorted by Oldest First", in: app)
 
-        // 5. Filter by #errands tag chip -> only Kitchen Remodel's "Pick up grout" remains
-        for _ in 0..<3 { app.swipeDown() }
-        let errandsChip = app.buttons["todos-chip-tag-errands"]
-        XCTAssertTrue(scrollToFind(errandsChip, in: app, maxSwipes: 4), app.debugDescription)
-        errandsChip.tap()
+        // 5. Filter by #errands via Filter sheet -> only Kitchen Remodel's "Pick up grout" remains
+        let todosFilterButton = app.buttons["todos-filter-button"]
+        XCTAssertTrue(todosFilterButton.waitForExistence(timeout: 5))
+        todosFilterButton.tap()
+        let errandsCheckbox = app.buttons["todos-filter-tag-errands"]
+        if !errandsCheckbox.waitForExistence(timeout: 3) {
+            todosFilterButton.tap()
+        }
+        XCTAssertTrue(errandsCheckbox.waitForExistence(timeout: 5), app.debugDescription)
+        errandsCheckbox.tap()
+        capture("Todos filter sheet with #errands checked", in: app)
+        app.buttons["filter-sheet-done"].tap()
         let groutRow = app.buttons["todo-row-projects/kitchen.md-1"]
         XCTAssertTrue(scrollToFind(groutRow, in: app, maxSwipes: 6))
         XCTAssertFalse(app.buttons["todos-page-header-README.md"].exists)
@@ -1149,11 +1192,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Open TODO view"].waitForExistence(timeout: 5))
         XCTAssertTrue(scrollToFind(app.buttons["todo-row-projects/kitchen.md-1"], in: app, maxSwipes: 6))
 
-        // 7. Reset filters via All chip -> all pages return
-        for _ in 0..<4 { app.swipeDown() }
-        let allChip = app.buttons["todos-chip-all"]
-        XCTAssertTrue(allChip.waitForExistence(timeout: 5))
-        allChip.tap()
+        // 7. Clear active #errands filter pill -> all pages return
+        let activeErrandsPill = app.buttons["todos-active-tag-errands"]
+        for _ in 0..<3 where !activeErrandsPill.isHittable {
+            app.swipeDown()
+        }
+        XCTAssertTrue(activeErrandsPill.waitForExistence(timeout: 5))
+        activeErrandsPill.tap()
         XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-README.md"], in: app, maxSwipes: 6))
 
         // 8. Complete a todo checkbox -> Undo banner appears -> Undo restores it
@@ -1335,6 +1380,176 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Reopened Outline Mode with hydrated descendants", in: app)
         app.buttons["outline-cancel-button"].tap()
         XCTAssertTrue(noteEditor.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testLockAndUnlockNoteReadOnlyFlow() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "unified-home-showcase"
+        app.launch()
+
+        openHomeTab(app)
+        let link = app.links["Linked note"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 10), app.debugDescription)
+        link.tap()
+
+        let editor = app.textViews["Note text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        let originalText = editor.value as? String ?? ""
+        XCTAssertFalse(originalText.isEmpty)
+
+        // Unlocked actions menu shows Lock, Outline Mode, Insert, Properties, and Delete
+        let menu = app.buttons["note-actions"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(menu.value as? String, "Locked")
+        menu.tap()
+
+        let lockButton = app.buttons["Lock"].firstMatch
+        XCTAssertTrue(lockButton.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Outline Mode"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Insert"].firstMatch.exists || app.buttons["note-insert-menu"].firstMatch.exists)
+        capture("Lock flow - unlocked actions menu", in: app)
+
+        lockButton.tap()
+        _ = lockButton.waitForNonExistence(timeout: 3)
+
+        // Toolbar button now reflects locked state and editor is read-only (no keyboard on tap)
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        XCTAssertEqual(menu.value as? String, "Locked")
+        editor.tap()
+        XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 1.5))
+        XCTAssertEqual(editor.value as? String ?? "", originalText)
+        capture("Lock flow - locked document with lock icon", in: app)
+        try audit(app)
+
+        // Locked menu hides Outline Mode, Insert, and Delete while keeping Pin, Unlock, and Properties
+        menu.tap()
+        let unlockButton = app.buttons["Unlock"].firstMatch
+        XCTAssertTrue(unlockButton.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Pin"].firstMatch.exists || app.buttons["Unpin"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Properties"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Outline Mode"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Insert"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["note-insert-menu"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Delete"].firstMatch.exists)
+        capture("Lock flow - locked actions menu", in: app)
+
+        // Dismiss menu and navigate away & back to verify frontmatter lock: true persisted
+        editor.tap()
+        _ = unlockButton.waitForNonExistence(timeout: 3)
+        app.buttons["nav-back-button"].tap()
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        XCTAssertEqual(menu.value as? String, "Locked")
+
+        // Unlock restores editable state and full actions menu (including Delete)
+        menu.tap()
+        XCTAssertTrue(unlockButton.waitForExistence(timeout: 5))
+        unlockButton.tap()
+        _ = unlockButton.waitForNonExistence(timeout: 3)
+        XCTAssertNotEqual(menu.value as? String, "Locked")
+
+        menu.tap()
+        XCTAssertTrue(app.buttons["Lock"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Outline Mode"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Insert"].firstMatch.exists || app.buttons["note-insert-menu"].firstMatch.exists)
+        let menuSpansMultiplePages = app.otherElements
+            .matching(NSPredicate(format: "label CONTAINS 'Vertical scroll bar' AND NOT (label CONTAINS '1 page')"))
+            .firstMatch.exists
+        if !menuSpansMultiplePages {
+            XCTAssertTrue(app.buttons["Delete"].firstMatch.exists)
+        }
+        capture("Lock flow - unlocked again", in: app)
+    }
+
+    @MainActor
+    func testBackspacePreservesMarkdownForImagesLinksAndBold() throws {
+        continueAfterFailure = false
+        let reviewID = UUID().uuidString
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = reviewID
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launch()
+
+        // 1. Open 3.md containing an inline rendered photo card.
+        openNotesTab(app)
+        let rootEditor = app.textViews["Note text"]
+        XCTAssertTrue(rootEditor.waitForExistence(timeout: 10))
+        let linkedNote = app.links["Linked note"].firstMatch
+        if linkedNote.waitForExistence(timeout: 5) {
+            linkedNote.tap()
+        } else {
+            let dirCard = app.buttons["directory-card-3.md"]
+            if !dirCard.isHittable { rootEditor.swipeUp() }
+            XCTAssertTrue(dirCard.waitForExistence(timeout: 5))
+            dirCard.tap()
+        }
+
+        let inlinePhoto = app.buttons["inline-photo-card"].firstMatch
+        XCTAssertTrue(inlinePhoto.waitForExistence(timeout: 5))
+        capture("Backspace review - photo before delete", in: app)
+
+        // Focus editor at the end (below the photo) and press Backspace: the photo block must disappear cleanly.
+        let noteEditor = app.textViews["Note text"]
+        XCTAssertTrue(noteEditor.waitForExistence(timeout: 5))
+        if inlinePhoto.frame.maxY + 32 > noteEditor.frame.maxY - 24 {
+            noteEditor.swipeUp()
+        }
+        let targetY = min(noteEditor.frame.maxY - 18, inlinePhoto.frame.maxY + 28)
+        let normalizedY = max(0.1, min(0.95, (targetY - noteEditor.frame.minY) / max(1, noteEditor.frame.height)))
+        noteEditor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: normalizedY)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        noteEditor.typeText(XCUIKeyboardKey.delete.rawValue)
+
+        let afterPhotoDelete = noteEditor.value as? String ?? ""
+        XCTAssertFalse(afterPhotoDelete.contains("![Kitchen renovation]"), "Backspace must remove the image block instead of breaking Markdown: \(afterPhotoDelete)")
+        XCTAssertFalse(afterPhotoDelete.contains("sample-kitchen.jpg"), "Image target must not leak into raw Markdown: \(afterPhotoDelete)")
+        XCTAssertFalse(inlinePhoto.exists, "Inline photo card should be removed after backspace")
+        capture("Backspace review - photo cleanly removed", in: app)
+
+        if app.buttons["Dismiss keyboard"].exists {
+            app.buttons["Dismiss keyboard"].tap()
+        }
+        try audit(app)
+
+        // 2. Create a new note and test backspacing across a Markdown link and bold text.
+        app.buttons["nav-back-button"].tap()
+        let newNoteButton = app.buttons["new-note-button"]
+        XCTAssertTrue(newNoteButton.waitForExistence(timeout: 5))
+        newNoteButton.tap()
+
+        let draftEditor = app.textViews["Note text"]
+        XCTAssertTrue(draftEditor.waitForExistence(timeout: 5))
+        if !app.keyboards.firstMatch.waitForExistence(timeout: 3) {
+            draftEditor.tap()
+        }
+        draftEditor.typeText("Check\n- [Family](family.md) ok")
+        // Delete " ok" (3 backspaces) + 1 backspace into the link label -> "Famil" (link intact, never broken `)`).
+        draftEditor.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4))
+        let afterLinkCharDelete = draftEditor.value as? String ?? ""
+        XCTAssertTrue(afterLinkCharDelete.contains("[Famil](family.md)"), "Backspace after link should edit label cleanly, got: \(afterLinkCharDelete)")
+        capture("Backspace review - link label edited intact", in: app)
+
+        // Delete remaining 5 characters of "Famil" -> entire link disappears cleanly with no `[](family.md)`.
+        draftEditor.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 5))
+        let afterLinkRemoved = draftEditor.value as? String ?? ""
+        XCTAssertFalse(afterLinkRemoved.contains("family.md"), "Deleting final label char must remove full link, got: \(afterLinkRemoved)")
+        XCTAssertFalse(afterLinkRemoved.contains("["), "No orphan bracket may remain, got: \(afterLinkRemoved)")
+
+        // Type bold text and backspace once -> "**bol**" intact, never broken "**bol*".
+        draftEditor.typeText("**bold**")
+        draftEditor.typeText(XCUIKeyboardKey.delete.rawValue)
+        let afterBoldDelete = draftEditor.value as? String ?? ""
+        XCTAssertTrue(afterBoldDelete.contains("**bol**"), "Backspace at end of bold must keep delimiters valid, got: \(afterBoldDelete)")
+        capture("Backspace review - bold intact after backspace", in: app)
+
+        if app.buttons["Dismiss keyboard"].exists {
+            app.buttons["Dismiss keyboard"].tap()
+        }
+        try audit(app)
     }
 
     @MainActor

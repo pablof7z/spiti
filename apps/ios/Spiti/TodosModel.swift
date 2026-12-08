@@ -104,11 +104,65 @@ enum TodoScopeFilter: Equatable, Hashable {
 struct TodoFilterState: Equatable, Hashable {
     var searchQuery: String = ""
     var due: TodoDueFilter = .all
-    var selectedTag: String? = nil
+    var selectedTags: Set<String> = []
     var person: TodoPersonFilter = .all
     var scope: TodoScopeFilter = .all
     var pathPattern: TodoPathPatternFilter? = nil
     var propertyFilters: [TodoPropertyFilter] = []
+
+    init(
+        searchQuery: String = "",
+        due: TodoDueFilter = .all,
+        selectedTags: Set<String> = [],
+        person: TodoPersonFilter = .all,
+        scope: TodoScopeFilter = .all,
+        pathPattern: TodoPathPatternFilter? = nil,
+        propertyFilters: [TodoPropertyFilter] = []
+    ) {
+        self.searchQuery = searchQuery
+        self.due = due
+        self.selectedTags = selectedTags
+        self.person = person
+        self.scope = scope
+        self.pathPattern = pathPattern
+        self.propertyFilters = propertyFilters
+    }
+
+    init(
+        searchQuery: String = "",
+        due: TodoDueFilter = .all,
+        selectedTag: String?,
+        person: TodoPersonFilter = .all,
+        scope: TodoScopeFilter = .all,
+        pathPattern: TodoPathPatternFilter? = nil,
+        propertyFilters: [TodoPropertyFilter] = []
+    ) {
+        self.init(
+            searchQuery: searchQuery,
+            due: due,
+            selectedTags: selectedTag.map { [$0] } ?? [],
+            person: person,
+            scope: scope,
+            pathPattern: pathPattern,
+            propertyFilters: propertyFilters
+        )
+    }
+
+    var selectedTag: String? {
+        get { selectedTags.sorted().first }
+        set {
+            if let value = newValue?.trimmingCharacters(in: CharacterSet(charactersIn: "# ")).lowercased(),
+               !value.isEmpty {
+                selectedTags = [value]
+            } else {
+                selectedTags = []
+            }
+        }
+    }
+
+    var sortedSelectedTags: [String] {
+        selectedTags.sorted()
+    }
 
     var trimmedQuery: String {
         searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -117,7 +171,7 @@ struct TodoFilterState: Equatable, Hashable {
     var activeFacetCount: Int {
         var count = 0
         if due != .all { count += 1 }
-        if selectedTag != nil { count += 1 }
+        count += selectedTags.count
         if person != .all { count += 1 }
         if scope != .all { count += 1 }
         if pathPattern != nil { count += 1 }
@@ -136,7 +190,7 @@ struct TodoFilterState: Equatable, Hashable {
     mutating func reset() {
         searchQuery = ""
         due = .all
-        selectedTag = nil
+        selectedTags = []
         person = .all
         scope = .all
         pathPattern = nil
@@ -212,9 +266,11 @@ struct WorkspaceTodoSnapshot: Equatable {
         let query = filter.trimmedQuery
         let queryTag = query.hasPrefix("#") ? String(query.dropFirst()).lowercased() : nil
         let typoQuery = query.isEmpty ? nil : TypoQuery(query)
-        let normalizedTag = filter.selectedTag?
-            .trimmingCharacters(in: CharacterSet(charactersIn: "# "))
-            .lowercased()
+        let normalizedTags = Set(
+            filter.selectedTags
+                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "# ")).lowercased() }
+                .filter { !$0.isEmpty }
+        )
 
         let startOfToday = calendar.startOfDay(for: now)
         let weekCutoff = calendar.date(byAdding: .day, value: 7, to: startOfToday) ?? startOfToday
@@ -239,7 +295,7 @@ struct WorkspaceTodoSnapshot: Equatable {
             let pageMatchesQuery = query.isEmpty ? false : matchesPageMetadata(group, query: query, queryTag: queryTag, typoQuery: typoQuery)
 
             let filteredItems = group.items.filter { item in
-                if let tag = normalizedTag, !tag.isEmpty, !item.effectiveTags.contains(tag) {
+                if !normalizedTags.isEmpty && normalizedTags.isDisjoint(with: item.effectiveTags) {
                     return false
                 }
                 if !matchesPerson(item, person: filter.person) {

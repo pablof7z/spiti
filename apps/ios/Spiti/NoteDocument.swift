@@ -24,7 +24,7 @@ struct NoteDocument {
         }
 
         static func isReserved(_ key: String) -> Bool {
-            PersonField.contains(key: key) || ["due", "icon", "pinned"].contains(NoteDocument.normalizedKey(key))
+            PersonField.contains(key: key) || ["due", "icon", "pinned", "lock"].contains(NoteDocument.normalizedKey(key))
         }
     }
 
@@ -145,7 +145,7 @@ struct NoteDocument {
 
     var hasUnsupportedProperties: Bool {
         rows.contains { row in
-            row.key != nil && row.value == nil && row.id != "due" && row.id != "pinned"
+            row.key != nil && row.value == nil && row.id != "due" && row.id != "pinned" && row.id != "lock"
         }
     }
 
@@ -159,6 +159,11 @@ struct NoteDocument {
 
     var isPinned: Bool {
         guard let row = rows.first(where: { $0.id == "pinned" }) else { return false }
+        return (row.value ?? Self.extractRawValue(from: row.line.text))?.lowercased() == "true"
+    }
+
+    var isLocked: Bool {
+        guard let row = rows.first(where: { $0.id == "lock" }) else { return false }
         return (row.value ?? Self.extractRawValue(from: row.line.text))?.lowercased() == "true"
     }
 
@@ -177,6 +182,12 @@ struct NoteDocument {
     func settingPinned(_ pinned: Bool) throws -> String {
         let previous = rows.first { $0.id == "pinned" }?.key
         return try changingRawScalarProperty(key: previous ?? "pinned", rawValue: pinned ? "true" : nil,
+                                             replacingKey: previous)
+    }
+
+    func settingLocked(_ locked: Bool) throws -> String {
+        let previous = rows.first { $0.id == "lock" }?.key
+        return try changingRawScalarProperty(key: previous ?? "lock", rawValue: locked ? "true" : "false",
                                              replacingKey: previous)
     }
 
@@ -276,6 +287,146 @@ struct NoteDocument {
 
     func settingPerson(_ field: PersonField, reference: String?) throws -> String {
         try changingProperty(key: field.rawValue, value: reference, replacingKey: personRow(field)?.key)
+    }
+
+    /// Detects a completed `Key: value` line typed in the top property zone immediately below `# Title`
+    /// (for example `Role: civil engineer\n` on a Contact) and promotes it into YAML frontmatter,
+    /// returning the updated full document source and promoted key.
+    func promotingLeadingInlineProperty(
+        in newBody: String,
+        previousBody: String,
+        isContact: Bool,
+        roster: HouseholdRoster? = nil
+    ) -> (source: String, key: String)? {
+        guard canEditProperties else { return nil }
+        // Only trigger when the user completes a line (newline added) so mid-word typing never jumps.
+        let newNewlines = newBody.utf8.filter { $0 == UInt8(ascii: "\n") }.count
+        let oldNewlines = previousBody.utf8.filter { $0 == UInt8(ascii: "\n") }.count
+        guard newNewlines > oldNewlines else { return nil }
+
+        let nsBody = newBody as NSString
+        var offset = 0
+        var lineIndex = 0
+        var seenTitle = false
+
+        while offset < nsBody.length {
+            var lineEnd = 0
+            var contentsEnd = 0
+            nsBody.getLineStart(nil, end: &lineEnd, contentsEnd: &contentsEnd, for: NSRange(location: offset, length: 0))
+            let hasLineBreak = lineEnd > contentsEnd
+            let lineText = nsBody.substring(with: NSRange(location: offset, length: max(0, contentsEnd - offset)))
+            let trimmed = lineText.trimmingCharacters(in: .whitespaces)
+
+            if lineIndex == 0 && trimmed.hasPrefix("#") {
+                seenTitle = true
+                offset = lineEnd
+                lineIndex += 1
+                continue
+            }
+
+            if trimmed.isEmpty {
+                offset = lineEnd
+                lineIndex += 1
+                continue
+            }
+
+            // Inspect only the first non-empty line in the leading property zone.
+            guard hasLineBreak else { return nil }
+            guard let parsed = Self.parseInlinePropertyCandidate(lineText, isContact: isContact, allowOnlyAfterTitle: !seenTitle) else {
+                return nil
+            }
+
+            let strippedBody = nsBody.replacingCharacters(in: NSRange(location: offset, length: lineEnd - offset), with: "")
+            let updatedDoc = NoteDocument(replacingBody(with: strippedBody))
+            let normalized = Self.normalizedKey(parsed.key)
+
+            if BuiltInField.isDueKey(parsed.key) {
+                guard Self.isValidISODate(parsed.value),
+                      let result = try? updatedDoc.settingDueDate(parsed.value) else { return nil }
+                return (result, "due")
+            }
+            if PersonField.contains(key: parsed.key) {
+                let field: PersonField = normalized == Self.normalizedKey(PersonField.createdBy.rawValue) ? .createdBy : .assignedTo
+                guard let reference = Self.resolvePersonReference(parsed.value, roster: roster),
+                      let result = try? updatedDoc.settingPerson(field, reference: reference) else { return nil }
+                return (result, field.rawValue)
+            }
+            guard !BuiltInField.isReserved(parsed.key) else { return nil }
+            let existingKey = updatedDoc.customProperties.first(where: { $0.id == normalized })?.key
+            guard let result = try? updatedDoc.settingProperty(
+                key: existingKey ?? parsed.key,
+                value: parsed.value,
+                renaming: existingKey
+            ) else { return nil }
+            return (result, existingKey ?? parsed.key)
+        }
+
+        return nil
+    }
+
+    private static let contactInlinePropertyKeys: Set<String> = [
+        "role", "phone", "mobile", "tel", "telephone", "email", "mail",
+        "address", "location", "city", "company", "organization", "org",
+        "website", "url", "birthday", "nickname", "specialty", "trade",
+        "profession", "job", "iban", "vat", "afm", "tax id", "whatsapp",
+        "viber", "instagram", "linkedin", "handle", "rate", "price",
+        "relation", "relationship", "referred by", "source", "status",
+        "category", "due", "assigned to", "created by"
+    ]
+
+    private static let noteInlinePropertyKeys: Set<String> = [
+        "due", "assigned to", "created by", "status", "role", "phone",
+        "email", "address", "company", "website"
+    ]
+
+    private static let inlinePropertyLineRegex = try! NSRegularExpression(
+        pattern: #"^[ \t]*([A-Za-z][A-Za-z0-9 _-]{0,24})[ \t]*:[ \t]+(.+?)[ \t]*$"#
+    )
+
+    private static func parseInlinePropertyCandidate(
+        _ line: String,
+        isContact: Bool,
+        allowOnlyAfterTitle: Bool
+    ) -> (key: String, value: String)? {
+        if allowOnlyAfterTitle && !isContact { return nil }
+        let ns = line as NSString
+        guard let match = inlinePropertyLineRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) else {
+            return nil
+        }
+        let rawKey = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
+        let rawValue = ns.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespaces)
+        guard !rawKey.isEmpty, !rawValue.isEmpty else { return nil }
+        let normalized = normalizedKey(rawKey)
+        let allowed = isContact ? contactInlinePropertyKeys : noteInlinePropertyKeys
+        guard allowed.contains(normalized) else { return nil }
+        let canonicalKey: String
+        switch normalized {
+        case "phone", "email", "role", "address", "company", "website", "url", "due":
+            canonicalKey = normalized
+        case "assigned to":
+            canonicalKey = PersonField.assignedTo.rawValue
+        case "created by":
+            canonicalKey = PersonField.createdBy.rawValue
+        default:
+            canonicalKey = rawKey
+        }
+        return (canonicalKey, rawValue)
+    }
+
+    private static func resolvePersonReference(_ raw: String, roster: HouseholdRoster?) -> String? {
+        guard let roster else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let exact = roster.member(for: trimmed) {
+            return exact.reference(in: roster)
+        }
+        let lower = trimmed.lowercased()
+        if let matched = roster.choices.first(where: {
+            $0.name.lowercased() == lower || $0.choiceLabel(in: roster).lowercased() == lower
+        }) {
+            return matched.reference(in: roster)
+        }
+        return nil
     }
 
     private static func startsWithFence(_ text: String) -> Bool {

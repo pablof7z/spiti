@@ -27,7 +27,7 @@ struct WorkspaceSplitView: View {
     @Binding var contactsNavPath: [WorkspaceDestination]
     @Binding var pendingAutoFocusPath: String?
     @Binding var searchQuery: String
-    @Binding var searchSelectedTag: String?
+    @Binding var searchSelectedTags: Set<String>
     @Binding var pendingSearchFocus: Bool
     let onShowSettings: () -> Void
     let onShowSearch: (String?, Bool) -> Void
@@ -42,6 +42,8 @@ struct WorkspaceSplitView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var expandedNodeIDs: Set<String> = []
+    @State private var pendingDeletePaths: [String] = []
+    @State private var deleteErrorMessage: String?
 
     var body: some View {
         let _ = store.revisionTick
@@ -68,6 +70,35 @@ struct WorkspaceSplitView: View {
         .onAppear {
             expandAncestorsIfNeeded(for: selection, in: tree)
         }
+        .confirmationDialog(
+            pendingDeletePaths.count == 1
+                ? "Delete “\(WorkspacePath.displayName(for: pendingDeletePaths[0]))”?"
+                : "Delete \(pendingDeletePaths.count) notes?",
+            isPresented: Binding(
+                get: { !pendingDeletePaths.isEmpty },
+                set: { if !$0 { pendingDeletePaths = [] } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(
+                pendingDeletePaths.count == 1 ? "Delete Note" : "Delete \(pendingDeletePaths.count) Notes",
+                role: .destructive
+            ) {
+                let pathsToDelete = pendingDeletePaths
+                pendingDeletePaths = []
+                performSidebarDelete(pathsToDelete)
+            }
+        } message: {
+            Text("Linked notes will stay in the workspace.")
+        }
+        .alert("Couldn’t delete notes", isPresented: Binding(
+            get: { deleteErrorMessage != nil },
+            set: { if !$0 { deleteErrorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(deleteErrorMessage ?? "")
+        }
     }
 
     private func sidebar(tree: [WorkspaceSidebarNode]) -> some View {
@@ -89,6 +120,12 @@ struct WorkspaceSplitView: View {
                 }
             },
             onCreateNote: onCreateNote,
+            onDeleteNotes: { paths in
+                let existing = paths.filter { store.exists($0) }
+                if !existing.isEmpty {
+                    pendingDeletePaths = existing
+                }
+            },
             onMoveNode: { sourceNode, destinationDirectory, targetNodeID in
                 handleMoveNode(sourceNode, toDirectory: destinationDirectory, expandTargetID: targetNodeID)
             }
@@ -147,7 +184,7 @@ struct WorkspaceSplitView: View {
                 WorkspaceSearchView(
                     store: store,
                     query: $searchQuery,
-                    selectedTag: $searchSelectedTag,
+                    selectedTags: $searchSelectedTags,
                     pendingFocus: $pendingSearchFocus,
                     usesBottomSearchTabPlacement: false,
                     onSelectPath: onOpenEntry,
@@ -316,6 +353,18 @@ struct WorkspaceSplitView: View {
         if case .note(let activePath) = selection,
            let movedActive = mappedByLower[activePath.lowercased()] {
             selection = .note(path: movedActive)
+        }
+    }
+
+    private func performSidebarDelete(_ paths: [String]) {
+        do {
+            try store.softDelete(paths)
+            let deletedLower = Set(paths.map { $0.lowercased() })
+            if case .note(let activePath) = selection, deletedLower.contains(activePath.lowercased()) {
+                selection = .home
+            }
+        } catch {
+            deleteErrorMessage = error.localizedDescription
         }
     }
 }

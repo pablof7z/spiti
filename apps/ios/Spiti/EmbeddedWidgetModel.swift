@@ -41,13 +41,119 @@ enum EmbeddedWidgetKind: String, CaseIterable, Hashable {
     }
 }
 
+enum EmbeddedWidgetItemType: String, CaseIterable, Identifiable, Hashable {
+    case notes
+    case todos
+    case contacts
+    case all
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .notes: return "Notes"
+        case .todos: return "Checkboxes"
+        case .contacts: return "Contacts"
+        case .all: return "All Pages"
+        }
+    }
+
+    var defaultTitle: String {
+        switch self {
+        case .notes: return "Recently Modified"
+        case .todos: return "Recent Checkboxes"
+        case .contacts: return "Recent Contacts"
+        case .all: return "Recently Modified"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .notes: return "clock"
+        case .todos: return "checklist"
+        case .contacts: return "person.crop.circle"
+        case .all: return "clock"
+        }
+    }
+
+    var emptyMessage: String {
+        switch self {
+        case .notes: return "No recently modified notes yet."
+        case .todos: return "No matching checkboxes."
+        case .contacts: return "No matching contacts."
+        case .all: return "No recently modified items yet."
+        }
+    }
+
+    static func parse(_ raw: String) -> EmbeddedWidgetItemType? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "note", "notes", "page", "pages":
+            return .notes
+        case "todo", "todos", "checkbox", "checkboxes", "task", "tasks", "checklist":
+            return .todos
+        case "contact", "contacts", "crm", "people":
+            return .contacts
+        case "all", "any":
+            return .all
+        default:
+            return nil
+        }
+    }
+}
+
+enum EmbeddedWidgetGroupBy: String, CaseIterable, Identifiable, Hashable {
+    case none
+    case page
+    case person
+    case folder
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .none: return "None"
+        case .page: return "Page"
+        case .person: return "Person"
+        case .folder: return "Folder"
+        }
+    }
+
+    static func parse(_ raw: String) -> EmbeddedWidgetGroupBy? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "none", "flat", "off", "false":
+            return EmbeddedWidgetGroupBy.none
+        case "page", "note", "file", "source":
+            return .page
+        case "person", "assignee", "assigned", "assignedto", "assigned_to", "assigned-to", "member", "people":
+            return .person
+        case "folder", "directory", "dir", "path":
+            return .folder
+        default:
+            return nil
+        }
+    }
+}
+
 struct EmbeddedWidgetConfig: Equatable, Hashable {
+    var title: String?
+    var itemType: EmbeddedWidgetItemType?
+    var groupBy: EmbeddedWidgetGroupBy?
     var limit: Int?
     var pathPattern: String?
+    var tags: [String] = []
+    var person: String?
     var excludePinned: Bool?
     var includeContacts: Bool?
     var days: Int?
     var hasInvalidPattern: Bool = false
+
+    var resolvedItemType: EmbeddedWidgetItemType {
+        itemType ?? .notes
+    }
+
+    var resolvedGroupBy: EmbeddedWidgetGroupBy {
+        groupBy ?? .none
+    }
 
     static func parse(_ rawBody: String) -> EmbeddedWidgetConfig {
         var config = EmbeddedWidgetConfig()
@@ -61,6 +167,16 @@ struct EmbeddedWidgetConfig: Equatable, Hashable {
             guard !key.isEmpty, !value.isEmpty else { continue }
 
             switch key {
+            case "title", "heading", "name":
+                config.title = value
+            case "type", "itemtype", "item_type", "item-type", "items", "kind":
+                if let parsed = EmbeddedWidgetItemType.parse(value) {
+                    config.itemType = parsed
+                }
+            case "groupby", "group_by", "group-by", "group":
+                if let parsed = EmbeddedWidgetGroupBy.parse(value) {
+                    config.groupBy = parsed
+                }
             case "limit", "max":
                 if let n = Int(value), n >= 1 {
                     config.limit = n
@@ -70,6 +186,16 @@ struct EmbeddedWidgetConfig: Equatable, Hashable {
                 if let filter = TodoPathPatternFilter(value) {
                     config.hasInvalidPattern = filter.usesFallbackPrefix
                 }
+            case "tag", "tags", "hashtag", "hashtags":
+                let parsedTags = value
+                    .split { $0 == "," || $0 == " " }
+                    .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "# ")).lowercased() }
+                    .filter { !$0.isEmpty }
+                for tag in parsedTags where !config.tags.contains(tag) {
+                    config.tags.append(tag)
+                }
+            case "person", "assignee", "assigned", "assignedto", "assigned_to", "assigned-to":
+                config.person = value
             case "excludepinned", "exclude_pinned", "exclude-pinned":
                 if let flag = parseBool(value) {
                     config.excludePinned = flag
@@ -89,11 +215,93 @@ struct EmbeddedWidgetConfig: Equatable, Hashable {
         return config
     }
 
+    func serializedMarkdown(kind: EmbeddedWidgetKind) -> String {
+        var lines: [String] = []
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            lines.append("title: \(title)")
+        }
+        if kind == .recent, let itemType, itemType != .notes {
+            lines.append("type: \(itemType.rawValue)")
+        }
+        if kind == .recent, let groupBy, groupBy != .none {
+            lines.append("groupBy: \(groupBy.rawValue)")
+        }
+        if let pathPattern = pathPattern?.trimmingCharacters(in: .whitespacesAndNewlines), !pathPattern.isEmpty {
+            lines.append("path: \(pathPattern)")
+        }
+        if !tags.isEmpty {
+            lines.append("tags: \(tags.joined(separator: ", "))")
+        }
+        if let person = person?.trimmingCharacters(in: .whitespacesAndNewlines), !person.isEmpty {
+            lines.append("person: \(person)")
+        }
+        if let limit {
+            lines.append("limit: \(limit)")
+        }
+        if let excludePinned {
+            lines.append("excludePinned: \(excludePinned ? "true" : "false")")
+        }
+        if let includeContacts {
+            lines.append("includeContacts: \(includeContacts ? "true" : "false")")
+        }
+        if let days {
+            lines.append("days: \(days)")
+        }
+        if lines.isEmpty {
+            return "```\(kind.rawValue)\n```"
+        }
+        return "```\(kind.rawValue)\n\(lines.joined(separator: "\n"))\n```"
+    }
+
     private static func parseBool(_ raw: String) -> Bool? {
         switch raw.lowercased() {
         case "true", "yes", "1", "on": return true
         case "false", "no", "0", "off": return false
         default: return nil
+        }
+    }
+}
+
+struct EmbeddedWidgetTodoRow: Equatable, Identifiable, Hashable {
+    let id: String
+    let pagePath: String
+    let pageTitle: String
+    let pageIcon: String?
+    let isContact: Bool
+    let updatedAt: Date
+    let item: WorkspaceTodoItem
+    let assigneeLabels: [String]
+}
+
+struct EmbeddedWidgetTodoGroup: Equatable, Identifiable, Hashable {
+    let id: String
+    let title: String
+    let subtitle: String?
+    let systemImage: String
+    let icon: String?
+    let targetPath: String?
+    let items: [EmbeddedWidgetTodoRow]
+}
+
+struct EmbeddedWidgetEntryGroup: Equatable, Identifiable, Hashable {
+    let id: String
+    let title: String
+    let systemImage: String
+    let entries: [WorkspaceEntrySummary]
+}
+
+enum EmbeddedWidgetContent: Equatable {
+    case entries([WorkspaceEntrySummary])
+    case groupedEntries([EmbeddedWidgetEntryGroup])
+    case todos([EmbeddedWidgetTodoRow])
+    case groupedTodos([EmbeddedWidgetTodoGroup])
+
+    var isEmpty: Bool {
+        switch self {
+        case .entries(let list): return list.isEmpty
+        case .groupedEntries(let groups): return groups.allSatisfy(\.entries.isEmpty)
+        case .todos(let list): return list.isEmpty
+        case .groupedTodos(let groups): return groups.allSatisfy(\.items.isEmpty)
         }
     }
 }
@@ -194,11 +402,46 @@ enum EmbeddedWidgetParser {
     }
 
     static func containsRecentWidget(in body: String) -> Bool {
-        parse(body).contains { $0.kind == .recent }
+        parse(body).contains {
+            $0.kind == .recent && ($0.config.resolvedItemType == .notes || $0.config.resolvedItemType == .all)
+        }
     }
 }
 
 enum EmbeddedWidgetEvaluator {
+    static func content(
+        for block: EmbeddedWidgetBlock,
+        in index: WorkspaceIndex,
+        roster: HouseholdRoster? = nil,
+        hostingPath: String?,
+        documentHasPinnedWidget: Bool,
+        now: Date = Date()
+    ) -> EmbeddedWidgetContent {
+        if block.kind == .recent && block.config.resolvedItemType == .todos {
+            return evaluateRecentTodos(for: block, in: index, roster: roster)
+        }
+
+        let matchedEntries = entries(
+            for: block,
+            in: index,
+            hostingPath: hostingPath,
+            documentHasPinnedWidget: documentHasPinnedWidget,
+            now: now
+        )
+
+        if block.kind == .recent {
+            switch block.config.resolvedGroupBy {
+            case .folder:
+                return .groupedEntries(groupEntriesByFolder(matchedEntries))
+            case .person:
+                return .groupedEntries(groupEntriesByPerson(matchedEntries, todos: index.todos, roster: roster))
+            case .none, .page:
+                return .entries(matchedEntries)
+            }
+        }
+        return .entries(matchedEntries)
+    }
+
     static func entries(
         for block: EmbeddedWidgetBlock,
         in index: WorkspaceIndex,
@@ -207,6 +450,7 @@ enum EmbeddedWidgetEvaluator {
         now: Date = Date()
     ) -> [WorkspaceEntrySummary] {
         let pathFilter = block.config.pathPattern.flatMap(TodoPathPatternFilter.init)
+        let tagFilter = Set(block.config.tags.map { $0.lowercased() })
         var results: [WorkspaceEntrySummary]
 
         switch block.kind {
@@ -219,24 +463,40 @@ enum EmbeddedWidgetEvaluator {
             if let pathFilter {
                 results = results.filter { pathFilter.matches($0.path) }
             }
+            if !tagFilter.isEmpty {
+                results = results.filter { !tagFilter.isDisjoint(with: $0.tags) }
+            }
             if let limit = block.config.limit {
                 results = Array(results.prefix(limit))
             }
 
         case .recent:
+            let itemType = block.config.resolvedItemType
             let excludePinned = block.config.excludePinned ?? documentHasPinnedWidget
-            let includeContacts = block.config.includeContacts ?? false
+            let includeContacts: Bool
+            switch itemType {
+            case .notes:
+                includeContacts = block.config.includeContacts ?? false
+            case .contacts, .all, .todos:
+                includeContacts = true
+            }
             let limit = block.config.limit ?? 10
             results = index.recentItems(
                 limit: max(index.entries.count, limit + 5),
                 excludingPinned: excludePinned,
                 excludingCRM: !includeContacts
             )
+            if itemType == .contacts {
+                results = results.filter { isContactEntry($0) }
+            }
             if let hostingPath, !hostingPath.isEmpty {
                 results = results.filter { $0.path.caseInsensitiveCompare(hostingPath) != .orderedSame }
             }
             if let pathFilter {
                 results = results.filter { pathFilter.matches($0.path) }
+            }
+            if !tagFilter.isEmpty {
+                results = results.filter { !tagFilter.isDisjoint(with: $0.tags) }
             }
             results = Array(results.prefix(limit))
 
@@ -253,10 +513,272 @@ enum EmbeddedWidgetEvaluator {
             if let pathFilter {
                 results = results.filter { pathFilter.matches($0.path) }
             }
+            if !tagFilter.isEmpty {
+                results = results.filter { !tagFilter.isDisjoint(with: $0.tags) }
+            }
             results = Array(results.prefix(limit))
         }
 
         return results
+    }
+
+    private static func evaluateRecentTodos(
+        for block: EmbeddedWidgetBlock,
+        in index: WorkspaceIndex,
+        roster: HouseholdRoster?
+    ) -> EmbeddedWidgetContent {
+        let snapshot = index.todos
+        var filter = TodoFilterState()
+        filter.pathPattern = block.config.pathPattern.flatMap(TodoPathPatternFilter.init)
+        filter.selectedTags = Set(block.config.tags.map { $0.lowercased() })
+        if block.config.includeContacts == false {
+            filter.scope = .notesOnly
+        }
+        if let personQuery = block.config.person?.trimmingCharacters(in: .whitespacesAndNewlines), !personQuery.isEmpty {
+            filter.person = resolvePersonFilter(personQuery, roster: roster, snapshot: snapshot)
+        }
+
+        let groups = snapshot.filteredAndSorted(filter: filter, sort: .mostRecent)
+        let limit = block.config.limit ?? 10
+        var rows: [EmbeddedWidgetTodoRow] = []
+        rows.reserveCapacity(min(limit, 32))
+
+        for group in groups {
+            for item in group.items {
+                let assignees = assigneeLabels(for: item, group: group, roster: roster, snapshot: snapshot)
+                rows.append(EmbeddedWidgetTodoRow(
+                    id: item.id,
+                    pagePath: group.pagePath,
+                    pageTitle: group.title,
+                    pageIcon: group.icon,
+                    isContact: group.isContact,
+                    updatedAt: group.updatedAt,
+                    item: item,
+                    assigneeLabels: assignees
+                ))
+                if rows.count >= limit { break }
+            }
+            if rows.count >= limit { break }
+        }
+
+        switch block.config.resolvedGroupBy {
+        case .none:
+            return .todos(rows)
+
+        case .page:
+            var orderedPagePaths: [String] = []
+            var byPage: [String: [EmbeddedWidgetTodoRow]] = [:]
+            for row in rows {
+                if byPage[row.pagePath] == nil { orderedPagePaths.append(row.pagePath) }
+                byPage[row.pagePath, default: []].append(row)
+            }
+            let grouped = orderedPagePaths.compactMap { path -> EmbeddedWidgetTodoGroup? in
+                guard let pageRows = byPage[path], let first = pageRows.first else { return nil }
+                return EmbeddedWidgetTodoGroup(
+                    id: "page::\(path)",
+                    title: first.pageTitle,
+                    subtitle: WorkspaceEntryRow.relativeTimestamp(for: first.updatedAt),
+                    systemImage: first.isContact ? "person.crop.circle" : "doc.text",
+                    icon: first.pageIcon,
+                    targetPath: path,
+                    items: pageRows
+                )
+            }
+            return .groupedTodos(grouped)
+
+        case .person:
+            var orderedBuckets: [String] = []
+            var byPerson: [String: [EmbeddedWidgetTodoRow]] = [:]
+            var unassigned: [EmbeddedWidgetTodoRow] = []
+            for row in rows {
+                if row.assigneeLabels.isEmpty {
+                    unassigned.append(row)
+                } else {
+                    for name in row.assigneeLabels {
+                        if byPerson[name] == nil { orderedBuckets.append(name) }
+                        byPerson[name, default: []].append(row)
+                    }
+                }
+            }
+            var grouped = orderedBuckets.compactMap { name -> EmbeddedWidgetTodoGroup? in
+                guard let personRows = byPerson[name] else { return nil }
+                return EmbeddedWidgetTodoGroup(
+                    id: "person::\(name)",
+                    title: name,
+                    subtitle: nil,
+                    systemImage: "person.fill",
+                    icon: nil,
+                    targetPath: nil,
+                    items: personRows
+                )
+            }
+            if !unassigned.isEmpty {
+                grouped.append(EmbeddedWidgetTodoGroup(
+                    id: "person::__unassigned__",
+                    title: "Unassigned",
+                    subtitle: nil,
+                    systemImage: "person.slash",
+                    icon: nil,
+                    targetPath: nil,
+                    items: unassigned
+                ))
+            }
+            return .groupedTodos(grouped)
+
+        case .folder:
+            var orderedFolders: [String] = []
+            var byFolder: [String: [EmbeddedWidgetTodoRow]] = [:]
+            for row in rows {
+                let folder = folderDisplayName(for: row.pagePath, isContact: row.isContact)
+                if byFolder[folder] == nil { orderedFolders.append(folder) }
+                byFolder[folder, default: []].append(row)
+            }
+            let grouped = orderedFolders.compactMap { folder -> EmbeddedWidgetTodoGroup? in
+                guard let folderRows = byFolder[folder] else { return nil }
+                return EmbeddedWidgetTodoGroup(
+                    id: "folder::\(folder)",
+                    title: folder,
+                    subtitle: nil,
+                    systemImage: folder == "Contacts" ? "person.crop.circle" : "folder",
+                    icon: nil,
+                    targetPath: nil,
+                    items: folderRows
+                )
+            }
+            return .groupedTodos(grouped)
+        }
+    }
+
+    private static func groupEntriesByFolder(_ entries: [WorkspaceEntrySummary]) -> [EmbeddedWidgetEntryGroup] {
+        var order: [String] = []
+        var buckets: [String: [WorkspaceEntrySummary]] = [:]
+        for entry in entries {
+            let folder = folderDisplayName(for: entry.path, isContact: entry.isContact)
+            if buckets[folder] == nil { order.append(folder) }
+            buckets[folder, default: []].append(entry)
+        }
+        return order.compactMap { folder in
+            guard let items = buckets[folder] else { return nil }
+            return EmbeddedWidgetEntryGroup(
+                id: "folder::\(folder)",
+                title: folder,
+                systemImage: folder == "Contacts" ? "person.crop.circle" : "folder",
+                entries: items
+            )
+        }
+    }
+
+    private static func groupEntriesByPerson(
+        _ entries: [WorkspaceEntrySummary],
+        todos: WorkspaceTodoSnapshot,
+        roster: HouseholdRoster?
+    ) -> [EmbeddedWidgetEntryGroup] {
+        let groupByPath = Dictionary(uniqueKeysWithValues: todos.groups.map { ($0.pagePath.lowercased(), $0) })
+        var order: [String] = []
+        var buckets: [String: [WorkspaceEntrySummary]] = [:]
+        var unassigned: [WorkspaceEntrySummary] = []
+
+        for entry in entries {
+            if let todoGroup = groupByPath[entry.path.lowercased()],
+               let memberID = todoGroup.assignedToMemberID {
+                let name = displayName(for: memberID, fallback: todoGroup.assignedToFallbackName, roster: roster, snapshot: todos)
+                if buckets[name] == nil { order.append(name) }
+                buckets[name, default: []].append(entry)
+            } else {
+                unassigned.append(entry)
+            }
+        }
+        var result = order.compactMap { name -> EmbeddedWidgetEntryGroup? in
+            guard let items = buckets[name] else { return nil }
+            return EmbeddedWidgetEntryGroup(
+                id: "person::\(name)",
+                title: name,
+                systemImage: "person.fill",
+                entries: items
+            )
+        }
+        if !unassigned.isEmpty {
+            result.append(EmbeddedWidgetEntryGroup(
+                id: "person::__unassigned__",
+                title: "Unassigned",
+                systemImage: "person.slash",
+                entries: unassigned
+            ))
+        }
+        return result
+    }
+
+    private static func resolvePersonFilter(
+        _ rawQuery: String,
+        roster: HouseholdRoster?,
+        snapshot: WorkspaceTodoSnapshot
+    ) -> TodoPersonFilter {
+        let lower = rawQuery.lowercased()
+        if lower == "unassigned" || lower == "none" {
+            return .unassigned
+        }
+        if lower == "me" || lower == "mine" {
+            if let me = roster?.currentMember {
+                return .member(me.id)
+            }
+            return .all
+        }
+        if let member = roster?.members.first(where: { $0.name.lowercased() == lower }) {
+            return .member(member.id)
+        }
+        if let match = snapshot.fallbackNamesByMemberID.first(where: { $0.value.lowercased() == lower }) {
+            return .member(match.key)
+        }
+        return .unassigned
+    }
+
+    private static func assigneeLabels(
+        for item: WorkspaceTodoItem,
+        group: WorkspaceTodoPageGroup,
+        roster: HouseholdRoster?,
+        snapshot: WorkspaceTodoSnapshot
+    ) -> [String] {
+        var names: [String] = []
+        var seen = Set<String>()
+        for id in item.effectiveMemberIDs {
+            let label = displayName(for: id, fallback: group.assignedToFallbackName, roster: roster, snapshot: snapshot)
+            if seen.insert(label.lowercased()).inserted {
+                names.append(label)
+            }
+        }
+        for fallback in item.mentionedFallbackNames where !fallback.isEmpty {
+            if seen.insert(fallback.lowercased()).inserted {
+                names.append(fallback)
+            }
+        }
+        return names.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    private static func displayName(
+        for memberID: UUID,
+        fallback: String?,
+        roster: HouseholdRoster?,
+        snapshot: WorkspaceTodoSnapshot
+    ) -> String {
+        if let roster, let member = roster.members.first(where: { $0.id == memberID }) {
+            return member.choiceLabel(in: roster)
+        }
+        if let cached = snapshot.fallbackNamesByMemberID[memberID], !cached.isEmpty {
+            return cached
+        }
+        if let fallback, !fallback.isEmpty {
+            return fallback
+        }
+        return "Member"
+    }
+
+    private static func folderDisplayName(for path: String, isContact: Bool) -> String {
+        if isContact || path.lowercased().hasPrefix("\(WorkspacePath.crmDirectory)/") {
+            return "Contacts"
+        }
+        let dir = WorkspacePath.parentDirectory(of: path)
+        if dir.isEmpty { return "Home" }
+        return dir
     }
 
     private static func isContactEntry(_ entry: WorkspaceEntrySummary) -> Bool {

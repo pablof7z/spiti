@@ -136,4 +136,104 @@ final class EmbeddedWidgetTests: XCTestCase {
         )
         XCTAssertEqual(scopedEntries.map(\.path), ["projects/project1/sub.md"])
     }
+
+    func testRecentWidgetSupportsCheckboxesPathFilterAndGroupingByPageOrPerson() throws {
+        let now = Date()
+        let alexID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let marinaID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+        let alex = HouseholdMember(id: alexID, name: "Alex", detail: nil, active: true)
+        let marina = HouseholdMember(id: marinaID, name: "Marina", detail: nil, active: true)
+        let roster = HouseholdRoster(currentMemberID: alexID, members: [alex, marina])
+
+        let files: [String: String] = [
+            "projects/kitchen.md": """
+            ---
+            "Assigned to": "\(alex.reference(in: roster))"
+            ---
+            # Kitchen
+            - [ ] Order tiles #home
+            - [ ] Confirm grout #errands
+            """,
+            "projects/garden.md": """
+            ---
+            "Assigned to": "\(marina.reference(in: roster))"
+            ---
+            # Garden
+            - [ ] Plant basil #garden
+            """,
+            "other.md": """
+            # Other
+            - [ ] Ignore outside path
+            """,
+        ]
+        let times: [String: Date] = [
+            "projects/kitchen.md": now.addingTimeInterval(-60),
+            "projects/garden.md": now.addingTimeInterval(-120),
+            "other.md": now.addingTimeInterval(-10),
+        ]
+        let index = WorkspaceIndex.build(
+            paths: Array(files.keys),
+            textForPath: { files[$0] ?? "" },
+            modifiedAtForPath: { times[$0] ?? .distantPast }
+        )
+
+        // 1. Checkboxes scoped to ^/projects grouped by person
+        let byPersonBlock = EmbeddedWidgetParser.parse("""
+        ```recent
+        type: checkboxes
+        path: ^/projects
+        groupBy: person
+        limit: 10
+        ```
+        """)[0]
+        XCTAssertEqual(byPersonBlock.config.resolvedItemType, .todos)
+        XCTAssertEqual(byPersonBlock.config.resolvedGroupBy, .person)
+
+        let byPersonContent = EmbeddedWidgetEvaluator.content(
+            for: byPersonBlock,
+            in: index,
+            roster: roster,
+            hostingPath: "README.md",
+            documentHasPinnedWidget: false,
+            now: now
+        )
+        guard case .groupedTodos(let personGroups) = byPersonContent else {
+            return XCTFail("Expected groupedTodos")
+        }
+        XCTAssertEqual(personGroups.map(\.title), ["Alex", "Marina"])
+        XCTAssertEqual(personGroups[0].items.map(\.item.displayText), ["Order tiles #home", "Confirm grout #errands"])
+        XCTAssertEqual(personGroups[1].items.map(\.item.displayText), ["Plant basil #garden"])
+
+        // 2. Checkboxes grouped by page filtered by tag
+        let byPageBlock = EmbeddedWidgetParser.parse("""
+        ```recent
+        type: todos
+        path: ^/projects
+        tags: errands
+        groupBy: page
+        ```
+        """)[0]
+        let byPageContent = EmbeddedWidgetEvaluator.content(
+            for: byPageBlock,
+            in: index,
+            roster: roster,
+            hostingPath: "README.md",
+            documentHasPinnedWidget: false,
+            now: now
+        )
+        guard case .groupedTodos(let pageGroups) = byPageContent else {
+            return XCTFail("Expected groupedTodos")
+        }
+        XCTAssertEqual(pageGroups.map(\.title), ["Kitchen"])
+        XCTAssertEqual(pageGroups[0].items.count, 1)
+
+        // 3. Serialization round-trip preserves config cleanly
+        let serialized = byPersonBlock.config.serializedMarkdown(kind: .recent)
+        let reparsed = EmbeddedWidgetParser.parse(serialized)
+        XCTAssertEqual(reparsed.count, 1)
+        XCTAssertEqual(reparsed[0].config.resolvedItemType, .todos)
+        XCTAssertEqual(reparsed[0].config.resolvedGroupBy, .person)
+        XCTAssertEqual(reparsed[0].config.pathPattern, "^/projects")
+        XCTAssertEqual(reparsed[0].config.limit, 10)
+    }
 }

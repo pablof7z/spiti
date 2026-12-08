@@ -49,6 +49,7 @@ final class WorkspaceStore: ObservableObject {
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     private var reviewRoster: HouseholdRoster?
     private var reviewModifiedAtOverrides: [String: Date] = [:]
+    private var reviewChangesOverrides: [String: [NoteChangeEntry]] = [:]
     #endif
 
     var didSave: (() -> Void)?
@@ -302,7 +303,91 @@ final class WorkspaceStore: ObservableObject {
         reviewRoster = roster
         self.roster = roster
     }
+
+    func setReviewChanges(_ changes: [NoteChangeEntry], for rawPath: String) {
+        guard let path = notePath(rawPath) else { return }
+        reviewChangesOverrides[path] = changes
+    }
     #endif
+
+    var supportsChangeHistory: Bool {
+        if notes != nil { return true }
+        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+        if !reviewChangesOverrides.isEmpty { return true }
+        #endif
+        return false
+    }
+
+    func noteChanges(for rawPath: String) -> [NoteChangeEntry] {
+        guard let path = notePath(rawPath) else { return [] }
+        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+        if let overridden = reviewChangesOverrides[path] {
+            return overridden
+        }
+        #endif
+        guard let notes, let rawChanges = try? notes.noteChanges(path: path) else { return [] }
+        return rawChanges.enumerated().map { index, item in
+            NoteChangeEntry.from(
+                peerChange: item,
+                isCurrent: index == 0,
+                localDisplayName: displayName,
+                roster: roster
+            )
+        }
+    }
+
+    func restoreVersion(of rawPath: String, markdown restored: String) throws {
+        guard let path = notePath(rawPath) else { return }
+        try beforeSave?(restored)
+        let previousText = markdown[path]
+        if let notes {
+            try notes.restoreNote(path: path, markdown: restored)
+        } else if let folder {
+            try folder.write(restored, to: path, replacing: previousText)
+        }
+        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+        if var existing = reviewChangesOverrides[path] {
+            let previous = existing.first?.markdown ?? previousText
+            let diff = NoteLineDiff.diffLines(from: previous, to: restored)
+            let added = diff.filter { $0.kind == .added }.count
+            let removed = diff.filter { $0.kind == .removed }.count
+            let demoted = existing.map { item in
+                NoteChangeEntry(
+                    id: item.id,
+                    timestamp: item.timestamp,
+                    authorID: item.authorID,
+                    authorName: item.authorName,
+                    isLocalDevice: item.isLocalDevice,
+                    isFolderSync: item.isFolderSync,
+                    isRestore: item.isRestore,
+                    isCurrent: false,
+                    markdown: item.markdown,
+                    previousMarkdown: item.previousMarkdown,
+                    addedLines: item.addedLines,
+                    removedLines: item.removedLines
+                )
+            }
+            let author = roster?.currentMember?.name ?? (displayName.isEmpty ? "You" : displayName)
+            let restoredEntry = NoteChangeEntry(
+                id: "restore-\(UUID().uuidString)",
+                timestamp: Date(),
+                authorID: roster?.currentMember?.id,
+                authorName: author,
+                isLocalDevice: true,
+                isFolderSync: false,
+                isRestore: true,
+                isCurrent: true,
+                markdown: restored,
+                previousMarkdown: previous,
+                addedLines: added,
+                removedLines: removed
+            )
+            existing = [restoredEntry] + demoted
+            reviewChangesOverrides[path] = existing
+        }
+        #endif
+        didWrite([path: restored])
+    }
 
     func edit(_ rawPath: String, text newText: String) {
         guard let path = notePath(rawPath) else { return }
@@ -326,17 +411,34 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func softDelete(_ rawPath: String) throws {
-        guard let path = notePath(rawPath), let saved = markdown[path] else { return }
-        guard failedDrafts[path] == nil else { throw NotesFolderError.unsavedDraft }
-        if let folder {
-            try folder.moveToTrash(path, matching: saved)
-        } else if let notes {
-            // Catalog tombstones remove the live path and retain the original document checkpoint.
-            try notes.applyWorkspaceChanges(writes: [], deletes: [path])
+        try softDelete([rawPath])
+    }
+
+    func softDelete(_ rawPaths: [String]) throws {
+        var resolved: [(path: String, saved: String)] = []
+        var seen = Set<String>()
+        for rawPath in rawPaths {
+            guard let path = notePath(rawPath), seen.insert(path).inserted, let saved = markdown[path] else {
+                continue
+            }
+            guard failedDrafts[path] == nil else { throw NotesFolderError.unsavedDraft }
+            resolved.append((path, saved))
         }
-        markdown.removeValue(forKey: path)
-        modifiedAtByPath.removeValue(forKey: path)
-        pendingPaths.remove(path)
+        guard !resolved.isEmpty else { return }
+
+        if let folder {
+            for item in resolved {
+                try folder.moveToTrash(item.path, matching: item.saved)
+            }
+        } else if let notes {
+            // Catalog tombstones remove the live paths and retain the original document checkpoints.
+            try notes.applyWorkspaceChanges(writes: [], deletes: resolved.map(\.path))
+        }
+        for item in resolved {
+            markdown.removeValue(forKey: item.path)
+            modifiedAtByPath.removeValue(forKey: item.path)
+            pendingPaths.remove(item.path)
+        }
         paths = markdown.keys.sorted()
         revisionTick += 1
         didSave?()

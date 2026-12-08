@@ -7,7 +7,8 @@ struct ContactsTabView: View {
     let onOpenTagSearch: (String) -> Void
 
     @State private var searchQuery = ""
-    @State private var selectedTag: String?
+    @State private var selectedTags: Set<String> = []
+    @State private var showingTagFilter = false
     @State private var showingNewContact = false
     @State private var showingContactPicker = false
     @State private var pendingContactPickerAfterDismiss = false
@@ -15,9 +16,10 @@ struct ContactsTabView: View {
     var body: some View {
         let _ = store.revisionTick
         let index = store.index
-        let contacts = index.search(query: searchQuery, selectedTag: selectedTag, contactsOnly: true) {
+        let contacts = index.search(query: searchQuery, selectedTags: selectedTags, contactsOnly: true) {
             store.text(for: $0)
         }
+        let sortedSelectedTags = selectedTags.sorted()
 
         NavigationStack(path: $navPath) {
             Group {
@@ -43,26 +45,41 @@ struct ContactsTabView: View {
                     }
                 } else {
                     List {
-                        if !index.crmTags.isEmpty {
+                        if !sortedSelectedTags.isEmpty {
                             Section {
+                                EmptyView()
+                            } header: {
                                 TagFlowLayout(spacing: 8) {
-                                    tagFilterChip(title: "All", isSelected: selectedTag == nil) {
-                                        selectedTag = nil
-                                    }
-                                    ForEach(index.crmTags) { tag in
-                                        tagFilterChip(title: tag.display, isSelected: selectedTag == tag.tag) {
-                                            selectedTag = selectedTag == tag.tag ? nil : tag.tag
+                                    ForEach(sortedSelectedTags, id: \.self) { tag in
+                                        ActiveFilterChip(
+                                            title: "#\(tag)",
+                                            accessibilityID: "crm-active-tag-\(tag)"
+                                        ) {
+                                            selectedTags.remove(tag)
                                         }
-                                        .accessibilityIdentifier("crm-tag-\(tag.tag)")
                                     }
+
+                                    Button("Clear") {
+                                        selectedTags.removeAll()
+                                    }
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(HighContrastTint.accent)
+                                    .buttonStyle(.borderless)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .accessibilityLabel("Clear tag filters")
+                                    .accessibilityIdentifier("crm-active-clear")
                                 }
+                                .textCase(nil)
                                 .padding(.vertical, 2)
-                                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                             }
                         }
 
                         if contacts.isEmpty {
-                            ContentUnavailableView.search(text: selectedTag.map { "#\($0) \(searchQuery)".trimmingCharacters(in: .whitespaces) } ?? searchQuery)
+                            let tagPrefix = sortedSelectedTags.map { "#\($0)" }.joined(separator: " ")
+                            let searchSummary = [tagPrefix, searchQuery]
+                                .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                                .joined(separator: " ")
+                            ContentUnavailableView.search(text: searchSummary)
                                 .listRowBackground(Color.clear)
                         } else {
                             Section {
@@ -84,7 +101,23 @@ struct ContactsTabView: View {
             .navigationTitle("Contacts")
             .searchable(text: $searchQuery, prompt: "Name, phone, role, or #tag")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !index.crmTags.isEmpty || !selectedTags.isEmpty {
+                        Button {
+                            showingTagFilter = true
+                        } label: {
+                            Label(
+                                "Filter",
+                                systemImage: selectedTags.isEmpty
+                                    ? "line.3.horizontal.decrease.circle"
+                                    : "line.3.horizontal.decrease.circle.fill"
+                            )
+                        }
+                        .tint(selectedTags.isEmpty ? nil : HighContrastTint.accent)
+                        .accessibilityValue(selectedTags.isEmpty ? "None" : "\(selectedTags.count) selected")
+                        .accessibilityIdentifier("contacts-filter-button")
+                    }
+
                     Menu {
                         Button {
                             showingContactPicker = true
@@ -103,6 +136,15 @@ struct ContactsTabView: View {
                         showingContactPicker = true
                     }
                 }
+            }
+            .sheet(isPresented: $showingTagFilter) {
+                TagFilterSheet(
+                    title: "Filter Contacts",
+                    tags: index.crmTags,
+                    selectedTags: $selectedTags,
+                    tagAccessibilityIDPrefix: "crm-tag-",
+                    clearAccessibilityID: "contacts-filter-clear"
+                )
             }
             .navigationDestination(for: WorkspaceDestination.self) { destination in
                 WorkspaceDestinationRouter(
@@ -172,23 +214,6 @@ struct ContactsTabView: View {
             )
         }
     }
-
-    private func tagFilterChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    Capsule()
-                        .fill(isSelected ? HighContrastTint.accent : Color(.secondarySystemFill))
-                )
-                .foregroundStyle(isSelected ? Color.white : Color(.label))
-        }
-        .buttonStyle(.plain)
-        .frame(minHeight: 44)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
 }
 
 private struct ContactListRow: View {
@@ -257,95 +282,13 @@ struct ContactAvatarBadge: View {
             Circle()
                 .stroke(color.opacity(0.45), lineWidth: 1)
             Text(initials)
-                .font(.system(size: max(13, size * 0.38), weight: .semibold, design: .rounded))
+                .font(.callout.weight(.semibold))
+                .minimumScaleFactor(0.5)
+                .lineLimit(1)
                 .foregroundStyle(Color(.label))
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
-    }
-}
-
-struct ContactHeaderCard: View {
-    let source: String
-    @Environment(\.openURL) private var openURL
-
-    var body: some View {
-        let doc = NoteDocument(source)
-        let phone = doc.propertyValue(forKey: "phone")
-        let email = doc.propertyValue(forKey: "email")
-        let role = doc.propertyValue(forKey: "role") ?? doc.propertyValue(forKey: "company")
-        let extra = doc.customProperties.filter {
-            let k = $0.key.lowercased()
-            return k != "phone" && k != "email" && k != "role" && k != "company"
-        }
-
-        VStack(alignment: .leading, spacing: 10) {
-            TagFlowLayout(spacing: 8) {
-                if let phone, !phone.isEmpty {
-                    let digits = phone.filter { $0.isNumber || $0 == "+" }
-                    Button {
-                        if let url = URL(string: "tel:\(digits)") { openURL(url) }
-                    } label: {
-                        Label(phone, systemImage: "phone.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(HighContrastTint.accent))
-                            .foregroundStyle(Color.white)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Call \(phone)")
-                }
-                if let email, !email.isEmpty {
-                    Button {
-                        if let url = URL(string: "mailto:\(email)") { openURL(url) }
-                    } label: {
-                        Label(email, systemImage: "envelope.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(HighContrastTint.accent))
-                            .foregroundStyle(Color.white)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Email \(email)")
-                }
-            }
-
-            if (role != nil && !(role?.isEmpty ?? true)) || doc.dueDateString != nil || !extra.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    if let role, !role.isEmpty {
-                        Text(role)
-                            .font(.footnote)
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let due = doc.dueDateString {
-                        HStack(spacing: 4) {
-                            Image(systemName: "calendar")
-                            Text("Due \(due)")
-                        }
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(HighContrastTint.linkText)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    ForEach(extra.prefix(3)) { prop in
-                        Text("\(prop.key): \(prop.value)")
-                            .font(.footnote)
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color(.secondarySystemBackground))
-        .overlay(alignment: .bottom) { Divider() }
     }
 }
 

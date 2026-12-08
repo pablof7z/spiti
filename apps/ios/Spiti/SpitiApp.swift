@@ -19,6 +19,7 @@ private enum UIReviewScenario: String {
     case todosShowcase = "todos-showcase"
     case fileCardsShowcase = "file-cards-showcase"
     case unifiedHomeShowcase = "unified-home-showcase"
+    case changesShowcase = "changes-showcase"
 }
 
 private final class SimulatedWorkspaceSaveFault {
@@ -232,7 +233,8 @@ struct SpitiApp: App {
                 || scenario == .linkedSettings
                 || scenario == .todosShowcase
                 || scenario == .fileCardsShowcase
-                || scenario == .unifiedHomeShowcase,
+                || scenario == .unifiedHomeShowcase
+                || scenario == .changesShowcase,
                store.groupName == nil,
                let notes = store.notes {
                 try? store.setDisplayName("Alex")
@@ -490,6 +492,88 @@ struct SpitiApp: App {
                 store.setReviewModifiedAt(now.addingTimeInterval(-3600), for: "3.md")
                 store.setReviewModifiedAt(now.addingTimeInterval(-600), for: "projects/project1.md")
                 store.setReviewModifiedAt(now.addingTimeInterval(-60), for: "crm/maria-garcia.md")
+            }
+            if reviewScenario == .changesShowcase, store.paths.isEmpty {
+                let now = Date()
+                let v1 = """
+                ---
+                icon: "🏡"
+                ---
+                # Household Home
+                Weekly household checklist #home
+                - [ ] Book summer ferry
+                - [ ] Pay electricity bill
+                - [ ] Call Maria about the kitchen sink
+                """
+                let v2 = """
+                ---
+                icon: "🏡"
+                ---
+                # Household Home
+                Weekly household checklist #home
+                - [x] Book summer ferry
+                - [ ] Pay electricity bill
+                - [ ] Call Maria about the kitchen sink
+                - [ ] Pick up extra coffee beans
+                """
+                let v3 = """
+                ---
+                icon: "🏡"
+                ---
+                # Household Home
+                Weekly household checklist #home
+                - [x] Book summer ferry
+                - [x] Pay electricity bill
+                - [ ] Confirm Maria for Thursday at 10am
+                - [ ] Pick up extra coffee beans
+                """
+                store.edit("README.md", text: v3)
+                let alexID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+                let caseyID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
+                store.setReviewChanges([
+                    NoteChangeEntry(
+                        id: "rev-3",
+                        timestamp: now.addingTimeInterval(-60 * 18),
+                        authorID: caseyID,
+                        authorName: "Casey",
+                        isLocalDevice: false,
+                        isFolderSync: false,
+                        isRestore: false,
+                        isCurrent: true,
+                        markdown: v3,
+                        previousMarkdown: v2,
+                        addedLines: 2,
+                        removedLines: 2
+                    ),
+                    NoteChangeEntry(
+                        id: "rev-2",
+                        timestamp: now.addingTimeInterval(-60 * 60 * 3),
+                        authorID: alexID,
+                        authorName: "Alex",
+                        isLocalDevice: true,
+                        isFolderSync: false,
+                        isRestore: false,
+                        isCurrent: false,
+                        markdown: v2,
+                        previousMarkdown: v1,
+                        addedLines: 2,
+                        removedLines: 1
+                    ),
+                    NoteChangeEntry(
+                        id: "rev-1",
+                        timestamp: now.addingTimeInterval(-60 * 60 * 28),
+                        authorID: nil,
+                        authorName: "Folder sync",
+                        isLocalDevice: false,
+                        isFolderSync: true,
+                        isRestore: false,
+                        isCurrent: false,
+                        markdown: v1,
+                        previousMarkdown: nil,
+                        addedLines: 8,
+                        removedLines: 0
+                    ),
+                ], for: "README.md")
             }
             return store
         }

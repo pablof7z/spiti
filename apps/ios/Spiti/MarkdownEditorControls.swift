@@ -8,8 +8,22 @@ final class MarkdownTextView: UITextView {
     var indentCommand: (() -> Void)?
     var outdentCommand: (() -> Void)?
     var isOutlineMode = false
+    var interactiveOverlayViews: [UIView] = []
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is UITapGestureRecognizer || gestureRecognizer is UILongPressGestureRecognizer {
+            for overlay in interactiveOverlayViews where !overlay.isHidden && overlay.superview != nil {
+                let point = gestureRecognizer.location(in: overlay)
+                if overlay.bounds.contains(point) {
+                    return false
+                }
+            }
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
 
     override var keyCommands: [UIKeyCommand]? {
+        guard isEditable else { return super.keyCommands }
         var commands = (super.keyCommands ?? []) + [
             UIKeyCommand(title: "Bold", action: #selector(formatBold), input: "b", modifierFlags: .command),
             UIKeyCommand(title: "Bulleted List", action: #selector(formatBullets), input: "8", modifierFlags: [.command, .shift]),
@@ -88,10 +102,8 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
     private var lastEditingWidgetLocation: Int?
     private var lastEditingTodoLinkLocation: Int?
     private var lastWidgetHeights: [Int: CGFloat] = [:]
-
-    private static let markdownImageRegex = try! NSRegularExpression(pattern: #"!\[([^\[\]\r\n]*)\]\(([^)\r\n]+)\)"#)
-    private static let markdownLinkRegex = try! NSRegularExpression(pattern: #"(?<!\!)\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)"#)
-    private static let bareFileLinkRegex = try! NSRegularExpression(pattern: #"(?<!\])\[([^\[\]\r\n]+\.md)\](?!\()"#, options: .caseInsensitive)
+    private var lastTitleLeadingIndent: CGFloat = 0
+    private var lastTitleBottomSpacing: CGFloat = 10
 
     static let linkColor = UIColor { traits in
         traits.userInterfaceStyle == .dark
@@ -188,7 +200,9 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         imageProvider: ((String) -> UIImage?)? = nil,
         isOutlineMode: Bool = false,
         focusedSelection: NSRange? = nil,
-        widgetHeights: [Int: CGFloat] = [:]
+        widgetHeights: [Int: CGFloat] = [:],
+        titleLeadingIndent: CGFloat = 0,
+        titleBottomSpacing: CGFloat = 10
     ) {
         guard textView.markedTextRange == nil else { return }
         let text = textView.text ?? ""
@@ -213,13 +227,15 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         let editingTodoLinkLocation: Int? = {
             guard let sel = focusedSelection else { return nil }
             return rawTodoLinks.first(where: {
-                sel.location >= $0.fullRange.location && sel.location <= NSMaxRange($0.fullRange)
+                sel.location > $0.fullRange.location && sel.location < NSMaxRange($0.fullRange)
             })?.fullRange.location
         }()
 
         let fontChanged = lastFont != font
         let widgetHeightsChanged = lastWidgetHeights != widgetHeights
-        guard changed || fontChanged || lastFocusedListLine != focusedListLine || lastSourcePath != sourcePath || lastAssetTick != assetTick || lastIconsByPath != iconsByPath || lastIsOutlineMode != isOutlineMode || lastEditingWidgetLocation != editingWidgetLocation || lastEditingTodoLinkLocation != editingTodoLinkLocation || widgetHeightsChanged || abs(lastLayoutWidth - availableWidth) > 2 else {
+        let titleLayoutChanged = abs(lastTitleLeadingIndent - titleLeadingIndent) > 0.5
+            || abs(lastTitleBottomSpacing - titleBottomSpacing) > 0.5
+        guard changed || fontChanged || lastFocusedListLine != focusedListLine || lastSourcePath != sourcePath || lastAssetTick != assetTick || lastIconsByPath != iconsByPath || lastIsOutlineMode != isOutlineMode || lastEditingWidgetLocation != editingWidgetLocation || lastEditingTodoLinkLocation != editingTodoLinkLocation || widgetHeightsChanged || titleLayoutChanged || abs(lastLayoutWidth - availableWidth) > 2 else {
             updateTypingAttributes(in: textView, bodyFont: font, titleFont: titleFont)
             return
         }
@@ -234,14 +250,13 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         lastEditingWidgetLocation = editingWidgetLocation
         lastEditingTodoLinkLocation = editingTodoLinkLocation
         lastWidgetHeights = widgetHeights
+        lastTitleLeadingIndent = titleLeadingIndent
+        lastTitleBottomSpacing = titleBottomSpacing
 
         let nsText = text as NSString
-        let allRange = NSRange(location: 0, length: nsText.length)
         let mentionRanges = document.mentionSpans.map(\.range)
         let codeRanges = document.codeSpans.map(\.range)
         let widgetRanges = allWidgets.map(\.fullRange)
-        var detectedLinks: [LinkSpan] = []
-        var detectedImages: [ImageSpan] = []
 
         var renderedWidgets: [WidgetSpan] = []
         var editingWidgets: [EmbeddedWidgetBlock] = []
@@ -256,24 +271,11 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         widgetSpans = renderedWidgets
 
         let excludedForLinks = mentionRanges + codeRanges + fencedCodeRanges + widgetRanges
-        func overlapsExcluded(_ range: NSRange) -> Bool {
-            excludedForLinks.contains { NSIntersectionRange($0, range).length > 0 }
-        }
-
         let detectedTodoLinks = isOutlineMode ? [] : TodoLinkParser.spans(in: text, excluding: excludedForLinks)
         todoLinkSpans = detectedTodoLinks
 
-        func overlapsTodoLink(_ range: NSRange) -> Bool {
-            detectedTodoLinks.contains { NSIntersectionRange($0.fullRange, range).length > 0 }
-        }
-
-        for match in Self.markdownImageRegex.matches(in: text, range: allRange) where !overlapsExcluded(match.range) {
-            let altRange = match.range(at: 1)
-            let targetRange = match.range(at: 2)
-            let alt = altRange.location != NSNotFound ? nsText.substring(with: altRange) : "Photo"
-            let target = nsText.substring(with: targetRange).trimmingCharacters(in: .whitespaces)
-            let resolved = WorkspacePath.resolveAssetLink(target, from: sourcePath)
-            let lineRange = nsText.lineRange(for: NSRange(location: match.range.location, length: 0))
+        let detectedImages: [ImageSpan] = document.imageSpans.map { img in
+            let resolved = WorkspacePath.resolveAssetLink(img.target, from: sourcePath)
             let displayHeight: CGFloat
             if let resolved, let image = imageProvider?(resolved), image.size.width > 0, image.size.height > 0 {
                 let ratio = image.size.height / image.size.width
@@ -281,49 +283,25 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             } else {
                 displayHeight = 140
             }
-            detectedImages.append(ImageSpan(
-                fullRange: match.range,
-                lineRange: lineRange,
-                alt: alt.isEmpty ? "Photo" : alt,
-                target: target,
+            return ImageSpan(
+                fullRange: img.fullRange,
+                lineRange: img.lineRange,
+                alt: img.alt,
+                target: img.target,
                 resolvedAssetPath: resolved,
                 displayHeight: displayHeight
-            ))
+            )
         }
         imageSpans = detectedImages
 
-        func overlapsImage(_ range: NSRange) -> Bool {
-            detectedImages.contains { NSIntersectionRange($0.fullRange, range).length > 0 }
-        }
-
-        for match in Self.markdownLinkRegex.matches(in: text, range: allRange) where !overlapsExcluded(match.range) && !overlapsImage(match.range) && !overlapsTodoLink(match.range) {
-            let labelRange = match.range(at: 1)
-            let targetRange = match.range(at: 2)
-            let target = nsText.substring(with: targetRange).trimmingCharacters(in: .whitespaces)
-            guard !target.hasPrefix("household-member:") else { continue }
-            let lower = target.lowercased()
-            let isExternal = lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("mailto:")
-            let lineRange = nsText.lineRange(for: NSRange(location: match.range.location, length: 0))
-            detectedLinks.append(LinkSpan(
-                fullRange: match.range,
-                labelRange: labelRange,
-                target: target,
-                isExternal: isExternal,
-                lineLocation: lineRange.location
-            ))
-        }
-        for match in Self.bareFileLinkRegex.matches(in: text, range: allRange) where !overlapsExcluded(match.range) && !overlapsImage(match.range) && !overlapsTodoLink(match.range) {
-            guard !detectedLinks.contains(where: { NSIntersectionRange($0.fullRange, match.range).length > 0 }) else { continue }
-            let targetRange = match.range(at: 1)
-            let target = nsText.substring(with: targetRange).trimmingCharacters(in: .whitespaces)
-            let lineRange = nsText.lineRange(for: NSRange(location: match.range.location, length: 0))
-            detectedLinks.append(LinkSpan(
-                fullRange: match.range,
-                labelRange: targetRange,
-                target: target,
-                isExternal: false,
-                lineLocation: lineRange.location
-            ))
+        let detectedLinks: [LinkSpan] = document.linkSpans.map { link in
+            LinkSpan(
+                fullRange: link.fullRange,
+                labelRange: link.labelRange,
+                target: link.target,
+                isExternal: link.isExternal,
+                lineLocation: link.lineLocation
+            )
         }
         linkSpans = detectedLinks
         linkIcons = isOutlineMode ? [:] : Dictionary(detectedLinks.compactMap { link -> (Int, String)? in
@@ -459,16 +437,6 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             storage.removeAttribute(.underlineStyle, range: full)
             storage.removeAttribute(.link, range: full)
 
-            if let titleRange = document.titleLine, NSMaxRange(titleRange) <= storage.length {
-                let titleParagraph = NSMutableParagraphStyle()
-                titleParagraph.lineSpacing = 3
-                titleParagraph.paragraphSpacing = 10
-                storage.addAttributes([
-                    .font: titleFont,
-                    .paragraphStyle: titleParagraph,
-                ], range: titleRange)
-            }
-
             for heading in document.headings where NSMaxRange(heading.line) <= storage.length {
                 let headingStyle: UIFont.TextStyle
                 switch heading.level {
@@ -484,6 +452,18 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
                     .font: headingFont,
                     .paragraphStyle: headingParagraph,
                 ], range: heading.line)
+            }
+
+            if let titleRange = document.leadingTitleRange, NSMaxRange(titleRange) <= storage.length {
+                let titleParagraph = NSMutableParagraphStyle()
+                titleParagraph.lineSpacing = 3
+                titleParagraph.paragraphSpacing = titleBottomSpacing
+                titleParagraph.firstLineHeadIndent = titleLeadingIndent
+                titleParagraph.headIndent = titleLeadingIndent
+                storage.addAttributes([
+                    .font: titleFont,
+                    .paragraphStyle: titleParagraph,
+                ], range: titleRange)
             }
 
             for span in document.boldSpans where NSMaxRange(span.range) <= storage.length {
@@ -720,15 +700,30 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         if let indent = hiddenProseIndentSpans.first(where: { loc >= $0.location && loc < NSMaxRange($0) }) {
             return NSRange(location: NSMaxRange(indent), length: 0)
         }
-        if let link = linkSpans.first(where: { loc > $0.fullRange.location && loc < NSMaxRange($0.fullRange) }) {
-            if loc < link.labelRange.location {
-                return NSRange(location: link.labelRange.location, length: 0)
-            }
-            if loc > NSMaxRange(link.labelRange) {
-                return NSRange(location: NSMaxRange(link.labelRange), length: 0)
-            }
-        }
         return base
+    }
+
+    var deletionContext: NoteMarkdown.DeletionContext {
+        let renderedWidgets = widgetSpans.map {
+            NoteMarkdown.DeletionContext.WidgetRange(fullRange: $0.block.fullRange, lineRange: $0.block.lineRange)
+        }
+        let renderedTodos = todoLinkSpans
+            .filter { lastEditingTodoLinkLocation != $0.fullRange.location }
+            .map(\.fullRange)
+        return NoteMarkdown.DeletionContext(
+            renderedWidgetRanges: renderedWidgets,
+            renderedTodoLinkRanges: renderedTodos,
+            hiddenProseIndentRanges: hiddenProseIndentSpans
+        )
+    }
+
+    func editForChange(in range: NSRange, replacementText text: String, currentSelection: NSRange) -> MarkdownEdit? {
+        document.editForChange(
+            in: range,
+            replacementText: text,
+            currentSelection: currentSelection,
+            context: deletionContext
+        )
     }
 
     func updateTypingAttributes(in textView: UITextView, bodyFont: UIFont? = nil, titleFont: UIFont? = nil) {
@@ -744,7 +739,9 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         if isEmpty {
             let titleParagraph = NSMutableParagraphStyle()
             titleParagraph.lineSpacing = 3
-            titleParagraph.paragraphSpacing = 10
+            titleParagraph.paragraphSpacing = lastTitleBottomSpacing
+            titleParagraph.firstLineHeadIndent = lastTitleLeadingIndent
+            titleParagraph.headIndent = lastTitleLeadingIndent
             textView.typingAttributes = [
                 .font: title,
                 .foregroundColor: UIColor.label,
@@ -753,11 +750,13 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             return
         }
 
-        if let titleRange = document.titleLine,
+        if let titleRange = document.leadingTitleRange,
            selection.location >= titleRange.location && selection.location <= NSMaxRange(titleRange) {
             let titleParagraph = NSMutableParagraphStyle()
             titleParagraph.lineSpacing = 3
-            titleParagraph.paragraphSpacing = 10
+            titleParagraph.paragraphSpacing = lastTitleBottomSpacing
+            titleParagraph.firstLineHeadIndent = lastTitleLeadingIndent
+            titleParagraph.headIndent = lastTitleLeadingIndent
             textView.typingAttributes = [
                 .font: title,
                 .foregroundColor: UIColor.label,
@@ -902,7 +901,8 @@ final class MarkdownGutter: UIView {
         imageProvider: ((String) -> UIImage?)? = nil,
         focusedListLine: Int?,
         in textView: UITextView,
-        isOutlineMode: Bool = false
+        isOutlineMode: Bool = false,
+        isReadOnly: Bool = false
     ) {
         var visibleCheckboxes: Set<Int> = []
         var visibleImages: Set<Int> = []
@@ -988,6 +988,7 @@ final class MarkdownGutter: UIView {
                     }
                 }()
                 if !isOutlineMode,
+                   !isReadOnly,
                    isBulletOrChecklist,
                    focusedListLine == item.line.location,
                    !displayLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1033,7 +1034,7 @@ final class MarkdownGutter: UIView {
                     guard frame.intersects(bounds) else { continue }
                     let location = item.marker.location
                     visibleCheckboxes.insert(location)
-                    updateCheckboxButton(at: location, in: frame, checked: checked, label: displayLabel)
+                    updateCheckboxButton(at: location, in: frame, checked: checked, label: displayLabel, isReadOnly: isReadOnly)
 
                 case .ordered:
                     break
@@ -1097,7 +1098,7 @@ final class MarkdownGutter: UIView {
         if imageCardButtons.values.contains(where: { $0.frame.contains(point) }) {
             return true
         }
-        return checkboxButtons.values.contains { $0.frame.contains(point) }
+        return checkboxButtons.values.contains { $0.isUserInteractionEnabled && $0.frame.contains(point) }
     }
 
     override func draw(_ rect: CGRect) {
@@ -1155,7 +1156,7 @@ final class MarkdownGutter: UIView {
         }
     }
 
-    private func updateCheckboxButton(at location: Int, in rect: CGRect, checked: Bool, label: String) {
+    private func updateCheckboxButton(at location: Int, in rect: CGRect, checked: Bool, label: String, isReadOnly: Bool) {
         let button: UIButton
         if let existing = checkboxButtons[location] {
             button = existing
@@ -1168,6 +1169,7 @@ final class MarkdownGutter: UIView {
             addSubview(button)
             checkboxButtons[location] = button
         }
+        button.isUserInteractionEnabled = !isReadOnly
         let image = checked ? cachedCheckedImage : cachedUncheckedImage
         if button.image(for: .normal) !== image {
             button.setImage(image, for: .normal)
@@ -1177,7 +1179,7 @@ final class MarkdownGutter: UIView {
         if button.accessibilityLabel != targetLabel { button.accessibilityLabel = targetLabel }
         let targetValue = checked ? "Completed" : "Incomplete"
         if button.accessibilityValue != targetValue { button.accessibilityValue = targetValue }
-        let targetHint = checked ? "Marks this item incomplete" : "Marks this item complete"
+        let targetHint: String? = isReadOnly ? nil : (checked ? "Marks this item incomplete" : "Marks this item complete")
         if button.accessibilityHint != targetHint { button.accessibilityHint = targetHint }
         button.accessibilityIdentifier = "Checklist item"
         if button.frame != rect { button.frame = rect }

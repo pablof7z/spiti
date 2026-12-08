@@ -13,6 +13,7 @@ struct TodosView: View {
 
     @State private var filter: TodoFilterState
     @State private var sortOption: TodoSortOption
+    @State private var showingFilterSheet = false
     @State private var didResolveLaunchPerson = false
     @State private var completedUndo: CompletedTodoUndo?
     @State private var undoDismissTask: Task<Void, Never>?
@@ -112,11 +113,10 @@ struct TodosView: View {
                         }
                     }
 
-                    quickFiltersSection(
+                    activeFiltersSection(
                         snapshot: snapshot,
                         matchingCount: matchingCount,
                         pageCount: groups.count,
-                        currentMember: currentMember,
                         personChoices: personChoices
                     )
 
@@ -167,14 +167,19 @@ struct TodosView: View {
         )
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                filterMenu(
-                    snapshot: snapshot,
-                    currentMember: currentMember,
-                    personChoices: personChoices,
-                    showsPersonFilter: showsPersonFilter
-                )
+                filterButton
                 sortMenu
             }
+        }
+        .sheet(isPresented: $showingFilterSheet) {
+            TodosFilterSheet(
+                filter: $filter,
+                snapshot: snapshot,
+                currentMember: currentMember,
+                personChoices: personChoices,
+                showsPersonFilter: showsPersonFilter,
+                scopeLabel: { scopeLabel($0, snapshot: snapshot) }
+            )
         }
         .safeAreaInset(edge: .bottom) {
             if let undo = completedUndo {
@@ -193,120 +198,115 @@ struct TodosView: View {
         }
     }
 
-    // MARK: - Quick Filters & Active Filter Pills
+    // MARK: - Active Filters & Summary
 
     @ViewBuilder
-    private func quickFiltersSection(
+    private func activeFiltersSection(
         snapshot: WorkspaceTodoSnapshot,
         matchingCount: Int,
         pageCount: Int,
-        currentMember: HouseholdMember?,
         personChoices: [(id: UUID, label: String)]
     ) -> some View {
-        let topTags = Array(snapshot.todoTags.prefix(6))
-        let topTagSet = Set(topTags.map(\.tag))
+        let footer = Text(summaryFooterText(
+            matchingCount: matchingCount,
+            totalCount: snapshot.totalOpenCount,
+            pageCount: pageCount
+        ))
+        .font(.footnote)
+        .foregroundStyle(HighContrastTint.secondaryText)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("todos-summary-footer")
 
-        Section {
-            VStack(alignment: .leading, spacing: 10) {
+        if filter.hasFacetFilters {
+            Section {
+                EmptyView()
+            } header: {
                 TagFlowLayout(spacing: 8) {
-                    filterChip(
-                        title: "All",
-                        isSelected: !filter.hasFacetFilters,
-                        accessibilityID: "todos-chip-all"
-                    ) {
-                        filter.due = .all
-                        filter.selectedTag = nil
-                        filter.person = .all
-                        filter.scope = .all
-                        filter.pathPattern = nil
-                        filter.propertyFilters = []
-                    }
-
-                    filterChip(
-                        title: "Due Soon",
-                        isSelected: filter.due == .dueThisWeek,
-                        accessibilityID: "todos-chip-due-soon"
-                    ) {
-                        filter.due = (filter.due == .dueThisWeek) ? .all : .dueThisWeek
-                    }
-
-                    if let me = currentMember {
-                        let isMine = filter.person == .member(me.id)
-                        filterChip(
-                            title: "Mine",
-                            isSelected: isMine,
-                            accessibilityID: "todos-chip-mine"
+                    if filter.due != .all {
+                        ActiveFilterChip(
+                            title: filter.due.chipLabel,
+                            accessibilityID: "todos-active-due"
                         ) {
-                            filter.person = isMine ? .all : .member(me.id)
-                        }
-                    }
-
-                    ForEach(topTags) { tag in
-                        let isSelected = filter.selectedTag == tag.tag
-                        filterChip(
-                            title: "\(tag.display) \(tag.count)",
-                            isSelected: isSelected,
-                            accessibilityID: "todos-chip-tag-\(tag.tag)"
-                        ) {
-                            filter.selectedTag = isSelected ? nil : tag.tag
-                        }
-                    }
-
-                    // Removable active pills for toolbar-selected filters not already represented above
-                    if filter.due == .overdue || filter.due == .hasDueDate {
-                        removableFilterPill(title: filter.due.label, accessibilityID: "todos-active-due") {
                             filter.due = .all
                         }
                     }
 
-                    if let tag = filter.selectedTag, !topTagSet.contains(tag) {
-                        removableFilterPill(title: "#\(tag)", accessibilityID: "todos-active-tag") {
-                            filter.selectedTag = nil
+                    ForEach(filter.sortedSelectedTags, id: \.self) { tag in
+                        ActiveFilterChip(
+                            title: "#\(tag)",
+                            accessibilityID: "todos-active-tag-\(tag)"
+                        ) {
+                            filter.selectedTags.remove(tag)
                         }
                     }
 
                     if case .unassigned = filter.person {
-                        removableFilterPill(title: "Unassigned", accessibilityID: "todos-active-person") {
+                        ActiveFilterChip(
+                            title: "Unassigned",
+                            accessibilityID: "todos-active-person"
+                        ) {
                             filter.person = .all
                         }
-                    } else if case .member(let id) = filter.person, id != currentMember?.id {
+                    } else if case .member(let id) = filter.person {
                         let name = personChoices.first(where: { $0.id == id })?.label ?? "Person"
-                        removableFilterPill(title: "@\(name)", accessibilityID: "todos-active-person") {
+                        ActiveFilterChip(
+                            title: "@\(name)",
+                            accessibilityID: "todos-active-person"
+                        ) {
                             filter.person = .all
                         }
                     }
 
                     if filter.scope != .all {
-                        removableFilterPill(title: scopeLabel(filter.scope, snapshot: snapshot), accessibilityID: "todos-active-scope") {
+                        ActiveFilterChip(
+                            title: scopeLabel(filter.scope, snapshot: snapshot),
+                            accessibilityID: "todos-active-scope"
+                        ) {
                             filter.scope = .all
                         }
                     }
 
                     if let pathPattern = filter.pathPattern {
-                        removableFilterPill(title: pathPattern.chipLabel, accessibilityID: "todos-active-path") {
+                        ActiveFilterChip(
+                            title: pathPattern.chipLabel,
+                            accessibilityID: "todos-active-path"
+                        ) {
                             filter.pathPattern = nil
                         }
                     }
 
                     ForEach(filter.propertyFilters) { prop in
-                        removableFilterPill(title: prop.chipLabel, accessibilityID: "todos-active-prop-\(prop.normalizedKey)") {
+                        ActiveFilterChip(
+                            title: prop.chipLabel,
+                            accessibilityID: "todos-active-prop-\(prop.normalizedKey)"
+                        ) {
                             filter.propertyFilters.removeAll { $0.normalizedKey == prop.normalizedKey }
                         }
                     }
-                }
 
-                Text(summaryFooterText(
-                    matchingCount: matchingCount,
-                    totalCount: snapshot.totalOpenCount,
-                    pageCount: pageCount
-                ))
-                .font(.footnote)
-                .foregroundStyle(HighContrastTint.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("todos-summary-footer")
+                    Button("Clear") {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                            filter.reset()
+                        }
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(HighContrastTint.accent)
+                    .buttonStyle(.borderless)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel("Clear all filters")
+                    .accessibilityIdentifier("todos-active-clear")
+                }
+                .textCase(nil)
+                .padding(.vertical, 2)
+            } footer: {
+                footer
             }
-            .padding(.vertical, 2)
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+        } else {
+            Section {
+                EmptyView()
+            } footer: {
+                footer
+            }
         }
     }
 
@@ -318,192 +318,11 @@ struct TodosView: View {
         return "\(totalCount) open across \(pageCount) \(pageWord) · Sorted by \(sortOption.label)"
     }
 
-    private func filterChip(
-        title: String,
-        isSelected: Bool,
-        accessibilityID: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    Capsule()
-                        .fill(isSelected ? HighContrastTint.accent : Color(.secondarySystemFill))
-                )
-                .foregroundStyle(isSelected ? Color.white : Color(.label))
-        }
-        .buttonStyle(.plain)
-        .frame(minHeight: 44)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityIdentifier(accessibilityID)
-    }
+    // MARK: - Toolbar Controls
 
-    private func removableFilterPill(
-        title: String,
-        accessibilityID: String,
-        onRemove: @escaping () -> Void
-    ) -> some View {
+    private var filterButton: some View {
         Button {
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
-                onRemove()
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(title)
-                Image(systemName: "xmark")
-                    .font(.caption2.weight(.bold))
-            }
-            .font(.footnote.weight(.semibold))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Capsule().fill(HighContrastTint.accent))
-            .foregroundStyle(Color.white)
-        }
-        .buttonStyle(.plain)
-        .frame(minHeight: 44)
-        .accessibilityLabel("Remove \(title) filter")
-        .accessibilityIdentifier(accessibilityID)
-    }
-
-    // MARK: - Toolbar Menus
-
-    private func filterMenu(
-        snapshot: WorkspaceTodoSnapshot,
-        currentMember: HouseholdMember?,
-        personChoices: [(id: UUID, label: String)],
-        showsPersonFilter: Bool
-    ) -> some View {
-        Menu {
-            Menu("Due") {
-                ForEach(TodoDueFilter.allCases) { option in
-                    Button {
-                        filter.due = option
-                    } label: {
-                        if filter.due == option {
-                            Label(option.label, systemImage: "checkmark")
-                        } else {
-                            Text(option.label)
-                        }
-                    }
-                }
-            }
-
-            if showsPersonFilter {
-                Menu("Person") {
-                    Button {
-                        filter.person = .all
-                    } label: {
-                        if filter.person == .all {
-                            Label("Anyone", systemImage: "checkmark")
-                        } else {
-                            Text("Anyone")
-                        }
-                    }
-
-                    if let me = currentMember {
-                        Button {
-                            filter.person = .member(me.id)
-                        } label: {
-                            let label = "Mine (\(me.name))"
-                            if filter.person == .member(me.id) {
-                                Label(label, systemImage: "checkmark")
-                            } else {
-                                Text(label)
-                            }
-                        }
-                    }
-
-                    ForEach(personChoices.filter { $0.id != currentMember?.id }, id: \.id) { choice in
-                        Button {
-                            filter.person = .member(choice.id)
-                        } label: {
-                            if filter.person == .member(choice.id) {
-                                Label(choice.label, systemImage: "checkmark")
-                            } else {
-                                Text(choice.label)
-                            }
-                        }
-                    }
-
-                    Divider()
-
-                    Button {
-                        filter.person = .unassigned
-                    } label: {
-                        if filter.person == .unassigned {
-                            Label("Unassigned", systemImage: "checkmark")
-                        } else {
-                            Text("Unassigned")
-                        }
-                    }
-                }
-            }
-
-            if !snapshot.todoTags.isEmpty {
-                Menu("Tag") {
-                    Button {
-                        filter.selectedTag = nil
-                    } label: {
-                        if filter.selectedTag == nil {
-                            Label("Any Tag", systemImage: "checkmark")
-                        } else {
-                            Text("Any Tag")
-                        }
-                    }
-
-                    ForEach(snapshot.todoTags) { tag in
-                        Button {
-                            filter.selectedTag = tag.tag
-                        } label: {
-                            let label = "\(tag.display) (\(tag.count))"
-                            if filter.selectedTag == tag.tag {
-                                Label(label, systemImage: "checkmark")
-                            } else {
-                                Text(label)
-                            }
-                        }
-                    }
-                }
-            }
-
-            Menu("Scope") {
-                scopeMenuItem(label: "All Pages", scope: .all)
-                scopeMenuItem(label: "Notes Only", scope: .notesOnly)
-                scopeMenuItem(label: "Contacts Only", scope: .contactsOnly)
-
-                if !snapshot.todoFolders.isEmpty {
-                    Divider()
-                    ForEach(snapshot.todoFolders, id: \.self) { folder in
-                        scopeMenuItem(label: "Folder: \(folder)", scope: .folder(folder))
-                    }
-                }
-
-                if !snapshot.todoPages.isEmpty {
-                    Divider()
-                    Menu("Page") {
-                        ForEach(snapshot.todoPages) { page in
-                            scopeMenuItem(label: "\(page.title) (\(page.count))", scope: .page(page.path))
-                        }
-                    }
-                }
-            }
-
-            if filter.hasFacetFilters {
-                Divider()
-                Button(role: .destructive) {
-                    filter.due = .all
-                    filter.selectedTag = nil
-                    filter.person = .all
-                    filter.scope = .all
-                    filter.pathPattern = nil
-                    filter.propertyFilters = []
-                } label: {
-                    Label("Reset Filters", systemImage: "xmark.circle")
-                }
-            }
+            showingFilterSheet = true
         } label: {
             Label(
                 "Filter",
@@ -512,20 +331,9 @@ struct TodosView: View {
                     : "line.3.horizontal.decrease.circle"
             )
         }
+        .tint(filter.hasFacetFilters ? HighContrastTint.accent : nil)
         .accessibilityValue(filter.hasFacetFilters ? "\(filter.activeFacetCount) active" : "None")
         .accessibilityIdentifier("todos-filter-button")
-    }
-
-    private func scopeMenuItem(label: String, scope: TodoScopeFilter) -> some View {
-        Button {
-            filter.scope = scope
-        } label: {
-            if filter.scope == scope {
-                Label(label, systemImage: "checkmark")
-            } else {
-                Text(label)
-            }
-        }
     }
 
     private var sortMenu: some View {
@@ -862,5 +670,213 @@ struct TodosView: View {
             return snapshot.todoPages.first(where: { $0.path.caseInsensitiveCompare(path) == .orderedSame })?.title
                 ?? WorkspacePath.displayName(for: path)
         }
+    }
+}
+
+private struct TodosFilterSheet: View {
+    @Binding var filter: TodoFilterState
+    let snapshot: WorkspaceTodoSnapshot
+    let currentMember: HouseholdMember?
+    let personChoices: [(id: UUID, label: String)]
+    let showsPersonFilter: Bool
+    let scopeLabel: (TodoScopeFilter) -> String
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !snapshot.todoTags.isEmpty {
+                    Section("Tags") {
+                        ForEach(snapshot.todoTags) { tag in
+                            let isSelected = filter.selectedTags.contains(tag.tag)
+                            TagCheckboxRow(
+                                tagSummary: tag,
+                                isSelected: isSelected,
+                                accessibilityID: "todos-filter-tag-\(tag.tag)"
+                            ) {
+                                if isSelected {
+                                    filter.selectedTags.remove(tag.tag)
+                                } else {
+                                    filter.selectedTags.insert(tag.tag)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("Due") {
+                    ForEach(TodoDueFilter.allCases) { option in
+                        checkmarkRow(
+                            title: option.label,
+                            isSelected: filter.due == option,
+                            accessibilityID: "todos-filter-due-\(option.rawValue)"
+                        ) {
+                            filter.due = option
+                        }
+                    }
+                }
+
+                if showsPersonFilter {
+                    Section("Person") {
+                        checkmarkRow(
+                            title: "Anyone",
+                            isSelected: filter.person == .all,
+                            accessibilityID: "todos-filter-person-all"
+                        ) {
+                            filter.person = .all
+                        }
+
+                        if let me = currentMember {
+                            checkmarkRow(
+                                title: "Mine (\(me.name))",
+                                isSelected: filter.person == .member(me.id),
+                                accessibilityID: "todos-filter-person-mine"
+                            ) {
+                                filter.person = .member(me.id)
+                            }
+                        }
+
+                        ForEach(personChoices.filter { $0.id != currentMember?.id }, id: \.id) { choice in
+                            checkmarkRow(
+                                title: choice.label,
+                                isSelected: filter.person == .member(choice.id),
+                                accessibilityID: "todos-filter-person-\(choice.id.uuidString)"
+                            ) {
+                                filter.person = .member(choice.id)
+                            }
+                        }
+
+                        checkmarkRow(
+                            title: "Unassigned",
+                            isSelected: filter.person == .unassigned,
+                            accessibilityID: "todos-filter-person-unassigned"
+                        ) {
+                            filter.person = .unassigned
+                        }
+                    }
+                }
+
+                Section("Scope") {
+                    checkmarkRow(
+                        title: "All Pages",
+                        isSelected: filter.scope == .all,
+                        accessibilityID: "todos-filter-scope-all"
+                    ) {
+                        filter.scope = .all
+                    }
+                    checkmarkRow(
+                        title: "Notes Only",
+                        isSelected: filter.scope == .notesOnly,
+                        accessibilityID: "todos-filter-scope-notes"
+                    ) {
+                        filter.scope = .notesOnly
+                    }
+                    checkmarkRow(
+                        title: "Contacts Only",
+                        isSelected: filter.scope == .contactsOnly,
+                        accessibilityID: "todos-filter-scope-contacts"
+                    ) {
+                        filter.scope = .contactsOnly
+                    }
+
+                    ForEach(snapshot.todoFolders, id: \.self) { folder in
+                        checkmarkRow(
+                            title: "Folder: \(folder)",
+                            isSelected: filter.scope == .folder(folder),
+                            accessibilityID: "todos-filter-scope-folder-\(folder)"
+                        ) {
+                            filter.scope = .folder(folder)
+                        }
+                    }
+
+                    if !snapshot.todoPages.isEmpty {
+                        NavigationLink {
+                            List {
+                                ForEach(snapshot.todoPages) { page in
+                                    checkmarkRow(
+                                        title: "\(page.title) (\(page.count))",
+                                        isSelected: filter.scope == .page(page.path),
+                                        accessibilityID: "todos-filter-scope-page-\(page.path)"
+                                    ) {
+                                        filter.scope = .page(page.path)
+                                    }
+                                }
+                            }
+                            .listStyle(.insetGrouped)
+                            .navigationTitle("Page")
+                            .navigationBarTitleDisplayMode(.inline)
+                        } label: {
+                            HStack {
+                                Text("Page")
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                if case .page = filter.scope {
+                                    Text(scopeLabel(filter.scope))
+                                        .foregroundStyle(HighContrastTint.secondaryText)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .frame(minHeight: 44)
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("Filter Todos")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Reset") {
+                        filter.due = .all
+                        filter.selectedTags = []
+                        filter.person = .all
+                        filter.scope = .all
+                        filter.pathPattern = nil
+                        filter.propertyFilters = []
+                    }
+                    .disabled(!filter.hasFacetFilters)
+                    .accessibilityIdentifier("todos-filter-reset")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                    .accessibilityIdentifier("filter-sheet-done")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func checkmarkRow(
+        title: String,
+        isSelected: Bool,
+        accessibilityID: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Text(title)
+                    .font(.body.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(HighContrastTint.accent)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier(accessibilityID)
     }
 }

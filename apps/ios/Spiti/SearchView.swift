@@ -3,7 +3,7 @@ import SwiftUI
 struct WorkspaceSearchView: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var query: String
-    @Binding var selectedTag: String?
+    @Binding var selectedTags: Set<String>
     @Binding var pendingFocus: Bool
     var usesBottomSearchTabPlacement: Bool = false
     let onSelectPath: (String) -> Void
@@ -11,11 +11,12 @@ struct WorkspaceSearchView: View {
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var isSearchFieldPresented = false
+    @State private var showingTagFilter = false
 
     init(
         store: WorkspaceStore,
         query: Binding<String>,
-        selectedTag: Binding<String?>,
+        selectedTags: Binding<Set<String>>,
         pendingFocus: Binding<Bool> = .constant(false),
         usesBottomSearchTabPlacement: Bool = false,
         onSelectPath: @escaping (String) -> Void,
@@ -23,7 +24,7 @@ struct WorkspaceSearchView: View {
     ) {
         self.store = store
         self._query = query
-        self._selectedTag = selectedTag
+        self._selectedTags = selectedTags
         self._pendingFocus = pendingFocus
         self.usesBottomSearchTabPlacement = usesBottomSearchTabPlacement
         self.onSelectPath = onSelectPath
@@ -33,12 +34,42 @@ struct WorkspaceSearchView: View {
     var body: some View {
         let _ = store.revisionTick
         let index = store.index
-        let results = index.search(query: query, selectedTag: selectedTag, contactsOnly: false) {
+        let results = index.search(query: query, selectedTags: selectedTags, contactsOnly: false) {
             store.text(for: $0)
         }
-        let hasActiveFilter = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedTag != nil
+        let hasActiveFilter = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !selectedTags.isEmpty
+        let sortedSelectedTags = selectedTags.sorted()
 
         List {
+            if !sortedSelectedTags.isEmpty {
+                Section {
+                    EmptyView()
+                } header: {
+                    TagFlowLayout(spacing: 8) {
+                        ForEach(sortedSelectedTags, id: \.self) { tag in
+                            ActiveFilterChip(
+                                title: "#\(tag)",
+                                accessibilityID: "search-active-tag-\(tag)"
+                            ) {
+                                selectedTags.remove(tag)
+                            }
+                        }
+
+                        Button("Clear") {
+                            selectedTags.removeAll()
+                        }
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(HighContrastTint.accent)
+                        .buttonStyle(.borderless)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityLabel("Clear tag filters")
+                        .accessibilityIdentifier("search-active-clear")
+                    }
+                    .textCase(nil)
+                    .padding(.vertical, 2)
+                }
+            }
+
             if !hasActiveFilter, let onOpenTodos {
                 let openCount = index.todos.totalOpenCount
                 Section {
@@ -90,46 +121,14 @@ struct WorkspaceSearchView: View {
                 }
             }
 
-            if !index.allTags.isEmpty {
-                Section {
-                    TagFlowLayout(spacing: 8) {
-                        ForEach(index.allTags) { tagSummary in
-                            let isSelected = selectedTag == tagSummary.tag
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.16)) {
-                                    selectedTag = isSelected ? nil : tagSummary.tag
-                                }
-                            } label: {
-                                Text("\(tagSummary.display) \(tagSummary.count)")
-                                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        Capsule()
-                                            .fill(isSelected ? HighContrastTint.accent : Color(.secondarySystemFill))
-                                    )
-                                    .foregroundStyle(isSelected ? Color.white : Color(.label))
-                            }
-                            .buttonStyle(.plain)
-                            .frame(minHeight: 44)
-                            .accessibilityLabel(tagSummary.display)
-                            .accessibilityValue("\(tagSummary.count) \(tagSummary.count == 1 ? "entry" : "entries")")
-                            .accessibilityAddTraits(isSelected ? .isSelected : [])
-                            .accessibilityIdentifier("search-tag-\(tagSummary.tag)")
-                        }
-                    }
-                    .padding(.vertical, 2)
-                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                } header: {
-                    Text("Tags")
-                        .foregroundStyle(HighContrastTint.secondaryText)
-                }
-            }
-
             if hasActiveFilter {
                 Section {
                     if results.isEmpty {
-                        ContentUnavailableView.search(text: selectedTag.map { "#\($0) \(query)".trimmingCharacters(in: .whitespaces) } ?? query)
+                        let tagPrefix = sortedSelectedTags.map { "#\($0)" }.joined(separator: " ")
+                        let searchSummary = [tagPrefix, query]
+                            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                            .joined(separator: " ")
+                        ContentUnavailableView.search(text: searchSummary)
                             .listRowBackground(Color.clear)
                     } else {
                         ForEach(results) { entry in
@@ -170,16 +169,32 @@ struct WorkspaceSearchView: View {
             usesBottomSearchTabPlacement: usesBottomSearchTabPlacement
         ))
         .toolbar {
-            if selectedTag != nil {
+            if !index.allTags.isEmpty || !selectedTags.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        selectedTag = nil
+                        showingTagFilter = true
                     } label: {
-                        Label("Clear tag", systemImage: "xmark.circle")
+                        Label(
+                            "Filter",
+                            systemImage: selectedTags.isEmpty
+                                ? "line.3.horizontal.decrease.circle"
+                                : "line.3.horizontal.decrease.circle.fill"
+                        )
                     }
-                    .accessibilityIdentifier("search-clear-tag")
+                    .tint(selectedTags.isEmpty ? nil : HighContrastTint.accent)
+                    .accessibilityValue(selectedTags.isEmpty ? "None" : "\(selectedTags.count) selected")
+                    .accessibilityIdentifier("search-filter-button")
                 }
             }
+        }
+        .sheet(isPresented: $showingTagFilter) {
+            TagFilterSheet(
+                title: "Filter by Tags",
+                tags: index.allTags,
+                selectedTags: $selectedTags,
+                tagAccessibilityIDPrefix: "search-tag-",
+                clearAccessibilityID: "search-filter-clear"
+            )
         }
         .onAppear {
             if pendingFocus {
@@ -193,6 +208,163 @@ struct WorkspaceSearchView: View {
                 isSearchFieldPresented = true
             }
         }
+    }
+}
+
+struct TagCheckboxRow: View {
+    let tagSummary: WorkspaceTagSummary
+    let isSelected: Bool
+    let accessibilityID: String
+    let onToggle: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Button(action: onToggle) {
+            Group {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            checkboxImage
+                            Text(tagSummary.display)
+                                .font(.body.weight(isSelected ? .semibold : .regular))
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text("\(tagSummary.count) \(tagSummary.count == 1 ? "item" : "items")")
+                            .font(.subheadline)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    HStack(spacing: 12) {
+                        checkboxImage
+                        Text(tagSummary.display)
+                            .font(.body.weight(isSelected ? .semibold : .regular))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Text("\(tagSummary.count)")
+                            .font(.subheadline)
+                            .monospacedDigit()
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                            .fixedSize(horizontal: true, vertical: true)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(tagSummary.display)
+        .accessibilityValue("\(isSelected ? "Selected" : "Not selected"), \(tagSummary.count) \(tagSummary.count == 1 ? "item" : "items")")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier(accessibilityID)
+    }
+
+    private var checkboxImage: some View {
+        Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+            .font(.title3)
+            .foregroundStyle(isSelected ? HighContrastTint.accent : HighContrastTint.secondaryText)
+            .accessibilityHidden(true)
+    }
+}
+
+struct TagFilterSheet: View {
+    let title: String
+    let tags: [WorkspaceTagSummary]
+    @Binding var selectedTags: Set<String>
+    let tagAccessibilityIDPrefix: String
+    let clearAccessibilityID: String
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if tags.isEmpty {
+                    ContentUnavailableView(
+                        "No Tags",
+                        systemImage: "tag",
+                        description: Text("Add #tags to filter items here.")
+                    )
+                } else {
+                    List {
+                        Section {
+                            ForEach(tags) { tagSummary in
+                                let isSelected = selectedTags.contains(tagSummary.tag)
+                                TagCheckboxRow(
+                                    tagSummary: tagSummary,
+                                    isSelected: isSelected,
+                                    accessibilityID: "\(tagAccessibilityIDPrefix)\(tagSummary.tag)"
+                                ) {
+                                    if isSelected {
+                                        selectedTags.remove(tagSummary.tag)
+                                    } else {
+                                        selectedTags.insert(tagSummary.tag)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Clear") {
+                        selectedTags.removeAll()
+                    }
+                    .disabled(selectedTags.isEmpty)
+                    .accessibilityIdentifier(clearAccessibilityID)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                    .accessibilityIdentifier("filter-sheet-done")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+struct ActiveFilterChip: View {
+    let title: String
+    let accessibilityID: String
+    let onRemove: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                onRemove()
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(title)
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.bold))
+            }
+            .font(.footnote.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(HighContrastTint.accent))
+            .foregroundStyle(Color.white)
+        }
+        .buttonStyle(.borderless)
+        .frame(minHeight: 44)
+        .contentShape(Capsule())
+        .accessibilityLabel("Remove \(title) filter")
+        .accessibilityIdentifier(accessibilityID)
     }
 }
 

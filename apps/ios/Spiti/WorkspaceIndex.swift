@@ -289,19 +289,38 @@ struct WorkspaceIndex {
         contactsOnly: Bool = false,
         textForPath: (String) -> String
     ) -> [WorkspaceEntrySummary] {
+        let tags: Set<String> = selectedTag.map { [$0] } ?? []
+        return search(
+            query: query,
+            selectedTags: tags,
+            contactsOnly: contactsOnly,
+            textForPath: textForPath
+        )
+    }
+
+    func search(
+        query: String,
+        selectedTags: Set<String>,
+        contactsOnly: Bool = false,
+        textForPath: (String) -> String
+    ) -> [WorkspaceEntrySummary] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedTag = selectedTag?.trimmingCharacters(in: CharacterSet(charactersIn: "# ")).lowercased()
+        let normalizedTags = Set(
+            selectedTags
+                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "# ")).lowercased() }
+                .filter { !$0.isEmpty }
+        )
         let queryTag = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()).lowercased() : nil
         let typoQuery = TypoQuery(trimmed)
 
         return entries
             .compactMap { entry -> (entry: WorkspaceEntrySummary, literal: Bool)? in
                 if contactsOnly && !entry.isContact { return nil }
-                if let tag = normalizedTag, !tag.isEmpty, !entry.tags.contains(tag) {
+                if !normalizedTags.isEmpty && normalizedTags.isDisjoint(with: entry.tags) {
                     return nil
                 }
                 if trimmed.isEmpty {
-                    return normalizedTag != nil || contactsOnly ? (entry, true) : nil
+                    return !normalizedTags.isEmpty || contactsOnly ? (entry, true) : nil
                 }
                 if let queryTag, !queryTag.isEmpty, entry.tags.contains(where: { $0.contains(queryTag) }) {
                     return (entry, true)

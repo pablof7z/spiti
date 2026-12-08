@@ -23,6 +23,35 @@ final class NoteDocumentTests: XCTestCase {
         XCTAssertEqual(try NoteDocument(unpinned).settingIcon(nil), original)
     }
 
+    func testLockFrontmatterTogglesTrueAndFalseAndPreservesContent() throws {
+        let plain = "# House Rules\n- [ ] Check gas valve\n"
+        XCTAssertFalse(NoteDocument(plain).isLocked)
+
+        let locked = try NoteDocument(plain).settingLocked(true)
+        XCTAssertEqual(locked, "---\nlock: true\n---\n" + plain)
+        let lockedDoc = NoteDocument(locked)
+        XCTAssertTrue(lockedDoc.isLocked)
+        XCTAssertFalse(lockedDoc.hasUnsupportedProperties)
+        XCTAssertTrue(lockedDoc.customProperties.isEmpty)
+        XCTAssertEqual(lockedDoc.body, plain)
+        XCTAssertThrowsError(try lockedDoc.settingProperty(key: "lock", value: "true")) {
+            XCTAssertEqual($0 as? NoteDocument.EditError, .reservedKey)
+        }
+
+        let unlocked = try lockedDoc.settingLocked(false)
+        XCTAssertEqual(unlocked, "---\nlock: false\n---\n" + plain)
+        let unlockedDoc = NoteDocument(unlocked)
+        XCTAssertFalse(unlockedDoc.isLocked)
+        XCTAssertFalse(unlockedDoc.hasUnsupportedProperties)
+        XCTAssertEqual(unlockedDoc.body, plain)
+
+        let existing = "---\r\ndue: 2027-01-15\r\nLock: false\r\n---\r\n# Plan\r\n"
+        let relocked = try NoteDocument(existing).settingLocked(true)
+        XCTAssertEqual(relocked, "---\r\ndue: 2027-01-15\r\nLock: true\r\n---\r\n# Plan\r\n")
+        XCTAssertTrue(NoteDocument(relocked).isLocked)
+        XCTAssertEqual(NoteDocument(relocked).dueDateString, "2027-01-15")
+    }
+
     func testPlainNoteUsesTheWholeBodyAndAcceptsAProperty() throws {
         let body = "Groceries 🥛\r\nMilk\r\n"
         let plain = NoteDocument(body)
