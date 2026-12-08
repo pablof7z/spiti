@@ -181,6 +181,7 @@ final class BlockNoteEditorController: UIViewController,
         placeholderLabel.isAccessibilityElement = false
 
         view.addSubview(textView)
+        setContentScrollView(textView, for: .all)
         view.addSubview(placeholderLabel)
         view.addSubview(markerOverlay)
         view.addSubview(gutter)

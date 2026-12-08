@@ -775,6 +775,7 @@ struct WorkspaceDocumentScreen: View {
                 }
             }
         )
+        .ignoresSafeArea(.container, edges: .bottom)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 if isOutlineMode {
