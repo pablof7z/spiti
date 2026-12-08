@@ -1,19 +1,33 @@
 import SwiftUI
 
-struct WorkspaceSearchSheet: View {
+struct WorkspaceSearchView: View {
     @ObservedObject var store: WorkspaceStore
-    let initialTag: String?
+    @Binding var query: String
+    @Binding var selectedTag: String?
+    @Binding var pendingFocus: Bool
+    var usesBottomSearchTabPlacement: Bool = false
     let onSelectPath: (String) -> Void
+    let onOpenTodos: (() -> Void)?
 
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-    @State private var selectedTag: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var isSearchFieldPresented = false
 
-    init(store: WorkspaceStore, initialTag: String? = nil, onSelectPath: @escaping (String) -> Void) {
+    init(
+        store: WorkspaceStore,
+        query: Binding<String>,
+        selectedTag: Binding<String?>,
+        pendingFocus: Binding<Bool> = .constant(false),
+        usesBottomSearchTabPlacement: Bool = false,
+        onSelectPath: @escaping (String) -> Void,
+        onOpenTodos: (() -> Void)? = nil
+    ) {
         self.store = store
-        self.initialTag = initialTag
+        self._query = query
+        self._selectedTag = selectedTag
+        self._pendingFocus = pendingFocus
+        self.usesBottomSearchTabPlacement = usesBottomSearchTabPlacement
         self.onSelectPath = onSelectPath
-        _selectedTag = State(initialValue: initialTag)
+        self.onOpenTodos = onOpenTodos
     }
 
     var body: some View {
@@ -24,100 +38,188 @@ struct WorkspaceSearchSheet: View {
         }
         let hasActiveFilter = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedTag != nil
 
-        NavigationStack {
-            List {
-                if !index.allTags.isEmpty {
-                    Section {
-                        TagFlowLayout(spacing: 8) {
-                            ForEach(index.allTags) { tagSummary in
-                                let isSelected = selectedTag == tagSummary.tag
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.16)) {
-                                        selectedTag = isSelected ? nil : tagSummary.tag
+        List {
+            if !hasActiveFilter, let onOpenTodos {
+                let openCount = index.todos.totalOpenCount
+                Section {
+                    Button {
+                        onOpenTodos()
+                    } label: {
+                        Group {
+                            if typeSize.isAccessibilitySize {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "checklist")
+                                            .font(.body)
+                                            .foregroundStyle(Color.spitiAccent)
+                                            .accessibilityHidden(true)
+                                        Text("Todos")
+                                            .font(.headline)
+                                            .foregroundStyle(.primary)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
-                                } label: {
-                                    Text("\(tagSummary.display) \(tagSummary.count)")
-                                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
-                                        .background(
-                                            Capsule()
-                                                .fill(isSelected ? HighContrastTint.accent : Color(.secondarySystemFill))
-                                        )
-                                        .foregroundStyle(isSelected ? Color.white : Color(.label))
+                                    Text("\(openCount) open")
+                                        .font(.subheadline)
+                                        .foregroundStyle(HighContrastTint.secondaryText)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
-                                .buttonStyle(.plain)
-                                .frame(minHeight: 44)
-                                .accessibilityLabel(tagSummary.display)
-                                .accessibilityValue("\(tagSummary.count) \(tagSummary.count == 1 ? "entry" : "entries")")
-                                .accessibilityAddTraits(isSelected ? .isSelected : [])
-                                .accessibilityIdentifier("search-tag-\(tagSummary.tag)")
+                            } else {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "checklist")
+                                        .font(.body)
+                                        .foregroundStyle(Color.spitiAccent)
+                                        .accessibilityHidden(true)
+                                    Text("Todos")
+                                        .font(.headline)
+                                        .foregroundStyle(.primary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 8)
+                                    Text("\(openCount)")
+                                        .font(.subheadline)
+                                        .foregroundStyle(HighContrastTint.secondaryText)
+                                        .fixedSize(horizontal: true, vertical: true)
+                                }
                             }
                         }
-                        .padding(.vertical, 2)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                    } header: {
-                        Text("Tags")
-                            .foregroundStyle(HighContrastTint.secondaryText)
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("search-quick-todos")
                 }
+            }
 
-                if hasActiveFilter {
-                    Section {
-                        if results.isEmpty {
-                            ContentUnavailableView.search(text: selectedTag.map { "#\($0) \(query)".trimmingCharacters(in: .whitespaces) } ?? query)
-                                .listRowBackground(Color.clear)
-                        } else {
-                            ForEach(results) { entry in
-                                Button {
-                                    dismiss()
-                                    onSelectPath(entry.path)
-                                } label: {
-                                    WorkspaceEntryRow(entry: entry)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("search-result-\(entry.path)")
-                            }
-                        }
-                    } header: {
-                        Text(results.isEmpty ? "Results" : "Results (\(results.count))")
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                    }
-                } else {
-                    Section {
-                        ForEach(index.recentItems(limit: 12)) { entry in
+            if !index.allTags.isEmpty {
+                Section {
+                    TagFlowLayout(spacing: 8) {
+                        ForEach(index.allTags) { tagSummary in
+                            let isSelected = selectedTag == tagSummary.tag
                             Button {
-                                dismiss()
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    selectedTag = isSelected ? nil : tagSummary.tag
+                                }
+                            } label: {
+                                Text("\(tagSummary.display) \(tagSummary.count)")
+                                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        Capsule()
+                                            .fill(isSelected ? HighContrastTint.accent : Color(.secondarySystemFill))
+                                    )
+                                    .foregroundStyle(isSelected ? Color.white : Color(.label))
+                            }
+                            .buttonStyle(.plain)
+                            .frame(minHeight: 44)
+                            .accessibilityLabel(tagSummary.display)
+                            .accessibilityValue("\(tagSummary.count) \(tagSummary.count == 1 ? "entry" : "entries")")
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                            .accessibilityIdentifier("search-tag-\(tagSummary.tag)")
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                } header: {
+                    Text("Tags")
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                }
+            }
+
+            if hasActiveFilter {
+                Section {
+                    if results.isEmpty {
+                        ContentUnavailableView.search(text: selectedTag.map { "#\($0) \(query)".trimmingCharacters(in: .whitespaces) } ?? query)
+                            .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(results) { entry in
+                            Button {
                                 onSelectPath(entry.path)
                             } label: {
                                 WorkspaceEntryRow(entry: entry)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityIdentifier("search-result-\(entry.path)")
                         }
-                    } header: {
-                        Text("Recent")
-                            .foregroundStyle(HighContrastTint.secondaryText)
                     }
+                } header: {
+                    Text(results.isEmpty ? "Results" : "Results (\(results.count))")
+                        .foregroundStyle(HighContrastTint.secondaryText)
                 }
-            }
-            .listStyle(.insetGrouped)
-            .navigationTitle("Search")
-            .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Notes, contacts, or #tags")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                }
-                if selectedTag != nil {
-                    ToolbarItem(placement: .topBarTrailing) {
+            } else {
+                Section {
+                    ForEach(index.recentItems(limit: 12)) { entry in
                         Button {
-                            selectedTag = nil
+                            onSelectPath(entry.path)
                         } label: {
-                            Label("Clear tag", systemImage: "xmark.circle")
+                            WorkspaceEntryRow(entry: entry)
                         }
+                        .buttonStyle(.plain)
                     }
+                } header: {
+                    Text("Recent")
+                        .foregroundStyle(HighContrastTint.secondaryText)
                 }
             }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Search")
+        .modifier(SearchTitleAndFieldModifier(
+            query: $query,
+            isSearchFieldPresented: $isSearchFieldPresented,
+            usesBottomSearchTabPlacement: usesBottomSearchTabPlacement
+        ))
+        .toolbar {
+            if selectedTag != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        selectedTag = nil
+                    } label: {
+                        Label("Clear tag", systemImage: "xmark.circle")
+                    }
+                    .accessibilityIdentifier("search-clear-tag")
+                }
+            }
+        }
+        .onAppear {
+            if pendingFocus {
+                pendingFocus = false
+                isSearchFieldPresented = true
+            }
+        }
+        .onChange(of: pendingFocus) { _, shouldFocus in
+            if shouldFocus {
+                pendingFocus = false
+                isSearchFieldPresented = true
+            }
+        }
+    }
+}
+
+private struct SearchTitleAndFieldModifier: ViewModifier {
+    @Binding var query: String
+    @Binding var isSearchFieldPresented: Bool
+    let usesBottomSearchTabPlacement: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if usesBottomSearchTabPlacement {
+            content
+                .searchable(
+                    text: $query,
+                    isPresented: $isSearchFieldPresented,
+                    placement: .automatic,
+                    prompt: "Notes, contacts, or #tags"
+                )
+        } else {
+            content
+                .navigationBarTitleDisplayMode(.inline)
+                .searchable(
+                    text: $query,
+                    isPresented: $isSearchFieldPresented,
+                    placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: "Notes, contacts, or #tags"
+                )
         }
     }
 }

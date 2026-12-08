@@ -2,18 +2,18 @@ import SwiftUI
 
 enum WorkspaceSidebarSelection: Hashable {
     case home
-    case notesRoot
     case contacts
+    case search
     case note(path: String)
     case newDraft(directory: String)
 
     var activeNotePath: String? {
         switch self {
-        case .notesRoot:
+        case .home:
             return WorkspacePath.rootReadme
         case .note(let path):
             return path
-        case .home, .contacts, .newDraft:
+        case .contacts, .search, .newDraft:
             return nil
         }
     }
@@ -23,10 +23,14 @@ struct WorkspaceSplitView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @Binding var selection: WorkspaceSidebarSelection?
+    @Binding var detailNavPath: [WorkspaceDestination]
     @Binding var contactsNavPath: [WorkspaceDestination]
     @Binding var pendingAutoFocusPath: String?
+    @Binding var searchQuery: String
+    @Binding var searchSelectedTag: String?
+    @Binding var pendingSearchFocus: Bool
     let onShowSettings: () -> Void
-    let onShowSearch: (String?) -> Void
+    let onShowSearch: (String?, Bool) -> Void
     let onOpenEntry: (String) -> Void
     let onCreateNote: (String) -> Void
     let onSelectHistoryTarget: (WorkspaceSidebarSelection) -> Void
@@ -55,6 +59,7 @@ struct WorkspaceSplitView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .onChange(of: selection) { _, newValue in
+            detailNavPath = []
             expandAncestorsIfNeeded(for: newValue, in: tree)
         }
         .onChange(of: store.revisionTick) { _, _ in
@@ -68,11 +73,20 @@ struct WorkspaceSplitView: View {
     private func sidebar(tree: [WorkspaceSidebarNode]) -> some View {
         WorkspaceSidebarOutlineView(
             tree: tree,
+            pinnedItems: store.index.pinnedItems,
             rootIcon: store.index.iconsByPath[WorkspacePath.rootReadme.lowercased()],
             selection: $selection,
             expandedNodeIDs: $expandedNodeIDs,
             onSelect: { target in
                 onSelectHistoryTarget(target)
+            },
+            onOpenPinned: { entry in
+                onOpenEntry(entry.path)
+            },
+            onSetPinned: { path, isPinned in
+                if let updated = try? NoteDocument(store.text(for: path)).settingPinned(isPinned) {
+                    store.edit(path, text: updated)
+                }
             },
             onCreateNote: onCreateNote,
             onMoveNode: { sourceNode, destinationDirectory, targetNodeID in
@@ -82,14 +96,7 @@ struct WorkspaceSplitView: View {
         .ignoresSafeArea(edges: .bottom)
         .navigationTitle("Spiti+")
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    onShowSearch(nil)
-                } label: {
-                    Label("Search", systemImage: "magnifyingglass")
-                }
-                .accessibilityIdentifier("sidebar-search-button")
-
+            ToolbarItem(placement: .topBarTrailing) {
                 Button(action: onShowSettings) {
                     Label("Settings", systemImage: "gearshape")
                 }
@@ -102,18 +109,7 @@ struct WorkspaceSplitView: View {
     private var detailPane: some View {
         switch selection ?? .home {
         case .home:
-            HomeTabView(
-                store: store,
-                sync: sync,
-                showsTopBarUtilities: false,
-                onShowSettings: onShowSettings,
-                onShowSearch: onShowSearch,
-                onJumpToNotes: { onSelectHistoryTarget(.notesRoot) },
-                onOpenEntry: onOpenEntry
-            )
-
-        case .notesRoot:
-            NavigationStack {
+            NavigationStack(path: $detailNavPath) {
                 WorkspaceDocumentScreen(
                     path: WorkspacePath.rootReadme,
                     isRoot: true,
@@ -124,7 +120,7 @@ struct WorkspaceSplitView: View {
                     onNavigate: handleDocumentNavigate,
                     onNavigateBack: onGoBack,
                     onJumpToHierarchy: handleJumpToHierarchy,
-                    onOpenTagSearch: { tag in onShowSearch(tag) }
+                    onOpenTagSearch: { tag in onShowSearch(tag, false) }
                 )
                 .id(WorkspacePath.rootReadme)
                 .modifier(DetailHistoryToolbarModifier(
@@ -133,6 +129,9 @@ struct WorkspaceSplitView: View {
                     onGoBack: onGoBack,
                     onGoForward: onGoForward
                 ))
+                .navigationDestination(for: WorkspaceDestination.self) { destination in
+                    detailDestinationRouter(for: destination)
+                }
             }
 
         case .contacts:
@@ -140,11 +139,35 @@ struct WorkspaceSplitView: View {
                 store: store,
                 sync: sync,
                 navPath: $contactsNavPath,
-                onOpenTagSearch: { tag in onShowSearch(tag) }
+                onOpenTagSearch: { tag in onShowSearch(tag, false) }
             )
 
+        case .search:
+            NavigationStack(path: $detailNavPath) {
+                WorkspaceSearchView(
+                    store: store,
+                    query: $searchQuery,
+                    selectedTag: $searchSelectedTag,
+                    pendingFocus: $pendingSearchFocus,
+                    usesBottomSearchTabPlacement: false,
+                    onSelectPath: onOpenEntry,
+                    onOpenTodos: {
+                        detailNavPath.append(.todos(.unfiltered))
+                    }
+                )
+                .modifier(DetailHistoryToolbarModifier(
+                    canGoBack: canGoBack,
+                    canGoForward: canGoForward,
+                    onGoBack: onGoBack,
+                    onGoForward: onGoForward
+                ))
+                .navigationDestination(for: WorkspaceDestination.self) { destination in
+                    detailDestinationRouter(for: destination)
+                }
+            }
+
         case .note(let path):
-            NavigationStack {
+            NavigationStack(path: $detailNavPath) {
                 WorkspaceDocumentScreen(
                     path: path,
                     isRoot: false,
@@ -155,7 +178,7 @@ struct WorkspaceSplitView: View {
                     onNavigate: handleDocumentNavigate,
                     onNavigateBack: onGoBack,
                     onJumpToHierarchy: handleJumpToHierarchy,
-                    onOpenTagSearch: { tag in onShowSearch(tag) }
+                    onOpenTagSearch: { tag in onShowSearch(tag, false) }
                 )
                 .id(path)
                 .modifier(DetailHistoryToolbarModifier(
@@ -164,10 +187,13 @@ struct WorkspaceSplitView: View {
                     onGoBack: onGoBack,
                     onGoForward: onGoForward
                 ))
+                .navigationDestination(for: WorkspaceDestination.self) { destination in
+                    detailDestinationRouter(for: destination)
+                }
             }
 
         case .newDraft(let directory):
-            NavigationStack {
+            NavigationStack(path: $detailNavPath) {
                 WorkspaceDocumentScreen(
                     path: nil,
                     draftDirectory: directory,
@@ -179,7 +205,7 @@ struct WorkspaceSplitView: View {
                     onNavigate: handleDocumentNavigate,
                     onNavigateBack: onGoBack,
                     onJumpToHierarchy: handleJumpToHierarchy,
-                    onOpenTagSearch: { tag in onShowSearch(tag) },
+                    onOpenTagSearch: { tag in onShowSearch(tag, false) },
                     onDraftCommitted: { createdPath in
                         onSelectHistoryTarget(.note(path: createdPath))
                     }
@@ -191,8 +217,39 @@ struct WorkspaceSplitView: View {
                     onGoBack: onGoBack,
                     onGoForward: onGoForward
                 ))
+                .navigationDestination(for: WorkspaceDestination.self) { destination in
+                    detailDestinationRouter(for: destination)
+                }
             }
         }
+    }
+
+    @ViewBuilder
+    private func detailDestinationRouter(for destination: WorkspaceDestination) -> some View {
+        WorkspaceDestinationRouter(
+            destination: destination,
+            store: store,
+            sync: sync,
+            onNavigate: { next in
+                detailNavPath.append(next)
+            },
+            onNavigateBack: {
+                if !detailNavPath.isEmpty { detailNavPath.removeLast() }
+            },
+            onReplaceTop: { replacement in
+                if !detailNavPath.isEmpty {
+                    detailNavPath[detailNavPath.count - 1] = replacement
+                } else {
+                    detailNavPath.append(replacement)
+                }
+            },
+            onJumpToHierarchy: handleJumpToHierarchy,
+            onOpenTagSearch: { tag in onShowSearch(tag, false) },
+            onJumpToHome: {
+                detailNavPath = []
+                onSelectHistoryTarget(.home)
+            }
+        )
     }
 
     private func handleJumpToHierarchy(_ target: WorkspaceHierarchyTarget) {
@@ -213,12 +270,14 @@ struct WorkspaceSplitView: View {
                 contactsNavPath = [.file(path: path, autoFocus: autoFocus)]
                 onSelectHistoryTarget(.contacts)
             } else if path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
-                onSelectHistoryTarget(.notesRoot)
+                onSelectHistoryTarget(.home)
             } else {
                 onSelectHistoryTarget(.note(path: path))
             }
         case .newDraft(let directory):
             onCreateNote(directory)
+        case .todos(let launch):
+            detailNavPath.append(.todos(launch))
         }
     }
 

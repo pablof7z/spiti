@@ -27,6 +27,7 @@ struct WorkspaceTodoPageGroup: Equatable, Identifiable, Hashable {
     let pageTags: [String]
     let assignedToMemberID: UUID?
     let assignedToFallbackName: String?
+    let frontmatterProperties: [String: String]
     let items: [WorkspaceTodoItem]
 
     var id: String { pagePath }
@@ -100,12 +101,14 @@ enum TodoScopeFilter: Equatable, Hashable {
     case page(String)
 }
 
-struct TodoFilterState: Equatable {
+struct TodoFilterState: Equatable, Hashable {
     var searchQuery: String = ""
     var due: TodoDueFilter = .all
     var selectedTag: String? = nil
     var person: TodoPersonFilter = .all
     var scope: TodoScopeFilter = .all
+    var pathPattern: TodoPathPatternFilter? = nil
+    var propertyFilters: [TodoPropertyFilter] = []
 
     var trimmedQuery: String {
         searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -117,6 +120,8 @@ struct TodoFilterState: Equatable {
         if selectedTag != nil { count += 1 }
         if person != .all { count += 1 }
         if scope != .all { count += 1 }
+        if pathPattern != nil { count += 1 }
+        count += propertyFilters.count
         return count
     }
 
@@ -134,6 +139,8 @@ struct TodoFilterState: Equatable {
         selectedTag = nil
         person = .all
         scope = .all
+        pathPattern = nil
+        propertyFilters = []
     }
 }
 
@@ -218,6 +225,16 @@ struct WorkspaceTodoSnapshot: Equatable {
         for group in groups {
             guard matchesScope(group, scope: filter.scope) else { continue }
             guard matchesDue(group, due: filter.due, startOfToday: startOfToday, weekCutoff: weekCutoff, calendar: calendar) else { continue }
+            if let pathPattern = filter.pathPattern, !pathPattern.matches(group.pagePath) {
+                continue
+            }
+            if !filter.propertyFilters.isEmpty {
+                let matchesAllProperties = filter.propertyFilters.allSatisfy { prop in
+                    guard let value = group.frontmatterProperties[prop.normalizedKey] else { return false }
+                    return value.caseInsensitiveCompare(prop.value) == .orderedSame
+                }
+                if !matchesAllProperties { continue }
+            }
 
             let pageMatchesQuery = query.isEmpty ? false : matchesPageMetadata(group, query: query, queryTag: queryTag, typoQuery: typoQuery)
 
@@ -249,6 +266,7 @@ struct WorkspaceTodoSnapshot: Equatable {
                     pageTags: group.pageTags,
                     assignedToMemberID: group.assignedToMemberID,
                     assignedToFallbackName: group.assignedToFallbackName,
+                    frontmatterProperties: group.frontmatterProperties,
                     items: filteredItems
                 ))
             }
@@ -484,6 +502,24 @@ enum WorkspaceTodoExtractor {
 
         guard !items.isEmpty else { return nil }
 
+        var frontmatterProperties: [String: String] = [:]
+        for prop in document.customProperties {
+            let key = prop.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let val = prop.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty && !val.isEmpty {
+                frontmatterProperties[key] = val
+            }
+        }
+        if let dueStr = document.dueDateString {
+            frontmatterProperties["due"] = dueStr
+        }
+        if document.isPinned {
+            frontmatterProperties["pinned"] = "true"
+        }
+        if let icon = document.icon {
+            frontmatterProperties["icon"] = icon
+        }
+
         let topFolder = topLevelFolder(for: summary.path)
         let group = WorkspaceTodoPageGroup(
             pagePath: summary.path,
@@ -497,6 +533,7 @@ enum WorkspaceTodoExtractor {
             pageTags: pageLevelTagsOrdered,
             assignedToMemberID: assignedID,
             assignedToFallbackName: assignedFallback,
+            frontmatterProperties: frontmatterProperties,
             items: items
         )
         return (group, fallbackNames)

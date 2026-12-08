@@ -18,6 +18,7 @@ private enum UIReviewScenario: String {
     case linkedSettings = "linked-settings"
     case todosShowcase = "todos-showcase"
     case fileCardsShowcase = "file-cards-showcase"
+    case unifiedHomeShowcase = "unified-home-showcase"
 }
 
 private final class SimulatedWorkspaceSaveFault {
@@ -230,7 +231,8 @@ struct SpitiApp: App {
                 || scenario == .saveFailure
                 || scenario == .linkedSettings
                 || scenario == .todosShowcase
-                || scenario == .fileCardsShowcase,
+                || scenario == .fileCardsShowcase
+                || scenario == .unifiedHomeShowcase,
                store.groupName == nil,
                let notes = store.notes {
                 try? store.setDisplayName("Alex")
@@ -255,6 +257,8 @@ struct SpitiApp: App {
                 ---
                 # Household Home
                 Weekly checklist #home
+                [[todo:|Open TODO view]]
+                [[todo:path=^/projects/kitchen,status=blocked|Blocked Kitchen Todos]]
                 - [ ] Book summer ferry
                 - [x] Pay electricity bill
                 ```
@@ -264,6 +268,7 @@ struct SpitiApp: App {
                 store.edit("projects/kitchen.md", text: """
                 ---
                 due: \(yesterday)
+                "status": "blocked"
                 ---
                 # Kitchen Remodel
                 Renovation list #home
@@ -423,6 +428,69 @@ struct SpitiApp: App {
                 store.setReviewModifiedAt(now.addingTimeInterval(-1800), for: "move-to-platy-gialos.md")
                 store.setReviewModifiedAt(now.addingTimeInterval(-20), for: "family.md")
             }
+            if reviewScenario == .unifiedHomeShowcase, store.paths.isEmpty {
+                let calendar = Calendar.current
+                let now = Date()
+                let tomorrow = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: now) ?? now)
+                let inThreeDays = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 3, to: now) ?? now)
+
+                store.edit("README.md", text: """
+                # Household Home
+                Quick hub #home
+                [[todo:|Open TODO view]]
+                * [Linked note](3.md)
+
+                ```pinned
+                ```
+
+                ```recent
+                limit: 5
+                ```
+
+                ```due
+                days: 7
+                ```
+                """)
+                store.edit("3.md", text: """
+                ---
+                due: \(inThreeDays)
+                ---
+                # Linked note
+                Opens directly from README. #errands
+                """)
+                store.edit("projects/project1.md", text: """
+                ---
+                "status": "blocked"
+                ---
+                # Project 1
+                [[todo:path=^/projects/project1,status=blocked|Blocked TODO items]]
+                - [ ] Waiting on permit
+                """)
+                store.edit("crm/maria-garcia.md", text: """
+                ---
+                due: \(tomorrow)
+                "phone": "+1-555-0142"
+                "email": "maria@example.com"
+                "role": "Plumber"
+                ---
+                # Maria Garcia
+
+                Fixed the kitchen sink quickly. #plumber #home
+                """)
+                store.edit("crm/dr-patel.md", text: """
+                ---
+                "phone": "+1-555-0188"
+                "role": "Pediatrician"
+                ---
+                # Dr. Patel
+
+                Main clinic on Oak Ave. #doctor #family
+                """)
+
+                store.setReviewModifiedAt(now.addingTimeInterval(-3600), for: "3.md")
+                store.setReviewModifiedAt(now.addingTimeInterval(-600), for: "projects/project1.md")
+                store.setReviewModifiedAt(now.addingTimeInterval(-60), for: "crm/maria-garcia.md")
+            }
             return store
         }
         #endif
@@ -471,6 +539,7 @@ struct SpitiApp: App {
         let store = try WorkspaceStore(rootDirectory: workspaceDirectory(id))
         let coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
         try coordinator.createGroup(name: name, displayName: displayName)
+        store.seedStarterHomeIfEmpty(groupName: name)
         try activeWorkspace(coordinator, id: id)
     }
 

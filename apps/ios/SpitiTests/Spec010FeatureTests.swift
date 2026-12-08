@@ -151,6 +151,11 @@ final class Spec010FeatureTests: XCTestCase {
         XCTAssertEqual(Set(rootCards.map(\.path)), Set(["taxes.md", "far-future.md", "something.md"]))
         let somethingCards = updatedIndex.directoryCards(forDocumentPath: "something.md")
         XCTAssertEqual(Set(somethingCards.map(\.path)), Set(["something/child.md", "something/nested/README.md"]))
+        let somethingFiltered = updatedIndex.directoryCards(
+            forDocumentPath: "something.md",
+            excludingLinkedInBody: "# Something\n\n* [Child Note](something/child.md)\n"
+        )
+        XCTAssertEqual(Set(somethingFiltered.map(\.path)), Set(["something/nested/README.md"]))
         XCTAssertTrue(updatedIndex.directoryCards(forDocumentPath: "crm/maria-garcia.md").isEmpty)
 
         // Binary asset round-trip through WorkspaceStore

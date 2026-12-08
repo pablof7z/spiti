@@ -4,17 +4,35 @@ import UIKit
 struct TodosView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    let launch: TodoViewLaunch
     let onOpenPage: (String) -> Void
     let onJumpToNotes: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var filter = TodoFilterState()
-    @State private var sortOption: TodoSortOption = Self.loadInitialSortOption()
+    @State private var filter: TodoFilterState
+    @State private var sortOption: TodoSortOption
+    @State private var didResolveLaunchPerson = false
     @State private var completedUndo: CompletedTodoUndo?
     @State private var undoDismissTask: Task<Void, Never>?
     @State private var saveErrorPath: String?
+
+    init(
+        store: WorkspaceStore,
+        sync: WorkspaceSyncCoordinator,
+        launch: TodoViewLaunch = .unfiltered,
+        onOpenPage: @escaping (String) -> Void,
+        onJumpToNotes: @escaping () -> Void
+    ) {
+        self.store = store
+        self.sync = sync
+        self.launch = launch
+        self.onOpenPage = onOpenPage
+        self.onJumpToNotes = onJumpToNotes
+        _filter = State(initialValue: launch.initialFilter)
+        _sortOption = State(initialValue: launch.initialSort ?? Self.loadInitialSortOption())
+    }
 
     private static var sortPreferences: UserDefaults {
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
@@ -54,7 +72,7 @@ struct TodosView: View {
                 } description: {
                     Text("Unchecked checkboxes from your notes and contacts will appear here.")
                 } actions: {
-                    Button("Open Notes", action: onJumpToNotes)
+                    Button("Open Home", action: onJumpToNotes)
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("todos-empty-open-notes")
                 }
@@ -131,10 +149,17 @@ struct TodosView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .animation(nil, value: typeSize)
             }
         }
-        .navigationTitle("Todos")
+        .navigationTitle(launch.resolvedTitle)
         .navigationBarTitleDisplayMode(.large)
+        .onAppear {
+            if !didResolveLaunchPerson {
+                didResolveLaunchPerson = true
+                resolveLaunchPersonFilter(snapshot: snapshot)
+            }
+        }
         .searchable(
             text: $filter.searchQuery,
             placement: .navigationBarDrawer(displayMode: .always),
@@ -193,6 +218,8 @@ struct TodosView: View {
                         filter.selectedTag = nil
                         filter.person = .all
                         filter.scope = .all
+                        filter.pathPattern = nil
+                        filter.propertyFilters = []
                     }
 
                     filterChip(
@@ -252,6 +279,18 @@ struct TodosView: View {
                     if filter.scope != .all {
                         removableFilterPill(title: scopeLabel(filter.scope, snapshot: snapshot), accessibilityID: "todos-active-scope") {
                             filter.scope = .all
+                        }
+                    }
+
+                    if let pathPattern = filter.pathPattern {
+                        removableFilterPill(title: pathPattern.chipLabel, accessibilityID: "todos-active-path") {
+                            filter.pathPattern = nil
+                        }
+                    }
+
+                    ForEach(filter.propertyFilters) { prop in
+                        removableFilterPill(title: prop.chipLabel, accessibilityID: "todos-active-prop-\(prop.normalizedKey)") {
+                            filter.propertyFilters.removeAll { $0.normalizedKey == prop.normalizedKey }
                         }
                     }
                 }
@@ -315,11 +354,11 @@ struct TodosView: View {
             HStack(spacing: 4) {
                 Text(title)
                 Image(systemName: "xmark")
-                    .font(.footnote.weight(.bold))
+                    .font(.caption2.weight(.bold))
             }
-            .font(.subheadline.weight(.semibold))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .font(.footnote.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
             .background(Capsule().fill(HighContrastTint.accent))
             .foregroundStyle(Color.white)
         }
@@ -459,6 +498,8 @@ struct TodosView: View {
                     filter.selectedTag = nil
                     filter.person = .all
                     filter.scope = .all
+                    filter.pathPattern = nil
+                    filter.propertyFilters = []
                 } label: {
                     Label("Reset Filters", systemImage: "xmark.circle")
                 }
@@ -532,6 +573,8 @@ struct TodosView: View {
                     Text("\(group.items.count)")
                         .font(.subheadline)
                         .foregroundStyle(HighContrastTint.secondaryText)
+                        .fixedSize(horizontal: true, vertical: true)
+                        .accessibilityHidden(true)
 
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
@@ -542,26 +585,22 @@ struct TodosView: View {
                 let meta = pageMetadataParts(for: group)
                 if !meta.isEmpty || group.dueLabel() != nil {
                     let dueLabel = group.dueLabel()
-                    Group {
-                        if typeSize.isAccessibilitySize {
-                            VStack(alignment: .leading, spacing: 3) {
-                                pageMetadataContent(due: dueLabel, meta: meta)
-                            }
-                        } else {
-                            HStack(spacing: 8) {
-                                pageMetadataContent(due: dueLabel, meta: meta)
-                            }
-                        }
+                    let metaLayout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+                        : AnyLayout(HStackLayout(spacing: 8))
+                    metaLayout {
+                        pageMetadataContent(due: dueLabel, meta: meta)
                     }
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .padding(.vertical, 2)
+            .padding(.vertical, 4)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+        .accessibilityValue("\(group.items.count) open")
         .accessibilityHint("Opens page")
         .accessibilityIdentifier("todos-page-header-\(group.pagePath)")
     }
@@ -626,12 +665,12 @@ struct TodosView: View {
             Button {
                 onOpenPage(item.pagePath)
             } label: {
-                Text(styledTodoText(for: item))
+                todoItemText(for: item)
                     .font(.body)
                     .foregroundStyle(Color(.label))
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 12)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
             }
@@ -643,9 +682,18 @@ struct TodosView: View {
         .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 16))
     }
 
-    private func styledTodoText(for item: WorkspaceTodoItem) -> AttributedString {
-        var attributed = AttributedString(item.displayText)
+    @ViewBuilder
+    private func todoItemText(for item: WorkspaceTodoItem) -> some View {
         let spans = WorkspaceHashtags.spans(in: item.displayText)
+        if spans.isEmpty {
+            Text(item.displayText)
+        } else {
+            Text(styledTodoText(for: item, spans: spans))
+        }
+    }
+
+    private func styledTodoText(for item: WorkspaceTodoItem, spans: [(NSRange, String)]) -> AttributedString {
+        var attributed = AttributedString(item.displayText)
         for (nsRange, _) in spans {
             if let range = Range(nsRange, in: item.displayText),
                let lower = AttributedString.Index(range.lowerBound, within: attributed),
@@ -779,6 +827,25 @@ struct TodosView: View {
                 let order = lhs.label.localizedCaseInsensitiveCompare(rhs.label)
                 return order == .orderedSame ? lhs.id.uuidString < rhs.id.uuidString : order == .orderedAscending
             }
+    }
+
+    private func resolveLaunchPersonFilter(snapshot: WorkspaceTodoSnapshot) {
+        guard let rawQuery = launch.pendingPersonQuery?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawQuery.isEmpty else { return }
+        let lower = rawQuery.lowercased()
+        if lower == "me" || lower == "mine" {
+            if let me = store.roster?.currentMember {
+                filter.person = .member(me.id)
+            }
+            return
+        }
+        if let member = store.roster?.members.first(where: { $0.name.lowercased() == lower }) {
+            filter.person = .member(member.id)
+            return
+        }
+        if let match = snapshot.fallbackNamesByMemberID.first(where: { $0.value.lowercased() == lower }) {
+            filter.person = .member(match.key)
+        }
     }
 
     private func scopeLabel(_ scope: TodoScopeFilter, snapshot: WorkspaceTodoSnapshot) -> String {

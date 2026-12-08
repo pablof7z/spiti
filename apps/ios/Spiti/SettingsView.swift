@@ -340,6 +340,7 @@ struct GroupSettingsView: View {
 struct GroupMembersView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    @State private var showingInvite = false
 
     private var roster: HouseholdRoster? {
         store.roster
@@ -355,21 +356,6 @@ struct GroupMembersView: View {
 
     var body: some View {
         Form {
-            if sync.canIssueInvite {
-                Section {
-                    NavigationLink {
-                        ShareInviteView(issue: sync.issueInvite)
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemImage: "person.badge.plus", color: .blue)
-                            Text("Invite Member")
-                                .foregroundStyle(.tint)
-                        }
-                    }
-                    .accessibilityIdentifier("members-invite-button")
-                }
-            }
-
             if let roster, !members.isEmpty {
                 Section {
                     ForEach(members) { member in
@@ -388,7 +374,7 @@ struct GroupMembersView: View {
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier(isCurrent ? "member-row-current" : "member-row-\(member.name)")
                     }
-                } header: {
+                } footer: {
                     Text(membersHeader)
                         .foregroundStyle(HighContrastTint.secondaryText)
                 }
@@ -396,6 +382,21 @@ struct GroupMembersView: View {
         }
         .navigationTitle("Members")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $showingInvite) {
+            ShareInviteView(issue: sync.issueInvite)
+        }
+        .toolbar {
+            if sync.canIssueInvite {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingInvite = true
+                    } label: {
+                        Label("Invite Member", systemImage: "plus")
+                    }
+                    .accessibilityIdentifier("members-invite-button")
+                }
+            }
+        }
     }
 }
 

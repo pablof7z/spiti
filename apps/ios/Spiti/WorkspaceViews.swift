@@ -5,12 +5,13 @@ import SwiftUI
 enum WorkspaceDestination: Hashable {
     case file(path: String, autoFocus: Bool)
     case newDraft(directory: String)
+    case todos(TodoViewLaunch)
 }
 
 enum WorkspaceTab: Hashable {
     case home
-    case notes
     case contacts
+    case search
 }
 
 struct WorkspaceRootView: View {
@@ -22,20 +23,19 @@ struct WorkspaceRootView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var selectedTab: WorkspaceTab = .home
-    @State private var notesNavPath: [WorkspaceDestination] = []
+    @State private var homeNavPath: [WorkspaceDestination] = []
+    @State private var splitDetailNavPath: [WorkspaceDestination] = []
     @State private var contactsNavPath: [WorkspaceDestination] = []
+    @State private var searchNavPath: [WorkspaceDestination] = []
     @State private var sidebarSelection: WorkspaceSidebarSelection? = .home
     @State private var sidebarHistory: [WorkspaceSidebarSelection] = [.home]
     @State private var sidebarHistoryIndex = 0
     @State private var isNavigatingSidebarHistory = false
     @State private var pendingAutoFocusPath: String?
     @State private var showingSettings = false
-    @State private var searchSheet: SearchSheetRequest?
-
-    private struct SearchSheetRequest: Identifiable {
-        let id = UUID()
-        let initialTag: String?
-    }
+    @State private var searchQuery = ""
+    @State private var searchSelectedTag: String?
+    @State private var pendingSearchFocus = false
 
     private var usesSidebarNavigation: Bool {
         #if targetEnvironment(macCatalyst)
@@ -60,16 +60,18 @@ struct WorkspaceRootView: View {
                 return WorkspacePath.companionDirectory(for: path)
             case .newDraft(let directory):
                 return directory
-            case .home, .notesRoot, .contacts:
+            case .home, .contacts, .search:
                 return ""
             }
         }
-        if selectedTab == .notes, let last = notesNavPath.last {
+        if selectedTab == .home, let last = homeNavPath.last {
             switch last {
             case .file(let path, _):
                 return WorkspacePath.companionDirectory(for: path)
             case .newDraft(let directory):
                 return directory
+            case .todos:
+                return ""
             }
         }
         return ""
@@ -82,10 +84,14 @@ struct WorkspaceRootView: View {
                     store: store,
                     sync: sync,
                     selection: $sidebarSelection,
+                    detailNavPath: $splitDetailNavPath,
                     contactsNavPath: $contactsNavPath,
                     pendingAutoFocusPath: $pendingAutoFocusPath,
+                    searchQuery: $searchQuery,
+                    searchSelectedTag: $searchSelectedTag,
+                    pendingSearchFocus: $pendingSearchFocus,
                     onShowSettings: { showingSettings = true },
-                    onShowSearch: { tag in searchSheet = SearchSheetRequest(initialTag: tag) },
+                    onShowSearch: openSearch(tag:focusField:),
                     onOpenEntry: openEntry,
                     onCreateNote: createNewNote(inDirectory:),
                     onSelectHistoryTarget: navigateSidebar(to:),
@@ -111,17 +117,11 @@ struct WorkspaceRootView: View {
         .focusedSceneValue(\.workspaceActions, WorkspaceCommandActions(
             showHome: {
                 if usesSidebarNavigation {
+                    splitDetailNavPath = []
                     navigateSidebar(to: .home)
                 } else {
+                    homeNavPath = []
                     selectedTab = .home
-                }
-            },
-            showNotes: {
-                if usesSidebarNavigation {
-                    navigateSidebar(to: .notesRoot)
-                } else {
-                    notesNavPath = []
-                    selectedTab = .notes
                 }
             },
             showContacts: {
@@ -135,7 +135,7 @@ struct WorkspaceRootView: View {
                 createNewNote(inDirectory: activeNewNoteDirectory)
             },
             showSearch: {
-                searchSheet = SearchSheetRequest(initialTag: nil)
+                openSearch(tag: nil, focusField: true)
             },
             showSettings: {
                 showingSettings = true
@@ -151,77 +151,171 @@ struct WorkspaceRootView: View {
                 unlink: unlink
             )
         }
-        .sheet(item: $searchSheet) { request in
-            WorkspaceSearchSheet(store: store, initialTag: request.initialTag, onSelectPath: openEntry)
+    }
+
+    @ViewBuilder
+    private var compactTabView: some View {
+        if #available(iOS 18.0, *) {
+            TabView(selection: $selectedTab) {
+                Tab("Home", systemImage: "house", value: WorkspaceTab.home) {
+                    compactHomeTab
+                }
+                Tab("Contacts", systemImage: "person.crop.circle", value: WorkspaceTab.contacts) {
+                    compactContactsTab
+                }
+                Tab(value: WorkspaceTab.search, role: .search) {
+                    compactSearchTab
+                }
+            }
+        } else {
+            TabView(selection: $selectedTab) {
+                compactHomeTab
+                    .tabItem {
+                        Label("Home", systemImage: "house")
+                    }
+                    .tag(WorkspaceTab.home)
+
+                compactContactsTab
+                    .tabItem {
+                        Label("Contacts", systemImage: "person.crop.circle")
+                    }
+                    .tag(WorkspaceTab.contacts)
+
+                compactSearchTab
+                    .tabItem {
+                        Label("Search", systemImage: "magnifyingglass")
+                    }
+                    .tag(WorkspaceTab.search)
+            }
         }
     }
 
-    private var compactTabView: some View {
-        TabView(selection: $selectedTab) {
-            HomeTabView(
+    private var compactHomeTab: some View {
+        NavigationStack(path: $homeNavPath) {
+            WorkspaceDocumentScreen(
+                path: WorkspacePath.rootReadme,
+                isRoot: true,
+                autoFocus: false,
+                showsRootUtilities: true,
                 store: store,
                 sync: sync,
-                onShowSettings: { showingSettings = true },
-                onShowSearch: { tag in searchSheet = SearchSheetRequest(initialTag: tag) },
-                onJumpToNotes: {
-                    notesNavPath = []
-                    selectedTab = .notes
-                },
-                onOpenEntry: openEntry
+                onNavigate: { homeNavPath.append($0) },
+                onNavigateBack: {},
+                onJumpToHierarchy: handleJumpToHierarchy,
+                onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
+                onShowSettings: { showingSettings = true }
             )
-            .tabItem {
-                Label("Home", systemImage: "house")
-            }
-            .tag(WorkspaceTab.home)
-
-            NavigationStack(path: $notesNavPath) {
-                WorkspaceDocumentScreen(
-                    path: WorkspacePath.rootReadme,
-                    isRoot: true,
-                    autoFocus: false,
+            .navigationDestination(for: WorkspaceDestination.self) { destination in
+                WorkspaceDestinationRouter(
+                    destination: destination,
                     store: store,
                     sync: sync,
-                    onNavigate: { notesNavPath.append($0) },
-                    onNavigateBack: {},
+                    onNavigate: { homeNavPath.append($0) },
+                    onNavigateBack: {
+                        if !homeNavPath.isEmpty { homeNavPath.removeLast() }
+                    },
+                    onReplaceTop: { replacement in
+                        if !homeNavPath.isEmpty {
+                            homeNavPath[homeNavPath.count - 1] = replacement
+                        } else {
+                            homeNavPath.append(replacement)
+                        }
+                    },
                     onJumpToHierarchy: handleJumpToHierarchy,
-                    onOpenTagSearch: { tag in searchSheet = SearchSheetRequest(initialTag: tag) }
+                    onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
+                    onJumpToHome: {
+                        homeNavPath = []
+                        selectedTab = .home
+                    }
                 )
-                .navigationDestination(for: WorkspaceDestination.self) { destination in
-                    WorkspaceDestinationRouter(
-                        destination: destination,
-                        store: store,
-                        sync: sync,
-                        onNavigate: { notesNavPath.append($0) },
-                        onNavigateBack: {
-                            if !notesNavPath.isEmpty { notesNavPath.removeLast() }
-                        },
-                        onReplaceTop: { replacement in
-                            if !notesNavPath.isEmpty {
-                                notesNavPath[notesNavPath.count - 1] = replacement
-                            } else {
-                                notesNavPath.append(replacement)
-                            }
-                        },
-                        onJumpToHierarchy: handleJumpToHierarchy,
-                        onOpenTagSearch: { tag in searchSheet = SearchSheetRequest(initialTag: tag) }
-                    )
-                }
             }
-            .tabItem {
-                Label("Notes", systemImage: "doc.text")
-            }
-            .tag(WorkspaceTab.notes)
+        }
+    }
 
-            ContactsTabView(
+    private var compactContactsTab: some View {
+        ContactsTabView(
+            store: store,
+            sync: sync,
+            navPath: $contactsNavPath,
+            onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) }
+        )
+    }
+
+    private var compactSearchTab: some View {
+        NavigationStack(path: $searchNavPath) {
+            WorkspaceSearchView(
                 store: store,
-                sync: sync,
-                navPath: $contactsNavPath,
-                onOpenTagSearch: { tag in searchSheet = SearchSheetRequest(initialTag: tag) }
+                query: $searchQuery,
+                selectedTag: $searchSelectedTag,
+                pendingFocus: $pendingSearchFocus,
+                usesBottomSearchTabPlacement: true,
+                onSelectPath: { selectedPath in
+                    searchNavPath.append(.file(path: selectedPath, autoFocus: false))
+                },
+                onOpenTodos: {
+                    searchNavPath.append(.todos(.unfiltered))
+                }
             )
-            .tabItem {
-                Label("Contacts", systemImage: "person.crop.circle")
+            .navigationDestination(for: WorkspaceDestination.self) { destination in
+                WorkspaceDestinationRouter(
+                    destination: destination,
+                    store: store,
+                    sync: sync,
+                    onNavigate: { searchNavPath.append($0) },
+                    onNavigateBack: {
+                        if !searchNavPath.isEmpty { searchNavPath.removeLast() }
+                    },
+                    onReplaceTop: { replacement in
+                        if !searchNavPath.isEmpty {
+                            searchNavPath[searchNavPath.count - 1] = replacement
+                        } else {
+                            searchNavPath.append(replacement)
+                        }
+                    },
+                    onJumpToHierarchy: handleJumpToHierarchy,
+                    onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
+                    onJumpToHome: {
+                        homeNavPath = []
+                        selectedTab = .home
+                    }
+                )
             }
-            .tag(WorkspaceTab.contacts)
+        }
+    }
+
+    private func openSearch(tag: String?, focusField: Bool) {
+        if let tag {
+            searchSelectedTag = tag
+            searchQuery = ""
+        }
+        if focusField {
+            pendingSearchFocus = true
+        }
+        if usesSidebarNavigation {
+            splitDetailNavPath = []
+            navigateSidebar(to: .search)
+        } else {
+            searchNavPath = []
+            selectedTab = .search
+        }
+    }
+
+    private func openTodos(_ launch: TodoViewLaunch) {
+        if usesSidebarNavigation {
+            if sidebarSelection == .contacts {
+                contactsNavPath.append(.todos(launch))
+            } else {
+                splitDetailNavPath.append(.todos(launch))
+            }
+            return
+        }
+        switch selectedTab {
+        case .contacts:
+            contactsNavPath.append(.todos(launch))
+        case .search:
+            searchNavPath.append(.todos(launch))
+        case .home:
+            homeNavPath.append(.todos(launch))
         }
     }
 
@@ -232,7 +326,8 @@ struct WorkspaceRootView: View {
                 contactsNavPath = [.file(path: selectedPath, autoFocus: false)]
                 navigateSidebar(to: .contacts)
             } else if selectedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
-                navigateSidebar(to: .notesRoot)
+                splitDetailNavPath = []
+                navigateSidebar(to: .home)
             } else {
                 navigateSidebar(to: .note(path: selectedPath))
             }
@@ -244,8 +339,8 @@ struct WorkspaceRootView: View {
             return
         }
         let trail = WorkspacePath.navigationTrail(to: selectedPath, existingPaths: Set(store.paths))
-        notesNavPath = trail.map { .file(path: $0, autoFocus: false) }
-        selectedTab = .notes
+        homeNavPath = trail.map { .file(path: $0, autoFocus: false) }
+        selectedTab = .home
     }
 
     private func handleJumpToHierarchy(_ target: WorkspaceHierarchyTarget) {
@@ -266,8 +361,8 @@ struct WorkspaceRootView: View {
         if usesSidebarNavigation {
             navigateSidebar(to: .newDraft(directory: directory))
         } else {
-            selectedTab = .notes
-            notesNavPath.append(.newDraft(directory: directory))
+            selectedTab = .home
+            homeNavPath.append(.newDraft(directory: directory))
         }
     }
 
@@ -308,39 +403,43 @@ struct WorkspaceRootView: View {
         switch selection {
         case .home:
             selectedTab = .home
-        case .notesRoot:
-            selectedTab = .notes
-            notesNavPath = []
+            homeNavPath = []
         case .contacts:
             selectedTab = .contacts
+        case .search:
+            selectedTab = .search
         case .note(let path):
             let trail = WorkspacePath.navigationTrail(to: path, existingPaths: Set(store.paths))
-            notesNavPath = trail.map { .file(path: $0, autoFocus: false) }
-            selectedTab = .notes
+            homeNavPath = trail.map { .file(path: $0, autoFocus: false) }
+            selectedTab = .home
         case .newDraft(let directory):
-            selectedTab = .notes
-            notesNavPath = [.newDraft(directory: directory)]
+            selectedTab = .home
+            homeNavPath = [.newDraft(directory: directory)]
         }
     }
 
     private func syncSidebarStateFromCompact() {
         switch selectedTab {
-        case .home:
-            sidebarSelection = .home
         case .contacts:
             sidebarSelection = .contacts
-        case .notes:
-            if let last = notesNavPath.last {
+        case .search:
+            sidebarSelection = .search
+            splitDetailNavPath = searchNavPath
+        case .home:
+            if let last = homeNavPath.last {
                 switch last {
                 case .file(let path, _):
                     sidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
-                        ? .notesRoot
+                        ? .home
                         : .note(path: path)
                 case .newDraft(let directory):
                     sidebarSelection = .newDraft(directory: directory)
+                case .todos(let launch):
+                    sidebarSelection = .home
+                    splitDetailNavPath = [.todos(launch)]
                 }
             } else {
-                sidebarSelection = .notesRoot
+                sidebarSelection = .home
             }
         }
     }
@@ -355,6 +454,7 @@ struct WorkspaceDestinationRouter: View {
     let onReplaceTop: (WorkspaceDestination) -> Void
     let onJumpToHierarchy: (WorkspaceHierarchyTarget) -> Void
     let onOpenTagSearch: (String) -> Void
+    var onJumpToHome: () -> Void = {}
 
     var body: some View {
         switch destination {
@@ -385,6 +485,17 @@ struct WorkspaceDestinationRouter: View {
                 onOpenTagSearch: onOpenTagSearch
             )
             .id(destination)
+        case .todos(let launch):
+            TodosView(
+                store: store,
+                sync: sync,
+                launch: launch,
+                onOpenPage: { path in
+                    onNavigate(.file(path: path, autoFocus: false))
+                },
+                onJumpToNotes: onJumpToHome
+            )
+            .id(destination)
         }
     }
 }
@@ -395,12 +506,14 @@ struct WorkspaceDocumentScreen: View {
     let isRoot: Bool
     let autoFocus: Bool
     let showsBackButton: Bool
+    let showsRootUtilities: Bool
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let onNavigate: (WorkspaceDestination) -> Void
     let onNavigateBack: () -> Void
     let onJumpToHierarchy: (WorkspaceHierarchyTarget) -> Void
     let onOpenTagSearch: (String) -> Void
+    let onShowSettings: (() -> Void)?
     let onDraftCommitted: ((String) -> Void)?
 
     @State private var activePath: String?
@@ -413,6 +526,14 @@ struct WorkspaceDocumentScreen: View {
     @State private var noteActionIssue: String?
     @State private var saveErrorTrigger = 0
     @State private var saveRecoveredTrigger = 0
+
+    // In-place Outline Mode state
+    @State private var outlineSession: OutlineSessionSnapshot?
+    @State private var outlineBuffer = ""
+    @State private var confirmsDiscardOutline = false
+    @State private var outlineConflict: OutlineConflict?
+    @State private var outlineSaveError: String?
+    @State private var outlineCommitSuccessTrigger = 0
 
     // Photo capture & insertion state
     @State private var showingPhotoOptions = false
@@ -433,12 +554,14 @@ struct WorkspaceDocumentScreen: View {
         isRoot: Bool,
         autoFocus: Bool,
         showsBackButton: Bool = true,
+        showsRootUtilities: Bool = false,
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
         onNavigate: @escaping (WorkspaceDestination) -> Void,
         onNavigateBack: @escaping () -> Void,
         onJumpToHierarchy: @escaping (WorkspaceHierarchyTarget) -> Void,
         onOpenTagSearch: @escaping (String) -> Void,
+        onShowSettings: (() -> Void)? = nil,
         onDraftCommitted: ((String) -> Void)? = nil
     ) {
         self.initialPath = path
@@ -446,12 +569,14 @@ struct WorkspaceDocumentScreen: View {
         self.isRoot = isRoot
         self.autoFocus = autoFocus
         self.showsBackButton = showsBackButton
+        self.showsRootUtilities = showsRootUtilities
         self.store = store
         self.sync = sync
         self.onNavigate = onNavigate
         self.onNavigateBack = onNavigateBack
         self.onJumpToHierarchy = onJumpToHierarchy
         self.onOpenTagSearch = onOpenTagSearch
+        self.onShowSettings = onShowSettings
         self.onDraftCommitted = onDraftCommitted
         _activePath = State(initialValue: path)
     }
@@ -476,6 +601,15 @@ struct WorkspaceDocumentScreen: View {
 
     private var isDraft: Bool {
         activePath == nil
+    }
+
+    private var isOutlineMode: Bool {
+        outlineSession != nil
+    }
+
+    private var hasOutlineChanges: Bool {
+        guard let outlineSession else { return false }
+        return outlineBuffer != outlineSession.initialBuffer
     }
 
     private var currentSource: String {
@@ -520,7 +654,10 @@ struct WorkspaceDocumentScreen: View {
         let titleText = navTitle(for: summary)
         let saveFailed = activePath.map { store.didFailSave($0) } ?? false
         let hasSavedDocument = activePath.map { store.exists($0) } ?? false
-        let directoryCards = activePath.map { store.index.directoryCards(forDocumentPath: $0) } ?? []
+        let suppressesRootCards = isRoot && EmbeddedWidgetParser.containsRecentWidget(in: document.body)
+        let directoryCards = (isOutlineMode || suppressesRootCards)
+            ? []
+            : (activePath.map { store.index.directoryCards(forDocumentPath: $0, excludingLinkedInBody: document.body) } ?? [])
         let navigationHierarchy = WorkspaceSidebarTree.navigationHierarchy(
             forPath: activePath,
             draftDirectory: draftDirectory,
@@ -530,25 +667,46 @@ struct WorkspaceDocumentScreen: View {
 
         BlockNoteEditor(
             path: effectivePath,
-            body: document.body,
+            body: isOutlineMode ? outlineBuffer : document.body,
+            mode: isOutlineMode ? .outline : .standard,
             autoFocus: autoFocus,
             focusTitleTrigger: focusTitleTrigger,
             assetRevisionTick: assetTick,
             pendingInsertToken: pendingInsertToken,
             pendingInsertText: pendingInsertText,
-            liveMarkers: isDraft ? [] : sync.liveMarkers,
-            liveHighlights: isDraft ? [] : sync.liveHighlights,
+            liveMarkers: (isDraft || isOutlineMode) ? [] : sync.liveMarkers,
+            liveHighlights: (isDraft || isOutlineMode) ? [] : sync.liveHighlights,
             localCollaboratorColor: CollaboratorColor.forName(store.displayName.isEmpty ? "Me" : store.displayName),
             directoryCards: directoryCards,
             linkIcons: store.index.iconsByPath,
+            workspaceRevisionTick: store.revisionTick,
             imageProvider: { store.image(for: $0) },
+            widgetEntriesProvider: { block, hasPinned in
+                EmbeddedWidgetEvaluator.entries(
+                    for: block,
+                    in: store.index,
+                    hostingPath: activePath,
+                    documentHasPinnedWidget: hasPinned
+                )
+            },
             onEdit: { body in
+                if isOutlineMode {
+                    outlineBuffer = body
+                    outlineSaveError = nil
+                    return
+                }
                 if hasSavedDocument && !store.exists(effectivePath) { return }
                 handleBodyEdit(body)
             },
             onCreateOrOpenSubNote: handleCreateOrOpenSubNote,
             onOpenLinkedTarget: handleOpenLinkedTarget,
             onOpenTag: onOpenTagSearch,
+            onOpenTodoLink: { launch in
+                onNavigate(.todos(launch))
+            },
+            onOpenWidgetEntry: { targetPath in
+                onNavigate(.file(path: targetPath, autoFocus: false))
+            },
             onTapImage: { assetPath, alt in
                 lightboxItem = PhotoLightboxItem(assetPath: assetPath, alt: alt)
             },
@@ -568,100 +726,166 @@ struct WorkspaceDocumentScreen: View {
                 if !focused && isDraft {
                     commitDraftIfReady(force: true)
                 }
-                if let activePath {
+                if let activePath, !isOutlineMode {
                     sync.showNote(activePath, editing: focused)
                 }
             },
             onSelectionChange: { selection in
-                if let activePath {
+                if let activePath, !isOutlineMode {
                     sync.updateLocalSelection(selection, for: activePath)
                 }
             }
         )
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
-                if saveFailed {
-                    saveFailureBanner
-                } else if isRoot && (store.folderUnavailable || sync.status == .approvalRequired) {
-                    Label(store.folderUnavailable
-                          ? "Notes folder unavailable. Reconnect it or choose a folder in Settings."
-                          : "Sharing paused. Unlink this \(deviceLabel) in Settings to join again.",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.primary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(Color(.systemBackground))
-                        .overlay(alignment: .bottom) { Divider() }
-                        .accessibilityIdentifier("sync-status")
-                }
-                if isContact {
-                    ContactHeaderCard(source: currentSource)
+                if isOutlineMode {
+                    if let outlineSaveError {
+                        outlineSaveFailureBanner(message: outlineSaveError)
+                    }
+                } else {
+                    if saveFailed {
+                        saveFailureBanner
+                    } else if isRoot && (store.folderUnavailable || sync.status == .approvalRequired) {
+                        Label(store.folderUnavailable
+                              ? "Notes folder unavailable. Reconnect it or choose a folder in Settings."
+                              : "Sharing paused. Unlink this \(deviceLabel) in Settings to join again.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(Color(.systemBackground))
+                            .overlay(alignment: .bottom) { Divider() }
+                            .accessibilityIdentifier("sync-status")
+                    }
+                    if isContact {
+                        ContactHeaderCard(source: currentSource)
+                    }
                 }
             }
         }
         .navigationTitle(titleText)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(!isRoot && showsBackButton)
+        .navigationBarBackButtonHidden(isOutlineMode || (!isRoot && showsBackButton))
         .modifier(NavigationTitleHierarchyModifier(
             title: titleText,
-            subtitle: firstPathSubtitle,
-            hasHierarchyMenu: !navigationHierarchy.isEmpty,
+            subtitle: isOutlineMode ? "Outline Mode" : firstPathSubtitle,
+            hasHierarchyMenu: isOutlineMode ? false : !navigationHierarchy.isEmpty,
             onFocusTitle: { focusTitleTrigger += 1 }
         ) {
             hierarchyMenuContent(navigationHierarchy)
         })
         .toolbar {
-            if !isRoot && showsBackButton {
+            if isOutlineMode {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        if isDraft { commitDraftIfReady(force: true) }
-                        onNavigateBack()
-                    } label: {
-                        Image(systemName: "chevron.backward")
-                            .font(.body.weight(.semibold))
+                    Button("Cancel") {
+                        handleCancelOutline()
                     }
-                    .accessibilityLabel("Back")
-                    .accessibilityIdentifier("nav-back-button")
+                    .accessibilityIdentifier("outline-cancel-button")
                 }
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if !isDraft && !sync.collaborators.isEmpty {
-                    peopleMenu
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") {
+                        commitOutline(forceOverwriteConflicts: false)
+                    }
+                    .fontWeight(.semibold)
+                    .accessibilityIdentifier("outline-done-button")
+                    .accessibilityHint("Saves outline and creates nested pages")
                 }
-                if let path = activePath {
-                    Menu {
+            } else {
+                if isRoot && showsRootUtilities, let onShowSettings {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: onShowSettings) {
+                            Label("Settings", systemImage: "gearshape")
+                        }
+                        .keyboardShortcut(",", modifiers: .command)
+                        .accessibilityIdentifier("home-settings-button")
+                    }
+                } else if !isRoot && showsBackButton {
+                    ToolbarItem(placement: .topBarLeading) {
                         Button {
-                            performNoteAction {
-                                try saveMetadata(NoteDocument(currentSource).settingPinned(!document.isPinned), at: path)
+                            if isDraft { commitDraftIfReady(force: true) }
+                            onNavigateBack()
+                        } label: {
+                            Image(systemName: "chevron.backward")
+                                .font(.body.weight(.semibold))
+                        }
+                        .accessibilityLabel("Back")
+                        .accessibilityIdentifier("nav-back-button")
+                    }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !isDraft && !sync.collaborators.isEmpty {
+                        peopleMenu
+                    }
+                    if let path = activePath {
+                        Menu {
+                            Button {
+                                performNoteAction {
+                                    try saveMetadata(NoteDocument(currentSource).settingPinned(!document.isPinned), at: path)
+                                }
+                            } label: {
+                                Label(document.isPinned ? "Unpin" : "Pin", systemImage: document.isPinned ? "pin.slash" : "pin")
+                            }
+                            if !isContact {
+                                Button {
+                                    enterOutlineMode(for: path)
+                                } label: {
+                                    Label("Outline Mode", systemImage: "list.bullet.indent")
+                                }
+                                .accessibilityIdentifier("note-outline-mode")
+
+                                Menu {
+                                    Button {
+                                        insertSnippet(EmbeddedWidgetKind.pinned.defaultSnippet)
+                                    } label: {
+                                        Label("Pinned Widget", systemImage: "pin")
+                                    }
+                                    Button {
+                                        insertSnippet(EmbeddedWidgetKind.recent.defaultSnippet)
+                                    } label: {
+                                        Label("Recent Widget", systemImage: "clock")
+                                    }
+                                    Button {
+                                        insertSnippet(EmbeddedWidgetKind.due.defaultSnippet)
+                                    } label: {
+                                        Label("Due Soon Widget", systemImage: "calendar")
+                                    }
+                                    Divider()
+                                    Button {
+                                        insertSnippet(TodoLinkParser.defaultSnippet)
+                                    } label: {
+                                        Label("Todos Link", systemImage: "checklist")
+                                    }
+                                } label: {
+                                    Label("Insert", systemImage: "plus.square.on.square")
+                                }
+                                .accessibilityIdentifier("note-insert-menu")
+                            }
+                            Button { showsProperties = true } label: {
+                                Label("Properties", systemImage: "list.bullet.rectangle")
+                            }
+                            .accessibilityIdentifier("note-properties")
+                            if hasSavedDocument {
+                                Divider()
+                                Button(role: .destructive) { confirmsDelete = true } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
                             }
                         } label: {
-                            Label(document.isPinned ? "Unpin" : "Pin", systemImage: document.isPinned ? "pin.slash" : "pin")
+                            Label("Note Actions", systemImage: "ellipsis")
                         }
-                        Button { showsProperties = true } label: {
-                            Label("Properties", systemImage: "list.bullet.rectangle")
-                        }
-                        .accessibilityIdentifier("note-properties")
-                        if hasSavedDocument {
-                            Divider()
-                            Button(role: .destructive) { confirmsDelete = true } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                        }
-                    } label: {
-                        Label("Note Actions", systemImage: "ellipsis")
+                        .accessibilityIdentifier("note-actions")
                     }
-                    .accessibilityIdentifier("note-actions")
-                }
-                if !isContact && !isDraft {
-                    Button {
-                        onNavigate(.newDraft(directory: currentDirectory))
-                    } label: {
-                        Label("New note", systemImage: "plus")
+                    if !isContact && !isDraft {
+                        Button {
+                            onNavigate(.newDraft(directory: currentDirectory))
+                        } label: {
+                            Label("New note", systemImage: "plus")
+                        }
+                        .keyboardShortcut("n", modifiers: .command)
+                        .accessibilityIdentifier("new-note-button")
                     }
-                    .keyboardShortcut("n", modifiers: .command)
-                    .accessibilityIdentifier("new-note-button")
                 }
             }
         }
@@ -678,6 +902,28 @@ struct WorkspaceDocumentScreen: View {
             }
         } message: {
             Text("Linked notes will stay in the workspace.")
+        }
+        .confirmationDialog("Discard outline changes?", isPresented: $confirmsDiscardOutline, titleVisibility: .visible) {
+            Button("Discard Changes", role: .destructive) {
+                exitOutlineMode()
+            }
+            Button("Keep Editing", role: .cancel) {}
+        } message: {
+            Text("Your unsaved outline edits will be lost.")
+        }
+        .alert("Pages changed outside Outline Mode", isPresented: Binding(
+            get: { outlineConflict != nil },
+            set: { if !$0 { outlineConflict = nil } }
+        )) {
+            Button("Keep Editing", role: .cancel) {}
+            Button("Overwrite with Outline", role: .destructive) {
+                commitOutline(forceOverwriteConflicts: true)
+            }
+        } message: {
+            let names = (outlineConflict?.changedPaths ?? [])
+                .map { WorkspacePath.displayName(for: $0) }
+                .joined(separator: ", ")
+            Text("Updated elsewhere since you opened Outline Mode: \(names).")
         }
         .alert("Couldn’t change note", isPresented: Binding(
             get: { noteActionIssue != nil },
@@ -725,6 +971,9 @@ struct WorkspaceDocumentScreen: View {
         }
         .onDisappear {
             pendingDraftSaveTask?.cancel()
+            if isOutlineMode && hasOutlineChanges {
+                commitOutline(forceOverwriteConflicts: false, silentOnDisappear: true)
+            }
             if isDraft { commitDraftIfReady(force: true) }
             if let activePath {
                 sync.hideNote(activePath)
@@ -742,6 +991,110 @@ struct WorkspaceDocumentScreen: View {
         }
         .sensoryFeedback(.error, trigger: saveErrorTrigger)
         .sensoryFeedback(.success, trigger: saveRecoveredTrigger)
+        .sensoryFeedback(.success, trigger: outlineCommitSuccessTrigger)
+    }
+
+    private func enterOutlineMode(for path: String) {
+        let snapshot = PageOutlineEngine.hydrate(
+            rootPath: path,
+            existingPaths: Set(store.paths),
+            textForPath: { store.text(for: $0) }
+        )
+        outlineSession = snapshot
+        outlineBuffer = snapshot.initialBuffer
+        outlineSaveError = nil
+        outlineConflict = nil
+        sync.updateLocalSelection(nil, for: path)
+    }
+
+    private func handleCancelOutline() {
+        if hasOutlineChanges {
+            confirmsDiscardOutline = true
+        } else {
+            exitOutlineMode()
+        }
+    }
+
+    private func exitOutlineMode() {
+        outlineSession = nil
+        outlineBuffer = ""
+        outlineSaveError = nil
+        outlineConflict = nil
+        confirmsDiscardOutline = false
+    }
+
+    private func commitOutline(forceOverwriteConflicts: Bool, silentOnDisappear: Bool = false) {
+        guard let session = outlineSession else { return }
+        let plan = PageOutlineEngine.planCommit(
+            buffer: outlineBuffer,
+            snapshot: session,
+            existingPaths: Set(store.paths),
+            textForPath: { store.text(for: $0) },
+            creatorReference: store.roster?.currentMember?.reference
+        )
+        let result = store.applyOutlineCommit(
+            writes: plan.writes,
+            expectedSources: session.originalSources,
+            forceOverwriteConflicts: forceOverwriteConflicts
+        )
+        switch result {
+        case .committed:
+            outlineCommitSuccessTrigger += 1
+            exitOutlineMode()
+        case .noChanges:
+            exitOutlineMode()
+        case .conflict(let conflict):
+            if !silentOnDisappear {
+                outlineConflict = conflict
+                saveErrorTrigger += 1
+            }
+        case .failed(let message):
+            if !silentOnDisappear {
+                outlineSaveError = message
+                saveErrorTrigger += 1
+            }
+        }
+    }
+
+    private func outlineSaveFailureBanner(message detail: String) -> some View {
+        let summary = VStack(alignment: .leading, spacing: 4) {
+            Label("Couldn’t save outline", systemImage: "exclamationmark.triangle.fill")
+                .font(typeSize.isAccessibilitySize ? .footnote.weight(.semibold) : .subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(detail.isEmpty ? "Your outline is still here. Retry to save all pages." : detail)
+                .font(.footnote)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        let retryButton = Button("Retry") {
+            commitOutline(forceOverwriteConflicts: false)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(HighContrastTint.accent)
+        .accessibilityIdentifier("outline-retry-button")
+
+        return Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    summary
+                    retryButton
+                }
+            } else {
+                HStack(alignment: .center, spacing: 12) {
+                    summary
+                    Spacer(minLength: 8)
+                    retryButton
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Color(.systemBackground))
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("outline-save-failure-banner")
     }
 
     private func saveMetadata(_ source: String, at path: String) throws {
@@ -752,6 +1105,11 @@ struct WorkspaceDocumentScreen: View {
     private func performNoteAction(_ action: () throws -> Void) {
         do { try action() }
         catch { noteActionIssue = error.localizedDescription }
+    }
+
+    private func insertSnippet(_ snippet: String) {
+        pendingInsertText = snippet
+        pendingInsertToken += 1
     }
 
     private func attachImage(_ image: UIImage) {
@@ -1013,24 +1371,51 @@ private struct NavigationTitleHierarchyModifier<MenuContent: View>: ViewModifier
             #endif
         } else {
             #if !targetEnvironment(macCatalyst)
-            content.toolbar {
-                ToolbarItem(placement: .principal) {
-                    Button(action: onFocusTitle) {
-                        Text(title)
-                            .font(.headline)
-                            .foregroundStyle(Color(.label))
-                            .lineLimit(1)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
+            if #available(iOS 26.0, *), let subtitle {
+                content
+                    .navigationSubtitle(subtitle)
+            } else if let subtitle {
+                content.toolbar {
+                    ToolbarItem(placement: .principal) {
+                        VStack(spacing: 0) {
+                            Text(title)
+                                .font(.headline)
+                                .foregroundStyle(Color(.label))
+                                .lineLimit(1)
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(Color(MarkdownPresentation.secondaryTextColor))
+                                .lineLimit(1)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("note-title-subtitle")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(title)
-                    .accessibilityHint("Edits the note title")
-                    .accessibilityIdentifier("note-title-button")
+                }
+            } else {
+                content.toolbar {
+                    ToolbarItem(placement: .principal) {
+                        Button(action: onFocusTitle) {
+                            Text(title)
+                                .font(.headline)
+                                .foregroundStyle(Color(.label))
+                                .lineLimit(1)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(title)
+                        .accessibilityHint("Edits the note title")
+                        .accessibilityIdentifier("note-title-button")
+                    }
                 }
             }
             #else
-            content
+            if let subtitle {
+                content
+                    .navigationSubtitle(subtitle)
+            } else {
+                content
+            }
             #endif
         }
     }

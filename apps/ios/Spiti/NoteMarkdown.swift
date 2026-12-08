@@ -242,27 +242,50 @@ struct NoteMarkdown {
         return selection
     }
 
-    func returnEdit(at selection: NSRange) -> MarkdownEdit? {
+    func returnEdit(at selection: NSRange, preserveParagraphIndent: Bool = false) -> MarkdownEdit? {
         guard contains(selection), !isLiteral(selection) else { return nil }
         let line = source.lineRange(for: NSRange(location: selection.location, length: 0))
-        guard let item = listItems.first(where: { $0.line.location == line.location }) else { return nil }
-        let contentStart = NSMaxRange(item.prefix)
-        guard selection.location >= contentStart else { return nil }
+        if let item = listItems.first(where: { $0.line.location == line.location }) {
+            let contentStart = NSMaxRange(item.prefix)
+            guard selection.location >= contentStart else { return nil }
 
-        let trimmedLabel = item.label.trimmingCharacters(in: .whitespaces)
-        if selection.length == 0 && trimmedLabel.isEmpty {
-            if item.indent.length > 0 {
-                let removeLen = outdentCount(in: item.indent)
-                let removeRange = NSRange(location: item.indent.location, length: removeLen)
-                let newCaret = max(item.indent.location, selection.location - removeLen)
-                return MarkdownEdit(range: removeRange, replacement: "", selection: NSRange(location: newCaret, length: 0))
+            let trimmedLabel = item.label.trimmingCharacters(in: .whitespaces)
+            if selection.length == 0 && trimmedLabel.isEmpty {
+                if item.indent.length > 0 {
+                    let removeLen = outdentCount(in: item.indent)
+                    let removeRange = NSRange(location: item.indent.location, length: removeLen)
+                    let newCaret = max(item.indent.location, selection.location - removeLen)
+                    return MarkdownEdit(range: removeRange, replacement: "", selection: NSRange(location: newCaret, length: 0))
+                }
+                let prefixRange = NSRange(location: item.line.location, length: NSMaxRange(item.prefix) - item.line.location)
+                return MarkdownEdit(range: prefixRange, replacement: "", selection: NSRange(location: item.line.location, length: 0))
             }
-            let prefixRange = NSRange(location: item.line.location, length: NSMaxRange(item.prefix) - item.line.location)
-            return MarkdownEdit(range: prefixRange, replacement: "", selection: NSRange(location: item.line.location, length: 0))
+
+            let indentText = source.substring(with: item.indent)
+            let inserted = "\n" + indentText + item.kind.nextPrefix
+            let newCaret = selection.location + inserted.utf16.count
+            return MarkdownEdit(range: selection, replacement: inserted, selection: NSRange(location: newCaret, length: 0))
         }
 
-        let indentText = source.substring(with: item.indent)
-        let inserted = "\n" + indentText + item.kind.nextPrefix
+        guard preserveParagraphIndent else { return nil }
+        let rawLine = source.substring(with: line)
+        let lineBody = rawLine.trimmingCharacters(in: .newlines)
+        let indentLen = leadingWhitespaceUTF16Length(in: lineBody)
+        guard indentLen > 0 else { return nil }
+        let indentRange = NSRange(location: line.location, length: indentLen)
+        guard selection.location >= NSMaxRange(indentRange) else { return nil }
+
+        let remainder = lineBody.trimmingCharacters(in: .whitespaces)
+        if selection.length == 0 && remainder.isEmpty {
+            let removeLen = outdentCount(in: indentRange)
+            guard removeLen > 0 else { return nil }
+            let removeRange = NSRange(location: line.location, length: removeLen)
+            let newCaret = max(line.location, selection.location - removeLen)
+            return MarkdownEdit(range: removeRange, replacement: "", selection: NSRange(location: newCaret, length: 0))
+        }
+
+        let indentText = source.substring(with: indentRange)
+        let inserted = "\n" + indentText
         let newCaret = selection.location + inserted.utf16.count
         return MarkdownEdit(range: selection, replacement: inserted, selection: NSRange(location: newCaret, length: 0))
     }
@@ -294,37 +317,48 @@ struct NoteMarkdown {
         return nil
     }
 
-    func indentEdit(outdent: Bool, at selection: NSRange) -> MarkdownEdit? {
+    func indentEdit(outdent: Bool, at selection: NSRange, includeNonListLines: Bool = false) -> MarkdownEdit? {
         guard contains(selection), !isLiteral(selection) else { return nil }
         let last = selection.length == 0 ? selection.location : NSMaxRange(selection) - 1
         let firstLine = source.lineRange(for: NSRange(location: selection.location, length: 0))
         let lastLine = source.lineRange(for: NSRange(location: last, length: 0))
         let range = NSUnionRange(firstLine, lastLine)
-        guard range.length > 0 else { return nil }
 
         let items = Dictionary(uniqueKeysWithValues: listItems.map { ($0.line.location, $0) })
         var lines: [NSRange] = []
-        var offset = range.location
-        while offset < NSMaxRange(range) {
-            let line = source.lineRange(for: NSRange(location: offset, length: 0))
-            if items[line.location] != nil {
-                lines.append(line)
+        if range.length == 0 {
+            if includeNonListLines {
+                lines.append(range)
             }
-            if NSMaxRange(line) <= offset { break }
-            offset = NSMaxRange(line)
+        } else {
+            var offset = range.location
+            while offset < NSMaxRange(range) {
+                let line = source.lineRange(for: NSRange(location: offset, length: 0))
+                if includeNonListLines || items[line.location] != nil {
+                    lines.append(line)
+                }
+                if NSMaxRange(line) <= offset { break }
+                offset = NSMaxRange(line)
+            }
         }
         guard !lines.isEmpty else { return nil }
 
         var changes: [(NSRange, String)] = []
         for line in lines {
-            guard let item = items[line.location] else { continue }
+            let indentRange: NSRange
+            if let item = items[line.location] {
+                indentRange = item.indent
+            } else {
+                let rawLine = source.substring(with: line).trimmingCharacters(in: .newlines)
+                indentRange = NSRange(location: line.location, length: leadingWhitespaceUTF16Length(in: rawLine))
+            }
             if outdent {
-                let count = outdentCount(in: item.indent)
+                let count = outdentCount(in: indentRange)
                 if count > 0 {
-                    changes.append((NSRange(location: item.indent.location, length: count), ""))
+                    changes.append((NSRange(location: indentRange.location, length: count), ""))
                 }
             } else {
-                changes.append((NSRange(location: item.indent.location, length: 0), "  "))
+                changes.append((NSRange(location: indentRange.location, length: 0), "  "))
             }
         }
         guard !changes.isEmpty else { return nil }
@@ -346,6 +380,18 @@ struct NoteMarkdown {
         let end = map(NSMaxRange(selection))
         return MarkdownEdit(range: range, replacement: replacement as String,
                             selection: NSRange(location: start, length: max(0, end - start)))
+    }
+
+    private func leadingWhitespaceUTF16Length(in line: String) -> Int {
+        var length = 0
+        for unit in line.utf16 {
+            if unit == 0x20 || unit == 0x09 {
+                length += 1
+            } else {
+                break
+            }
+        }
+        return length
     }
 
     func boldEdit(at selection: NSRange) -> MarkdownEdit? {

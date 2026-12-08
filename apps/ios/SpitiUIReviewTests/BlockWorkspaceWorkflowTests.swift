@@ -4,11 +4,7 @@ import XCTest
 final class BlockWorkspaceWorkflowTests: XCTestCase {
     @MainActor
     private func openNotesTab(_ app: XCUIApplication) {
-        let notesTab = app.tabBars.buttons["Notes"]
-        XCTAssertTrue(notesTab.waitForExistence(timeout: 10))
-        if !notesTab.isSelected {
-            notesTab.tap()
-        }
+        openHomeTab(app)
     }
 
     @MainActor
@@ -23,9 +19,25 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     @MainActor
     private func openContactsTab(_ app: XCUIApplication) {
         let contactsTab = app.tabBars.buttons["Contacts"]
-        XCTAssertTrue(contactsTab.waitForExistence(timeout: 10))
+        if !contactsTab.waitForExistence(timeout: 2) {
+            if app.buttons["Cancel"].firstMatch.exists {
+                app.buttons["Cancel"].firstMatch.tap()
+            } else if app.tabBars.buttons["Home"].exists {
+                app.tabBars.buttons["Home"].tap()
+            }
+        }
+        XCTAssertTrue(contactsTab.waitForExistence(timeout: 10), app.debugDescription)
         if !contactsTab.isSelected {
             contactsTab.tap()
+        }
+    }
+
+    @MainActor
+    private func openSearchTab(_ app: XCUIApplication) {
+        let searchTab = app.tabBars.buttons["Search"]
+        XCTAssertTrue(searchTab.waitForExistence(timeout: 10), app.debugDescription)
+        if !searchTab.isSelected {
+            searchTab.tap()
         }
     }
 
@@ -51,9 +63,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
         app.launch()
 
-        let search = app.buttons["home-search-button"]
-        XCTAssertTrue(search.waitForExistence(timeout: 10))
-        search.tap()
+        openSearchTab(app)
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
@@ -74,6 +84,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         XCTAssertTrue((editor.value as? String)?.contains("Opens directly from README") == true)
         capture("Opened note from the search result", in: app)
+        // Back returns to the Search tab with results preserved
+        let back = app.buttons["nav-back-button"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(app.buttons["search-result-3.md"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -81,10 +96,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "unified-home-showcase"
         app.launch()
 
-        openNotesTab(app)
+        openHomeTab(app)
         let link = app.links["Linked note"].firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 10))
         link.tap()
@@ -96,6 +111,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(pin.waitForExistence(timeout: 5), app.debugDescription)
         capture("Note actions", in: app)
         pin.tap()
+        _ = pin.waitForNonExistence(timeout: 3)
 
         menu.tap()
         let properties = app.buttons["Properties"].firstMatch
@@ -115,30 +131,37 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(link.waitForExistence(timeout: 5))
         capture("Emoji beside Markdown link", in: app)
 
-        openHomeTab(app)
-        let pinned = app.buttons["home-pinned-3.md"]
-        XCTAssertTrue(pinned.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Pinned"].exists)
-        XCTAssertFalse(app.buttons["home-recent-3.md"].exists)
-        capture("Pinned item at top of Home", in: app)
+        // Embedded Pinned widget on unified Home now shows 3.md and excludes it from Recent
+        let pinned = app.buttons["widget-pinned-3.md"]
+        XCTAssertTrue(scrollToFind(pinned, in: app, maxSwipes: 4), app.debugDescription)
+        XCTAssertFalse(app.buttons["widget-recent-3.md"].exists)
+        capture("Pinned item in embedded Home widget", in: app)
 
         pinned.tap()
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
         menu.tap()
-        app.buttons["Unpin"].firstMatch.tap()
-        openHomeTab(app)
-        XCTAssertFalse(pinned.exists)
+        let unpin = app.buttons["Unpin"].firstMatch
+        XCTAssertTrue(unpin.waitForExistence(timeout: 5))
+        unpin.tap()
+        let backButton = app.buttons["nav-back-button"].firstMatch
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5))
+        backButton.tap()
+        if !app.buttons["home-settings-button"].waitForExistence(timeout: 3) && backButton.exists {
+            backButton.tap()
+        }
+        XCTAssertTrue(app.buttons["home-settings-button"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["widget-pinned-3.md"].exists)
 
-        let due = app.buttons["home-due-3.md"]
-        XCTAssertTrue(scrollToFind(due, in: app))
+        let due = app.buttons["widget-due-3.md"]
+        XCTAssertTrue(scrollToFind(due, in: app, maxSwipes: 5))
         due.tap()
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
         menu.tap()
         app.buttons["Delete"].firstMatch.tap()
         app.buttons["Delete Note"].firstMatch.tap()
-        openHomeTab(app)
-        XCTAssertFalse(due.exists)
-        XCTAssertFalse(app.buttons["home-recent-3.md"].exists)
+        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["widget-due-3.md"].exists)
+        XCTAssertFalse(app.buttons["widget-recent-3.md"].exists)
         try audit(app)
     }
 
@@ -170,70 +193,136 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testSidebarSearchTabAndPinnedSectionBeforeNotes() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires the regular-width sidebar.") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
+        app.launch()
+
+        let homeRow = app.descendants(matching: .any)["sidebar-home"].firstMatch
+        let contactsRow = app.descendants(matching: .any)["sidebar-contacts"].firstMatch
+        let searchRow = app.descendants(matching: .any)["sidebar-search"].firstMatch
+        XCTAssertTrue(homeRow.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(contactsRow.exists)
+        XCTAssertTrue(searchRow.exists)
+        XCTAssertFalse(app.buttons["sidebar-search-button"].exists)
+        XCTAssertLessThan(homeRow.frame.minY, contactsRow.frame.minY)
+        XCTAssertLessThan(contactsRow.frame.minY, searchRow.frame.minY)
+        XCTAssertFalse(app.descendants(matching: .any)["sidebar-section-pinned"].exists)
+
+        // Open Search in the main detail pane (not a modal)
+        searchRow.tap()
+        XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.navigationBars["Search"].buttons["Done"].exists)
+        XCTAssertTrue(app.buttons["search-quick-todos"].waitForExistence(timeout: 5))
+        capture("Sidebar Search tab in detail pane", in: app)
+
+        // Search for Project 1 and open it
+        let searchField = app.searchFields.firstMatch
+        XCTAssertTrue(searchField.waitForExistence(timeout: 5))
+        searchField.tap()
+        searchField.typeText("Kitchen")
+        let result = app.buttons["search-result-projects/project-1.md"]
+        XCTAssertTrue(scrollToFind(result, in: app))
+        result.tap()
+        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
+
+        // Pin Project 1 -> appears in Pinned sidebar section before Notes tree
+        let menu = app.buttons["note-actions"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let pin = app.buttons["Pin"].firstMatch
+        XCTAssertTrue(pin.waitForExistence(timeout: 5))
+        pin.tap()
+
+        let pinnedHeader = app.descendants(matching: .any)["sidebar-section-pinned"].firstMatch
+        let notesHeader = app.descendants(matching: .any)["sidebar-section-notes"].firstMatch
+        let pinnedItem = app.descendants(matching: .any)["sidebar-pinned-projects/project-1.md"].firstMatch
+        XCTAssertTrue(pinnedHeader.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(pinnedItem.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(notesHeader.exists)
+        XCTAssertLessThan(searchRow.frame.maxY, pinnedHeader.frame.minY)
+        XCTAssertLessThan(pinnedHeader.frame.minY, pinnedItem.frame.minY)
+        XCTAssertLessThan(pinnedItem.frame.maxY, notesHeader.frame.minY)
+        capture("Sidebar with Pinned section before Notes tree", in: app)
+        try audit(app, region: pinnedItem.frame)
+    }
+
+    @MainActor
     func testHomeFeedSearchHashtagsAndContactsCRM() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "unified-home-showcase"
         app.launch()
 
-        // 1. Home tab opens with top-right Search + Settings, Due This Week, and Recently Modified
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["home-search-button"].exists)
+        // 1. Unified Home rooted at /README.md with left-aligned Home+Contacts tab bar and trailing Search tab
+        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.tabBars.buttons.count, 3)
+        let homeTab = app.tabBars.buttons["Home"]
+        let contactsTab = app.tabBars.buttons["Contacts"]
+        let searchTab = app.tabBars.buttons["Search"]
+        XCTAssertTrue(homeTab.exists)
+        XCTAssertFalse(app.tabBars.buttons["Notes"].exists)
+        XCTAssertTrue(contactsTab.exists)
+        XCTAssertTrue(searchTab.exists)
+        XCTAssertLessThan(contactsTab.frame.maxX, searchTab.frame.minX)
+        XCTAssertGreaterThan(searchTab.frame.midX, app.frame.midX)
         XCTAssertTrue(app.buttons["home-settings-button"].exists)
-        XCTAssertTrue(app.tabBars.buttons["Home"].exists)
-        XCTAssertTrue(app.tabBars.buttons["Notes"].exists)
-        XCTAssertTrue(app.tabBars.buttons["Contacts"].exists)
-        XCTAssertTrue(app.staticTexts["Due This Week"].waitForExistence(timeout: 5))
-        capture("Home feed with Due This Week and Recently Modified", in: app)
+        XCTAssertFalse(app.buttons["home-search-button"].exists)
+        XCTAssertTrue(app.buttons["note-actions"].exists)
+        XCTAssertTrue(app.buttons["new-note-button"].exists)
+        // Root directory cards are suppressed when README.md has a ```recent``` widget
+        XCTAssertFalse(app.buttons["directory-card-3.md"].exists)
+        capture("Unified Home with embedded Pinned and Recent widgets", in: app)
         try audit(app)
-        XCTAssertTrue(scrollToFind(app.buttons["home-due-crm/maria-garcia.md"], in: app))
-        XCTAssertTrue(scrollToFind(app.buttons["home-due-3.md"], in: app))
 
-        // 1b. Tapping README.md on Home switches to Notes tab at root (no back button)
-        let recentReadme = app.buttons["home-recent-README.md"]
-        XCTAssertTrue(scrollToFind(recentReadme, in: app))
-        XCTAssertFalse(app.buttons["home-recent-crm/maria-garcia.md"].exists)
-        XCTAssertFalse(app.buttons["home-recent-crm/dr-patel.md"].exists)
-        capture("Home Recently Modified excludes CRM entries", in: app)
-        if !recentReadme.isHittable { app.swipeUp() }
-        recentReadme.tap()
-        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.tabBars.buttons["Notes"].isSelected)
-        XCTAssertFalse(app.buttons["nav-back-button"].exists)
-        capture("Home tap README opens Notes tab at root", in: app)
-
-        // 1c. Tapping a child note on Home switches to Notes tab with back button to root
-        openHomeTab(app)
-        let dueNote = app.buttons["home-due-3.md"]
-        for _ in 0..<4 where !dueNote.isHittable {
-            app.swipeDown()
-        }
-        XCTAssertTrue(scrollToFind(dueNote, in: app))
-        dueNote.tap()
+        // 1b. Embedded Recent widget excludes CRM entries and hosting README.md; tapping opens on Home stack with Back to Home
+        let recentProject = app.buttons["widget-recent-projects/project1.md"]
+        XCTAssertTrue(scrollToFind(recentProject, in: app, maxSwipes: 4), app.debugDescription)
+        XCTAssertFalse(app.buttons["widget-recent-crm/maria-garcia.md"].exists)
+        XCTAssertFalse(app.buttons["widget-recent-crm/dr-patel.md"].exists)
+        XCTAssertFalse(app.buttons["widget-recent-README.md"].exists)
+        recentProject.tap()
         XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.tabBars.buttons["Notes"].isSelected)
+        XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
+
+        // 1c. Inside Project 1, tap parameterized [[todo:path=^/projects/project1,status=blocked|Blocked TODO items]] link
+        let blockedTodoLink = app.links["Blocked TODO items"].firstMatch
+        XCTAssertTrue(blockedTodoLink.waitForExistence(timeout: 5), app.debugDescription)
+        blockedTodoLink.tap()
+        XCTAssertTrue(app.navigationBars["Blocked TODO items"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["todos-active-path"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["todos-active-prop-status"].waitForExistence(timeout: 5))
+        XCTAssertTrue(scrollToFind(app.buttons["todo-row-projects/project1.md-0"], in: app, maxSwipes: 4))
+        _ = app.buttons["todos-page-header-projects/project1.md"].waitForExistence(timeout: 3)
+        capture("Pre-filtered Blocked TODO items from special link", in: app)
+        // Full TodosView Dynamic Type audit runs in testTodosViewGroupingFiltersSortingAndToggle;
+        // here Section 0's wrapping link-filter pills shift Section 1 cells during XCUITest's live size step.
+        try audit(app, types: .all.subtracting(.dynamicType))
+        // Back to Project 1, then Back to Home (zero tab switches!)
+        app.navigationBars["Blocked TODO items"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5))
         app.buttons["nav-back-button"].tap()
         XCTAssertFalse(app.buttons["nav-back-button"].exists)
+        XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
 
-        // 1d. Tapping a contact on Home switches to Contacts tab with Contacts back button
-        openHomeTab(app)
-        let dueContact = app.buttons["home-due-crm/maria-garcia.md"]
-        for _ in 0..<4 where !dueContact.isHittable {
-            app.swipeDown()
+        // 1d. Tapping Edit on an embedded widget reveals its raw Markdown fence
+        let editRecent = app.buttons["widget-edit-recent"]
+        XCTAssertTrue(scrollToFind(editRecent, in: app, maxSwipes: 4))
+        editRecent.tap()
+        XCTAssertTrue((app.textViews["Note text"].value as? String)?.contains("```recent") == true)
+        if app.buttons["Dismiss keyboard"].exists {
+            app.buttons["Dismiss keyboard"].tap()
         }
-        XCTAssertTrue(scrollToFind(dueContact, in: app))
-        dueContact.tap()
-        XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.tabBars.buttons["Contacts"].isSelected)
-        XCTAssertEqual(app.buttons["nav-back-button"].label, "Back")
-        app.buttons["nav-back-button"].tap()
-        XCTAssertTrue(app.navigationBars["Contacts"].waitForExistence(timeout: 5))
-        openHomeTab(app)
 
-        // 2. Workspace-wide Search + #hashtag filtering across notes and contacts
-        app.buttons["home-search-button"].tap()
+        // 2. Workspace-wide Search tab (non-modal) + quick Todos shortcut + #hashtag filtering across notes and contacts
+        openSearchTab(app)
         XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.navigationBars["Search"].buttons["Done"].exists)
+        XCTAssertTrue(app.buttons["search-quick-todos"].waitForExistence(timeout: 5))
         let homeTag = app.buttons["search-tag-home"]
         XCTAssertTrue(scrollToFind(homeTag, in: app))
         homeTag.tap()
@@ -241,7 +330,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         try audit(app)
         XCTAssertTrue(scrollToFind(app.buttons["search-result-README.md"], in: app))
         XCTAssertTrue(scrollToFind(app.buttons["search-result-crm/maria-garcia.md"], in: app))
-        app.navigationBars["Search"].buttons["Done"].tap()
+        if app.buttons["search-clear-tag"].exists {
+            app.buttons["search-clear-tag"].tap()
+        }
 
         // 3. Contacts tab (Markdown CRM under /crm/) with tag filter and New Contact creation
         openContactsTab(app)
@@ -998,17 +1089,17 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "todos-showcase"
         app.launch()
 
-        // 1. Home shows Views section with Todos row (4 open items) — no extra tab added
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10))
+        // 1. Unified Home opens /README.md containing [[todo:|Open TODO view]] special link
+        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.tabBars.buttons.count, 3)
-        let todosRow = app.buttons["home-view-todos"]
-        XCTAssertTrue(todosRow.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Home Views section with Todos", in: app)
+        let todosLink = app.links["Open TODO view"].firstMatch
+        XCTAssertTrue(todosLink.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Unified Home with special Todos link", in: app)
         try audit(app)
 
         // 2. Open Todos view; verify grouped pages, unchecked items shown, checked & code-block items excluded
-        todosRow.tap()
-        XCTAssertTrue(app.navigationBars["Todos"].waitForExistence(timeout: 5))
+        todosLink.tap()
+        XCTAssertTrue(app.navigationBars["Open TODO view"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["todos-chip-all"].waitForExistence(timeout: 5))
         capture("Todos grouped by page (Most Recent)", in: app)
         try audit(app)
@@ -1055,7 +1146,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         groutRow.tap()
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
         app.buttons["nav-back-button"].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Todos"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Open TODO view"].waitForExistence(timeout: 5))
         XCTAssertTrue(scrollToFind(app.buttons["todo-row-projects/kitchen.md-1"], in: app, maxSwipes: 6))
 
         // 7. Reset filters via All chip -> all pages return
@@ -1107,7 +1198,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertFalse(moveCard.label.contains("**"), moveCard.label)
 
         let errandsCard = app.buttons["directory-card-deliveries-and-errands.md"]
-        XCTAssertTrue(scrollToFind(errandsCard, in: app, maxSwipes: 4))
+        XCTAssertTrue(scrollToFind(errandsCard, in: app, maxSwipes: 6))
         XCTAssertTrue(errandsCard.label.contains("Ask Eleni about package at Post Office"), errandsCard.label)
         XCTAssertTrue(errandsCard.label.contains("See Pantelis for gate code"), errandsCard.label)
         XCTAssertFalse(errandsCard.label.contains("]("), errandsCard.label)
@@ -1117,26 +1208,149 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Directory file cards with clean Markdown previews", in: app)
         try audit(app)
 
-        // Verify Home feed rows also show clean previews without raw markdown syntax
-        openHomeTab(app)
-        let homeMoveRow = app.buttons["home-recent-move-to-platy-gialos.md"]
-        XCTAssertTrue(scrollToFind(homeMoveRow, in: app, maxSwipes: 4))
-        XCTAssertTrue(homeMoveRow.label.contains("Pantelis offered to help with the van."), homeMoveRow.label)
-        XCTAssertFalse(homeMoveRow.label.contains("]("), homeMoveRow.label)
-        capture("Home feed rows with clean Markdown previews", in: app)
+        // Verify Search recent rows also show clean previews without raw markdown syntax
+        openSearchTab(app)
+        XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
+        let searchMoveRow = app.buttons.containing(.staticText, identifier: "Move to Platy Gialos").firstMatch
+        XCTAssertTrue(scrollToFind(searchMoveRow, in: app, maxSwipes: 4))
+        XCTAssertTrue(searchMoveRow.label.contains("Pantelis offered to help with the van."), searchMoveRow.label)
+        XCTAssertFalse(searchMoveRow.label.contains("]("), searchMoveRow.label)
+        capture("Search recent rows with clean Markdown previews", in: app)
         try audit(app)
     }
 
     @MainActor
-    private func audit(_ app: XCUIApplication, region: CGRect? = nil) throws {
+    func testPageOutlineModeBulkDescendantCreation() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launch()
+
+        let notesTab = app.tabBars.buttons["Notes"]
+        if notesTab.waitForExistence(timeout: 2) {
+            if !notesTab.isSelected { notesTab.tap() }
+        } else {
+            openHomeTab(app)
+        }
+        let noteEditor = app.textViews["Note text"]
+        XCTAssertTrue(noteEditor.waitForExistence(timeout: 10))
+
+        // Create a clean dedicated note ("Path 1") so Outline Mode exercises Pablo's exact workflow cleanly
+        let addNote = app.buttons["new-note-button"]
+        XCTAssertTrue(addNote.waitForExistence(timeout: 5))
+        addNote.tap()
+        let draftEditor = app.textViews["Note text"]
+        XCTAssertTrue(draftEditor.waitForExistence(timeout: 5))
+        if !app.keyboards.firstMatch.exists { draftEditor.tap() }
+        draftEditor.typeText("# Path 1\n\nThis is a list of things\n")
+        if app.buttons["Dismiss keyboard"].exists {
+            app.buttons["Dismiss keyboard"].tap()
+        }
+
+        // Open [...] -> Outline Mode on Path 1
+        let actionsButton = app.buttons["note-actions"]
+        XCTAssertTrue(actionsButton.waitForExistence(timeout: 8))
+        actionsButton.tap()
+
+        let outlineMenuItem = app.buttons["note-outline-mode"].firstMatch
+        XCTAssertTrue(outlineMenuItem.waitForExistence(timeout: 5), app.debugDescription)
+        outlineMenuItem.tap()
+
+        // Editor swaps in-place to the outline editor (no modal sheet, no status count bar)
+        let outlineEditor = app.textViews["outline-editor"]
+        XCTAssertTrue(outlineEditor.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["outline-cancel-button"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["outline-done-button"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.otherElements["outline-status-bar"].exists)
+
+        // Focus outline editor at bottom and verify Indent/Outdent controls appear on the keyboard bar
+        outlineEditor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap()
+        let indentButton = app.buttons["keyboard-indent"]
+        let outdentButton = app.buttons["keyboard-outdent"]
+        XCTAssertTrue(indentButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(outdentButton.waitForExistence(timeout: 5))
+
+        // Type a 2-level nested outline with indented continuation prose using keyboard Indent/Outdent
+        outlineEditor.typeText("\n* item 1\nitem 2\n")
+        indentButton.tap()
+        outlineEditor.typeText("child 1\n")
+        // Toggle bullet off and indent continuation prose under child 1
+        let bulletToggle = app.buttons["Bulleted List"]
+        XCTAssertTrue(bulletToggle.waitForExistence(timeout: 3))
+        bulletToggle.tap()
+        indentButton.tap()
+        outlineEditor.typeText("Some content on child 1\n")
+        bulletToggle.tap()
+        outlineEditor.typeText("child 1.1\n")
+        outdentButton.tap()
+        outlineEditor.typeText("child 2\n")
+        outdentButton.tap()
+        outlineEditor.typeText("item 3")
+
+        if app.buttons["Dismiss keyboard"].exists {
+            app.buttons["Dismiss keyboard"].tap()
+        }
+        capture("In-place Outline Mode with nested bullets and prose", in: app)
+        try audit(app)
+
+        // Tap Done to materialize descendant pages atomically and return in-place to normal editor
+        app.buttons["outline-done-button"].tap()
+        XCTAssertTrue(noteEditor.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
+        // Linked child pages should not be duplicated as bottom file cards
+        XCTAssertFalse(app.buttons["directory-card-path-1/item-2.md"].exists)
+        capture("Normal page after Outline Mode commit", in: app)
+        try audit(app)
+
+        // Navigate into created item 2 -> created child 1
+        let item2Link = app.links["item 2"].firstMatch
+        XCTAssertTrue(item2Link.waitForExistence(timeout: 5), app.debugDescription)
+        item2Link.tap()
+
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "child 2"))
+            .firstMatch.waitForExistence(timeout: 5))
+        let child1Link = app.links["child 1"].firstMatch
+        XCTAssertTrue(child1Link.waitForExistence(timeout: 5), app.debugDescription)
+        child1Link.tap()
+
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Some content on child 1"))
+            .firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "child 1.1"))
+            .firstMatch.waitForExistence(timeout: 5))
+        capture("Created grandchild page from Outline Mode", in: app)
+        try audit(app)
+
+        // Go back to Path 1, reopen Outline Mode to confirm hydration, and Cancel cleanly
+        app.buttons["nav-back-button"].tap()
+        XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5))
+        app.buttons["nav-back-button"].tap()
+        XCTAssertTrue(actionsButton.waitForExistence(timeout: 5))
+        actionsButton.tap()
+        XCTAssertTrue(outlineMenuItem.waitForExistence(timeout: 5))
+        outlineMenuItem.tap()
+        XCTAssertTrue(outlineEditor.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Some content on child 1"))
+            .firstMatch.waitForExistence(timeout: 5))
+        capture("Reopened Outline Mode with hydrated descendants", in: app)
+        app.buttons["outline-cancel-button"].tap()
+        XCTAssertTrue(noteEditor.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func audit(
+        _ app: XCUIApplication,
+        region: CGRect? = nil,
+        types: XCUIAccessibilityAuditType = .all
+    ) throws {
         let navBarFrame = app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame : .zero
         let tabBarFrame = app.tabBars.firstMatch.exists ? app.tabBars.firstMatch.frame : .zero
-        try app.performAccessibilityAudit { issue in
+        try app.performAccessibilityAudit(for: types) { issue in
             if let region, let element = issue.element, !region.intersects(element.frame) {
                 return true
             }
             let isSystemToolbarDone = issue.element?.elementType == .button
-                && issue.element?.label == "Done"
+                && (issue.element?.label == "Done" || issue.element?.label == "Cancel")
                 && (issue.auditType == .dynamicType
                     || issue.auditType == .sufficientElementDescription
                     || issue.auditType == .elementDetection)

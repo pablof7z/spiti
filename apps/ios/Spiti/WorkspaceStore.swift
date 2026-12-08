@@ -12,6 +12,17 @@ struct WorkspaceSearchResult: Equatable, Identifiable, Hashable {
     var id: String { path }
 }
 
+struct OutlineConflict: Equatable {
+    let changedPaths: [String]
+}
+
+enum OutlineCommitResult: Equatable {
+    case committed(createdCount: Int, updatedCount: Int)
+    case noChanges
+    case conflict(OutlineConflict)
+    case failed(message: String)
+}
+
 @MainActor
 final class WorkspaceStore: ObservableObject {
     @Published private(set) var paths: [String] = []
@@ -723,6 +734,102 @@ final class WorkspaceStore: ObservableObject {
             checkedRawLine: movedRawLine,
             movedLineLocation: result.movedToLine
         )
+    }
+
+    @discardableResult
+    func applyOutlineCommit(
+        writes rawWrites: [String: String],
+        expectedSources: [String: String],
+        forceOverwriteConflicts: Bool = false
+    ) -> OutlineCommitResult {
+        guard !rawWrites.isEmpty else { return .noChanges }
+
+        var normalizedWrites: [String: String] = [:]
+        for (rawPath, content) in rawWrites {
+            guard let path = notePath(rawPath) else {
+                return .failed(message: "Invalid note path: \(rawPath)")
+            }
+            normalizedWrites[path] = content
+        }
+
+        if !forceOverwriteConflicts {
+            var changedPaths: [String] = []
+            for (rawPath, expected) in expectedSources {
+                let path = notePath(rawPath) ?? rawPath
+                if text(for: path) != expected {
+                    changedPaths.append(path)
+                }
+            }
+            if !changedPaths.isEmpty {
+                return .conflict(OutlineConflict(changedPaths: changedPaths.sorted()))
+            }
+        }
+
+        var createdCount = 0
+        var updatedCount = 0
+        for path in normalizedWrites.keys {
+            if markdown[path] == nil {
+                createdCount += 1
+            } else {
+                updatedCount += 1
+            }
+        }
+
+        do {
+            for content in normalizedWrites.values {
+                try beforeSave?(content)
+            }
+            if let folder {
+                let diskBaseline: [String: String]? = forceOverwriteConflicts ? (try? folder.read()) : nil
+                let orderedPaths = normalizedWrites.keys.sorted { lhs, rhs in
+                    let lhsNew = markdown[lhs] == nil
+                    let rhsNew = markdown[rhs] == nil
+                    if lhsNew != rhsNew { return lhsNew }
+                    return lhs < rhs
+                }
+                for path in orderedPaths {
+                    guard let content = normalizedWrites[path] else { continue }
+                    let expectedOnDisk = forceOverwriteConflicts ? diskBaseline?[path] : markdown[path]
+                    do {
+                        try folder.write(content, to: path, replacing: expectedOnDisk)
+                    } catch NotesFolderError.changedOnDisk {
+                        return .conflict(OutlineConflict(changedPaths: [path]))
+                    }
+                }
+            } else if let notes {
+                let peerWrites = normalizedWrites
+                    .sorted { $0.key < $1.key }
+                    .map { PeerNoteWrite(path: $0.key, markdown: $0.value) }
+                try notes.applyWorkspaceChanges(writes: peerWrites, deletes: [])
+            }
+        } catch {
+            return .failed(message: error.localizedDescription)
+        }
+
+        didWrite(normalizedWrites)
+        return .committed(createdCount: createdCount, updatedCount: updatedCount)
+    }
+
+    static func starterHomeMarkdown(groupName: String?) -> String {
+        let heading = groupName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (heading?.isEmpty == false) ? heading! : "Home"
+        return """
+        # \(title)
+
+        [[todo:|Open Todos]]
+
+        ```pinned
+        ```
+
+        ```recent
+        limit: 10
+        ```
+        """
+    }
+
+    func seedStarterHomeIfEmpty(groupName: String?) {
+        guard paths.isEmpty else { return }
+        edit(WorkspacePath.rootReadme, text: Self.starterHomeMarkdown(groupName: groupName))
     }
 
 }

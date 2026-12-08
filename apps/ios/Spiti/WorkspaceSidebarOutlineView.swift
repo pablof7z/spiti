@@ -3,16 +3,21 @@ import UIKit
 
 struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     let tree: [WorkspaceSidebarNode]
+    let pinnedItems: [WorkspaceEntrySummary]
     let rootIcon: String?
     @Binding var selection: WorkspaceSidebarSelection?
     @Binding var expandedNodeIDs: Set<String>
     let onSelect: (WorkspaceSidebarSelection) -> Void
+    let onOpenPinned: (WorkspaceEntrySummary) -> Void
+    let onSetPinned: (String, Bool) -> Void
     let onCreateNote: (String) -> Void
     let onMoveNode: (WorkspaceSidebarNode, String, String?) -> Void
 
     func makeUIViewController(context: Context) -> WorkspaceSidebarOutlineController {
         let controller = WorkspaceSidebarOutlineController()
         controller.onSelect = onSelect
+        controller.onOpenPinned = onOpenPinned
+        controller.onSetPinned = onSetPinned
         controller.onCreateNote = onCreateNote
         controller.onMoveNode = onMoveNode
         controller.onExpandedChange = { updated in
@@ -20,12 +25,20 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
                 expandedNodeIDs = updated
             }
         }
-        controller.update(tree: tree, rootIcon: rootIcon, selection: selection, expandedNodeIDs: expandedNodeIDs)
+        controller.update(
+            tree: tree,
+            pinnedItems: pinnedItems,
+            rootIcon: rootIcon,
+            selection: selection,
+            expandedNodeIDs: expandedNodeIDs
+        )
         return controller
     }
 
     func updateUIViewController(_ controller: WorkspaceSidebarOutlineController, context: Context) {
         controller.onSelect = onSelect
+        controller.onOpenPinned = onOpenPinned
+        controller.onSetPinned = onSetPinned
         controller.onCreateNote = onCreateNote
         controller.onMoveNode = onMoveNode
         controller.onExpandedChange = { updated in
@@ -33,7 +46,13 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
                 expandedNodeIDs = updated
             }
         }
-        controller.update(tree: tree, rootIcon: rootIcon, selection: selection, expandedNodeIDs: expandedNodeIDs)
+        controller.update(
+            tree: tree,
+            pinnedItems: pinnedItems,
+            rootIcon: rootIcon,
+            selection: selection,
+            expandedNodeIDs: expandedNodeIDs
+        )
     }
 }
 
@@ -44,17 +63,21 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
     private enum Section: Int, Hashable {
         case top
+        case pinned
         case notes
     }
 
     private enum RowID: Hashable {
         case home
-        case notesRoot
         case contacts
+        case search
+        case pinned(String)
         case note(String)
     }
 
     var onSelect: ((WorkspaceSidebarSelection) -> Void)?
+    var onOpenPinned: ((WorkspaceEntrySummary) -> Void)?
+    var onSetPinned: ((String, Bool) -> Void)?
     var onCreateNote: ((String) -> Void)?
     var onMoveNode: ((WorkspaceSidebarNode, String, String?) -> Void)?
     var onExpandedChange: ((Set<String>) -> Void)?
@@ -63,10 +86,13 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var dataSource: UICollectionViewDiffableDataSource<Section, RowID>!
 
     private var currentTree: [WorkspaceSidebarNode] = []
+    private var currentPinnedItems: [WorkspaceEntrySummary] = []
+    private var pinnedByPath: [String: WorkspaceEntrySummary] = [:]
     private var rootIcon: String?
     private var nodeByID: [String: WorkspaceSidebarNode] = [:]
     private var nodeIDByLowerPath: [String: String] = [:]
     private var currentSelection: WorkspaceSidebarSelection?
+    private var lastSelectedPinnedPath: String?
     private var expandedNodeIDs: Set<String> = []
     private var highlightedDropRowID: RowID?
     private var isApplyingProgrammaticState = false
@@ -76,31 +102,53 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         view.backgroundColor = .clear
         configureCollectionView()
         configureDataSource()
-        applySnapshots(treeChanged: true)
+        applySnapshots(treeChanged: true, pinnedChanged: true)
         syncCollectionViewSelection()
     }
 
     func update(
         tree: [WorkspaceSidebarNode],
+        pinnedItems: [WorkspaceEntrySummary],
         rootIcon: String?,
         selection: WorkspaceSidebarSelection?,
         expandedNodeIDs: Set<String>
     ) {
         let treeChanged = (tree != currentTree || rootIcon != self.rootIcon)
+        let pinnedChanged = (pinnedItems != currentPinnedItems)
         let expandedChanged = (expandedNodeIDs != self.expandedNodeIDs)
         let selectionChanged = (selection != currentSelection)
 
         currentTree = tree
+        currentPinnedItems = pinnedItems
+        pinnedByPath = Dictionary(uniqueKeysWithValues: pinnedItems.map { ($0.path, $0) })
         self.rootIcon = rootIcon
         currentSelection = selection
         self.expandedNodeIDs = expandedNodeIDs
         rebuildNodeIndex(from: tree)
 
-        guard isViewLoaded else { return }
-        if treeChanged || expandedChanged {
-            applySnapshots(treeChanged: treeChanged)
+        if let pinnedPath = lastSelectedPinnedPath {
+            let stillPinned = pinnedByPath[pinnedPath] != nil
+            let stillMatchesSelection: Bool
+            switch selection {
+            case .home:
+                stillMatchesSelection = pinnedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+            case .note(let path):
+                stillMatchesSelection = pinnedPath.caseInsensitiveCompare(path) == .orderedSame
+            case .contacts:
+                stillMatchesSelection = WorkspacePath.isCRMPath(pinnedPath)
+            case .search, .newDraft, .none:
+                stillMatchesSelection = false
+            }
+            if !stillPinned || (selectionChanged && !stillMatchesSelection) {
+                lastSelectedPinnedPath = nil
+            }
         }
-        if selectionChanged || treeChanged || expandedChanged {
+
+        guard isViewLoaded else { return }
+        if treeChanged || pinnedChanged || expandedChanged {
+            applySnapshots(treeChanged: treeChanged, pinnedChanged: pinnedChanged)
+        }
+        if selectionChanged || treeChanged || pinnedChanged || expandedChanged {
             syncCollectionViewSelection()
         }
     }
@@ -120,14 +168,23 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         visit(nodes)
     }
 
+    private func section(forIndex sectionIndex: Int) -> Section? {
+        guard let dataSource else { return nil }
+        let sections = dataSource.snapshot().sectionIdentifiers
+        guard sectionIndex >= 0, sectionIndex < sections.count else { return nil }
+        return sections[sectionIndex]
+    }
+
     private func configureCollectionView() {
         let layout = UICollectionViewCompositionalLayout { [weak self] sectionIndex, layoutEnvironment in
+            let sectionKind = self?.section(forIndex: sectionIndex)
             var config = UICollectionLayoutListConfiguration(appearance: .sidebar)
             config.backgroundColor = .clear
             config.showsSeparators = false
-            if sectionIndex == Section.notes.rawValue {
+            switch sectionKind {
+            case .pinned, .notes:
                 config.headerMode = .supplementary
-            } else {
+            case .top, .none:
                 config.headerMode = .none
             }
             let section = NSCollectionLayoutSection.list(using: config, layoutEnvironment: layoutEnvironment)
@@ -135,9 +192,12 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             let isAccessibility = self?.traitCollection.preferredContentSizeCategory.isAccessibilityCategory ?? false
             if !isAccessibility {
                 section.interGroupSpacing = 1
-                if sectionIndex == Section.top.rawValue {
+                switch sectionKind {
+                case .top:
                     section.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 8, trailing: 8)
-                } else {
+                case .pinned:
+                    section.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 8, bottom: 8, trailing: 8)
+                case .notes, .none:
                     section.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 8, bottom: 12, trailing: 8)
                 }
             }
@@ -165,9 +225,10 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
         let headerRegistration = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
             elementKind: UICollectionView.elementKindSectionHeader
-        ) { [weak self] headerView, _, _ in
+        ) { [weak self] headerView, _, indexPath in
+            let sectionKind = self?.section(forIndex: indexPath.section)
             var content = UIListContentConfiguration.sidebarHeader()
-            content.text = "Notes"
+            content.text = (sectionKind == .pinned) ? "Pinned" : "Notes"
             #if targetEnvironment(macCatalyst)
             let isAccessibility = self?.traitCollection.preferredContentSizeCategory.isAccessibilityCategory ?? false
             if !isAccessibility {
@@ -177,6 +238,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             #endif
             headerView.contentConfiguration = content
             headerView.accessories = []
+            headerView.accessibilityIdentifier = (sectionKind == .pinned)
+                ? "sidebar-section-pinned"
+                : "sidebar-section-notes"
         }
 
         dataSource = UICollectionViewDiffableDataSource<Section, RowID>(
@@ -215,20 +279,35 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         case .home:
             title = "Home"
             systemImage = "house"
-            icon = nil
-            accessibilityID = "sidebar-home"
-            hasChildren = false
-        case .notesRoot:
-            title = "Notes"
-            systemImage = "doc.text"
             icon = rootIcon
-            accessibilityID = "sidebar-notes"
+            accessibilityID = "sidebar-home"
             hasChildren = false
         case .contacts:
             title = "Contacts"
             systemImage = "person.crop.circle"
             icon = nil
             accessibilityID = "sidebar-contacts"
+            hasChildren = false
+        case .search:
+            title = "Search"
+            systemImage = "magnifyingglass"
+            icon = nil
+            accessibilityID = "sidebar-search"
+            hasChildren = false
+        case .pinned(let path):
+            let entry = pinnedByPath[path]
+            title = entry?.title ?? WorkspacePath.displayName(for: path)
+            icon = entry?.icon
+            if path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+                systemImage = "house"
+            } else if entry?.isContact == true {
+                systemImage = "person.crop.circle"
+            } else if let nodeID = nodeIDByLowerPath[path.lowercased()], let node = nodeByID[nodeID] {
+                systemImage = node.systemImage
+            } else {
+                systemImage = "pin"
+            }
+            accessibilityID = "sidebar-pinned-\(path)"
             hasChildren = false
         case .note(let id):
             let node = nodeByID[id]
@@ -357,21 +436,41 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         syncCollectionViewSelection()
     }
 
-    private func applySnapshots(treeChanged: Bool) {
+    private func applySnapshots(treeChanged: Bool, pinnedChanged: Bool) {
         isApplyingProgrammaticState = true
         defer { isApplyingProgrammaticState = false }
 
+        let desiredSections: [Section] = currentPinnedItems.isEmpty
+            ? [.top, .notes]
+            : [.top, .pinned, .notes]
+        var mainSnapshot = dataSource.snapshot()
+        if mainSnapshot.sectionIdentifiers != desiredSections {
+            mainSnapshot.deleteAllItems()
+            mainSnapshot.appendSections(desiredSections)
+            dataSource.apply(mainSnapshot, animatingDifferences: false)
+        }
+
         var topSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
-        topSnapshot.append([.home, .notesRoot, .contacts])
+        topSnapshot.append([.home, .contacts, .search])
         dataSource.apply(topSnapshot, to: .top, animatingDifferences: false)
+
+        if !currentPinnedItems.isEmpty {
+            var pinnedSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
+            pinnedSnapshot.append(currentPinnedItems.map { RowID.pinned($0.path) })
+            dataSource.apply(pinnedSnapshot, to: .pinned, animatingDifferences: false)
+        }
 
         applyNotesSectionSnapshot()
 
-        if treeChanged {
-            let noteItems = [.notesRoot] + nodeByID.keys.map { RowID.note($0) }
-            if !noteItems.isEmpty {
+        if treeChanged || pinnedChanged {
+            var itemsToReconfigure: [RowID] = [.home]
+            itemsToReconfigure.append(contentsOf: currentPinnedItems.map { RowID.pinned($0.path) })
+            if treeChanged {
+                itemsToReconfigure.append(contentsOf: nodeByID.keys.map { RowID.note($0) })
+            }
+            if !itemsToReconfigure.isEmpty {
                 var current = dataSource.snapshot()
-                let existing = noteItems.filter { current.indexOfItem($0) != nil }
+                let existing = itemsToReconfigure.filter { current.indexOfItem($0) != nil }
                 if !existing.isEmpty {
                     current.reconfigureItems(existing)
                     dataSource.apply(current, animatingDifferences: false)
@@ -404,12 +503,27 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private func rowID(for selection: WorkspaceSidebarSelection?) -> RowID? {
         switch selection {
         case .home:
+            if let pinnedPath = lastSelectedPinnedPath,
+               pinnedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame,
+               pinnedByPath[pinnedPath] != nil {
+                return .pinned(pinnedPath)
+            }
             return .home
-        case .notesRoot:
-            return .notesRoot
         case .contacts:
+            if let pinnedPath = lastSelectedPinnedPath,
+               WorkspacePath.isCRMPath(pinnedPath),
+               pinnedByPath[pinnedPath] != nil {
+                return .pinned(pinnedPath)
+            }
             return .contacts
+        case .search:
+            return .search
         case .note(let path):
+            if let pinnedPath = lastSelectedPinnedPath,
+               pinnedPath.caseInsensitiveCompare(path) == .orderedSame,
+               pinnedByPath[pinnedPath] != nil {
+                return .pinned(pinnedPath)
+            }
             if let id = nodeIDByLowerPath[path.lowercased()] {
                 return .note(id)
             }
@@ -460,12 +574,21 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         guard let itemID = dataSource.itemIdentifier(for: indexPath) else { return }
         switch itemID {
         case .home:
+            lastSelectedPinnedPath = nil
             onSelect?(.home)
-        case .notesRoot:
-            onSelect?(.notesRoot)
         case .contacts:
+            lastSelectedPinnedPath = nil
             onSelect?(.contacts)
+        case .search:
+            lastSelectedPinnedPath = nil
+            onSelect?(.search)
+        case .pinned(let path):
+            lastSelectedPinnedPath = path
+            if let entry = pinnedByPath[path] {
+                onOpenPinned?(entry)
+            }
         case .note(let id):
+            lastSelectedPinnedPath = nil
             if let node = nodeByID[id] {
                 onSelect?(.note(path: node.notePath))
             }
@@ -479,9 +602,21 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     ) -> UIContextMenuConfiguration? {
         guard let itemID = dataSource.itemIdentifier(for: indexPath) else { return nil }
         switch itemID {
-        case .home, .contacts:
+        case .contacts, .search:
             return nil
-        case .notesRoot:
+        case .pinned(let path):
+            guard let entry = pinnedByPath[path] else { return nil }
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let open = UIAction(title: "Open", image: UIImage(systemName: entry.isContact ? "person.crop.circle" : "doc.text")) { _ in
+                    self?.lastSelectedPinnedPath = path
+                    self?.onOpenPinned?(entry)
+                }
+                let unpin = UIAction(title: "Unpin", image: UIImage(systemName: "pin.slash")) { _ in
+                    self?.onSetPinned?(path, false)
+                }
+                return UIMenu(children: [open, unpin])
+            }
+        case .home:
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 let newNote = UIAction(
                     title: "New Note",
@@ -493,10 +628,18 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }
         case .note(let id):
             guard let node = nodeByID[id] else { return nil }
+            let isPinned = pinnedByPath[node.notePath] != nil
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 var actions: [UIAction] = [
                     UIAction(title: "Open", image: UIImage(systemName: node.systemImage)) { _ in
+                        self?.lastSelectedPinnedPath = nil
                         self?.onSelect?(.note(path: node.notePath))
+                    },
+                    UIAction(
+                        title: isPinned ? "Unpin" : "Pin",
+                        image: UIImage(systemName: isPinned ? "pin.slash" : "pin")
+                    ) { _ in
+                        self?.onSetPinned?(node.notePath, !isPinned)
                     },
                     UIAction(title: "New Sub-note", image: UIImage(systemName: "plus")) { _ in
                         self?.onCreateNote?(node.childDirectory)
@@ -544,16 +687,16 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
     private func resolveDropTarget(at indexPath: IndexPath?) -> (directory: String, rowID: RowID, targetNodeID: String?)? {
         guard let indexPath else {
-            return ("", .notesRoot, nil)
+            return ("", .home, nil)
         }
         guard let itemID = dataSource.itemIdentifier(for: indexPath) else {
-            return ("", .notesRoot, nil)
+            return ("", .home, nil)
         }
         switch itemID {
-        case .home, .contacts:
+        case .contacts, .search, .pinned:
             return nil
-        case .notesRoot:
-            return ("", .notesRoot, nil)
+        case .home:
+            return ("", .home, nil)
         case .note(let targetID):
             guard let targetNode = nodeByID[targetID] else { return nil }
             return (targetNode.childDirectory, .note(targetID), targetID)

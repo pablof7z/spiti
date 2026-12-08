@@ -235,18 +235,26 @@ struct WorkspaceIndex {
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
-    /// Direct child files in the companion directory of a note (sorted by most recent activity).
+    /// Direct child files in the companion directory of a note (sorted by most recent activity),
+    /// omitting any file already linked inside `body`.
     /// - For `README.md` -> sibling files in `/` and `<subdir>/README.md` (excluding `/crm/`).
     /// - For `trips/README.md` -> sibling files in `trips/` and `trips/<subdir>/README.md`.
     /// - For `something.md` -> child files in `something/` and `something/<subdir>/README.md`.
-    func directoryCards(forDocumentPath documentPath: String) -> [WorkspaceEntrySummary] {
+    func directoryCards(
+        forDocumentPath documentPath: String,
+        excludingLinkedInBody body: String? = nil
+    ) -> [WorkspaceEntrySummary] {
         guard !WorkspacePath.isCRMPath(documentPath) else { return [] }
         let dir = WorkspacePath.companionDirectory(for: documentPath)
         let lowerPaths = Set(entries.map { $0.path.lowercased() })
+        let linkedLowerPaths: Set<String> = body.map {
+            Set(MarkdownBlocks.extractLinkedWorkspacePaths(from: $0, sourcePath: documentPath).map { $0.lowercased() })
+        } ?? []
         return entries
             .filter { entry in
                 guard entry.path.caseInsensitiveCompare(documentPath) != .orderedSame else { return false }
                 guard !entry.isContact else { return false }
+                guard !linkedLowerPaths.contains(entry.path.lowercased()) else { return false }
                 let parent = WorkspacePath.parentDirectory(of: entry.path)
                 if parent.caseInsensitiveCompare(dir) == .orderedSame {
                     return true

@@ -12,9 +12,9 @@ enum HighContrastTint {
 
     static let secondaryText = Color(uiColor: UIColor { traits in
         if traits.userInterfaceStyle == .dark {
-            return UIColor(white: 0.72, alpha: 1)
+            return UIColor(white: 0.78, alpha: 1)
         }
-        return UIColor(white: 0.36, alpha: 1)
+        return UIColor(white: 0.30, alpha: 1)
     })
 
     static let linkText = Color(uiColor: UIColor { traits in

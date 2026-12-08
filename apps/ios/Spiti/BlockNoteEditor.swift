@@ -1,9 +1,15 @@
 import SwiftUI
 import UIKit
 
+enum BlockNoteEditorMode: Equatable {
+    case standard
+    case outline
+}
+
 struct BlockNoteEditor: UIViewControllerRepresentable {
     let path: String
     let body: String
+    var mode: BlockNoteEditorMode = .standard
     let autoFocus: Bool
     let focusTitleTrigger: Int
     let assetRevisionTick: Int
@@ -14,11 +20,15 @@ struct BlockNoteEditor: UIViewControllerRepresentable {
     let localCollaboratorColor: UIColor
     let directoryCards: [WorkspaceEntrySummary]
     let linkIcons: [String: String]
+    var workspaceRevisionTick: Int = 0
     let imageProvider: (String) -> UIImage?
+    var widgetEntriesProvider: ((EmbeddedWidgetBlock, Bool) -> [WorkspaceEntrySummary])? = nil
     let onEdit: (String) -> Void
     let onCreateOrOpenSubNote: (MarkdownBlock) -> Void
     let onOpenLinkedTarget: (String, Bool) -> Void
     let onOpenTag: (String) -> Void
+    var onOpenTodoLink: ((TodoViewLaunch) -> Void)? = nil
+    var onOpenWidgetEntry: ((String) -> Void)? = nil
     let onTapImage: (String, String) -> Void
     let onInsertPhoto: () -> Void
     let onOpenDirectoryCard: (String) -> Void
@@ -58,8 +68,13 @@ final class BlockNoteEditorController: UIViewController,
     private let selectionHaptic = UISelectionFeedbackGenerator()
 
     private var footerHostingController: UIHostingController<DirectoryCardsFooterView>?
+    private var widgetHostingControllers: [Int: UIHostingController<EmbeddedWidgetCardView>] = [:]
+    private var measuredWidgetHeights: [Int: CGFloat] = [:]
+    private var lastWidgetMeasureWidth: CGFloat = 0
+    private var lastContentSizeCategory: UIContentSizeCategory?
     private var directoryCards: [WorkspaceEntrySummary] = []
     private var linkIcons: [String: String] = [:]
+    private var workspaceRevisionTick = 0
 
     private var dragGesture: UILongPressGestureRecognizer!
     private var activeDrag: ActiveDrag?
@@ -67,6 +82,7 @@ final class BlockNoteEditorController: UIViewController,
 
     private var path: String = WorkspacePath.rootReadme
     private var latestBody: String = ""
+    private var mode: BlockNoteEditorMode = .standard
     private var blocks: [MarkdownBlock] = []
     private var autoFocus = false
     private var didAutoFocus = false
@@ -79,10 +95,13 @@ final class BlockNoteEditorController: UIViewController,
     private var isUpdatingFromLocalEdit = false
 
     private var imageProvider: ((String) -> UIImage?)?
+    private var widgetEntriesProvider: ((EmbeddedWidgetBlock, Bool) -> [WorkspaceEntrySummary])?
     private var onEdit: ((String) -> Void)?
     private var onCreateOrOpenSubNote: ((MarkdownBlock) -> Void)?
     private var onOpenLinkedTarget: ((String, Bool) -> Void)?
     private var onOpenTag: ((String) -> Void)?
+    private var onOpenTodoLink: ((TodoViewLaunch) -> Void)?
+    private var onOpenWidgetEntry: ((String) -> Void)?
     private var onTapImage: ((String, String) -> Void)?
     private var onInsertPhoto: (() -> Void)?
     private var onOpenDirectoryCard: ((String) -> Void)?
@@ -166,9 +185,21 @@ final class BlockNoteEditorController: UIViewController,
         textView.addGestureRecognizer(dragGesture)
 
         wireKeyboardActions()
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+        let handleTraitChange: () -> Void = { [weak self] in
+            guard let self, self.viewIfLoaded?.window != nil else { return }
             self.refreshPresentationAndGutter()
             self.layoutDirectoryCardsFooter()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.viewIfLoaded?.window != nil else { return }
+                self.refreshPresentationAndGutter()
+                self.layoutDirectoryCardsFooter()
+            }
+        }
+        textView.registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self]) { (_: UITextView, _) in
+            handleTraitChange()
+        }
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self]) { (_: Self, _) in
+            handleTraitChange()
         }
 
         syncTextIfNeeded(force: true)
@@ -181,36 +212,50 @@ final class BlockNoteEditorController: UIViewController,
         return floor((width - maxReadableWidth) / 2)
     }
 
+    private var isOutlineMode: Bool {
+        mode == .outline
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let horizontalInset = responsiveHorizontalInset(for: textView.bounds.width)
-        if abs(textView.textContainerInset.left - horizontalInset) > 0.5
-            || abs(textView.textContainerInset.right - horizontalInset) > 0.5 {
-            var inset = textView.textContainerInset
-            inset.left = horizontalInset
-            inset.right = horizontalInset
-            textView.textContainerInset = inset
-            placeholderLeadingConstraint?.constant = horizontalInset
-            presentation.update(
-                textView,
-                sourcePath: path,
-                focusedListLine: currentFocusedListLine(),
-                iconsByPath: linkIcons,
-                assetTick: assetRevisionTick,
-                imageProvider: imageProvider
+        let insetChanged = abs(textView.textContainerInset.left - horizontalInset) > 0.5
+            || abs(textView.textContainerInset.right - horizontalInset) > 0.5
+        let widgetWidthChanged = !widgetHostingControllers.isEmpty && abs(textView.bounds.width - lastWidgetMeasureWidth) > 2
+        let categoryChanged = lastContentSizeCategory != textView.traitCollection.preferredContentSizeCategory
+        if insetChanged || widgetWidthChanged || categoryChanged {
+            if insetChanged {
+                var inset = textView.textContainerInset
+                inset.left = horizontalInset
+                inset.right = horizontalInset
+                textView.textContainerInset = inset
+                placeholderLeadingConstraint?.constant = horizontalInset
+            }
+            refreshPresentationAndGutter()
+        } else {
+            gutter.update(
+                document: presentation.document,
+                blocks: blocks,
+                linkIcons: presentation.linkIcons,
+                todoLinkIcons: presentation.todoLinkIcons,
+                imageSpans: presentation.imageSpans,
+                imageProvider: imageProvider,
+                focusedListLine: isOutlineMode ? nil : currentFocusedListLine(),
+                in: textView,
+                isOutlineMode: isOutlineMode
             )
+            layoutEmbeddedWidgetViews()
+            markerOverlay.setNeedsDisplay()
         }
-        gutter.update(
-            document: presentation.document,
-            blocks: blocks,
-            linkIcons: presentation.linkIcons,
-            imageSpans: presentation.imageSpans,
-            imageProvider: imageProvider,
-            focusedListLine: currentFocusedListLine(),
-            in: textView
-        )
-        markerOverlay.setNeedsDisplay()
         layoutDirectoryCardsFooter()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if lastContentSizeCategory != textView.traitCollection.preferredContentSizeCategory {
+            refreshPresentationAndGutter()
+            layoutDirectoryCardsFooter()
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -225,24 +270,31 @@ final class BlockNoteEditorController: UIViewController,
 
     func configure(from parent: BlockNoteEditor) {
         let pathChanged = self.path != parent.path
+        let modeChanged = self.mode != parent.mode
         let bodyChanged = self.latestBody != parent.body
         let assetChanged = self.assetRevisionTick != parent.assetRevisionTick
         let cardsChanged = self.directoryCards != parent.directoryCards
         let linksChanged = self.linkIcons != parent.linkIcons
+        let workspaceChanged = self.workspaceRevisionTick != parent.workspaceRevisionTick
 
         self.path = parent.path
+        self.mode = parent.mode
         self.latestBody = parent.body
         self.autoFocus = parent.autoFocus
         self.assetRevisionTick = parent.assetRevisionTick
+        self.workspaceRevisionTick = parent.workspaceRevisionTick
         self.liveMarkers = parent.liveMarkers
         self.liveHighlights = parent.liveHighlights
         self.directoryCards = parent.directoryCards
         self.linkIcons = parent.linkIcons
         self.imageProvider = parent.imageProvider
+        self.widgetEntriesProvider = parent.widgetEntriesProvider
         self.onEdit = parent.onEdit
         self.onCreateOrOpenSubNote = parent.onCreateOrOpenSubNote
         self.onOpenLinkedTarget = parent.onOpenLinkedTarget
         self.onOpenTag = parent.onOpenTag
+        self.onOpenTodoLink = parent.onOpenTodoLink
+        self.onOpenWidgetEntry = parent.onOpenWidgetEntry
         self.onTapImage = parent.onTapImage
         self.onInsertPhoto = parent.onInsertPhoto
         self.onOpenDirectoryCard = parent.onOpenDirectoryCard
@@ -255,21 +307,32 @@ final class BlockNoteEditorController: UIViewController,
 
         if isViewLoaded {
             textView.tintColor = parent.localCollaboratorColor
+            textView.isOutlineMode = isOutlineMode
+            keyboard.setOutlineMode(isOutlineMode)
+            textView.accessibilityLabel = isOutlineMode ? "Outline editor" : "Note text"
+            textView.accessibilityIdentifier = isOutlineMode ? "outline-editor" : "Note text"
 
             // When a deferred `+` draft saves to its sluggified path, the body is already identical:
             // avoid resetting textView/selection so typing continues uninterrupted without losing keystrokes.
-            let isSeamlessDraftPromotion = pathChanged && !bodyChanged && (textView.text ?? "") == parent.body
-            if (pathChanged || bodyChanged) && !isSeamlessDraftPromotion {
-                if !isUpdatingFromLocalEdit {
-                    syncTextIfNeeded(force: pathChanged)
+            let isSeamlessDraftPromotion = pathChanged && !modeChanged && !bodyChanged && (textView.text ?? "") == parent.body
+            if modeChanged {
+                view.endEditing(true)
+            }
+            if (pathChanged || modeChanged || bodyChanged) && !isSeamlessDraftPromotion {
+                if !isUpdatingFromLocalEdit || modeChanged {
+                    syncTextIfNeeded(force: pathChanged || modeChanged)
                 }
-            } else if assetChanged || linksChanged || isSeamlessDraftPromotion {
+            } else if assetChanged || linksChanged || workspaceChanged || isSeamlessDraftPromotion {
                 refreshPresentationAndGutter()
             }
 
-            markerOverlay.update(markers: liveMarkers, highlights: liveHighlights)
+            if isOutlineMode {
+                markerOverlay.update(markers: [], highlights: [])
+            } else {
+                markerOverlay.update(markers: liveMarkers, highlights: liveHighlights)
+            }
 
-            if cardsChanged || pathChanged {
+            if cardsChanged || pathChanged || modeChanged {
                 updateDirectoryCardsFooter()
             } else {
                 layoutDirectoryCardsFooter()
@@ -291,20 +354,162 @@ final class BlockNoteEditorController: UIViewController,
         }
     }
 
+    // MARK: - Embedded Markdown Widgets (Inline Hosted SwiftUI Cards)
+
+    private func currentFocusedSelection() -> NSRange? {
+        guard textView.isFirstResponder else { return nil }
+        let sel = textView.selectedRange
+        return sel.location == NSNotFound ? nil : sel
+    }
+
+    private func beginEditingWidget(_ block: EmbeddedWidgetBlock) {
+        let nsLen = (textView.text as NSString?)?.length ?? 0
+        guard block.fullRange.location <= nsLen else { return }
+        let targetLoc = min(nsLen, block.fullRange.location + min(3, max(0, block.fullRange.length)))
+        isProgrammaticUpdate = true
+        textView.selectedRange = NSRange(location: targetLoc, length: 0)
+        isProgrammaticUpdate = false
+        textView.becomeFirstResponder()
+        refreshPresentationAndGutter()
+        layoutDirectoryCardsFooter()
+    }
+
+    private func updateEmbeddedWidgetControllers() -> [Int: CGFloat] {
+        guard isViewLoaded else { return [:] }
+        if isOutlineMode {
+            removeAllEmbeddedWidgets()
+            return [:]
+        }
+        let text = textView.text ?? ""
+        let allWidgets = EmbeddedWidgetParser.parse(text)
+        guard !allWidgets.isEmpty else {
+            removeAllEmbeddedWidgets()
+            return [:]
+        }
+
+        let focusedSel = currentFocusedSelection()
+        let editingLocation: Int? = focusedSel.flatMap { sel in
+            allWidgets.first(where: {
+                sel.location >= $0.fullRange.location && sel.location <= NSMaxRange($0.fullRange)
+            })?.fullRange.location
+        }
+        let hasPinned = allWidgets.contains { $0.kind == .pinned }
+        let containerWidth = max(textView.bounds.width, 320)
+        lastWidgetMeasureWidth = textView.bounds.width
+        let horizontalInset = responsiveHorizontalInset(for: containerWidth)
+        let cardWidth = max(200, containerWidth - horizontalInset * 2)
+
+        var activeKeys = Set<Int>()
+        var heights: [Int: CGFloat] = [:]
+
+        for block in allWidgets where block.fullRange.location != editingLocation {
+            let key = block.fullRange.location
+            activeKeys.insert(key)
+            let entries = widgetEntriesProvider?(block, hasPinned) ?? []
+            let cardView = EmbeddedWidgetCardView(
+                block: block,
+                entries: entries,
+                onSelectEntry: { [weak self] targetPath in
+                    self?.view.endEditing(true)
+                    self?.onOpenWidgetEntry?(targetPath)
+                },
+                onEditSource: { [weak self] in
+                    self?.beginEditingWidget(block)
+                }
+            )
+            let hosting: UIHostingController<EmbeddedWidgetCardView>
+            if let existing = widgetHostingControllers[key] {
+                existing.rootView = cardView
+                hosting = existing
+            } else {
+                let created = UIHostingController(rootView: cardView)
+                created.view.backgroundColor = .clear
+                created.view.isOpaque = false
+                created.safeAreaRegions = []
+                addChild(created)
+                textView.addSubview(created.view)
+                created.didMove(toParent: self)
+                widgetHostingControllers[key] = created
+                hosting = created
+            }
+            hosting.traitOverrides.preferredContentSizeCategory = textView.traitCollection.preferredContentSizeCategory
+            hosting.view.setNeedsLayout()
+            let fitting = hosting.sizeThatFits(in: CGSize(width: cardWidth, height: .greatestFiniteMagnitude))
+            heights[key] = max(68, ceil(fitting.height))
+        }
+
+        for staleKey in Set(widgetHostingControllers.keys).subtracting(activeKeys) {
+            if let hosting = widgetHostingControllers.removeValue(forKey: staleKey) {
+                hosting.willMove(toParent: nil)
+                hosting.view.removeFromSuperview()
+                hosting.removeFromParent()
+            }
+        }
+
+        return heights
+    }
+
+    private func removeAllEmbeddedWidgets() {
+        for (_, hosting) in widgetHostingControllers {
+            hosting.willMove(toParent: nil)
+            hosting.view.removeFromSuperview()
+            hosting.removeFromParent()
+        }
+        widgetHostingControllers.removeAll()
+        measuredWidgetHeights.removeAll()
+    }
+
+    private func layoutEmbeddedWidgetViews() {
+        guard isViewLoaded, !widgetHostingControllers.isEmpty else { return }
+        let width = textView.bounds.width
+        guard width > 0 else { return }
+        let inset = textView.textContainerInset
+        let cardWidth = max(200, width - inset.left - inset.right)
+        let nsLength = (textView.text as NSString?)?.length ?? 0
+
+        let safeVisibleRect = CGRect(
+            x: textView.contentOffset.x,
+            y: textView.contentOffset.y + textView.adjustedContentInset.top,
+            width: textView.bounds.width,
+            height: max(0, textView.bounds.height - textView.adjustedContentInset.top - textView.adjustedContentInset.bottom)
+        ).insetBy(dx: 0, dy: 4)
+
+        textView.layoutManager.ensureLayout(for: textView.textContainer)
+        for span in presentation.widgetSpans {
+            let loc = span.block.fullRange.location
+            guard loc < nsLength, let hosting = widgetHostingControllers[loc] else { continue }
+            let glyphIndex = textView.layoutManager.glyphIndexForCharacter(at: loc)
+            guard glyphIndex < textView.layoutManager.numberOfGlyphs else { continue }
+            let lineRect = textView.layoutManager.lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+            let targetFrame = CGRect(
+                x: inset.left,
+                y: lineRect.minY + inset.top + 4,
+                width: cardWidth,
+                height: span.displayHeight
+            )
+            if hosting.view.frame != targetFrame {
+                hosting.view.frame = targetFrame
+            }
+            let visibleIntersection = targetFrame.intersection(safeVisibleRect)
+            let isOnScreen = !visibleIntersection.isNull && visibleIntersection.height >= 24
+            if hosting.view.accessibilityElementsHidden == isOnScreen {
+                hosting.view.accessibilityElementsHidden = !isOnScreen
+            }
+        }
+    }
+
     // MARK: - Directory File Cards Footer (Single Scroll Surface under README.md)
 
     private func updateDirectoryCardsFooter() {
         guard isViewLoaded else { return }
-        if directoryCards.isEmpty {
+        if isOutlineMode || directoryCards.isEmpty {
             if let hosting = footerHostingController {
                 hosting.willMove(toParent: nil)
                 hosting.view.removeFromSuperview()
                 hosting.removeFromParent()
                 footerHostingController = nil
             }
-            if textView.textContainerInset.bottom != 200 {
-                textView.textContainerInset.bottom = 200
-            }
+            layoutDirectoryCardsFooter()
             return
         }
 
@@ -329,13 +534,9 @@ final class BlockNoteEditorController: UIViewController,
     }
 
     private func layoutDirectoryCardsFooter() {
-        guard isViewLoaded, let hosting = footerHostingController, !directoryCards.isEmpty else { return }
+        guard isViewLoaded else { return }
         let width = textView.bounds.width
         guard width > 0 else { return }
-
-        let horizontalInset = responsiveHorizontalInset(for: width)
-        let extraInset = max(0, horizontalInset - 20)
-        let footerWidth = max(200, width - extraInset * 2)
 
         textView.layoutManager.ensureLayout(for: textView.textContainer)
         let used = textView.layoutManager.usedRect(for: textView.textContainer)
@@ -348,6 +549,26 @@ final class BlockNoteEditorController: UIViewController,
             let lineRect = textView.layoutManager.lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: nil)
             textBottomY = max(textBottomY, lineRect.minY + textView.textContainerInset.top + span.displayHeight)
         }
+        for span in presentation.widgetSpans where span.block.fullRange.location < nsLength {
+            let glyphIndex = textView.layoutManager.glyphIndexForCharacter(at: span.block.fullRange.location)
+            guard glyphIndex < textView.layoutManager.numberOfGlyphs else { continue }
+            let lineRect = textView.layoutManager.lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+            textBottomY = max(textBottomY, lineRect.minY + textView.textContainerInset.top + 8 + span.displayHeight)
+        }
+
+        let extraTail = max(0, textBottomY - usedBottomY)
+
+        guard let hosting = footerHostingController, !directoryCards.isEmpty else {
+            let desiredBottomInset = max(200, extraTail + 140)
+            if abs(textView.textContainerInset.bottom - desiredBottomInset) > 1 {
+                textView.textContainerInset.bottom = desiredBottomInset
+            }
+            return
+        }
+
+        let horizontalInset = responsiveHorizontalInset(for: width)
+        let extraInset = max(0, horizontalInset - 20)
+        let footerWidth = max(200, width - extraInset * 2)
         let footerTopY = textBottomY + 28
 
         let fitting = hosting.sizeThatFits(in: CGSize(width: footerWidth, height: .greatestFiniteMagnitude))
@@ -356,8 +577,7 @@ final class BlockNoteEditorController: UIViewController,
         if hosting.view.frame != targetFrame {
             hosting.view.frame = targetFrame
         }
-        let extraImageTail = max(0, textBottomY - usedBottomY)
-        let desiredBottomInset = extraImageTail + footerHeight + 120
+        let desiredBottomInset = extraTail + footerHeight + 120
         if abs(textView.textContainerInset.bottom - desiredBottomInset) > 1 {
             textView.textContainerInset.bottom = desiredBottomInset
         }
@@ -422,21 +642,27 @@ final class BlockNoteEditorController: UIViewController,
     }
 
     private func refreshPresentationAndGutter() {
-        let titleFont = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: traitCollection)
+        lastContentSizeCategory = textView.traitCollection.preferredContentSizeCategory
+        let titleFont = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: textView.traitCollection)
         let desc = titleFont.fontDescriptor.withSymbolicTraits(.traitBold) ?? titleFont.fontDescriptor
         placeholderLabel.font = UIFont(descriptor: desc, size: titleFont.pointSize)
         placeholderLabel.isHidden = !(textView.text ?? "").isEmpty
 
-        let focusedLine = currentFocusedListLine()
+        measuredWidgetHeights = updateEmbeddedWidgetControllers()
+        let focusedSel = isOutlineMode ? nil : currentFocusedSelection()
+        let focusedLine = isOutlineMode ? nil : currentFocusedListLine()
         presentation.update(
             textView,
             sourcePath: path,
             focusedListLine: focusedLine,
             iconsByPath: linkIcons,
             assetTick: assetRevisionTick,
-            imageProvider: imageProvider
+            imageProvider: imageProvider,
+            isOutlineMode: isOutlineMode,
+            focusedSelection: focusedSel,
+            widgetHeights: measuredWidgetHeights
         )
-        let verifiedFocusedLine = currentFocusedListLine()
+        let verifiedFocusedLine = isOutlineMode ? nil : currentFocusedListLine()
         if verifiedFocusedLine != focusedLine {
             presentation.update(
                 textView,
@@ -444,18 +670,24 @@ final class BlockNoteEditorController: UIViewController,
                 focusedListLine: verifiedFocusedLine,
                 iconsByPath: linkIcons,
                 assetTick: assetRevisionTick,
-                imageProvider: imageProvider
+                imageProvider: imageProvider,
+                isOutlineMode: isOutlineMode,
+                focusedSelection: focusedSel,
+                widgetHeights: measuredWidgetHeights
             )
         }
         gutter.update(
             document: presentation.document,
             blocks: blocks,
             linkIcons: presentation.linkIcons,
+            todoLinkIcons: presentation.todoLinkIcons,
             imageSpans: presentation.imageSpans,
             imageProvider: imageProvider,
             focusedListLine: verifiedFocusedLine,
-            in: textView
+            in: textView,
+            isOutlineMode: isOutlineMode
         )
+        layoutEmbeddedWidgetViews()
         markerOverlay.setNeedsDisplay()
         keyboard.updateActiveFormats(presentation.document.activeFormats(at: textView.selectedRange))
     }
@@ -464,10 +696,14 @@ final class BlockNoteEditorController: UIViewController,
         textView.boldCommand = { [weak self] in self?.applyBold() }
         textView.bulletCommand = { [weak self] in self?.toggleListKind(.bullet) }
         textView.checklistCommand = { [weak self] in self?.toggleListKind(.checklist(false)) }
+        textView.indentCommand = { [weak self] in self?.applyIndent(outdent: false) }
+        textView.outdentCommand = { [weak self] in self?.applyIndent(outdent: true) }
 
         keyboard.onBold = { [weak self] in self?.applyBold() }
         keyboard.onBullet = { [weak self] in self?.toggleListKind(.bullet) }
         keyboard.onChecklist = { [weak self] in self?.toggleListKind(.checklist(false)) }
+        keyboard.onOutdent = { [weak self] in self?.applyIndent(outdent: true) }
+        keyboard.onIndent = { [weak self] in self?.applyIndent(outdent: false) }
         keyboard.onInsertPhoto = { [weak self] in self?.onInsertPhoto?() }
         keyboard.onDismissKeyboard = { [weak self] in self?.view.endEditing(true) }
     }
@@ -512,6 +748,16 @@ final class BlockNoteEditorController: UIViewController,
 
     private func toggleListKind(_ kind: NoteMarkdown.ListKind) {
         guard let edit = presentation.document.listEdit(kind, at: textView.selectedRange) else { return }
+        applyMarkdownEdit(edit)
+    }
+
+    private func applyIndent(outdent: Bool) {
+        guard let edit = presentation.document.indentEdit(
+            outdent: outdent,
+            at: textView.selectedRange,
+            includeNonListLines: isOutlineMode
+        ) else { return }
+        selectionHaptic.selectionChanged()
         applyMarkdownEdit(edit)
     }
 
@@ -633,6 +879,11 @@ final class BlockNoteEditorController: UIViewController,
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
         guard !isProgrammaticUpdate, textView.markedTextRange == nil else { return true }
 
+        if isOutlineMode && text == "\t" {
+            applyIndent(outdent: false)
+            return false
+        }
+
         if text == "\n" {
             // If the caret sits at the visual end of a Markdown link (`[label](target)`),
             // advance past the hidden `](target)` suffix so Return never splits link syntax onto the next line.
@@ -643,7 +894,7 @@ final class BlockNoteEditorController: UIViewController,
                }) {
                 effectiveRange = NSRange(location: NSMaxRange(link.fullRange), length: 0)
             }
-            if let edit = presentation.document.returnEdit(at: effectiveRange) {
+            if let edit = presentation.document.returnEdit(at: effectiveRange, preserveParagraphIndent: isOutlineMode) {
                 applyMarkdownEdit(edit)
                 return false
             }
@@ -687,11 +938,14 @@ final class BlockNoteEditorController: UIViewController,
             document: presentation.document,
             blocks: blocks,
             linkIcons: presentation.linkIcons,
+            todoLinkIcons: presentation.todoLinkIcons,
             imageSpans: presentation.imageSpans,
             imageProvider: imageProvider,
-            focusedListLine: currentFocusedListLine(),
-            in: textView
+            focusedListLine: isOutlineMode ? nil : currentFocusedListLine(),
+            in: textView,
+            isOutlineMode: isOutlineMode
         )
+        layoutEmbeddedWidgetViews()
         markerOverlay.setNeedsDisplay()
     }
 
@@ -700,6 +954,9 @@ final class BlockNoteEditorController: UIViewController,
         primaryActionFor textItem: UITextItem,
         defaultAction: UIAction
     ) -> UIAction? {
+        if isOutlineMode {
+            return nil
+        }
         guard case .link(let url) = textItem.content,
               let parsed = MarkdownPresentation.parseURL(url) else {
             return defaultAction
@@ -711,6 +968,8 @@ final class BlockNoteEditorController: UIViewController,
                 self?.onOpenLinkedTarget?(target, isExternal)
             case .tag(let tag):
                 self?.onOpenTag?(tag)
+            case .todo(let launch):
+                self?.onOpenTodoLink?(launch)
             }
         }
     }
