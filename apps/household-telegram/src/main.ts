@@ -8,6 +8,7 @@ import { enroll } from './enrollment.ts';
 import { piProposer } from './propose.ts';
 import { TaskStore, workerLock } from './task-store.ts';
 import { Telegram, TelegramError } from './telegram.ts';
+import { transcribe } from './transcribe.ts';
 import { webhook } from './webhook.ts';
 
 async function main(): Promise<void> {
@@ -58,8 +59,8 @@ async function main(): Promise<void> {
       store = new TaskStore(target);
       store.reconcile();
       if (!store.ready() && !store.state().paused) store.pause();
-      capture = new Capture(target, store, propose, text => bot.reply(text));
-      if (persist) await bot.reply(`Topic configured. The pilot is paused. Use /resume@${target.botUsername} to start.`);
+      capture = new Capture(target, store, propose, text => bot.reply(text), async voice => transcribe(await bot.downloadVoice(voice)));
+      if (persist) await bot.reply(`Group configured. The pilot is paused. Use /resume@${target.botUsername} to start.`);
     };
     if (config) await activate(config, false);
     else {

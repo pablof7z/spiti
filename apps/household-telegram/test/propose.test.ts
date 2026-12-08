@@ -15,7 +15,7 @@ test('Pi proposals are closed, bounded and single-line', () => {
 });
 
 
-test('real Pi agent sends one approved string with no tools or previous context to a fake provider', async () => {
+test('Pi receives voice provenance and the transcript as structured data', async () => {
   let calls = 0;
   const propose = piProposer('openai', 'gpt-4o-mini', 'offline-test-key', (model, context, options) => {
     calls += 1;
@@ -28,6 +28,7 @@ test('real Pi agent sends one approved string with no tools or previous context 
       if (message.role === 'system') assert.deepEqual(message.toolsAdded ?? [], []);
     }
     assert.match(JSON.stringify(messages), /Refill the jug/);
+    assert.match(JSON.stringify(messages), /telegram_voice_stt/);
     assert.doesNotMatch(JSON.stringify(messages), /offline-test-key/);
     const empty = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
     const answer: AssistantMessage = {
@@ -41,6 +42,7 @@ test('real Pi agent sends one approved string with no tools or previous context 
     stream.end(answer);
     return stream;
   });
-  assert.deepEqual(await propose('Refill the jug'), { kind: 'propose', summary: 'Refill the jug' });
+  assert.deepEqual(await propose({ text: 'Please add a task: Refill the jug.', source: 'telegram_voice_stt' }),
+    { kind: 'propose', summary: 'Refill the jug' });
   assert.equal(calls, 1);
 });

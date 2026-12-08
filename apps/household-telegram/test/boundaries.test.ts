@@ -8,12 +8,10 @@ test('route, sender, and capture approval are checked before any model input', a
   await f.send(1, '/resume@fixturebot');
   const capture = `/capture@fixturebot ${body}`;
   await f.send(2, 'Ordinary private conversation');
-  await f.send(3, capture, { message_thread_id: 44 });
-  await f.send(4, capture, { is_topic_message: false, message_thread_id: 12 });
   await f.send(5, capture, { sender_chat: { id: f.config.chatId } });
   await f.send(6, capture, { from: { id: 11, is_bot: false } });
   await f.send(7, capture, { from: { id: 10, is_bot: true } });
-  await f.send(8, capture, { chat: { id: -1000000001250, type: 'supergroup', is_forum: true } });
+  await f.send(8, capture, { chat: { id: -1000000001250, type: 'supergroup' } });
   await f.send(9, '/capture@otherbot Refill the guest-room water jug');
   await f.send(10, capture, { entities: [] });
   await f.bot.handle({ ...f.update(11, capture), message: undefined });
@@ -48,16 +46,34 @@ test('pause invalidates pending proposals and delayed captures cannot run after 
   assert.equal(f.store.status().proposals[0].state, 'pending');
 });
 
-test('a configured General topic accepts setup retries and capture replies but ignores named topics', async t => {
-  const f = fixture(() => 'acknowledged', 1); t.after(f.close);
+test('the configured supergroup accepts setup retries and captures without topics', async t => {
+  const f = fixture(); t.after(f.close);
   await f.send(1, '/setup@fixturebot');
   assert.match(f.outputs.at(-1) ?? '', /configured.*Paused/);
   await f.send(2, '/resume@fixturebot');
-  await f.send(3, `/capture@fixturebot ${body}`, { is_topic_message: true, message_thread_id: 12 });
-  assert.deepEqual(f.modelInputs, []);
-  await f.send(4, `/capture@fixturebot ${body}`, { is_topic_message: undefined, message_thread_id: 87 });
-  assert.deepEqual(f.modelInputs, [body]);
+  await f.send(4, `/capture@fixturebot ${body}`);
+  assert.deepEqual(f.modelInputs, [{ text: body, source: 'typed_command' }]);
   const { id } = f.store.status().proposals[0];
   await f.send(5, `/confirm@fixturebot ${id}`);
+  assert.match(readFileSync(f.path, 'utf8'), new RegExp(id));
+});
+
+test('authorized voice notes reach Pi once with speech-to-text provenance and require confirmation', async t => {
+  const f = fixture(() => 'acknowledged', body); t.after(f.close);
+  const voice = { file_id: 'telegram-file', duration: 6 };
+  const note = { voice, text: undefined, entities: undefined };
+  await f.send(1, '', note);
+  await f.send(2, '/resume@fixturebot');
+  await f.send(3, '', { ...note, chat: { id: -1000000001250, type: 'supergroup' } });
+  await f.send(4, '', { ...note, from: { id: 11, is_bot: false } });
+  assert.deepEqual(f.voiceInputs, []);
+  await f.send(5, '', note);
+  await f.send(5, '', note);
+  assert.deepEqual(f.voiceInputs, [voice]);
+  assert.deepEqual(f.modelInputs, [{ text: body, source: 'telegram_voice_stt' }]);
+  assert.match(f.outputs.at(-1) ?? '', /Proposed task from voice note/);
+  assert.equal(readFileSync(f.path, 'utf8'), '# Household tasks\n');
+  const { id } = f.store.status().proposals[0];
+  await f.send(6, `/confirm@fixturebot ${id}`);
   assert.match(readFileSync(f.path, 'utf8'), new RegExp(id));
 });

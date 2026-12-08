@@ -25,19 +25,15 @@ test('webhook authenticates before invoking the serial update handler', async t 
   assert.deepEqual(handled, [2]);
 });
 
-test('one-time enrollment requires the configured forum and the designated owner', t => {
+test('one-time enrollment requires the configured group and the designated owner', t => {
   const f = fixture(); t.after(f.close);
   const setup = { directory: f.directory, botId: f.config.botId, botUsername: 'fixturebot', chatId: f.config.chatId, owner: 'pablof7z', provider: 'ollama', model: 'test-model' };
-  const chat = { id: f.config.chatId, type: 'supergroup', is_forum: true };
+  const chat = { id: f.config.chatId, type: 'supergroup' };
   const from = { id: 33, is_bot: false, username: 'pablof7z' };
   assert.equal(enroll(f.update(1, '/setup@fixturebot', { chat, from: { ...from, username: 'someone_else' } }), setup), undefined);
   assert.equal(enroll(f.update(1, '/setup@fixturebot', { from, chat: { ...chat, id: -1000000035101 } }), setup), undefined);
-  assert.equal(enroll(f.update(1, '/setup@fixturebot', { chat, from, is_topic_message: undefined, message_thread_id: undefined }), setup)?.topicId, 1);
-  assert.equal(enroll(f.update(1, '/setup@fixturebot', { chat, from, is_topic_message: false, message_thread_id: 87 }), setup)?.topicId, 1);
-  assert.equal(enroll(f.update(1, '/setup@fixturebot', { chat, from, is_topic_message: true, message_thread_id: undefined }), setup), undefined);
   const config = enroll(f.update(1, '/setup@fixturebot', { chat, from }), setup);
   assert.equal(config?.chatId, chat.id);
-  assert.equal(config?.topicId, 12);
   assert.deepEqual(config?.operators, [33]);
   assert.equal(config?.approvedFingerprints.length, 3);
 });

@@ -9,7 +9,6 @@ export type Configuration = {
   botId: number;
   botUsername: string;
   chatId: number;
-  topicId: number;
   requesters: number[];
   confirmers: number[];
   operators: number[];
@@ -21,7 +20,7 @@ export type Configuration = {
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const fields = [
-  'botId', 'botUsername', 'chatId', 'topicId', 'requesters', 'confirmers',
+  'botId', 'botUsername', 'chatId', 'requesters', 'confirmers',
   'operators', 'provider', 'model', 'approvedFingerprints', 'directory',
 ];
 
@@ -71,10 +70,9 @@ export function parseConfiguration(input: unknown): Configuration {
     (stat.mode & 0o077) !== 0 || (process.getuid && stat.uid !== process.getuid())) {
     throw new PilotError('unsafe_task_directory');
   }
-  const topicId = integer(value.topicId, true);
   const chatId = integer(value.chatId, false);
   return {
-    botId: integer(value.botId, true), botUsername: value.botUsername.toLowerCase(), chatId, topicId,
+    botId: integer(value.botId, true), botUsername: value.botUsername.toLowerCase(), chatId,
     requesters: roles(value.requesters), confirmers: roles(value.confirmers), operators: roles(value.operators),
     provider: identifier(value.provider), model: identifier(value.model),
     approvedFingerprints: [...new Set(value.approvedFingerprints as string[])].sort(), directory,
