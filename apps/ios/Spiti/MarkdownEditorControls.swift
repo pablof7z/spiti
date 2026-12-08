@@ -692,6 +692,10 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         updateTypingAttributes(in: textView, bodyFont: font, titleFont: titleFont)
     }
 
+    func isSynchronized(with text: String) -> Bool {
+        document.source.utf16Equals(text)
+    }
+
     func normalizedSelection(_ selection: NSRange) -> NSRange {
         guard selection.length == 0 else { return selection }
         let base = document.normalizedSelection(selection)

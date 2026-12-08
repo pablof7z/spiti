@@ -502,6 +502,18 @@ struct NoteMarkdown {
             )
         }
 
+        // Never allow a zero-length insertion to land inside hidden Markdown syntax (such as `- [ ] `).
+        if !text.isEmpty && range.length == 0 {
+            let normalized = normalizedSelection(range)
+            if normalized != range {
+                return MarkdownEdit(
+                    range: normalized,
+                    replacement: text,
+                    selection: NSRange(location: normalized.location + text.utf16.count, length: 0)
+                )
+            }
+        }
+
         // Single composed-character Backspace with collapsed caret.
         if text.isEmpty && currentSelection.length == 0 && range.length > 0 && NSMaxRange(range) == currentSelection.location {
             let singleCharRange = source.rangeOfComposedCharacterSequence(at: currentSelection.location - 1)

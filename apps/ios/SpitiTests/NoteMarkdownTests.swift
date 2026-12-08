@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import XCTest
 @testable import Spiti
 
@@ -414,6 +415,145 @@ final class NoteMarkdownTests: XCTestCase {
         let insideImg = "Top\n![Pho".utf16.count
         XCTAssertEqual(NoteMarkdown(img).normalizedSelection(NSRange(location: insideImg, length: 0)).location,
                        "Top\n![Photo](assets/a.jpg)\n".utf16.count)
+    }
+
+    @MainActor
+    func testTypingSpaceAtEndOfChecklistItemDoesNotJumpIntoNextItem() throws {
+        let initial = """
+        Storage options
+
+        - [ ] Building
+        - [ ] If building is impractical, look for an existing storage unit.
+        """
+        var editedBody = initial
+        let controller = BlockNoteEditorController()
+        let parent = BlockNoteEditor(
+            path: "storage-options.md",
+            body: initial,
+            autoFocus: false,
+            focusTitleTrigger: 0,
+            assetRevisionTick: 0,
+            pendingInsertToken: 0,
+            pendingInsertText: nil,
+            liveMarkers: [],
+            liveHighlights: [],
+            localCollaboratorColor: .systemRed,
+            directoryCards: [],
+            linkIcons: [:],
+            imageProvider: { _ in nil },
+            onEdit: { editedBody = $0 },
+            onCreateOrOpenSubNote: { _ in },
+            onOpenLinkedTarget: { _, _ in },
+            onOpenTag: { _ in },
+            onTapImage: { _, _ in },
+            onInsertPhoto: {},
+            onOpenDirectoryCard: { _ in },
+            onFocusChange: { _ in },
+            onSelectionChange: { _ in }
+        )
+        controller.configure(from: parent)
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 600, height: 600)
+        controller.view.layoutIfNeeded()
+
+        let textView = try XCTUnwrap(controller.view.subviews.first(where: { $0 is UITextView }) as? UITextView)
+        let endOfBuilding = (initial as NSString).range(of: "Building").upperBound
+        textView.selectedRange = NSRange(location: endOfBuilding, length: 0)
+
+        // Simulate user typing " " then "to" at the end of "Building".
+        textView.insertText(" ")
+        XCTAssertEqual(textView.selectedRange, NSRange(location: endOfBuilding + 1, length: 0))
+
+        textView.insertText("t")
+        textView.insertText("o")
+
+        let expected = """
+        Storage options
+
+        - [ ] Building to
+        - [ ] If building is impractical, look for an existing storage unit.
+        """
+        XCTAssertEqual(textView.text, expected)
+        XCTAssertEqual(editedBody, expected)
+        XCTAssertEqual(textView.selectedRange, NSRange(location: endOfBuilding + 3, length: 0))
+    }
+
+    @MainActor
+    func testTypingAtEndOfBoldSpanAndLinkLabelDoesNotSnapCaretBackwards() throws {
+        let initial = "Hello **hi** and [Plan](plan.md)\n## Next"
+        let controller = BlockNoteEditorController()
+        let parent = BlockNoteEditor(
+            path: "note.md",
+            body: initial,
+            autoFocus: false,
+            focusTitleTrigger: 0,
+            assetRevisionTick: 0,
+            pendingInsertToken: 0,
+            pendingInsertText: nil,
+            liveMarkers: [],
+            liveHighlights: [],
+            localCollaboratorColor: .systemRed,
+            directoryCards: [],
+            linkIcons: [:],
+            imageProvider: { _ in nil },
+            onEdit: { _ in },
+            onCreateOrOpenSubNote: { _ in },
+            onOpenLinkedTarget: { _, _ in },
+            onOpenTag: { _ in },
+            onTapImage: { _, _ in },
+            onInsertPhoto: {},
+            onOpenDirectoryCard: { _ in },
+            onFocusChange: { _ in },
+            onSelectionChange: { _ in }
+        )
+        controller.configure(from: parent)
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 600, height: 600)
+        controller.view.layoutIfNeeded()
+
+        let textView = try XCTUnwrap(controller.view.subviews.first(where: { $0 is UITextView }) as? UITextView)
+
+        // End of bold label ("Hello **hi|**")
+        let endOfBold = "Hello **hi".utf16.count
+        textView.selectedRange = NSRange(location: endOfBold, length: 0)
+        textView.insertText("s")
+        textView.insertText("t")
+        XCTAssertEqual(textView.text, "Hello **hist** and [Plan](plan.md)\n## Next")
+        XCTAssertEqual(textView.selectedRange, NSRange(location: endOfBold + 2, length: 0))
+
+        // End of link label ("Hello **hist** and [Plan|](plan.md)")
+        let endOfLinkLabel = "Hello **hist** and [Plan".utf16.count
+        textView.selectedRange = NSRange(location: endOfLinkLabel, length: 0)
+        textView.insertText(" ")
+        textView.insertText("2")
+        XCTAssertEqual(textView.text, "Hello **hist** and [Plan 2](plan.md)\n## Next")
+        XCTAssertEqual(textView.selectedRange, NSRange(location: endOfLinkLabel + 2, length: 0))
+
+        // End of line right before heading ("## Next")
+        let endOfFirstLine = "Hello **hist** and [Plan 2](plan.md)".utf16.count
+        textView.selectedRange = NSRange(location: endOfFirstLine, length: 0)
+        textView.insertText("!")
+        XCTAssertEqual(textView.text, "Hello **hist** and [Plan 2](plan.md)!\n## Next")
+        XCTAssertEqual(textView.selectedRange, NSRange(location: endOfFirstLine + 1, length: 0))
+
+        // Selection navigation still normalizes out of hidden syntax when text is unchanged.
+        let insideHeadingPrefix = "Hello **hist** and [Plan 2](plan.md)!\n#".utf16.count
+        textView.selectedRange = NSRange(location: insideHeadingPrefix, length: 0)
+        XCTAssertEqual(textView.selectedRange, NSRange(location: "Hello **hist** and [Plan 2](plan.md)!\n## ".utf16.count, length: 0))
+    }
+
+    func testZeroLengthInsertionInsideHiddenChecklistPrefixRedirectsToContentStart() throws {
+        let text = "- [ ] If building is impractical"
+        let beforeTrailingSpace = "- [ ]".utf16.count
+        let edit = try XCTUnwrap(
+            NoteMarkdown(text).editForChange(
+                in: NSRange(location: beforeTrailingSpace, length: 0),
+                replacementText: "to",
+                currentSelection: NSRange(location: beforeTrailingSpace, length: 0)
+            )
+        )
+        XCTAssertEqual(applying(edit, to: text), "- [ ] toIf building is impractical")
+        XCTAssertEqual(edit.selection, NSRange(location: "- [ ] to".utf16.count, length: 0))
     }
 
     private func applying(_ edit: MarkdownEdit, to text: String) -> String {

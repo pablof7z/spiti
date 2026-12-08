@@ -1181,6 +1181,10 @@ final class BlockNoteEditorController: UIViewController,
 
     func textViewDidChangeSelection(_ textView: UITextView) {
         guard !isProgrammaticUpdate, textView.markedTextRange == nil else { return }
+        let currentText = textView.text ?? ""
+        // UITextView fires selection changes before textViewDidChange during edits.
+        // Wait for textViewDidChange so selection is never normalized against a stale document.
+        guard currentText == latestBody, presentation.isSynchronized(with: currentText) else { return }
         let normalized = presentation.normalizedSelection(textView.selectedRange)
         if normalized != textView.selectedRange {
             isProgrammaticUpdate = true
@@ -1254,8 +1258,15 @@ final class BlockNoteEditorController: UIViewController,
         isUpdatingFromLocalEdit = true
         onEdit?(liveText)
         isUpdatingFromLocalEdit = false
-        reportSelection()
         refreshPresentationAndGutter()
+        let normalized = presentation.normalizedSelection(textView.selectedRange)
+        if normalized != textView.selectedRange {
+            isProgrammaticUpdate = true
+            textView.selectedRange = normalized
+            isProgrammaticUpdate = false
+            refreshPresentationAndGutter()
+        }
+        reportSelection()
         layoutDirectoryCardsFooter()
     }
 
