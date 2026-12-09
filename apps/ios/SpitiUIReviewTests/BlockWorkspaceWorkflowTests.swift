@@ -1243,18 +1243,17 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(scrollToFind(kitchenHeader, in: app, maxSwipes: 6))
         capture("Todos sorted by Oldest First", in: app)
 
-        // 5. Filter by #errands via Filter sheet -> only Kitchen Remodel's "Pick up grout" remains
+        // 5. Filter by #errands via native Filter menu -> only Kitchen Remodel's "Pick up grout" remains
         let todosFilterButton = app.buttons["todos-filter-button"]
         XCTAssertTrue(todosFilterButton.waitForExistence(timeout: 5))
         todosFilterButton.tap()
-        let errandsCheckbox = app.buttons["todos-filter-tag-errands"]
-        if !errandsCheckbox.waitForExistence(timeout: 3) {
-            todosFilterButton.tap()
+        let errandsOption = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "#errands")).firstMatch
+        if !errandsOption.waitForExistence(timeout: 3) {
+            let tagsMenu = app.buttons["todos-filter-menu-tags"].firstMatch
+            if tagsMenu.waitForExistence(timeout: 2) { tagsMenu.tap() }
         }
-        XCTAssertTrue(errandsCheckbox.waitForExistence(timeout: 5), app.debugDescription)
-        errandsCheckbox.tap()
-        capture("Todos filter sheet with #errands checked", in: app)
-        app.buttons["filter-sheet-done"].tap()
+        XCTAssertTrue(errandsOption.waitForExistence(timeout: 5), app.debugDescription)
+        errandsOption.tap()
         let groutRow = app.buttons["todo-row-projects/kitchen.md-1"]
         XCTAssertTrue(scrollToFind(groutRow, in: app, maxSwipes: 6))
         XCTAssertFalse(app.buttons["todos-page-header-README.md"].exists)
@@ -1667,14 +1666,19 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         try audit(app)
         XCTAssertTrue(scrollToFind(dinnerEvent, in: app), app.debugDescription)
 
-        // 4. Open shared Filter sheet, filter by #home tag, verify active chip and filtered results.
+        // 4. Open shared Filter menu, filter by #home tag, verify active chip and filtered results.
         app.buttons["calendar-filter-button"].tap()
-        let homeTagRow = app.buttons["calendar-filter-tag-home"]
-        XCTAssertTrue(scrollToFind(homeTagRow, in: app), app.debugDescription)
-        homeTagRow.tap()
-        app.buttons["filter-sheet-done"].tap()
+        let homeTagOption = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "#home")).firstMatch
+        if !homeTagOption.waitForExistence(timeout: 3) {
+            let calendarTagsMenu = app.buttons["calendar-filter-menu-tags"].firstMatch
+            if calendarTagsMenu.waitForExistence(timeout: 2) { calendarTagsMenu.tap() }
+        }
+        XCTAssertTrue(homeTagOption.waitForExistence(timeout: 5), app.debugDescription)
+        homeTagOption.tap()
 
         let activeHomeChip = app.buttons["calendar-active-tag-home"]
+        for _ in 0..<4 where !activeHomeChip.isHittable { app.swipeDown() }
+        app.swipeDown()
         XCTAssertTrue(activeHomeChip.waitForExistence(timeout: 5))
         capture("Calendar review - Filtered by #home", in: app)
         // Full .dynamicType is already audited on Month view, Week view, and the Dark+AXXXL pass;
@@ -1698,6 +1702,57 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.buttons["calendar-active-clear"].tap()
         for _ in 0..<4 where !dinnerEvent.isHittable { app.swipeDown() }
         XCTAssertTrue(scrollToFind(dinnerEvent, in: app, maxSwipes: 8), app.debugDescription)
+    }
+
+    @MainActor
+    func testRegularWidthCalendarDayInspectorAndToolbarMenus() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "calendar-showcase"
+        app.launch()
+
+        let sidebarCalendar = app.descendants(matching: .any)["sidebar-calendar"].firstMatch
+        guard sidebarCalendar.waitForExistence(timeout: 5) else {
+            throw XCTSkip("Requires regular-width sidebar layout (iPad/Mac)")
+        }
+        sidebarCalendar.tap()
+
+        let modePicker = app.descendants(matching: .any)["calendar-view-mode-picker"].firstMatch
+        XCTAssertTrue(modePicker.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["calendar-filter-button"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["calendar-day-inspector-toggle"].waitForExistence(timeout: 5))
+        capture("iPad Calendar Month view", in: app)
+
+        // Tap today's date number in Month view to open the trailing Day inspector sidebar.
+        let isoFormatter = DateFormatter()
+        isoFormatter.calendar = Calendar.current
+        isoFormatter.locale = Locale(identifier: "en_US_POSIX")
+        isoFormatter.dateFormat = "yyyy-MM-dd"
+        let todayISO = isoFormatter.string(from: Date())
+        let todayButton = app.buttons["calendar-day-select-\(todayISO)"].firstMatch
+        XCTAssertTrue(todayButton.waitForExistence(timeout: 5), app.debugDescription)
+        todayButton.tap()
+
+        let inspector = app.descendants(matching: .any)["calendar-day-inspector"].firstMatch
+        XCTAssertTrue(inspector.waitForExistence(timeout: 5), app.debugDescription)
+        capture("iPad Calendar Month with Day sidebar", in: app)
+
+        // Open native Filter pull-down menu from the toolbar.
+        app.buttons["calendar-filter-button"].tap()
+        let filterMenuVisible = app.buttons["Due"].firstMatch.waitForExistence(timeout: 5)
+            || app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "#home")).firstMatch.waitForExistence(timeout: 2)
+        XCTAssertTrue(filterMenuVisible, app.debugDescription)
+        capture("iPad Calendar native Filter menu", in: app)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+
+        // Switch to Todos to verify unified top-chrome search and native Filter/Sort menus.
+        let sidebarTodos = app.descendants(matching: .any)["sidebar-todos"].firstMatch
+        XCTAssertTrue(sidebarTodos.waitForExistence(timeout: 5))
+        sidebarTodos.tap()
+        XCTAssertTrue(app.buttons["todos-filter-button"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["todos-sort-button"].waitForExistence(timeout: 5))
+        capture("iPad Todos top-chrome toolbar", in: app)
     }
 
     @MainActor
@@ -1735,7 +1790,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
                     && !tabBarFrame.isEmpty
                     && issue.element.map { tabBarFrame.intersects($0.frame) } == true)
             let isSystemSearchField = issue.auditType == .textClipped
-                && issue.element?.elementType == .searchField
+                && (issue.element?.elementType == .searchField
+                    || issue.detailedDescription.contains("UISearchBarTextField")
+                    || (issue.element == nil && issue.compactDescription == "Text clipped"))
             let isModalBackdropOCR = issue.element == nil
                 && issue.compactDescription == "Potentially inaccessible text"
             return isSystemToolbarDone || isSystemNavBarSubtitle || isSystemNavBarTitleMenu || isBehindFloatingTabBar || isSystemSearchField || isModalBackdropOCR

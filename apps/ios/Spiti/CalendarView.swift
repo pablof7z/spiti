@@ -16,15 +16,8 @@ struct CalendarView: View {
     @State private var viewMode: CalendarViewMode
     @State private var focusedDate: Date
     @State private var selectedDate: Date
-    @State private var showingFilterSheet = false
+    @State private var showingDayInspector = false
     @State private var didResolveLaunchPerson = false
-    @State private var overflowDay: OverflowDaySelection?
-
-    private struct OverflowDaySelection: Identifiable {
-        let day: Date
-        let items: [WorkspaceCalendarItem]
-        var id: Date { day }
-    }
 
     init(
         store: WorkspaceStore,
@@ -100,59 +93,71 @@ struct CalendarView: View {
                         .accessibilityIdentifier("calendar-empty-open-home")
                 }
             } else if usesRegularGrid {
-                VStack(spacing: 0) {
-                    if store.folderUnavailable || sync.status == .approvalRequired {
-                        statusBanner
-                    }
-
-                    if filter.hasFacetFilters {
-                        WorkspaceActiveFilterChips(
-                            filter: $filter,
-                            facets: snapshot.facets,
-                            personChoices: personChoices,
-                            accessibilityIDPrefix: "calendar"
-                        )
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 6)
-                        .background(Color(.systemGroupedBackground))
-                    }
-
-                    calendarHeader(
-                        calendar: calendar,
-                        summaryText: nil
-                    )
-                    Divider()
-
-                    if filteredItems.isEmpty && filter.hasAnyFilter {
-                        noMatchingItemsView
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        switch viewMode {
-                        case .month:
-                            let days = CalendarDateGrid.monthGridDays(containing: focusedDate, calendar: calendar)
-                            let buckets = WorkspaceCalendarSnapshot.dayBuckets(for: days, from: filteredItems, calendar: calendar)
-                            let visibleCount = visiblePeriodItemCount(days: days, items: filteredItems, calendar: calendar)
-                            regularMonthGrid(
-                                days: days,
-                                buckets: buckets,
-                                visibleCount: visibleCount,
-                                allFilteredItems: filteredItems,
-                                now: now,
-                                calendar: calendar
-                            )
-                        case .week:
-                            let days = CalendarDateGrid.weekDays(containing: focusedDate, calendar: calendar)
-                            let buckets = WorkspaceCalendarSnapshot.dayBuckets(for: days, from: filteredItems, calendar: calendar)
-                            let visibleCount = visiblePeriodItemCount(days: days, items: filteredItems, calendar: calendar)
-                            regularWeekGrid(
-                                days: days,
-                                buckets: buckets,
-                                visibleCount: visibleCount,
-                                allFilteredItems: filteredItems,
-                                now: now,
-                                calendar: calendar
-                            )
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        if store.folderUnavailable || sync.status == .approvalRequired {
+                            statusBanner
                         }
+
+                        if filter.hasFacetFilters {
+                            WorkspaceActiveFilterChips(
+                                filter: $filter,
+                                facets: snapshot.facets,
+                                personChoices: personChoices,
+                                accessibilityIDPrefix: "calendar"
+                            )
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 6)
+                            .background(Color(.systemGroupedBackground))
+                        }
+
+                        regularPeriodBar(calendar: calendar)
+                        Divider()
+
+                        if filteredItems.isEmpty && filter.hasAnyFilter {
+                            noMatchingItemsView
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            switch viewMode {
+                            case .month:
+                                let days = CalendarDateGrid.monthGridDays(containing: focusedDate, calendar: calendar)
+                                let buckets = WorkspaceCalendarSnapshot.dayBuckets(for: days, from: filteredItems, calendar: calendar)
+                                let visibleCount = visiblePeriodItemCount(days: days, items: filteredItems, calendar: calendar)
+                                regularMonthGrid(
+                                    days: days,
+                                    buckets: buckets,
+                                    visibleCount: visibleCount,
+                                    allFilteredItems: filteredItems,
+                                    now: now,
+                                    calendar: calendar
+                                )
+                            case .week:
+                                let days = CalendarDateGrid.weekDays(containing: focusedDate, calendar: calendar)
+                                let buckets = WorkspaceCalendarSnapshot.dayBuckets(for: days, from: filteredItems, calendar: calendar)
+                                let visibleCount = visiblePeriodItemCount(days: days, items: filteredItems, calendar: calendar)
+                                regularWeekGrid(
+                                    days: days,
+                                    buckets: buckets,
+                                    visibleCount: visibleCount,
+                                    allFilteredItems: filteredItems,
+                                    now: now,
+                                    calendar: calendar
+                                )
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if showingDayInspector {
+                        Divider()
+                        calendarDayInspector(
+                            day: calendar.startOfDay(for: selectedDate),
+                            allFilteredItems: filteredItems,
+                            now: now,
+                            calendar: calendar
+                        )
+                        .frame(width: 310)
+                        .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     }
                 }
                 .background(Color(.systemBackground))
@@ -182,59 +187,68 @@ struct CalendarView: View {
         }
         .searchable(
             text: $filter.searchQuery,
-            placement: .navigationBarDrawer(displayMode: .always),
+            placement: usesRegularGrid ? .toolbar : .automatic,
             prompt: "Search calendar"
         )
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    jumpToDate(Date(), calendar: calendar)
-                } label: {
-                    Label("Today", systemImage: "calendar.circle")
-                }
-                .accessibilityLabel("Today")
-                .accessibilityIdentifier("calendar-today-button")
-
-                WorkspaceFilterButton(
-                    filter: filter,
-                    accessibilityID: "calendar-filter-button"
-                ) {
-                    showingFilterSheet = true
-                }
-            }
-        }
-        .sheet(isPresented: $showingFilterSheet) {
-            WorkspaceFilterSheet(
-                title: "Filter Calendar",
-                filter: $filter,
-                facets: snapshot.facets,
-                currentMember: currentMember,
-                personChoices: personChoices,
-                showsPersonFilter: showsPersonFilter,
-                accessibilityIDPrefix: "calendar"
-            )
-        }
-        .sheet(item: $overflowDay) { overflow in
-            NavigationStack {
-                List {
-                    ForEach(overflow.items) { item in
-                        agendaRow(item: item, day: overflow.day, now: now, calendar: calendar) {
-                            overflowDay = nil
-                            onOpenPage(item.pagePath)
+            if usesRegularGrid {
+                ToolbarItem(placement: .principal) {
+                    Picker("Calendar View", selection: $viewMode) {
+                        ForEach(CalendarViewMode.allCases) { mode in
+                            Text(mode.label)
+                                .tag(mode)
+                                .accessibilityIdentifier("calendar-mode-\(mode.rawValue)")
                         }
                     }
+                    .pickerStyle(.segmented)
+                    .frame(width: 156)
+                    .accessibilityIdentifier("calendar-view-mode-picker")
                 }
-                .listStyle(.insetGrouped)
-                .navigationTitle(overflow.day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { overflowDay = nil }
+
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    WorkspaceFilterMenu(
+                        filter: $filter,
+                        facets: snapshot.facets,
+                        currentMember: currentMember,
+                        personChoices: personChoices,
+                        showsPersonFilter: showsPersonFilter,
+                        accessibilityIDPrefix: "calendar"
+                    )
+
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                            showingDayInspector.toggle()
+                        }
+                    } label: {
+                        Label(
+                            showingDayInspector ? "Hide Day Sidebar" : "Show Day Sidebar",
+                            systemImage: "sidebar.right"
+                        )
                     }
+                    .tint(showingDayInspector ? HighContrastTint.accent : nil)
+                    .accessibilityLabel(showingDayInspector ? "Hide Day Sidebar" : "Show Day Sidebar")
+                    .accessibilityIdentifier("calendar-day-inspector-toggle")
+                }
+            } else {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        jumpToDate(Date(), calendar: calendar)
+                    } label: {
+                        Label("Today", systemImage: "calendar.circle")
+                    }
+                    .accessibilityLabel("Today")
+                    .accessibilityIdentifier("calendar-today-button")
+
+                    WorkspaceFilterMenu(
+                        filter: $filter,
+                        facets: snapshot.facets,
+                        currentMember: currentMember,
+                        personChoices: personChoices,
+                        showsPersonFilter: showsPersonFilter,
+                        accessibilityIDPrefix: "calendar"
+                    )
                 }
             }
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
         }
         .onChange(of: viewMode) { _, next in
             Self.viewPreferences.set(next.rawValue, forKey: CalendarViewMode.storageKey)
@@ -262,6 +276,505 @@ struct CalendarView: View {
         .padding(.vertical, 8)
         .background(Color(.secondarySystemGroupedBackground))
         .accessibilityIdentifier("calendar-sync-status")
+    }
+
+    private func regularPeriodBar(calendar: Calendar) -> some View {
+        let title = CalendarDateGrid.periodTitle(for: viewMode, focusedDate: focusedDate, calendar: calendar)
+        let prevLabel = viewMode == .week ? "Previous week" : "Previous month"
+        let nextLabel = viewMode == .week ? "Next week" : "Next month"
+
+        return HStack(spacing: 12) {
+            Text(title)
+                .font(.title2.bold())
+                .foregroundStyle(Color(.label))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .accessibilityIdentifier("calendar-period-title")
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 0) {
+                Button {
+                    stepPeriod(by: -1, calendar: calendar)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color(.label))
+                        .frame(width: 30, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(prevLabel)
+                .accessibilityIdentifier("calendar-prev-period")
+
+                Divider()
+                    .frame(height: 16)
+
+                Button {
+                    jumpToDate(Date(), calendar: calendar)
+                } label: {
+                    Text("Today")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color(.label))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("t", modifiers: .command)
+                .accessibilityLabel("Today")
+                .accessibilityIdentifier("calendar-today-button")
+
+                Divider()
+                    .frame(height: 16)
+
+                Button {
+                    stepPeriod(by: 1, calendar: calendar)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color(.label))
+                        .frame(width: 30, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(nextLabel)
+                .accessibilityIdentifier("calendar-next-period")
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color(.secondarySystemFill))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(Color(.separator).opacity(0.45), lineWidth: 0.5)
+            )
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color(.systemBackground))
+    }
+
+    // MARK: - Day Inspector Sidebar
+
+    private func calendarDayInspector(
+        day: Date,
+        allFilteredItems: [WorkspaceCalendarItem],
+        now: Date,
+        calendar: Calendar
+    ) -> some View {
+        let dayKey = calendar.startOfDay(for: day)
+        let buckets = WorkspaceCalendarSnapshot.dayBuckets(for: [dayKey], from: allFilteredItems, calendar: calendar)
+        let dayItems = buckets[dayKey] ?? []
+        let isToday = calendar.isDate(dayKey, inSameDayAs: now)
+        let allDayItems = dayItems.filter { item in
+            if item.isAllDay { return true }
+            if let seg = item.timedSegment(on: dayKey, calendar: calendar),
+               seg.startMinute == 0 && seg.endMinute == 1440 {
+                return true
+            }
+            return false
+        }
+        let timedItems = dayItems.filter { item in
+            guard !item.isAllDay else { return false }
+            if let seg = item.timedSegment(on: dayKey, calendar: calendar),
+               seg.startMinute == 0 && seg.endMinute == 1440 {
+                return false
+            }
+            return true
+        }
+        let timedBlocks = WorkspaceCalendarSnapshot.overlapLayout(for: timedItems, on: dayKey, calendar: calendar)
+
+        return VStack(spacing: 0) {
+            // Day Inspector Header
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(dayKey.formatted(.dateTime.weekday(.wide)))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(isToday ? HighContrastTint.todayText : HighContrastTint.secondaryText)
+                            if isToday {
+                                Text("Today")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(Capsule().fill(Color.spitiAccent))
+                            }
+                        }
+                        Text(dayKey.formatted(.dateTime.month(.wide).day().year()))
+                            .font(.title3.bold())
+                            .foregroundStyle(Color(.label))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("calendar-inspector-title")
+                    }
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 2) {
+                        Button {
+                            stepInspectorDay(by: -1, calendar: calendar)
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color(.label))
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Previous day")
+                        .accessibilityIdentifier("calendar-inspector-prev-day")
+
+                        Button {
+                            stepInspectorDay(by: 1, calendar: calendar)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color(.label))
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Next day")
+                        .accessibilityIdentifier("calendar-inspector-next-day")
+                    }
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color(.secondarySystemFill))
+                    )
+
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                            showingDayInspector = false
+                        }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(Color(.secondarySystemFill)))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close day sidebar")
+                    .accessibilityIdentifier("calendar-inspector-close")
+                }
+
+                HStack(spacing: 8) {
+                    Text(dayItems.isEmpty ? "No scheduled items" : "\(dayItems.count) \(dayItems.count == 1 ? "item" : "items")")
+                        .font(.footnote)
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                    Spacer(minLength: 4)
+                    if viewMode == .month {
+                        Button {
+                            focusedDate = dayKey
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                                viewMode = .week
+                            }
+                        } label: {
+                            Label("Open Week", systemImage: "calendar.day.timeline.left")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(HighContrastTint.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("calendar-inspector-open-week")
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(Color(.secondarySystemGroupedBackground))
+
+            Divider()
+
+            if dayItems.isEmpty {
+                VStack(spacing: 12) {
+                    Spacer(minLength: 24)
+                    Image(systemName: "calendar")
+                        .font(.system(size: 32, weight: .light))
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                        .accessibilityHidden(true)
+                    Text("No Events")
+                        .font(.headline)
+                        .foregroundStyle(Color(.label))
+                    Text("Nothing scheduled for \(dayKey.formatted(.dateTime.month(.abbreviated).day())).")
+                        .font(.subheadline)
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                        .multilineTextAlignment(.center)
+                    if filter.hasAnyFilter {
+                        Button("Clear Filters") {
+                            filter.reset()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    Spacer(minLength: 24)
+                }
+                .padding(.horizontal, 20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if !allDayItems.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("All-Day & Due")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(HighContrastTint.secondaryText)
+                                    .textCase(.uppercase)
+
+                                VStack(spacing: 8) {
+                                    ForEach(allDayItems) { item in
+                                        dayInspectorItemCard(item: item, day: dayKey, now: now, calendar: calendar)
+                                    }
+                                }
+                            }
+                        }
+
+                        if !timedBlocks.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Schedule")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(HighContrastTint.secondaryText)
+                                    .textCase(.uppercase)
+
+                                dayInspectorTimeline(
+                                    day: dayKey,
+                                    blocks: timedBlocks,
+                                    isToday: isToday,
+                                    now: now,
+                                    calendar: calendar
+                                )
+                            }
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+        }
+        .background(Color(.systemGroupedBackground))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("calendar-day-inspector")
+    }
+
+    private func dayInspectorItemCard(
+        item: WorkspaceCalendarItem,
+        day: Date,
+        now: Date,
+        calendar: Calendar
+    ) -> some View {
+        let isOverdue = item.isOverdue(relativeTo: now, calendar: calendar)
+        let accentBarColor = dotColor(for: item, isOverdue: isOverdue)
+
+        return Button {
+            onOpenPage(item.pagePath)
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(accentBarColor)
+                    .frame(width: 3.5)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        itemKindSymbol(for: item, isOverdue: isOverdue)
+                            .font(.caption)
+                            .foregroundStyle(pillForegroundColor(for: item, isOverdue: isOverdue))
+                        Text(item.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color(.label))
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    HStack(spacing: 6) {
+                        Text(item.timeSubtitle(for: day, relativeTo: now, calendar: calendar))
+                            .font(.caption.weight(isOverdue ? .semibold : .regular))
+                            .foregroundStyle(isOverdue ? HighContrastTint.overdueText : HighContrastTint.secondaryText)
+                        Text("·")
+                            .font(.caption)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                            .accessibilityHidden(true)
+                        Text(item.sourceLabel)
+                            .font(.caption)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                            .lineLimit(1)
+                    }
+
+                    if !item.effectiveTags.isEmpty {
+                        HStack(spacing: 4) {
+                            ForEach(item.effectiveTags.sorted().prefix(3), id: \.self) { tag in
+                                Text("#\(tag)")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(Color(MarkdownPresentation.hashtagColor))
+                            }
+                        }
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color(.tertiaryLabel))
+                    .padding(.top, 3)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.accessibilityDescription(for: day, relativeTo: now, calendar: calendar))
+        .accessibilityHint("Opens \(item.title)")
+        .accessibilityIdentifier("calendar-inspector-event-\(item.id)")
+    }
+
+    private func dayInspectorTimeline(
+        day: Date,
+        blocks: [CalendarTimedBlockLayout],
+        isToday: Bool,
+        now: Date,
+        calendar: Calendar
+    ) -> some View {
+        let hourHeight: CGFloat = 56
+        let timeGutterWidth: CGFloat = 46
+        let minMinute = blocks.map(\.startMinute).min() ?? (8 * 60)
+        let maxMinute = blocks.map(\.endMinute).max() ?? (18 * 60)
+        let startHour = max(0, (minMinute / 60) - 1)
+        let endHour = min(24, max((maxMinute + 59) / 60 + 1, startHour + 6))
+        let hourCount = max(1, endHour - startHour)
+        let timelineHeight = CGFloat(hourCount) * hourHeight
+        let startOffsetMinutes = CGFloat(startHour * 60)
+
+        return HStack(alignment: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                ForEach(startHour..<endHour, id: \.self) { hour in
+                    Text(hourLabel(hour, calendar: calendar))
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                        .frame(width: timeGutterWidth - 6, height: hourHeight, alignment: .topTrailing)
+                        .padding(.trailing, 6)
+                }
+            }
+            .frame(width: timeGutterWidth)
+
+            GeometryReader { geo in
+                ZStack(alignment: .topLeading) {
+                    VStack(spacing: 0) {
+                        ForEach(startHour..<endHour, id: \.self) { _ in
+                            VStack(spacing: 0) {
+                                Divider().opacity(0.45)
+                                Spacer(minLength: 0)
+                            }
+                            .frame(height: hourHeight)
+                        }
+                    }
+
+                    if isToday {
+                        let comps = calendar.dateComponents([.hour, .minute], from: now)
+                        let minutes = CGFloat((comps.hour ?? 0) * 60 + (comps.minute ?? 0)) - startOffsetMinutes
+                        if minutes >= 0 && minutes <= CGFloat(hourCount * 60) {
+                            let y = minutes / 60.0 * hourHeight
+                            HStack(spacing: 0) {
+                                Circle()
+                                    .fill(Color.spitiAccent)
+                                    .frame(width: 6, height: 6)
+                                Rectangle()
+                                    .fill(Color.spitiAccent)
+                                    .frame(height: 1.5)
+                            }
+                            .offset(x: -3, y: y - 3)
+                            .allowsHitTesting(false)
+                        }
+                    }
+
+                    ForEach(blocks) { block in
+                        let colCount = CGFloat(max(1, block.columnCount))
+                        let colWidth = max(40, (geo.size.width - 4) / colCount)
+                        let xOffset = 2 + CGFloat(block.column) * colWidth
+                        let yOffset = max(0, (CGFloat(block.startMinute) - startOffsetMinutes) / 60.0 * hourHeight)
+                        let durationMinutes = max(30, block.endMinute - block.startMinute)
+                        let rawHeight = CGFloat(durationMinutes) / 60.0 * hourHeight
+                        let blockHeight = min(timelineHeight - yOffset, max(36, rawHeight - 2))
+                        let isOverdue = block.item.isOverdue(relativeTo: now, calendar: calendar)
+
+                        Button {
+                            onOpenPage(block.item.pagePath)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(block.item.timeSubtitle(for: day, relativeTo: now, calendar: calendar))
+                                    .font(.caption2.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(pillForegroundColor(for: block.item, isOverdue: isOverdue))
+                                    .lineLimit(1)
+                                Text(block.item.title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color(.label))
+                                    .lineLimit(2)
+                                if blockHeight >= 56 {
+                                    Text(block.item.sourceLabel)
+                                        .font(.caption2)
+                                        .foregroundStyle(HighContrastTint.secondaryText)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .frame(width: max(36, colWidth - 4), height: blockHeight, alignment: .topLeading)
+                            .background(
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(Color(.secondarySystemGroupedBackground))
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(pillBackgroundColor(for: block.item, isOverdue: isOverdue))
+                                }
+                            )
+                            .overlay(alignment: .leading) {
+                                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                    .fill(dotColor(for: block.item, isOverdue: isOverdue))
+                                    .frame(width: 3.5)
+                                    .padding(.vertical, 3)
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .offset(x: xOffset, y: yOffset)
+                        .accessibilityLabel(block.item.accessibilityDescription(for: day, relativeTo: now, calendar: calendar))
+                        .accessibilityHint("Opens \(block.item.title)")
+                        .accessibilityIdentifier("calendar-inspector-event-\(block.item.id)")
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: timelineHeight, maxHeight: timelineHeight)
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+    }
+
+    private func stepInspectorDay(by delta: Int, calendar: Calendar) {
+        guard let next = calendar.date(byAdding: .day, value: delta, to: selectedDate) else { return }
+        let nextStart = calendar.startOfDay(for: next)
+        selectedDate = nextStart
+        switch viewMode {
+        case .month:
+            if !calendar.isDate(nextStart, equalTo: focusedDate, toGranularity: .month) {
+                focusedDate = nextStart
+            }
+        case .week:
+            if !calendar.isDate(nextStart, equalTo: focusedDate, toGranularity: .weekOfYear) {
+                focusedDate = nextStart
+            }
+        }
     }
 
     private func calendarHeader(
@@ -569,6 +1082,7 @@ struct CalendarView: View {
             Divider()
 
             GeometryReader { geo in
+                let colWidth = max(30, (geo.size.width - 6) / 7)
                 let rowHeight = max(108, geo.size.height / CGFloat(max(1, rows.count)))
                 ScrollView {
                     VStack(spacing: 0) {
@@ -581,7 +1095,8 @@ struct CalendarView: View {
                                         now: now,
                                         calendar: calendar
                                     )
-                                    .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .topLeading)
+                                    .frame(width: colWidth, alignment: .topLeading)
+                                    .frame(minHeight: rowHeight, alignment: .topLeading)
                                     if colIndex < weekRow.count - 1 {
                                         Divider()
                                     }
@@ -606,27 +1121,41 @@ struct CalendarView: View {
         let isInMonth = calendar.isDate(day, equalTo: focusedDate, toGranularity: .month)
         let isToday = calendar.isDate(day, inSameDayAs: now)
         let isSelected = calendar.isDate(day, inSameDayAs: selectedDate)
+        let isWeekend = calendar.isDateInWeekend(day)
         let dayNum = calendar.component(.day, from: day)
         let maxVisible = 3
         let visibleItems = Array(items.prefix(maxVisible))
         let overflowCount = max(0, items.count - maxVisible)
 
+        let iso = NoteDocument.formatISODate(day, calendar: calendar)
+
         return VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text("\(dayNum)")
-                    .font(.caption.weight(isToday ? .bold : .semibold))
-                    .foregroundStyle(
-                        isToday
-                            ? Color.white
-                            : (isInMonth ? Color(.label) : HighContrastTint.secondaryText.opacity(0.6))
-                    )
-                    .frame(width: 24, height: 24)
-                    .background(
-                        Circle()
-                            .fill(isToday ? Color.spitiAccent : Color.clear)
-                    )
-                Spacer(minLength: 0)
+            Button {
+                selectDayForInspector(day, calendar: calendar)
+            } label: {
+                HStack {
+                    Text("\(dayNum)")
+                        .font(.caption.weight(isToday || (isSelected && showingDayInspector) ? .bold : .semibold))
+                        .foregroundStyle(
+                            isToday
+                                ? Color.white
+                                : (isSelected && showingDayInspector
+                                    ? HighContrastTint.accent
+                                    : (isInMonth ? Color(.label) : HighContrastTint.secondaryText.opacity(0.6)))
+                        )
+                        .frame(width: 24, height: 24)
+                        .background(
+                            Circle()
+                                .fill(isToday ? Color.spitiAccent : Color.clear)
+                        )
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(day.formatted(.dateTime.weekday(.wide).month(.wide).day()))
+            .accessibilityValue(items.isEmpty ? "No items" : "\(items.count) \(items.count == 1 ? "item" : "items")")
+            .accessibilityIdentifier("calendar-day-select-\(iso)")
             .padding(.bottom, 1)
 
             ForEach(visibleItems) { item in
@@ -635,7 +1164,7 @@ struct CalendarView: View {
 
             if overflowCount > 0 {
                 Button {
-                    overflowDay = OverflowDaySelection(day: day, items: items)
+                    selectDayForInspector(day, calendar: calendar)
                 } label: {
                     Text("+\(overflowCount) more")
                         .font(.caption2.weight(.semibold))
@@ -653,16 +1182,33 @@ struct CalendarView: View {
         }
         .padding(5)
         .background(
-            isSelected && !isToday
-                ? Color.spitiAccent.opacity(0.06)
-                : (isInMonth ? Color(.systemBackground) : Color(.secondarySystemBackground).opacity(0.45))
+            isSelected && showingDayInspector
+                ? Color.spitiAccent.opacity(0.08)
+                : (!isInMonth
+                    ? Color(.secondarySystemBackground).opacity(0.55)
+                    : (isWeekend ? Color(.secondarySystemBackground).opacity(0.32) : Color(.systemBackground)))
+        )
+        .overlay(
+            Rectangle()
+                .stroke(isSelected && showingDayInspector ? Color.spitiAccent.opacity(0.55) : Color.clear, lineWidth: 1.5)
         )
         .contentShape(Rectangle())
         .onTapGesture {
-            selectedDate = calendar.startOfDay(for: day)
+            selectDayForInspector(day, calendar: calendar)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("calendar-day-\(NoteDocument.formatISODate(day, calendar: calendar))")
+    }
+
+    private func selectDayForInspector(_ day: Date, calendar: Calendar) {
+        let dayStart = calendar.startOfDay(for: day)
+        selectedDate = dayStart
+        if viewMode == .month && !calendar.isDate(dayStart, equalTo: focusedDate, toGranularity: .month) {
+            focusedDate = dayStart
+        }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            showingDayInspector = true
+        }
     }
 
     private func monthEventPill(
@@ -685,7 +1231,7 @@ struct CalendarView: View {
                     Text(timeStr)
                         .font(.caption2.weight(.semibold))
                         .monospacedDigit()
-                        .fixedSize(horizontal: true, vertical: false)
+                        .lineLimit(1)
                 }
                 Text(item.title)
                     .font(.caption2.weight(.medium))
@@ -740,11 +1286,7 @@ struct CalendarView: View {
 
                 calendarHeader(
                     calendar: calendar,
-                    summaryText: calendarSummaryText(
-                        visibleCount: visibleCount,
-                        totalFilteredCount: allFilteredItems.count,
-                        periodWord: "this month"
-                    ),
+                    summaryText: nil,
                     horizontalPadding: 0,
                     verticalPadding: 2
                 )
@@ -975,18 +1517,28 @@ struct CalendarView: View {
                     .frame(width: timeGutterWidth, height: 1)
                 ForEach(days, id: \.self) { day in
                     let isToday = calendar.isDate(day, inSameDayAs: now)
-                    VStack(spacing: 2) {
-                        Text(day.formatted(.dateTime.weekday(.abbreviated)))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(isToday ? HighContrastTint.todayText : HighContrastTint.secondaryText)
-                        Text("\(calendar.component(.day, from: day))")
-                            .font(.subheadline.weight(isToday ? .bold : .medium))
-                            .foregroundStyle(isToday ? Color.white : Color(.label))
-                            .frame(width: 28, height: 28)
-                            .background(Circle().fill(isToday ? Color.spitiAccent : Color.clear))
+                    let isSelected = calendar.isDate(day, inSameDayAs: selectedDate) && showingDayInspector
+                    Button {
+                        selectDayForInspector(day, calendar: calendar)
+                    } label: {
+                        VStack(spacing: 2) {
+                            Text(day.formatted(.dateTime.weekday(.abbreviated)))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(isToday ? HighContrastTint.todayText : HighContrastTint.secondaryText)
+                            Text("\(calendar.component(.day, from: day))")
+                                .font(.subheadline.weight(isToday || isSelected ? .bold : .medium))
+                                .foregroundStyle(isToday ? Color.white : (isSelected ? HighContrastTint.accent : Color(.label)))
+                                .frame(width: 28, height: 28)
+                                .background(
+                                    Circle()
+                                        .fill(isToday ? Color.spitiAccent : (isSelected ? Color.spitiAccent.opacity(0.14) : Color.clear))
+                                )
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+                    .buttonStyle(.plain)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("calendar-day-\(NoteDocument.formatISODate(day, calendar: calendar))")
                 }
@@ -1051,6 +1603,7 @@ struct CalendarView: View {
                                 let key = calendar.startOfDay(for: day)
                                 let blocks = timedByDay[key] ?? []
                                 let isToday = calendar.isDate(key, inSameDayAs: now)
+                                let isWeekend = calendar.isDateInWeekend(key)
                                 regularWeekTimedColumn(
                                     day: key,
                                     blocks: blocks,
@@ -1059,6 +1612,7 @@ struct CalendarView: View {
                                     now: now,
                                     calendar: calendar
                                 )
+                                .background(isWeekend ? Color(.secondarySystemBackground).opacity(0.28) : Color.clear)
                                 .frame(maxWidth: .infinity, minHeight: totalGridHeight, maxHeight: totalGridHeight)
 
                                 if idx < days.count - 1 {
@@ -1187,11 +1741,7 @@ struct CalendarView: View {
 
                 calendarHeader(
                     calendar: calendar,
-                    summaryText: calendarSummaryText(
-                        visibleCount: visibleCount,
-                        totalFilteredCount: allFilteredItems.count,
-                        periodWord: "this week"
-                    ),
+                    summaryText: nil,
                     horizontalPadding: 0,
                     verticalPadding: 2
                 )

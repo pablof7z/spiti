@@ -8,12 +8,12 @@ struct TodosView: View {
     let onOpenPage: (String) -> Void
     let onJumpToNotes: () -> Void
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var filter: TodoFilterState
     @State private var sortOption: TodoSortOption
-    @State private var showingFilterSheet = false
     @State private var didResolveLaunchPerson = false
     @State private var completedUndo: CompletedTodoUndo?
     @State private var undoDismissTask: Task<Void, Never>?
@@ -156,7 +156,7 @@ struct TodosView: View {
             }
         }
         .navigationTitle(launch.resolvedTitle)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .large)
         .onAppear {
             if !didResolveLaunchPerson {
                 didResolveLaunchPerson = true
@@ -170,25 +170,21 @@ struct TodosView: View {
         }
         .searchable(
             text: $filter.searchQuery,
-            placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "Search todos or #tags"
+            placement: horizontalSizeClass == .regular ? .toolbar : .automatic,
+            prompt: "Search todos"
         )
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                filterButton
+                WorkspaceFilterMenu(
+                    filter: $filter,
+                    facets: snapshot.facets,
+                    currentMember: currentMember,
+                    personChoices: personChoices,
+                    showsPersonFilter: showsPersonFilter,
+                    accessibilityIDPrefix: "todos"
+                )
                 sortMenu
             }
-        }
-        .sheet(isPresented: $showingFilterSheet) {
-            WorkspaceFilterSheet(
-                title: "Filter Todos",
-                filter: $filter,
-                facets: snapshot.facets,
-                currentMember: currentMember,
-                personChoices: personChoices,
-                showsPersonFilter: showsPersonFilter,
-                accessibilityIDPrefix: "todos"
-            )
         }
         .safeAreaInset(edge: .bottom) {
             if let undo = completedUndo {
@@ -260,15 +256,6 @@ struct TodosView: View {
 
     // MARK: - Toolbar Controls
 
-    private var filterButton: some View {
-        WorkspaceFilterButton(
-            filter: filter,
-            accessibilityID: "todos-filter-button"
-        ) {
-            showingFilterSheet = true
-        }
-    }
-
     private var sortMenu: some View {
         Menu {
             Picker("Sort By", selection: $sortOption) {
@@ -280,6 +267,7 @@ struct TodosView: View {
         } label: {
             Label("Sort", systemImage: "arrow.up.arrow.down")
         }
+        .menuIndicator(.hidden)
         .accessibilityValue(sortOption.label)
         .accessibilityIdentifier("todos-sort-button")
     }

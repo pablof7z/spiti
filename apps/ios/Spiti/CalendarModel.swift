@@ -157,6 +157,10 @@ struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable {
         }
     }
 
+    var sourceLabel: String {
+        isContact ? "Contact" : (directoryLabel ?? "Home")
+    }
+
     func accessibilityDescription(for day: Date, relativeTo now: Date = Date(), calendar: Calendar = .current) -> String {
         var parts = [title, timeSubtitle(for: day, relativeTo: now, calendar: calendar)]
         if let dir = directoryLabel {
