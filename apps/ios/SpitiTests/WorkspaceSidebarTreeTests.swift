@@ -513,4 +513,27 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(collectionView.numberOfSections, 2)
         XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 2)
     }
+
+    func testWorkspaceTabMatchesMacSidebarOrderAndMapping() {
+        XCTAssertEqual(WorkspaceTab.allCases, [.home, .calendar, .todos, .contacts, .search])
+        XCTAssertEqual(WorkspaceTab.allCases.map(\.title), ["Home", "Calendar", "Todos", "Contacts", "Search"])
+        XCTAssertEqual(
+            WorkspaceTab.allCases.map(\.systemImage),
+            ["house", "calendar", "checklist", "person.crop.circle", "magnifyingglass"]
+        )
+
+        XCTAssertEqual(WorkspaceTab.tab(for: .home), .home)
+        XCTAssertEqual(WorkspaceTab.tab(for: .calendar), .calendar)
+        XCTAssertEqual(WorkspaceTab.tab(for: .todos), .todos)
+        XCTAssertEqual(WorkspaceTab.tab(for: .contacts), .contacts)
+        XCTAssertEqual(WorkspaceTab.tab(for: .search), .search)
+        XCTAssertEqual(WorkspaceTab.tab(for: .note(path: "projects/budget.md")), .home)
+        XCTAssertEqual(WorkspaceTab.tab(for: .newDraft(directory: "projects")), .home)
+
+        XCTAssertEqual(WorkspaceTab.home.defaultSidebarSelection, .home)
+        XCTAssertEqual(WorkspaceTab.calendar.defaultSidebarSelection, .calendar)
+        XCTAssertEqual(WorkspaceTab.todos.defaultSidebarSelection, .todos)
+        XCTAssertEqual(WorkspaceTab.contacts.defaultSidebarSelection, .contacts)
+        XCTAssertEqual(WorkspaceTab.search.defaultSidebarSelection, .search)
+    }
 }

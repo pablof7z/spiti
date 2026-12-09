@@ -17,6 +17,24 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    private func openCalendarTab(_ app: XCUIApplication) {
+        let calendarTab = app.tabBars.buttons["Calendar"]
+        XCTAssertTrue(calendarTab.waitForExistence(timeout: 10), app.debugDescription)
+        if !calendarTab.isSelected {
+            calendarTab.tap()
+        }
+    }
+
+    @MainActor
+    private func openTodosTab(_ app: XCUIApplication) {
+        let todosTab = app.tabBars.buttons["Todos"]
+        XCTAssertTrue(todosTab.waitForExistence(timeout: 10), app.debugDescription)
+        if !todosTab.isSelected {
+            todosTab.tap()
+        }
+    }
+
+    @MainActor
     private func openContactsTab(_ app: XCUIApplication) {
         let contactsTab = app.tabBars.buttons["Contacts"]
         if !contactsTab.waitForExistence(timeout: 2) {
@@ -259,16 +277,23 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "unified-home-showcase"
         app.launch()
 
-        // 1. Unified Home rooted at /README.md with left-aligned Home+Contacts tab bar and trailing Search tab
+        // 1. Unified Home rooted at /README.md with 5 Mac-matching tabs (Home, Calendar, Todos, Contacts + trailing Search)
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 10))
-        XCTAssertEqual(app.tabBars.buttons.count, 3)
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
         let homeTab = app.tabBars.buttons["Home"]
+        let calendarTab = app.tabBars.buttons["Calendar"]
+        let todosTab = app.tabBars.buttons["Todos"]
         let contactsTab = app.tabBars.buttons["Contacts"]
         let searchTab = app.tabBars.buttons["Search"]
         XCTAssertTrue(homeTab.exists)
+        XCTAssertTrue(calendarTab.exists)
+        XCTAssertTrue(todosTab.exists)
         XCTAssertFalse(app.tabBars.buttons["Notes"].exists)
         XCTAssertTrue(contactsTab.exists)
         XCTAssertTrue(searchTab.exists)
+        XCTAssertLessThan(homeTab.frame.midX, calendarTab.frame.midX)
+        XCTAssertLessThan(calendarTab.frame.midX, todosTab.frame.midX)
+        XCTAssertLessThan(todosTab.frame.midX, contactsTab.frame.midX)
         XCTAssertLessThan(contactsTab.frame.maxX, searchTab.frame.minX)
         XCTAssertGreaterThan(searchTab.frame.midX, app.frame.midX)
         XCTAssertTrue(app.buttons["home-settings-button"].exists)
@@ -1193,7 +1218,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         // 1. Unified Home opens /README.md containing [[todo:|Open TODO view]] special link
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 10))
-        XCTAssertEqual(app.tabBars.buttons.count, 3)
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
         let todosLink = app.links["Open TODO view"].firstMatch
         XCTAssertTrue(todosLink.waitForExistence(timeout: 5), app.debugDescription)
         capture("Unified Home with special Todos link", in: app)
@@ -1989,6 +2014,74 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Add Photo"].exists || avatarButton.label.contains("Add"), app.debugDescription)
         capture("Profile after avatar removed", in: app)
         try audit(app)
+    }
+
+    @MainActor
+    func testCompactBottomTabBarCalendarAndTodosFlows() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Requires compact iPhone tab bar.") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "todos-showcase"
+        app.launch()
+
+        // 1. Verify all 5 bottom tabs exist in exact Mac sidebar order: Home, Calendar, Todos, Contacts, Search.
+        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.tabBars.buttons.count, 5, app.tabBars.debugDescription)
+        let homeTab = app.tabBars.buttons["Home"]
+        let calendarTab = app.tabBars.buttons["Calendar"]
+        let todosTab = app.tabBars.buttons["Todos"]
+        let contactsTab = app.tabBars.buttons["Contacts"]
+        let searchTab = app.tabBars.buttons["Search"]
+        XCTAssertTrue(homeTab.exists && calendarTab.exists && todosTab.exists && contactsTab.exists && searchTab.exists)
+        XCTAssertLessThan(homeTab.frame.midX, calendarTab.frame.midX)
+        XCTAssertLessThan(calendarTab.frame.midX, todosTab.frame.midX)
+        XCTAssertLessThan(todosTab.frame.midX, contactsTab.frame.midX)
+        XCTAssertLessThan(contactsTab.frame.maxX, searchTab.frame.minX)
+        capture("Compact 5-tab bottom bar on Home", in: app)
+        try audit(app)
+
+        // 2. Open Calendar directly from bottom tab, switch to Week view to drill into a due item, and verify Back returns to Calendar.
+        openCalendarTab(app)
+        XCTAssertTrue(app.buttons["calendar-today-button"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["calendar-filter-button"].exists)
+        capture("Compact Calendar bottom tab", in: app)
+        try audit(app)
+
+        let weekButton = app.buttons["calendar-mode-week"]
+        XCTAssertTrue(weekButton.waitForExistence(timeout: 5))
+        weekButton.tap()
+        let kitchenDue = app.buttons["calendar-event-projects/kitchen.md#due"]
+        XCTAssertTrue(scrollToFind(kitchenDue, in: app, maxSwipes: 6), app.debugDescription)
+        kitchenDue.tap()
+        XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Kitchen Remodel")).firstMatch.waitForExistence(timeout: 5))
+        app.buttons["nav-back-button"].tap()
+        XCTAssertTrue(app.buttons["calendar-today-button"].waitForExistence(timeout: 5))
+
+        // 3. Open Todos directly from bottom tab, verify populated todos + drill-down + Back, and verify audit passes.
+        openTodosTab(app)
+        XCTAssertTrue(app.buttons["todos-filter-button"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["todos-sort-button"].exists)
+        capture("Compact Todos bottom tab", in: app)
+        try audit(app, region: app.tabBars.firstMatch.frame)
+        try audit(app, region: app.navigationBars.firstMatch.frame)
+        let kitchenHeader = app.buttons["todos-page-header-projects/kitchen.md"]
+        XCTAssertTrue(scrollToFind(kitchenHeader, in: app, maxSwipes: 6), app.debugDescription)
+        for _ in 0..<3 where kitchenHeader.frame.midY > app.tabBars.firstMatch.frame.minY - 24 {
+            app.swipeUp()
+        }
+
+        kitchenHeader.tap()
+        XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Kitchen Remodel")).firstMatch.waitForExistence(timeout: 5))
+        app.buttons["nav-back-button"].tap()
+        XCTAssertTrue(app.buttons["todos-filter-button"].waitForExistence(timeout: 5))
+
+        // 4. Switch back to Home and confirm Home root stayed intact.
+        openHomeTab(app)
+        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["home-settings-button"].exists)
     }
 
     @MainActor

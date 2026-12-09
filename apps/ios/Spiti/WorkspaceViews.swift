@@ -20,10 +20,57 @@ struct PendingSubNote: Hashable {
     var initialBody: String { "# \(title)\n" }
 }
 
-enum WorkspaceTab: Hashable {
+enum WorkspaceTab: Hashable, CaseIterable {
     case home
+    case calendar
+    case todos
     case contacts
     case search
+
+    var title: String {
+        switch self {
+        case .home: return "Home"
+        case .calendar: return "Calendar"
+        case .todos: return "Todos"
+        case .contacts: return "Contacts"
+        case .search: return "Search"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .home: return "house"
+        case .calendar: return "calendar"
+        case .todos: return "checklist"
+        case .contacts: return "person.crop.circle"
+        case .search: return "magnifyingglass"
+        }
+    }
+
+    static func tab(for sidebarSelection: WorkspaceSidebarSelection) -> WorkspaceTab {
+        switch sidebarSelection {
+        case .home, .note, .newDraft:
+            return .home
+        case .calendar:
+            return .calendar
+        case .todos:
+            return .todos
+        case .contacts:
+            return .contacts
+        case .search:
+            return .search
+        }
+    }
+
+    var defaultSidebarSelection: WorkspaceSidebarSelection {
+        switch self {
+        case .home: return .home
+        case .calendar: return .calendar
+        case .todos: return .todos
+        case .contacts: return .contacts
+        case .search: return .search
+        }
+    }
 }
 
 struct WorkspaceRootView: View {
@@ -42,6 +89,8 @@ struct WorkspaceRootView: View {
 
     @State private var selectedTab: WorkspaceTab = .home
     @State private var homeNavPath: [WorkspaceDestination] = []
+    @State private var calendarNavPath: [WorkspaceDestination] = []
+    @State private var todosNavPath: [WorkspaceDestination] = []
     @State private var splitDetailNavPath: [WorkspaceDestination] = []
     @State private var contactsNavPath: [WorkspaceDestination] = []
     @State private var searchNavPath: [WorkspaceDestination] = []
@@ -82,7 +131,14 @@ struct WorkspaceRootView: View {
                 return ""
             }
         }
-        if selectedTab == .home, let last = homeNavPath.last {
+        let activeCompactPath: [WorkspaceDestination]
+        switch selectedTab {
+        case .home: activeCompactPath = homeNavPath
+        case .calendar: activeCompactPath = calendarNavPath
+        case .todos: activeCompactPath = todosNavPath
+        case .contacts, .search: activeCompactPath = []
+        }
+        if let last = activeCompactPath.last {
             switch last {
             case .file(let path, _, _):
                 return WorkspacePath.companionDirectory(for: path)
@@ -147,7 +203,8 @@ struct WorkspaceRootView: View {
                     splitDetailNavPath = []
                     navigateSidebar(to: .calendar)
                 } else {
-                    openCalendar(.unfiltered)
+                    calendarNavPath = []
+                    selectedTab = .calendar
                 }
             },
             showTodos: {
@@ -155,7 +212,8 @@ struct WorkspaceRootView: View {
                     splitDetailNavPath = []
                     navigateSidebar(to: .todos)
                 } else {
-                    openTodos(.unfiltered)
+                    todosNavPath = []
+                    selectedTab = .todos
                 }
             },
             showContacts: {
@@ -197,10 +255,16 @@ struct WorkspaceRootView: View {
     private var compactTabView: some View {
         if #available(iOS 18.0, *) {
             TabView(selection: $selectedTab) {
-                Tab("Home", systemImage: "house", value: WorkspaceTab.home) {
+                Tab(WorkspaceTab.home.title, systemImage: WorkspaceTab.home.systemImage, value: WorkspaceTab.home) {
                     compactHomeTab
                 }
-                Tab("Contacts", systemImage: "person.crop.circle", value: WorkspaceTab.contacts) {
+                Tab(WorkspaceTab.calendar.title, systemImage: WorkspaceTab.calendar.systemImage, value: WorkspaceTab.calendar) {
+                    compactCalendarTab
+                }
+                Tab(WorkspaceTab.todos.title, systemImage: WorkspaceTab.todos.systemImage, value: WorkspaceTab.todos) {
+                    compactTodosTab
+                }
+                Tab(WorkspaceTab.contacts.title, systemImage: WorkspaceTab.contacts.systemImage, value: WorkspaceTab.contacts) {
                     compactContactsTab
                 }
                 Tab(value: WorkspaceTab.search, role: .search) {
@@ -211,19 +275,31 @@ struct WorkspaceRootView: View {
             TabView(selection: $selectedTab) {
                 compactHomeTab
                     .tabItem {
-                        Label("Home", systemImage: "house")
+                        Label(WorkspaceTab.home.title, systemImage: WorkspaceTab.home.systemImage)
                     }
                     .tag(WorkspaceTab.home)
 
+                compactCalendarTab
+                    .tabItem {
+                        Label(WorkspaceTab.calendar.title, systemImage: WorkspaceTab.calendar.systemImage)
+                    }
+                    .tag(WorkspaceTab.calendar)
+
+                compactTodosTab
+                    .tabItem {
+                        Label(WorkspaceTab.todos.title, systemImage: WorkspaceTab.todos.systemImage)
+                    }
+                    .tag(WorkspaceTab.todos)
+
                 compactContactsTab
                     .tabItem {
-                        Label("Contacts", systemImage: "person.crop.circle")
+                        Label(WorkspaceTab.contacts.title, systemImage: WorkspaceTab.contacts.systemImage)
                     }
                     .tag(WorkspaceTab.contacts)
 
                 compactSearchTab
                     .tabItem {
-                        Label("Search", systemImage: "magnifyingglass")
+                        Label(WorkspaceTab.search.title, systemImage: WorkspaceTab.search.systemImage)
                     }
                     .tag(WorkspaceTab.search)
             }
@@ -259,6 +335,88 @@ struct WorkspaceRootView: View {
                             homeNavPath[homeNavPath.count - 1] = replacement
                         } else {
                             homeNavPath.append(replacement)
+                        }
+                    },
+                    onJumpToHierarchy: handleJumpToHierarchy,
+                    onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
+                    onJumpToHome: {
+                        homeNavPath = []
+                        selectedTab = .home
+                    }
+                )
+            }
+        }
+    }
+
+    private var compactCalendarTab: some View {
+        NavigationStack(path: $calendarNavPath) {
+            CalendarView(
+                store: store,
+                sync: sync,
+                launch: .unfiltered,
+                onOpenPage: { path in
+                    calendarNavPath.append(.file(path: path, autoFocus: false))
+                },
+                onJumpToHome: {
+                    homeNavPath = []
+                    selectedTab = .home
+                }
+            )
+            .navigationDestination(for: WorkspaceDestination.self) { destination in
+                WorkspaceDestinationRouter(
+                    destination: destination,
+                    store: store,
+                    sync: sync,
+                    onNavigate: { calendarNavPath.append($0) },
+                    onNavigateBack: {
+                        if !calendarNavPath.isEmpty { calendarNavPath.removeLast() }
+                    },
+                    onReplaceTop: { replacement in
+                        if !calendarNavPath.isEmpty {
+                            calendarNavPath[calendarNavPath.count - 1] = replacement
+                        } else {
+                            calendarNavPath.append(replacement)
+                        }
+                    },
+                    onJumpToHierarchy: handleJumpToHierarchy,
+                    onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
+                    onJumpToHome: {
+                        homeNavPath = []
+                        selectedTab = .home
+                    }
+                )
+            }
+        }
+    }
+
+    private var compactTodosTab: some View {
+        NavigationStack(path: $todosNavPath) {
+            TodosView(
+                store: store,
+                sync: sync,
+                launch: .unfiltered,
+                onOpenPage: { path in
+                    todosNavPath.append(.file(path: path, autoFocus: false))
+                },
+                onJumpToNotes: {
+                    homeNavPath = []
+                    selectedTab = .home
+                }
+            )
+            .navigationDestination(for: WorkspaceDestination.self) { destination in
+                WorkspaceDestinationRouter(
+                    destination: destination,
+                    store: store,
+                    sync: sync,
+                    onNavigate: { todosNavPath.append($0) },
+                    onNavigateBack: {
+                        if !todosNavPath.isEmpty { todosNavPath.removeLast() }
+                    },
+                    onReplaceTop: { replacement in
+                        if !todosNavPath.isEmpty {
+                            todosNavPath[todosNavPath.count - 1] = replacement
+                        } else {
+                            todosNavPath.append(replacement)
                         }
                     },
                     onJumpToHierarchy: handleJumpToHierarchy,
@@ -343,44 +501,6 @@ struct WorkspaceRootView: View {
         }
     }
 
-    private func openCalendar(_ launch: CalendarViewLaunch) {
-        if usesSidebarNavigation {
-            if sidebarSelection == .contacts {
-                contactsNavPath.append(.calendar(launch))
-            } else {
-                splitDetailNavPath.append(.calendar(launch))
-            }
-            return
-        }
-        switch selectedTab {
-        case .contacts:
-            contactsNavPath.append(.calendar(launch))
-        case .search:
-            searchNavPath.append(.calendar(launch))
-        case .home:
-            homeNavPath.append(.calendar(launch))
-        }
-    }
-
-    private func openTodos(_ launch: TodoViewLaunch) {
-        if usesSidebarNavigation {
-            if sidebarSelection == .contacts {
-                contactsNavPath.append(.todos(launch))
-            } else {
-                splitDetailNavPath.append(.todos(launch))
-            }
-            return
-        }
-        switch selectedTab {
-        case .contacts:
-            contactsNavPath.append(.todos(launch))
-        case .search:
-            searchNavPath.append(.todos(launch))
-        case .home:
-            homeNavPath.append(.todos(launch))
-        }
-    }
-
     private func openEntry(_ selectedPath: String) {
         if usesSidebarNavigation {
             pendingAutoFocusPath = nil
@@ -462,32 +582,32 @@ struct WorkspaceRootView: View {
     }
 
     private func syncCompactState(from selection: WorkspaceSidebarSelection) {
+        selectedTab = WorkspaceTab.tab(for: selection)
         switch selection {
         case .home:
-            selectedTab = .home
             homeNavPath = []
         case .calendar:
-            selectedTab = .home
-            homeNavPath = [.calendar(.unfiltered)]
+            calendarNavPath = []
         case .todos:
-            selectedTab = .home
-            homeNavPath = [.todos(.unfiltered)]
-        case .contacts:
-            selectedTab = .contacts
-        case .search:
-            selectedTab = .search
+            todosNavPath = []
+        case .contacts, .search:
+            break
         case .note(let path):
             let trail = WorkspacePath.navigationTrail(to: path, existingPaths: Set(store.paths))
             homeNavPath = trail.map { .file(path: $0, autoFocus: false) }
-            selectedTab = .home
         case .newDraft(let directory):
-            selectedTab = .home
             homeNavPath = [.newDraft(directory: directory)]
         }
     }
 
     private func syncSidebarStateFromCompact() {
         switch selectedTab {
+        case .calendar:
+            sidebarSelection = .calendar
+            splitDetailNavPath = calendarNavPath
+        case .todos:
+            sidebarSelection = .todos
+            splitDetailNavPath = todosNavPath
         case .contacts:
             sidebarSelection = .contacts
         case .search:
