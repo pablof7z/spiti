@@ -79,6 +79,8 @@ pub struct PeerPerson {
     pub name: String,
     pub detail: Option<String>,
     pub active: bool,
+    pub avatar: Option<Vec<u8>>,
+    pub endpoints: Vec<String>,
 }
 
 #[derive(uniffi::Record)]
@@ -185,14 +187,30 @@ impl LocalNotes {
                 .get(&self.peer.endpoint_id())
                 .and_then(|peer| peer.person)
                 .map(|id| id.to_string());
+            let mut endpoints_by_person = std::collections::BTreeMap::<Uuid, Vec<String>>::new();
+            for peer in roster.peers.values() {
+                if let Some(person_id) = peer.person {
+                    endpoints_by_person
+                        .entry(person_id)
+                        .or_default()
+                        .push(peer.endpoint.to_string());
+                }
+            }
+            let avatars = roster.avatars;
             let members = roster
                 .people
                 .into_values()
-                .map(|person| PeerPerson {
-                    id: person.id.to_string(),
-                    name: person.name,
-                    detail: person.detail,
-                    active: true,
+                .map(|person| {
+                    let avatar = avatars.get(&person.id).cloned();
+                    let endpoints = endpoints_by_person.remove(&person.id).unwrap_or_default();
+                    PeerPerson {
+                        id: person.id.to_string(),
+                        name: person.name,
+                        detail: person.detail,
+                        active: true,
+                        avatar,
+                        endpoints,
+                    }
                 })
                 .collect();
             PeerRoster {
@@ -213,6 +231,13 @@ impl LocalNotes {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
         self.peer
             .set_display_name(&mut store, &name)
+            .map_err(|_| WorkspaceError::Save)
+    }
+
+    pub fn set_avatar(&self, bytes: Option<Vec<u8>>) -> Result<(), WorkspaceError> {
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        self.peer
+            .set_avatar(&mut store, bytes.as_deref())
             .map_err(|_| WorkspaceError::Save)
     }
 

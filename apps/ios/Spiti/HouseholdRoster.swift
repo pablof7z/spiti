@@ -5,6 +5,24 @@ struct HouseholdMember: Codable, Equatable, Identifiable {
     let name: String
     let detail: String?
     let active: Bool
+    let avatarData: Data?
+    let endpoints: [String]
+
+    init(
+        id: UUID,
+        name: String,
+        detail: String?,
+        active: Bool,
+        avatarData: Data? = nil,
+        endpoints: [String] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.detail = detail
+        self.active = active
+        self.avatarData = avatarData
+        self.endpoints = endpoints
+    }
 
     var reference: String { reference(named: name) }
 
@@ -64,5 +82,39 @@ struct HouseholdRoster: Codable, Equatable {
     func member(for reference: String) -> HouseholdMember? {
         guard let id = HouseholdMember.id(for: reference) else { return nil }
         return members.first { $0.id == id }
+    }
+
+    func member(id: UUID) -> HouseholdMember? {
+        members.first { $0.id == id }
+    }
+
+    func member(forEndpoint endpoint: String) -> HouseholdMember? {
+        members.first { $0.endpoints.contains(endpoint) }
+    }
+
+    func avatarData(forAuthorID authorID: UUID?, isLocalDevice: Bool, localAvatarData: Data?) -> Data? {
+        if let authorID {
+            if authorID == currentMemberID {
+                return localAvatarData ?? currentMember?.avatarData
+            }
+            return member(id: authorID)?.avatarData
+        }
+        if isLocalDevice {
+            return localAvatarData ?? currentMember?.avatarData
+        }
+        return nil
+    }
+
+    func avatarData(forPeerEndpoint endpoint: String, fallbackName: String) -> Data? {
+        if let byEndpoint = member(forEndpoint: endpoint) {
+            return byEndpoint.avatarData
+        }
+        let matching = choices.filter {
+            $0.name.caseInsensitiveCompare(fallbackName) == .orderedSame
+        }
+        if matching.count == 1 {
+            return matching[0].avatarData
+        }
+        return nil
     }
 }

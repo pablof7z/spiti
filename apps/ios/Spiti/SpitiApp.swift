@@ -174,6 +174,34 @@ struct SpitiApp: App {
         GroupRegistryStore(storageDirectory: storageDirectory)
     }
 
+    private var profileStore: UserProfileStore {
+        UserProfileStore(storageDirectory: storageDirectory)
+    }
+
+    private func propagateProfile(_ profile: UserProfile, excluding activeLocation: WorkspaceLocation) {
+        for entry in groupRegistry.groups where entry.location != activeLocation {
+            let sqliteURL = entry.location
+                .directory(in: storageDirectory)
+                .appendingPathComponent("workspace.sqlite")
+            guard FileManager.default.fileExists(atPath: sqliteURL.path),
+                  let notes = try? LocalNotes.open(path: sqliteURL.path) else {
+                continue
+            }
+            if !profile.displayName.isEmpty {
+                try? notes.setDisplayName(name: profile.displayName)
+            }
+            try? notes.setAvatar(bytes: profile.avatarData)
+        }
+    }
+
+    private func makeCoordinator(store: WorkspaceStore, location: WorkspaceLocation) -> WorkspaceSyncCoordinator {
+        let coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
+        coordinator.didUpdateProfile = { profile in
+            propagateProfile(profile, excluding: location)
+        }
+        return coordinator
+    }
+
     private func workspaceDirectory(_ id: UUID) -> URL {
         WorkspaceLocation.workspace(id).directory(in: storageDirectory)
     }
@@ -259,6 +287,7 @@ struct SpitiApp: App {
             #endif
             activeLocation = location
             let store = try makeStore(folder: folder, location: location)
+            store.reconcileProfileWithGroupRoster()
             attachMetadataObserver(to: store, location: location)
             if folder == nil, let groupID = store.groupID, let groupName = store.groupName {
                 let existingDate = groupRegistry.entry(forLocation: location)?.lastActiveAt ?? Date()
@@ -273,7 +302,7 @@ struct SpitiApp: App {
             if stale, let folder, let updated = try? folder.bookmark() {
                 preferences.set(updated, forKey: bookmarkKey)
             }
-            activate(WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled))
+            activate(makeCoordinator(store: store, location: location))
         } catch {
             loadState = .failed
         }
@@ -288,10 +317,11 @@ struct SpitiApp: App {
         let location = try selectedLocation()
         activeLocation = location
         let store = try makeStore(folder: folder, location: location)
+        store.reconcileProfileWithGroupRoster()
         attachMetadataObserver(to: store, location: location)
         preferences.set(bookmark, forKey: bookmarkKey)
         WorkspaceMedia.clearAllCache()
-        activate(WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled))
+        activate(makeCoordinator(store: store, location: location))
     }
 
     private func recoverFolder(_ result: Result<URL?, Error>) {
@@ -311,9 +341,18 @@ struct SpitiApp: App {
             let store: WorkspaceStore
             if reviewScenario == .saveFailure {
                 let fault = SimulatedWorkspaceSaveFault()
-                store = try WorkspaceStore(rootDirectory: directory, cacheNamespace: namespace, beforeSave: fault.check)
+                store = try WorkspaceStore(
+                    rootDirectory: directory,
+                    cacheNamespace: namespace,
+                    profileStore: profileStore,
+                    beforeSave: fault.check
+                )
             } else {
-                store = try WorkspaceStore(rootDirectory: directory, cacheNamespace: namespace)
+                store = try WorkspaceStore(
+                    rootDirectory: directory,
+                    cacheNamespace: namespace,
+                    profileStore: profileStore
+                )
             }
             if let scenario = reviewScenario,
                scenario == .sampleWorkspace
@@ -330,6 +369,11 @@ struct SpitiApp: App {
                let notes = store.notes {
                 try? store.setDisplayName("Alex")
                 try? notes.createGroup(name: "Household", displayName: "Alex", localFixture: true)
+                if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_AVATAR"] == "1",
+                   let avatar = Self.makeSampleAvatarJPEG() {
+                    try? store.setAvatarData(avatar)
+                    try? notes.setAvatar(bytes: avatar)
+                }
                 if scenario == .linkedSettings {
                     _ = try? notes.issueInvite(name: "Casey")
                 }
@@ -738,7 +782,12 @@ struct SpitiApp: App {
             return store
         }
         #endif
-        return try WorkspaceStore(rootDirectory: directory, folder: folder, cacheNamespace: namespace)
+        return try WorkspaceStore(
+            rootDirectory: directory,
+            folder: folder,
+            cacheNamespace: namespace,
+            profileStore: profileStore
+        )
     }
 
     private func activeWorkspace(_ coordinator: WorkspaceSyncCoordinator, location: WorkspaceLocation) throws {
@@ -801,10 +850,12 @@ struct SpitiApp: App {
         do {
             let store = try WorkspaceStore(
                 rootDirectory: directory,
-                cacheNamespace: entry.location.storageIdentifier
+                cacheNamespace: entry.location.storageIdentifier,
+                profileStore: profileStore
             )
+            store.reconcileProfileWithGroupRoster()
             attachMetadataObserver(to: store, location: entry.location)
-            let coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
+            let coordinator = makeCoordinator(store: store, location: entry.location)
             var next = groupRegistry
             next.upsert(
                 location: entry.location,
@@ -829,9 +880,16 @@ struct SpitiApp: App {
         let location = WorkspaceLocation.workspace(id)
         let directory = location.directory(in: storageDirectory)
         do {
-            let store = try WorkspaceStore(rootDirectory: directory, cacheNamespace: location.storageIdentifier)
-            let coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
-            try coordinator.createGroup(name: name, displayName: displayName)
+            let store = try WorkspaceStore(
+                rootDirectory: directory,
+                cacheNamespace: location.storageIdentifier,
+                profileStore: profileStore
+            )
+            let coordinator = makeCoordinator(store: store, location: location)
+            let resolvedDisplayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? profileStore.load().displayName
+                : displayName
+            try coordinator.createGroup(name: name, displayName: resolvedDisplayName)
             store.seedStarterHomeIfEmpty(groupName: name)
             attachMetadataObserver(to: store, location: location)
             if let groupID = store.groupID, let groupName = store.groupName {
@@ -871,8 +929,12 @@ struct SpitiApp: App {
         let store: WorkspaceStore
         let coordinator: WorkspaceSyncCoordinator
         do {
-            store = try WorkspaceStore(rootDirectory: directory, cacheNamespace: location.storageIdentifier)
-            coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
+            store = try WorkspaceStore(
+                rootDirectory: directory,
+                cacheNamespace: location.storageIdentifier,
+                profileStore: profileStore
+            )
+            coordinator = makeCoordinator(store: store, location: location)
             try await coordinator.enroll(invite)
         } catch {
             try? FileManager.default.removeItem(at: directory)
@@ -906,7 +968,8 @@ struct SpitiApp: App {
         let backupLocation = WorkspaceLocation.workspace(backupID)
         let backupStore = try WorkspaceStore(
             rootDirectory: backupLocation.directory(in: storageDirectory),
-            cacheNamespace: backupLocation.storageIdentifier
+            cacheNamespace: backupLocation.storageIdentifier,
+            profileStore: profileStore
         )
         await current.stopSharing()
         do {
@@ -918,8 +981,10 @@ struct SpitiApp: App {
                 let fallbackDir = fallback.location.directory(in: storageDirectory)
                 let fallbackStore = try WorkspaceStore(
                     rootDirectory: fallbackDir,
-                    cacheNamespace: fallback.location.storageIdentifier
+                    cacheNamespace: fallback.location.storageIdentifier,
+                    profileStore: profileStore
                 )
+                fallbackStore.reconcileProfileWithGroupRoster()
                 attachMetadataObserver(to: fallbackStore, location: fallback.location)
                 nextRegistry.upsert(
                     location: fallback.location,
@@ -930,13 +995,13 @@ struct SpitiApp: App {
                 )
                 try persistRegistry(nextRegistry)
                 try activeWorkspace(
-                    WorkspaceSyncCoordinator(store: fallbackStore, sharingEnabled: sharingEnabled),
+                    makeCoordinator(store: fallbackStore, location: fallback.location),
                     location: fallback.location
                 )
             } else {
                 try persistRegistry(nextRegistry)
                 try activeWorkspace(
-                    WorkspaceSyncCoordinator(store: backupStore, sharingEnabled: sharingEnabled),
+                    makeCoordinator(store: backupStore, location: backupLocation),
                     location: backupLocation
                 )
             }
@@ -948,14 +1013,21 @@ struct SpitiApp: App {
 
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     private func seedMultiHouseholdReviewShowcase() throws -> WorkspaceLocation {
+        let sampleAvatar = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_AVATAR"] == "1"
+            ? Self.makeSampleAvatarJPEG()
+            : nil
         let athensID = UUID()
         let athensLocation = WorkspaceLocation.workspace(athensID)
         let athensStore = try WorkspaceStore(
             rootDirectory: athensLocation.directory(in: storageDirectory),
-            cacheNamespace: athensLocation.storageIdentifier
+            cacheNamespace: athensLocation.storageIdentifier,
+            profileStore: profileStore
         )
-        try athensStore.setDisplayName("Alex")
+        try athensStore.setProfile(displayName: "Alex", avatarData: sampleAvatar)
         try athensStore.notes?.createGroup(name: "Athens Home", displayName: "Alex", localFixture: true)
+        if let sampleAvatar {
+            try? athensStore.notes?.setAvatar(bytes: sampleAvatar)
+        }
         _ = try? athensStore.notes?.issueInvite(name: "Casey")
         try athensStore.reload()
         if let photo = Self.makeEdgeMarkedPhotoJPEG(size: CGSize(width: 320, height: 240)) {
@@ -973,10 +1045,13 @@ struct SpitiApp: App {
         let cabinLocation = WorkspaceLocation.workspace(cabinID)
         let cabinStore = try WorkspaceStore(
             rootDirectory: cabinLocation.directory(in: storageDirectory),
-            cacheNamespace: cabinLocation.storageIdentifier
+            cacheNamespace: cabinLocation.storageIdentifier,
+            profileStore: profileStore
         )
-        try cabinStore.setDisplayName("Alex")
         try cabinStore.notes?.createGroup(name: "Island Cabin", displayName: "Alex", localFixture: true)
+        if let sampleAvatar {
+            try? cabinStore.notes?.setAvatar(bytes: sampleAvatar)
+        }
         try cabinStore.reload()
         if let photo = Self.makeSamplePhotoJPEG() {
             try? cabinStore.saveAsset(path: "assets/shared-photo.jpg", data: photo)
@@ -1048,6 +1123,23 @@ struct SpitiApp: App {
             ("Kitchen Sample" as NSString).draw(at: CGPoint(x: 150, y: 180), withAttributes: attrs)
         }
         return WorkspaceMedia.prepareJPEGData(from: image)
+    }
+
+    private static func makeSampleAvatarJPEG() -> Data? {
+        let size = CGSize(width: 256, height: 256)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            UIColor.systemIndigo.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor.systemTeal.setFill()
+            UIBezierPath(ovalIn: CGRect(x: 28, y: 28, width: 200, height: 200)).fill()
+            UIColor.white.setFill()
+            UIBezierPath(ovalIn: CGRect(x: 92, y: 66, width: 72, height: 72)).fill()
+            UIBezierPath(ovalIn: CGRect(x: 56, y: 150, width: 144, height: 96)).fill()
+        }
+        return WorkspaceMedia.prepareAvatarJPEGData(from: image)
     }
 
     private static let reviewRoster: HouseholdRoster = {

@@ -16,7 +16,9 @@ const GROUP: &str = "group";
 const IDENTITY: &str = "identity";
 const PEOPLE: &str = "people";
 const PEERS: &str = "peers";
+const AVATARS: &str = "avatars";
 const MAX_INVITE: usize = 2048;
+pub const MAX_AVATAR_BYTES: usize = 128 * 1024;
 pub fn create(
     store: &mut CheckpointStore,
     name: &str,
@@ -126,6 +128,58 @@ pub fn rename_person(
     Ok(())
 }
 
+pub fn set_person_avatar(
+    store: &mut CheckpointStore,
+    endpoint: EndpointId,
+    avatar: Option<&[u8]>,
+) -> Result<()> {
+    if let Some(bytes) = avatar {
+        ensure!(
+            !bytes.is_empty() && bytes.len() <= MAX_AVATAR_BYTES,
+            "avatar size is out of bounds"
+        );
+    }
+    if !store.contains(PEOPLE_ROOM)? {
+        return Ok(());
+    }
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    let peer = roster
+        .peers
+        .get(&endpoint)
+        .context("only a group member can update their avatar")?;
+    let Some(person_id) = peer.person else {
+        return Ok(());
+    };
+    ensure!(
+        roster.people.contains_key(&person_id),
+        "member record is missing"
+    );
+    match avatar {
+        Some(bytes) => {
+            if roster.avatars.get(&person_id).map(Vec::as_slice) == Some(bytes) {
+                return Ok(());
+            }
+            checkpoint
+                .document
+                .get_map(AVATARS)
+                .insert(&person_id.to_string(), LoroValue::from(bytes.to_vec()))?;
+        }
+        None => {
+            if !roster.avatars.contains_key(&person_id) {
+                return Ok(());
+            }
+            checkpoint
+                .document
+                .get_map(AVATARS)
+                .delete(&person_id.to_string())?;
+        }
+    }
+    checkpoint.document.commit();
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(())
+}
+
 pub fn rename_group(
     store: &mut CheckpointStore,
     endpoint: EndpointId,
@@ -217,6 +271,7 @@ pub struct People {
     pub group: Group,
     pub people: BTreeMap<Uuid, GroupPerson>,
     pub peers: BTreeMap<EndpointId, GroupPeer>,
+    pub avatars: BTreeMap<Uuid, Vec<u8>>,
 }
 
 impl People {
@@ -235,7 +290,9 @@ impl People {
             people: entries(document, PEOPLE)?,
             peers: entries(document, PEERS)?,
         };
-        Self::from_file(group, file)
+        let mut loaded = Self::from_file(group, file)?;
+        loaded.avatars = load_avatars(document, &loaded.people)?;
+        Ok(loaded)
     }
 
     pub fn from_file(group: Group, file: PeopleFile) -> Result<Self> {
@@ -266,6 +323,7 @@ impl People {
             group,
             people,
             peers,
+            avatars: BTreeMap::new(),
         })
     }
 
@@ -340,6 +398,7 @@ impl People {
             .filter(|key| !next.people.contains_key(*key))
         {
             document.get_map(PEOPLE).delete(&id.to_string())?;
+            document.get_map(AVATARS).delete(&id.to_string())?;
         }
         Self::load(document)?;
         document.commit();
@@ -454,6 +513,31 @@ impl GroupRecord for GroupPeer {
     fn key(&self) -> String {
         self.endpoint.to_string()
     }
+}
+
+fn load_avatars(
+    document: &LoroDoc,
+    people: &BTreeMap<Uuid, GroupPerson>,
+) -> Result<BTreeMap<Uuid, Vec<u8>>> {
+    let LoroValue::Map(records) = document.get_map(AVATARS).get_deep_value() else {
+        anyhow::bail!("invalid avatar table");
+    };
+    let mut avatars = BTreeMap::new();
+    for (key, value) in records.iter() {
+        let id = Uuid::parse_str(key)?;
+        ensure!(id.to_string() == *key, "avatar record has noncanonical key");
+        let LoroValue::Binary(bytes) = value else {
+            anyhow::bail!("invalid avatar record");
+        };
+        ensure!(
+            !bytes.is_empty() && bytes.len() <= MAX_AVATAR_BYTES,
+            "avatar size is out of bounds"
+        );
+        if people.contains_key(&id) {
+            avatars.insert(id, bytes.as_slice().to_vec());
+        }
+    }
+    Ok(avatars)
 }
 
 fn write(document: &LoroDoc, map: &str, key: &str, value: &impl Serialize) -> Result<()> {

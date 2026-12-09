@@ -14,6 +14,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     @Published private(set) var liveHighlights: [AuthoredRange] = []
     let store: WorkspaceStore
     let sharingEnabled: Bool
+    var didUpdateProfile: ((UserProfile) -> Void)?
     private var active = false
     private var running: Task<Void, Never>?
     private var pausing: Task<Void, Never>?
@@ -66,6 +67,9 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         guard let notes = store.notes else { throw WorkspaceError.Save }
         try store.setDisplayName(displayName)
         try notes.createGroup(name: name, displayName: store.displayName, localFixture: localFixture)
+        if let avatarData = store.avatarData {
+            try notes.setAvatar(bytes: avatarData)
+        }
         try store.reload()
     }
 
@@ -73,9 +77,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         guard sharingEnabled, let notes = store.notes else { throw WorkspaceError.InvalidInvite }
         try await notes.enroll(token: invite.token, localFixture: localFixture)
         try store.reload()
-        if store.displayName.isEmpty, let name = store.roster?.currentMember?.name {
-            try? store.setDisplayName(name)
-        }
+        store.reconcileProfileWithGroupRoster()
         restart()
     }
 
@@ -88,19 +90,28 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     func updateDisplayName(_ name: String) throws {
+        try updateProfile(displayName: name, avatarData: store.avatarData)
+    }
+
+    func updateProfile(displayName name: String, avatarData: Data?) throws {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.utf8.count <= NotesInvite.maxNameUTF8Bytes else {
-            throw CocoaError(.validationMissingMandatoryProperty)
+            throw UserProfileError.invalidDisplayName
+        }
+        if let avatarData, avatarData.isEmpty || avatarData.count > UserProfile.maxAvatarBytes {
+            throw UserProfileError.invalidAvatar
         }
         if isLinked, let notes = store.notes {
             try notes.setDisplayName(name: trimmed)
+            try notes.setAvatar(bytes: avatarData)
         }
-        try store.setDisplayName(trimmed)
+        try store.setProfile(displayName: trimmed, avatarData: avatarData)
         if isLinked {
             try store.reload()
             wakeup?.yield(())
         }
         refreshActivity()
+        didUpdateProfile?(UserProfile(displayName: store.displayName, avatarData: store.avatarData))
     }
 
     func renameGroup(_ name: String) throws {

@@ -41,7 +41,7 @@ struct OnboardingView: View {
                         VStack(spacing: 12) {
                             NavigationLink {
                                 CreateGroupView(
-                                    displayName: defaultDisplayName,
+                                    existingProfileName: defaultDisplayName,
                                     create: createGroup
                                 )
                             } label: {
@@ -129,19 +129,38 @@ struct CreateGroupView: View {
         case displayName
     }
 
+    private let existingProfileName: String
     @State private var name = ""
-    @State var displayName: String
+    @State private var displayName: String
     let create: (String, String) throws -> Void
     var onCreated: () -> Void = {}
     @State private var failed = false
     @FocusState private var focusedField: Field?
 
+    init(
+        existingProfileName: String = "",
+        create: @escaping (String, String) throws -> Void,
+        onCreated: @escaping () -> Void = {}
+    ) {
+        let trimmed = existingProfileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.existingProfileName = trimmed
+        _displayName = State(initialValue: trimmed)
+        self.create = create
+        self.onCreated = onCreated
+    }
+
+    private var needsProfileName: Bool {
+        existingProfileName.isEmpty
+    }
+
     private var trimmedGroupName: String {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var trimmedDisplayName: String {
-        displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var effectiveDisplayName: String {
+        needsProfileName
+            ? displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            : existingProfileName
     }
 
     private var groupNameTooLong: Bool {
@@ -149,12 +168,12 @@ struct CreateGroupView: View {
     }
 
     private var displayNameTooLong: Bool {
-        trimmedDisplayName.utf8.count > NotesInvite.maxNameUTF8Bytes
+        needsProfileName && effectiveDisplayName.utf8.count > NotesInvite.maxNameUTF8Bytes
     }
 
     private var canCreate: Bool {
         !trimmedGroupName.isEmpty
-            && !trimmedDisplayName.isEmpty
+            && !effectiveDisplayName.isEmpty
             && !groupNameTooLong
             && !displayNameTooLong
     }
@@ -164,9 +183,15 @@ struct CreateGroupView: View {
             Section {
                 TextField("Group name", text: $name)
                     .textInputAutocapitalization(.words)
-                    .submitLabel(.next)
+                    .submitLabel(needsProfileName ? .next : .done)
                     .focused($focusedField, equals: .groupName)
-                    .onSubmit { focusedField = .displayName }
+                    .onSubmit {
+                        if needsProfileName {
+                            focusedField = .displayName
+                        } else {
+                            submit()
+                        }
+                    }
                     .accessibilityIdentifier("create-group-name")
                 if groupNameTooLong {
                     Text("Shorten the group name to continue.")
@@ -178,25 +203,27 @@ struct CreateGroupView: View {
                     .foregroundStyle(HighContrastTint.secondaryText)
             }
 
-            Section {
-                TextField("Your name", text: $displayName)
-                    .textContentType(.name)
-                    .textInputAutocapitalization(.words)
-                    .submitLabel(.done)
-                    .focused($focusedField, equals: .displayName)
-                    .onSubmit(submit)
-                    .accessibilityIdentifier("create-group-display-name")
-                if displayNameTooLong {
-                    Text("Shorten your display name to continue.")
-                        .font(.footnote)
+            if needsProfileName {
+                Section {
+                    TextField("Your name", text: $displayName)
+                        .textContentType(.name)
+                        .textInputAutocapitalization(.words)
+                        .submitLabel(.done)
+                        .focused($focusedField, equals: .displayName)
+                        .onSubmit(submit)
+                        .accessibilityIdentifier("create-group-display-name")
+                    if displayNameTooLong {
+                        Text("Shorten your display name to continue.")
+                            .font(.footnote)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                    }
+                } header: {
+                    Text("Your Profile")
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                } footer: {
+                    Text("Used across all your groups in member rosters, changes, and live editing.")
                         .foregroundStyle(HighContrastTint.secondaryText)
                 }
-            } header: {
-                Text("Your Profile")
-                    .foregroundStyle(HighContrastTint.secondaryText)
-            } footer: {
-                Text("Shown to household members in the group roster and while editing notes together.")
-                    .foregroundStyle(HighContrastTint.secondaryText)
             }
         }
         .navigationTitle("Create a Group")
@@ -216,7 +243,9 @@ struct CreateGroupView: View {
         .alert("Couldn’t create the group", isPresented: $failed) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Check the group name and your name, then try again.")
+            Text(needsProfileName
+                ? "Check the group name and your name, then try again."
+                : "Check the group name, then try again.")
         }
     }
 
@@ -224,7 +253,7 @@ struct CreateGroupView: View {
         guard canCreate else { return }
         focusedField = nil
         do {
-            try create(trimmedGroupName, trimmedDisplayName)
+            try create(trimmedGroupName, effectiveDisplayName)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             onCreated()
         } catch {

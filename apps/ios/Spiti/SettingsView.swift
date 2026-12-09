@@ -1,4 +1,6 @@
+import AVFoundation
 import NotesPeer
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -59,12 +61,16 @@ struct SettingsView: View {
                         ProfileSettingsView(store: store, sync: sync)
                     } label: {
                         HStack(spacing: 14) {
-                            MemberAvatarView(name: effectiveDisplayName, size: 54)
+                            MemberAvatarView(
+                                name: effectiveDisplayName,
+                                avatarData: store.avatarData,
+                                size: 54
+                            )
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(effectiveDisplayName)
                                     .font(.title3.weight(.semibold))
                                     .foregroundStyle(.primary)
-                                Text("Profile & Display Name")
+                                Text("Name & Avatar")
                                     .font(.subheadline)
                                     .foregroundStyle(HighContrastTint.secondaryText)
                             }
@@ -153,7 +159,7 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.large)
             .navigationDestination(isPresented: $showingCreateGroup) {
                 CreateGroupView(
-                    displayName: defaultNewGroupDisplayName,
+                    existingProfileName: defaultNewGroupDisplayName,
                     create: createGroup,
                     onCreated: { dismiss() }
                 )
@@ -320,8 +326,18 @@ struct ProfileSettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @State private var draftName: String
+    @State private var draftAvatarData: Data?
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var showingPhotoPicker = false
+    @State private var showingCamera = false
+    @State private var showingFileImporter = false
+    @State private var loadingAvatar = false
     @State private var nameError: String?
+    @State private var avatarError: String?
+    @State private var cameraProblem: String?
+    @State private var canOpenCameraSettings = false
     @FocusState private var isNameFocused: Bool
 
     init(store: WorkspaceStore, sync: WorkspaceSyncCoordinator) {
@@ -331,12 +347,17 @@ struct ProfileSettingsView: View {
             ? (store.roster?.currentMember?.name ?? "")
             : store.displayName
         _draftName = State(initialValue: initial)
+        _draftAvatarData = State(initialValue: store.avatarData)
     }
 
     private var savedName: String {
         let local = store.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !local.isEmpty { return local }
         return store.roster?.currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var savedAvatarData: Data? {
+        store.avatarData
     }
 
     private var trimmedName: String {
@@ -348,32 +369,138 @@ struct ProfileSettingsView: View {
     }
 
     private var hasEdits: Bool {
-        trimmedName != savedName
+        trimmedName != savedName || draftAvatarData != savedAvatarData
     }
 
     private var canSave: Bool {
-        hasEdits && !trimmedName.isEmpty && !nameTooLong
+        hasEdits && !trimmedName.isEmpty && !nameTooLong && !loadingAvatar
     }
 
     private var previewName: String {
         trimmedName.isEmpty ? (savedName.isEmpty ? "?" : savedName) : trimmedName
     }
 
+    private var canTakePhoto: Bool {
+        #if !targetEnvironment(macCatalyst)
+        UIImagePickerController.isSourceTypeAvailable(.camera)
+        #else
+        false
+        #endif
+    }
+
+    private var usesPhotoMenu: Bool {
+        draftAvatarData != nil || canTakePhoto || DevicePlatform.isMac
+    }
+
+    private var avatarActionTitle: String {
+        draftAvatarData == nil ? "Add Photo" : "Edit"
+    }
+
+    @ViewBuilder
+    private var avatarHeaderControl: some View {
+        let label = VStack(spacing: 8) {
+            ZStack {
+                MemberAvatarView(name: previewName, avatarData: draftAvatarData, size: 80)
+                if loadingAvatar {
+                    Circle()
+                        .fill(Color.black.opacity(0.35))
+                        .frame(width: 80, height: 80)
+                    ProgressView()
+                        .tint(.white)
+                }
+            }
+            Text(avatarActionTitle)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .frame(minWidth: 44, minHeight: 32)
+                .background(
+                    Color(.secondarySystemGroupedBackground),
+                    in: Capsule()
+                )
+        }
+        .contentShape(Rectangle())
+
+        if usesPhotoMenu {
+            Menu {
+                Button {
+                    avatarError = nil
+                    showingPhotoPicker = true
+                } label: {
+                    Label("Choose Photo", systemImage: "photo.on.rectangle")
+                }
+                .accessibilityIdentifier("profile-avatar-choose-photo")
+
+                #if !targetEnvironment(macCatalyst)
+                if canTakePhoto {
+                    Button {
+                        avatarError = nil
+                        Task { await openCamera() }
+                    } label: {
+                        Label("Take Photo", systemImage: "camera")
+                    }
+                    .accessibilityIdentifier("profile-avatar-take-photo")
+                }
+                #endif
+
+                if DevicePlatform.isMac {
+                    Button {
+                        avatarError = nil
+                        showingFileImporter = true
+                    } label: {
+                        Label("Choose File…", systemImage: "folder")
+                    }
+                    .accessibilityIdentifier("profile-avatar-choose-file")
+                }
+
+                if draftAvatarData != nil {
+                    Divider()
+                    Button(role: .destructive) {
+                        draftAvatarData = nil
+                        avatarError = nil
+                        UISelectionFeedbackGenerator().selectionChanged()
+                    } label: {
+                        Label("Remove Photo", systemImage: "trash")
+                    }
+                    .accessibilityIdentifier("profile-avatar-remove-photo")
+                }
+            } label: {
+                label
+            }
+            .disabled(loadingAvatar)
+            .accessibilityLabel(draftAvatarData == nil ? "Add profile photo" : "Edit profile photo")
+            .accessibilityHint(draftAvatarData == nil ? "Choose a photo for your profile" : "Change or remove your profile photo")
+            .accessibilityIdentifier("profile-avatar-button")
+        } else {
+            Button {
+                avatarError = nil
+                showingPhotoPicker = true
+            } label: {
+                label
+            }
+            .buttonStyle(.plain)
+            .disabled(loadingAvatar)
+            .accessibilityLabel("Add profile photo")
+            .accessibilityHint("Choose a photo for your profile")
+            .accessibilityIdentifier("profile-avatar-button")
+        }
+    }
+
     var body: some View {
         Form {
             Section {
-                VStack(spacing: 10) {
-                    MemberAvatarView(name: previewName, size: 76)
-                    Text(trimmedName.isEmpty ? "Your Name" : trimmedName)
-                        .font(.headline)
-                        .foregroundStyle(trimmedName.isEmpty ? .secondary : .primary)
-                        .multilineTextAlignment(.center)
-                    Text("This \(DevicePlatform.deviceName)")
-                        .font(.subheadline)
-                        .foregroundStyle(HighContrastTint.secondaryText)
+                VStack(spacing: 8) {
+                    avatarHeaderControl
+                    if let avatarError {
+                        Text(avatarError)
+                            .font(.footnote)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                            .multilineTextAlignment(.center)
+                    }
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
+                .padding(.vertical, 4)
             }
             .listRowBackground(Color.clear)
 
@@ -400,7 +527,8 @@ struct ProfileSettingsView: View {
                 Text("Display Name")
                     .foregroundStyle(HighContrastTint.secondaryText)
             } footer: {
-                Text("Shown to household members in the group roster and while editing notes together.")
+                Text("Used across all your groups.")
+                    .font(.footnote)
                     .foregroundStyle(HighContrastTint.secondaryText)
             }
         }
@@ -414,7 +542,126 @@ struct ProfileSettingsView: View {
                 }
             }
         }
+        .photosPicker(
+            isPresented: $showingPhotoPicker,
+            selection: $selectedPhotoItem,
+            matching: .images,
+            photoLibrary: .shared()
+        )
+        .onChange(of: selectedPhotoItem) { _, item in
+            guard let item else { return }
+            selectedPhotoItem = nil
+            Task { await loadPickedPhoto(item) }
+        }
+        #if !targetEnvironment(macCatalyst)
+        .fullScreenCover(isPresented: $showingCamera) {
+            CameraPhotoPicker { image in
+                applyCapturedImage(image)
+            }
+            .ignoresSafeArea()
+        }
+        #endif
+        .fileImporter(
+            isPresented: $showingFileImporter,
+            allowedContentTypes: [.image]
+        ) { result in
+            handleImportedFile(result)
+        }
+        .alert("Can’t open camera", isPresented: Binding(
+            get: { cameraProblem != nil },
+            set: { if !$0 { cameraProblem = nil } }
+        )) {
+            if canOpenCameraSettings,
+               let settings = URL(string: UIApplication.openSettingsURLString) {
+                Button("Open Settings") { openURL(settings) }
+            }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(cameraProblem ?? "")
+        }
     }
+
+    @MainActor
+    private func loadPickedPhoto(_ item: PhotosPickerItem) async {
+        loadingAvatar = true
+        avatarError = nil
+        defer { loadingAvatar = false }
+        do {
+            guard let raw = try await item.loadTransferable(type: Data.self),
+                  let image = UIImage(data: raw),
+                  let prepared = WorkspaceMedia.prepareAvatarJPEGData(from: image) else {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                avatarError = "Couldn’t use that photo. Try another image."
+                return
+            }
+            draftAvatarData = prepared
+            UISelectionFeedbackGenerator().selectionChanged()
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            avatarError = "Couldn’t load that photo. Try another image."
+        }
+    }
+
+    private func applyCapturedImage(_ image: UIImage) {
+        avatarError = nil
+        guard let prepared = WorkspaceMedia.prepareAvatarJPEGData(from: image) else {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            avatarError = "Couldn’t use that photo. Try another image."
+            return
+        }
+        draftAvatarData = prepared
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    private func handleImportedFile(_ result: Result<URL, Error>) {
+        avatarError = nil
+        switch result {
+        case .success(let url):
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url),
+                  let image = UIImage(data: data),
+                  let prepared = WorkspaceMedia.prepareAvatarJPEGData(from: image) else {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                avatarError = "Couldn’t use that image. Try a JPEG or PNG file."
+                return
+            }
+            draftAvatarData = prepared
+            UISelectionFeedbackGenerator().selectionChanged()
+        case .failure(let error):
+            if (error as? CocoaError)?.code == .userCancelled { return }
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            avatarError = "Couldn’t open that file. Try another image."
+        }
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    @MainActor
+    private func openCamera() async {
+        canOpenCameraSettings = false
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            cameraProblem = "No camera is available on this device. Choose a photo from your library instead."
+            return
+        }
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        if status == .restricted {
+            cameraProblem = "Camera access is restricted on this device. Choose a photo from your library instead."
+            return
+        }
+        if status == .notDetermined {
+            _ = await AVCaptureDevice.requestAccess(for: .video)
+        }
+        let latest = AVCaptureDevice.authorizationStatus(for: .video)
+        guard latest == .authorized else {
+            canOpenCameraSettings = (latest == .denied)
+            cameraProblem = latest == .restricted
+                ? "Camera access is restricted on this device. Choose a photo from your library instead."
+                : "Allow camera access in Settings, or choose a photo from your library."
+            return
+        }
+        showingCamera = true
+    }
+    #endif
 
     private func save() {
         guard !trimmedName.isEmpty else {
@@ -431,12 +678,12 @@ struct ProfileSettingsView: View {
             return
         }
         do {
-            try sync.updateDisplayName(trimmedName)
+            try sync.updateProfile(displayName: trimmedName, avatarData: draftAvatarData)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             dismiss()
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            nameError = "Couldn’t save your display name. Try again."
+            nameError = "Couldn’t save your profile. Try again."
         }
     }
 }
@@ -675,8 +922,9 @@ struct GroupMembersView: View {
                 Section {
                     ForEach(members) { member in
                         let isCurrent = member.id == roster.currentMemberID
+                        let avatar = (isCurrent ? store.avatarData : nil) ?? member.avatarData
                         HStack(spacing: 12) {
-                            MemberAvatarView(name: member.name, size: 36)
+                            MemberAvatarView(name: member.name, avatarData: avatar, size: 36)
                             Text(member.choiceLabel(in: roster))
                                 .foregroundStyle(.primary)
                             Spacer(minLength: 8)
@@ -741,6 +989,7 @@ struct SettingsIconBadge: View {
 
 struct MemberAvatarView: View {
     let name: String
+    var avatarData: Data? = nil
     let size: CGFloat
     @Environment(\.colorScheme) private var colorScheme
 
@@ -790,10 +1039,23 @@ struct MemberAvatarView: View {
     }
 
     var body: some View {
-        Image(uiImage: renderedAvatar())
-            .resizable()
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
+        if let photo = WorkspaceMedia.avatarImage(for: avatarData) {
+            Image(uiImage: photo)
+                .resizable()
+                .scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(Circle())
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 0.75)
+                )
+                .accessibilityHidden(true)
+        } else {
+            Image(uiImage: renderedAvatar())
+                .resizable()
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        }
     }
 }
 

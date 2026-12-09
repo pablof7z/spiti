@@ -1800,8 +1800,19 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "multi-household-showcase"
         app.launch()
 
+        func waitForNoteContent(_ needle: String, timeout: TimeInterval = 5) -> Bool {
+            let editor = app.textViews["Note text"].firstMatch
+            let predicate = NSPredicate { _, _ in
+                if app.staticTexts[needle].exists { return true }
+                if editor.exists, let text = editor.value as? String, text.contains(needle) { return true }
+                return false
+            }
+            let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
+            return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+        }
+
         // 1. Starts in Athens Home.
-        XCTAssertTrue(app.staticTexts["Athens Home Hub"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(waitForNoteContent("Athens Home Hub"), app.debugDescription)
 
         // 2. Open Settings: verify both Athens Home (Active) and Island Cabin (Inactive) plus '+' menu.
         let settingsButton = app.buttons["Settings"].firstMatch.exists
@@ -1849,8 +1860,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(scrollToFind(cabinRow, in: app), app.debugDescription)
         cabinRow.tap()
 
-        XCTAssertTrue(app.staticTexts["Island Cabin Hub"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertFalse(app.staticTexts["Athens Home Hub"].exists, app.debugDescription)
+        XCTAssertTrue(waitForNoteContent("Island Cabin Hub"), app.debugDescription)
+        let cabinEditorText = app.textViews["Note text"].firstMatch.value as? String ?? ""
+        XCTAssertFalse(cabinEditorText.contains("Athens Home Hub"), app.debugDescription)
         capture("Switched to Island Cabin workspace", in: app)
 
         // 5. Open Settings, tap '+' -> Create a Group to add a 3rd group ("Work Notes").
@@ -1869,19 +1881,40 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         let newGroupName = app.textFields["create-group-name"].firstMatch
         XCTAssertTrue(newGroupName.waitForExistence(timeout: 5), app.debugDescription)
+        // Unified profile: creating a group from Settings must not ask for a per-group display name.
+        XCTAssertFalse(app.textFields["create-group-display-name"].exists, app.debugDescription)
+        capture("Create group from Settings without per-group display name", in: app)
         newGroupName.tap()
         newGroupName.typeText("Work Notes")
         app.buttons["create-group-submit"].firstMatch.tap()
 
-        XCTAssertTrue(app.staticTexts["Work Notes"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(waitForNoteContent("Work Notes"), app.debugDescription)
 
-        // 6. Unlink Work Notes -> should switch directly to remaining group (Island Cabin), NOT Onboarding.
+        // 5b. Edit Profile (name + avatar removal check) in Work Notes and verify it propagates to Island Cabin after unlinking.
         let reopenAfterCreate = app.buttons["Settings"].firstMatch.exists
             ? app.buttons["Settings"].firstMatch
             : app.buttons["sidebar-settings-button"].firstMatch
         XCTAssertTrue(reopenAfterCreate.waitForExistence(timeout: 5), app.debugDescription)
         reopenAfterCreate.tap()
 
+        let profileRow = app.buttons["settings-profile-row"].firstMatch
+        XCTAssertTrue(profileRow.waitForExistence(timeout: 5), app.debugDescription)
+        profileRow.tap()
+        XCTAssertTrue(app.buttons["profile-avatar-button"].waitForExistence(timeout: 5), app.debugDescription)
+        let profileName = app.textFields["profile-display-name-field"].firstMatch
+        XCTAssertTrue(profileName.waitForExistence(timeout: 5), app.debugDescription)
+        profileName.tap()
+        if let current = profileName.value as? String, !current.isEmpty {
+            let deleteString = String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count)
+            profileName.typeText(deleteString)
+        }
+        profileName.typeText("Pablo")
+        let profileSave = app.buttons["profile-save-button"].firstMatch
+        XCTAssertTrue(profileSave.waitForExistence(timeout: 5), app.debugDescription)
+        profileSave.tap()
+        XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5), app.debugDescription)
+
+        // 6. Unlink Work Notes -> should switch directly to remaining group (Island Cabin), NOT Onboarding.
         let activeWorkRow = app.buttons["settings-group-row"].firstMatch
         XCTAssertTrue(scrollToFind(activeWorkRow, in: app), app.debugDescription)
         activeWorkRow.tap()
@@ -1892,8 +1925,70 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(confirmUnlink.waitForExistence(timeout: 5), app.debugDescription)
         confirmUnlink.tap()
 
-        XCTAssertTrue(app.staticTexts["Island Cabin Hub"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(waitForNoteContent("Island Cabin Hub"), app.debugDescription)
         XCTAssertFalse(app.buttons["onboarding-create-group"].exists, app.debugDescription)
+
+        // Confirm unified profile name propagated to Island Cabin's Settings and Group Members.
+        let reopenCabinSettings = app.buttons["Settings"].firstMatch.exists
+            ? app.buttons["Settings"].firstMatch
+            : app.buttons["sidebar-settings-button"].firstMatch
+        XCTAssertTrue(reopenCabinSettings.waitForExistence(timeout: 5), app.debugDescription)
+        reopenCabinSettings.tap()
+        XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5), app.debugDescription)
+        let cabinGroupRow = app.buttons["settings-group-row"].firstMatch
+        XCTAssertTrue(scrollToFind(cabinGroupRow, in: app), app.debugDescription)
+        cabinGroupRow.tap()
+        let cabinMembersRow = app.buttons["group-members-row"].firstMatch
+        XCTAssertTrue(scrollToFind(cabinMembersRow, in: app), app.debugDescription)
+        cabinMembersRow.tap()
+        XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    @MainActor
+    func testProfileAvatarDisplayEditMenuAndRemoval() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "linked-settings"
+        app.launchEnvironment["SPITI_UI_REVIEW_AVATAR"] = "1"
+        app.launch()
+
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 10), app.debugDescription)
+        settings.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), app.debugDescription)
+        capture("Settings with profile avatar", in: app)
+        try audit(app)
+
+        let profileRow = app.buttons["settings-profile-row"].firstMatch
+        XCTAssertTrue(profileRow.waitForExistence(timeout: 5), app.debugDescription)
+        profileRow.tap()
+
+        let avatarButton = app.buttons["profile-avatar-button"].firstMatch
+        XCTAssertTrue(avatarButton.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Profile with avatar", in: app)
+        try audit(app)
+
+        // Open avatar menu and remove the photo.
+        avatarButton.tap()
+        let removePhoto = app.buttons["Remove Photo"].firstMatch
+        XCTAssertTrue(removePhoto.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Profile avatar edit menu", in: app)
+        removePhoto.tap()
+
+        // Removing avatar enables Save without requiring a name edit.
+        let save = app.buttons["profile-save-button"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Profile after removing avatar before save", in: app)
+        save.tap()
+
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), app.debugDescription)
+        // Reopen Profile to verify removal persisted and button shows Add Photo.
+        profileRow.tap()
+        XCTAssertTrue(avatarButton.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Add Photo"].exists || avatarButton.label.contains("Add"), app.debugDescription)
+        capture("Profile after avatar removed", in: app)
+        try audit(app)
     }
 
     @MainActor

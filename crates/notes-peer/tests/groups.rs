@@ -106,3 +106,33 @@ fn inspect_invite_extracts_group_id_and_name() -> Result<()> {
     assert!(notes_peer::inspect_invite("not-a-valid-token".into()).is_none());
     Ok(())
 }
+
+#[test]
+fn person_avatar_persists_validates_bounds_and_keeps_people_file_clean() -> Result<()> {
+    let fixture = tempdir()?;
+    let mut store = CheckpointStore::open(&fixture.path().join("group.sqlite"))?;
+    let founder = SecretKey::generate().public();
+    let outsider = SecretKey::generate().public();
+    group::create(&mut store, "Home", founder, "Alex")?;
+
+    let avatar = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+    group::set_person_avatar(&mut store, founder, Some(&avatar))?;
+    let people = People::load(&store.load(PEOPLE_ROOM)?.document)?;
+    let person_id = people.peers[&founder].person.unwrap();
+    assert_eq!(people.avatars.get(&person_id), Some(&avatar));
+    // PeopleFile serialized to .household.json does not include raw avatar bytes.
+    let json = serde_json::to_string(&people.file())?;
+    assert!(!json.contains("avatars"));
+
+    assert!(group::set_person_avatar(&mut store, outsider, Some(&avatar)).is_err());
+    assert!(group::set_person_avatar(&mut store, founder, Some(&[])).is_err());
+    assert!(
+        group::set_person_avatar(&mut store, founder, Some(&vec![7u8; group::MAX_AVATAR_BYTES + 1]))
+            .is_err()
+    );
+
+    group::set_person_avatar(&mut store, founder, None)?;
+    let cleared = People::load(&store.load(PEOPLE_ROOM)?.document)?;
+    assert!(!cleared.avatars.contains_key(&person_id));
+    Ok(())
+}

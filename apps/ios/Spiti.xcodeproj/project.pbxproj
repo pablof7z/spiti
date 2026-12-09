@@ -67,6 +67,7 @@
 		CB9158AFA8A35F02CD7A81AB /* TodosModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FCB61FFC5E93E2CBB5D9570 /* TodosModel.swift */; };
 		CCEDBFA7BA9E684EF6824147 /* WorkspaceSidebarTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC964C31A092D3A0F101F2D /* WorkspaceSidebarTree.swift */; };
 		D5DF8EF44A2D499110CAFDCF /* WorkspaceSidebarOutlineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C77D483BA0A62B9FFDC561C5 /* WorkspaceSidebarOutlineView.swift */; };
+		E2F1FC3C2A6CF0DCDC50F15B /* UserProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C301CAAA69359B6FC344414 /* UserProfile.swift */; };
 		E45A73BA3272DEC020D4FF10 /* ContactImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EB15F8CA0BAC9EEA187EDAC /* ContactImporter.swift */; };
 		E4701F03A6D62D068134A20D /* MarkdownEditorControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FFF57B35D879F4BF453EF9F /* MarkdownEditorControls.swift */; };
 		E4D61551565920EED999E42D /* NoteChangesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFE7DBE66D5A50A3883B0A73 /* NoteChangesTests.swift */; };
@@ -104,6 +105,7 @@
 		0306C6018E12BA4F3CDF98BE /* NoteChangesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteChangesView.swift; sourceTree = "<group>"; };
 		0728F5F579CBFDCD8B55F5D1 /* MarkdownBlocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlocks.swift; sourceTree = "<group>"; };
 		07F8F23905429F67AB76E4F2 /* NoteMarkdownTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteMarkdownTests.swift; sourceTree = "<group>"; };
+		0C301CAAA69359B6FC344414 /* UserProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserProfile.swift; sourceTree = "<group>"; };
 		0D70FCE4C719EFA77C7A4580 /* TodoLinkModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodoLinkModel.swift; sourceTree = "<group>"; };
 		0E35AF766B0B81AFBFD57D03 /* TodosTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodosTests.swift; sourceTree = "<group>"; };
 		10652D315B730BCA9FBA18CD /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -233,6 +235,7 @@
 				0D70FCE4C719EFA77C7A4580 /* TodoLinkModel.swift */,
 				7FCB61FFC5E93E2CBB5D9570 /* TodosModel.swift */,
 				022376FAE878675FF58D22F6 /* TodosView.swift */,
+				0C301CAAA69359B6FC344414 /* UserProfile.swift */,
 				FCF4E9B5F90C7652EEC07BBF /* WorkspaceFilterModel.swift */,
 				DBDFB68AB5DB06BCFF58D85C /* WorkspaceFilterUI.swift */,
 				B9F453ECD391C84EC80881D8 /* WorkspaceIndex.swift */,
@@ -504,6 +507,7 @@
 				9607A75CB4A8DBCEEC6C7C80 /* TodoLinkModel.swift in Sources */,
 				CB9158AFA8A35F02CD7A81AB /* TodosModel.swift in Sources */,
 				51BEC22B4D5457771EBD6EC2 /* TodosView.swift in Sources */,
+				E2F1FC3C2A6CF0DCDC50F15B /* UserProfile.swift in Sources */,
 				0936D3011555D70435E91681 /* WorkspaceFilterModel.swift in Sources */,
 				938E8D3035788BD50D513EA1 /* WorkspaceFilterUI.swift in Sources */,
 				5DCD8375DB3FF61DC11542D5 /* WorkspaceIndex.swift in Sources */,

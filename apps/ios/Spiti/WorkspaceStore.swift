@@ -29,6 +29,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var revisionTick = 0
     @Published private(set) var assetRevisionTick = 0
     @Published private(set) var displayName = ""
+    @Published private(set) var avatarData: Data?
     @Published private(set) var roster: HouseholdRoster?
     @Published private(set) var groupID: UUID?
     @Published private(set) var groupName: String?
@@ -37,8 +38,8 @@ final class WorkspaceStore: ObservableObject {
     let notes: LocalNotes?
     let folder: NotesFolder?
     let cacheNamespace: String
+    let profileStore: UserProfileStore
     @Published private(set) var folderUnavailable = false
-    private let nameURL: URL
     private let beforeSave: ((String) throws -> Void)?
     private var markdown: [String: String] = [:]
     private var modifiedAtByPath: [String: Date] = [:]
@@ -62,6 +63,7 @@ final class WorkspaceStore: ObservableObject {
         rootDirectory: URL,
         folder: NotesFolder? = nil,
         cacheNamespace: String? = nil,
+        profileStore: UserProfileStore? = nil,
         beforeSave: ((String) throws -> Void)? = nil
     ) throws {
         try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true,
@@ -70,14 +72,17 @@ final class WorkspaceStore: ObservableObject {
         var resources = URLResourceValues()
         resources.isExcludedFromBackup = true
         try directory.setResourceValues(resources)
-        self.nameURL = directory.appendingPathComponent("display-name")
+        let resolvedProfileStore = profileStore ?? UserProfileStore(storageDirectory: directory)
+        self.profileStore = resolvedProfileStore
         self.folder = folder
         self.cacheNamespace = cacheNamespace
             ?? folder?.url.standardizedFileURL.path
             ?? directory.standardizedFileURL.path
         self.notes = try folder == nil ? LocalNotes.open(path: directory.appendingPathComponent("workspace.sqlite").path) : nil
         self.beforeSave = beforeSave
-        self.displayName = (try? String(contentsOf: nameURL, encoding: .utf8)) ?? ""
+        let migratedProfile = resolvedProfileStore.migrateLegacyDisplayNameIfNeeded(from: directory)
+        self.displayName = migratedProfile.displayName
+        self.avatarData = migratedProfile.avatarData
         try reload()
     }
 
@@ -116,7 +121,14 @@ final class WorkspaceStore: ObservableObject {
             HouseholdRoster(currentMemberID: replica.currentMemberId.flatMap(UUID.init(uuidString:)),
                             members: replica.members.compactMap { person in
                 guard let id = UUID(uuidString: person.id) else { return nil }
-                return HouseholdMember(id: id, name: person.name, detail: person.detail, active: person.active)
+                return HouseholdMember(
+                    id: id,
+                    name: person.name,
+                    detail: person.detail,
+                    active: person.active,
+                    avatarData: person.avatar,
+                    endpoints: person.endpoints
+                )
             })
         }
         let remoteGroupID = try notes.groupId().flatMap(UUID.init(uuidString:))
@@ -171,7 +183,10 @@ final class WorkspaceStore: ObservableObject {
                 try? localNotes.saveAsset(path: asset.path, bytes: asset.bytes)
             }
         }
-        if !displayName.isEmpty { try local.setDisplayName(displayName) }
+        if local.profileStore.storageDirectory != profileStore.storageDirectory {
+            if !displayName.isEmpty { try local.setDisplayName(displayName) }
+            if avatarData != nil { try local.setAvatarData(avatarData) }
+        }
         try local.reload()
     }
 
@@ -308,10 +323,63 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func setDisplayName(_ name: String) throws {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw CocoaError(.validationMissingMandatoryProperty) }
-        try Data(trimmed.utf8).write(to: nameURL, options: [.atomic, .completeFileProtection])
-        displayName = trimmed
+        try profileStore.saveDisplayName(name)
+        displayName = profileStore.load().displayName
+    }
+
+    func setAvatarData(_ data: Data?) throws {
+        try profileStore.saveAvatarData(data)
+        avatarData = profileStore.load().avatarData
+    }
+
+    func setProfile(displayName: String, avatarData: Data?) throws {
+        try profileStore.saveDisplayName(displayName)
+        try profileStore.saveAvatarData(avatarData)
+        let updated = profileStore.load()
+        self.displayName = updated.displayName
+        self.avatarData = updated.avatarData
+    }
+
+    func reloadProfile() {
+        let updated = profileStore.load()
+        if displayName != updated.displayName { displayName = updated.displayName }
+        if avatarData != updated.avatarData { avatarData = updated.avatarData }
+    }
+
+    /// Reconciles the unified device profile (display name + avatar) with this group's roster.
+    /// If the user already has a unified profile name, pushes their name and avatar to this group;
+    /// otherwise adopts this group's current member identity as the initial unified profile.
+    func reconcileProfileWithGroupRoster() {
+        reloadProfile()
+        guard let notes, groupName != nil, let currentMember = roster?.currentMember else { return }
+        if !displayName.isEmpty {
+            var updatedGroup = false
+            if currentMember.name != displayName {
+                if (try? notes.setDisplayName(name: displayName)) != nil {
+                    updatedGroup = true
+                }
+            }
+            if currentMember.avatarData != avatarData {
+                if (try? notes.setAvatar(bytes: avatarData)) != nil {
+                    updatedGroup = true
+                }
+            }
+            if updatedGroup {
+                try? reload()
+            }
+        } else {
+            let memberName = currentMember.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !memberName.isEmpty {
+                try? setDisplayName(memberName)
+            }
+            if avatarData == nil, let memberAvatar = currentMember.avatarData {
+                try? setAvatarData(memberAvatar)
+            } else if avatarData != nil, currentMember.avatarData != avatarData {
+                if (try? notes.setAvatar(bytes: avatarData)) != nil {
+                    try? reload()
+                }
+            }
+        }
     }
 
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))

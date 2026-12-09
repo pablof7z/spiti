@@ -1,14 +1,24 @@
+import CryptoKit
 import Foundation
 import UIKit
 
 enum WorkspaceMedia {
     static let maxDimension: CGFloat = 1600
     static let maxBytes = 900_000
+    static let avatarMaxDimension: CGFloat = 256
+    static let avatarMaxBytes = 120_000
 
     private static let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 64
         cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
+    }()
+
+    private static let avatarCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 64
+        cache.totalCostLimit = 12 * 1024 * 1024
         return cache
     }()
 
@@ -26,6 +36,62 @@ enum WorkspaceMedia {
         }
         let smaller = downscaledImage(resized, maxDimension: max(640, maxDimension * 0.6))
         return smaller.jpegData(compressionQuality: 0.45)
+    }
+
+    static func prepareAvatarJPEGData(
+        from image: UIImage,
+        maxDimension: CGFloat = avatarMaxDimension,
+        maxBytes: Int = avatarMaxBytes
+    ) -> Data? {
+        guard image.size.width > 0, image.size.height > 0 else { return nil }
+        let cropped = squareAvatarImage(image, maxDimension: maxDimension)
+        let qualities: [CGFloat] = [0.82, 0.72, 0.60, 0.48, 0.36]
+        for quality in qualities {
+            if let data = cropped.jpegData(compressionQuality: quality), data.count <= maxBytes {
+                return data
+            }
+        }
+        let smaller = squareAvatarImage(cropped, maxDimension: min(160, maxDimension * 0.65))
+        guard let data = smaller.jpegData(compressionQuality: 0.45), data.count <= maxBytes else {
+            return nil
+        }
+        return data
+    }
+
+    static func squareAvatarImage(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return image }
+        let shortest = min(size.width, size.height)
+        let targetSide = max(1, floor(min(shortest, maxDimension)))
+        let scale = targetSide / shortest
+        let scaledSize = CGSize(width: size.width * scale, height: size.height * scale)
+        let origin = CGPoint(
+            x: (targetSide - scaledSize.width) / 2,
+            y: (targetSide - scaledSize.height) / 2
+        )
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(
+            size: CGSize(width: targetSide, height: targetSide),
+            format: format
+        )
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: origin, size: scaledSize))
+        }
+    }
+
+    static func avatarImage(for data: Data?) -> UIImage? {
+        guard let data, !data.isEmpty else { return nil }
+        let digest = SHA256.hash(data: data)
+        let key = digest.map { String(format: "%02x", $0) }.joined() as NSString
+        if let existing = avatarCache.object(forKey: key) {
+            return existing
+        }
+        guard let image = UIImage(data: data) else { return nil }
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        avatarCache.setObject(image, forKey: key, cost: max(1, cost))
+        return image
     }
 
     static func downscaledImage(_ image: UIImage, maxDimension: CGFloat) -> UIImage {

@@ -130,6 +130,10 @@ impl GroupMobile {
         group::rename_person(store, self.endpoint_id(), display_name)
     }
 
+    pub fn set_avatar(&self, store: &mut CheckpointStore, avatar: Option<&[u8]>) -> Result<()> {
+        group::set_person_avatar(store, self.endpoint_id(), avatar)
+    }
+
     pub fn rename_group(
         &self,
         store: &mut CheckpointStore,
@@ -908,6 +912,46 @@ mod tests {
             .collect();
         names.sort_unstable();
         assert_eq!(names, vec!["Alex", "Casey"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn avatar_update_and_removal_replicate_to_other_peers() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let open = |name| LocalNotes::open(temp.path().join(name).to_string_lossy().into_owned());
+        let founder = open("founder.sqlite")?;
+        founder.create_group("Household".into(), "Alex".into(), true)?;
+        founder.synchronize().await?;
+
+        let token = founder.issue_invite("Casey".into())?;
+        let guest = open("guest.sqlite")?;
+        guest.enroll(token, true).await?;
+        guest.synchronize().await?;
+
+        let avatar = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4];
+        founder.set_avatar(Some(avatar.clone()))?;
+        assert!(founder.set_avatar(Some(Vec::new())).is_err());
+        assert!(founder.set_avatar(Some(vec![0u8; group::MAX_AVATAR_BYTES + 1])).is_err());
+
+        guest.synchronize().await?;
+        let guest_roster = guest.roster()?.unwrap();
+        let alex_on_guest = guest_roster
+            .members
+            .iter()
+            .find(|member| member.name == "Alex")
+            .context("missing founder on guest")?;
+        assert_eq!(alex_on_guest.avatar.as_deref(), Some(avatar.as_slice()));
+        assert!(!alex_on_guest.endpoints.is_empty());
+
+        founder.set_avatar(None)?;
+        guest.synchronize().await?;
+        let guest_roster_after = guest.roster()?.unwrap();
+        let alex_after = guest_roster_after
+            .members
+            .iter()
+            .find(|member| member.name == "Alex")
+            .context("missing founder after clear")?;
+        assert_eq!(alex_after.avatar, None);
         Ok(())
     }
 

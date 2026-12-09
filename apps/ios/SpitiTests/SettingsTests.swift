@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import Spiti
 
@@ -40,6 +41,90 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(reloaded.roster?.currentMember?.name, "Pablo")
     }
 
+    func testAvatarPersistsSyncsToGroupRosterAndCanBeRemoved() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: true)
+        try sync.createGroup(name: "Household", displayName: "Pablo")
+
+        let source = makeRectImage(size: CGSize(width: 600, height: 300), color: .systemTeal)
+        let avatarData = try XCTUnwrap(WorkspaceMedia.prepareAvatarJPEGData(from: source))
+        XCTAssertLessThanOrEqual(avatarData.count, WorkspaceMedia.avatarMaxBytes)
+        let decoded = try XCTUnwrap(WorkspaceMedia.avatarImage(for: avatarData))
+        XCTAssertEqual(Int(decoded.size.width), Int(decoded.size.height))
+        XCTAssertLessThanOrEqual(Int(decoded.size.width), Int(WorkspaceMedia.avatarMaxDimension))
+
+        try sync.updateProfile(displayName: "Pablo", avatarData: avatarData)
+        XCTAssertEqual(store.avatarData, avatarData)
+        XCTAssertEqual(store.roster?.currentMember?.avatarData, avatarData)
+
+        let reloaded = try WorkspaceStore(rootDirectory: dir)
+        XCTAssertEqual(reloaded.avatarData, avatarData)
+        XCTAssertEqual(reloaded.roster?.currentMember?.avatarData, avatarData)
+
+        try sync.updateProfile(displayName: "Pablo", avatarData: nil)
+        XCTAssertNil(store.avatarData)
+        XCTAssertNil(store.roster?.currentMember?.avatarData)
+
+        let reloadedCleared = try WorkspaceStore(rootDirectory: dir)
+        XCTAssertNil(reloadedCleared.avatarData)
+        XCTAssertNil(reloadedCleared.roster?.currentMember?.avatarData)
+    }
+
+    func testUnifiedProfileAppliesSameNameAndAvatarAcrossGroups() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let groupADir = root.appendingPathComponent("group-a", isDirectory: true)
+        let groupBDir = root.appendingPathComponent("group-b", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sharedProfile = UserProfileStore(storageDirectory: root)
+        let storeA = try WorkspaceStore(rootDirectory: groupADir, profileStore: sharedProfile)
+        let syncA = WorkspaceSyncCoordinator(store: storeA, sharingEnabled: true)
+        try syncA.createGroup(name: "Athens Home", displayName: "Alex")
+
+        let avatar = try XCTUnwrap(WorkspaceMedia.prepareAvatarJPEGData(
+            from: makeRectImage(size: CGSize(width: 200, height: 200), color: .systemIndigo)
+        ))
+        try syncA.updateProfile(displayName: "Pablo", avatarData: avatar)
+
+        // Creating a second group using the shared profile inherits both name and avatar.
+        let storeB = try WorkspaceStore(rootDirectory: groupBDir, profileStore: sharedProfile)
+        let syncB = WorkspaceSyncCoordinator(store: storeB, sharingEnabled: true)
+        try syncB.createGroup(name: "Island Cabin", displayName: storeB.displayName)
+        XCTAssertEqual(storeB.displayName, "Pablo")
+        XCTAssertEqual(storeB.avatarData, avatar)
+        XCTAssertEqual(storeB.roster?.currentMember?.name, "Pablo")
+        XCTAssertEqual(storeB.roster?.currentMember?.avatarData, avatar)
+
+        // Updating profile while in Group B reconciles into Group A when opened.
+        let updatedAvatar = try XCTUnwrap(WorkspaceMedia.prepareAvatarJPEGData(
+            from: makeRectImage(size: CGSize(width: 200, height: 200), color: .systemOrange)
+        ))
+        try syncB.updateProfile(displayName: "Pablo F", avatarData: updatedAvatar)
+
+        let reopenedA = try WorkspaceStore(rootDirectory: groupADir, profileStore: sharedProfile)
+        reopenedA.reconcileProfileWithGroupRoster()
+        XCTAssertEqual(reopenedA.displayName, "Pablo F")
+        XCTAssertEqual(reopenedA.avatarData, updatedAvatar)
+        XCTAssertEqual(reopenedA.roster?.currentMember?.name, "Pablo F")
+        XCTAssertEqual(reopenedA.roster?.currentMember?.avatarData, updatedAvatar)
+    }
+
+    func testLegacyDisplayNameMigratesToUnifiedProfileStore() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workspaceDir = root.appendingPathComponent("legacy", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+        try Data("Legacy Alex".utf8).write(to: workspaceDir.appendingPathComponent("display-name"))
+
+        let sharedProfile = UserProfileStore(storageDirectory: root)
+        let store = try WorkspaceStore(rootDirectory: workspaceDir, profileStore: sharedProfile)
+        XCTAssertEqual(store.displayName, "Legacy Alex")
+        XCTAssertEqual(sharedProfile.load().displayName, "Legacy Alex")
+    }
+
     func testRenamingGroupPersistsAndPreservesGroupID() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -60,5 +145,15 @@ final class SettingsTests: XCTestCase {
         let reloaded = try WorkspaceStore(rootDirectory: dir)
         XCTAssertEqual(reloaded.groupName, "Athens Home")
         XCTAssertEqual(reloaded.groupID, originalID)
+    }
+
+    private func makeRectImage(size: CGSize, color: UIColor) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            color.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+        }
     }
 }

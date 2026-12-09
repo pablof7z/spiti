@@ -1472,18 +1472,28 @@ struct WorkspaceDocumentScreen: View {
 
     private var peopleMenu: some View {
         let peers = sync.collaborators
-        let names = peers.prefix(2).map(\.name)
+        let avatarFor: (PeerPresence) -> UIImage? = { peer in
+            let data = store.roster?.avatarData(forPeerEndpoint: peer.endpoint, fallbackName: peer.name)
+            return WorkspaceMedia.avatarImage(for: data)
+        }
+        let participants = peers.prefix(2).map { (name: $0.name, avatar: avatarFor($0)) }
         return Menu {
             ForEach(peers, id: \.endpoint) { peer in
                 Label {
                     Text(peer.editing ? "\(peer.name), editing" : peer.name)
                 } icon: {
-                    Image(uiImage: CollaboratorColor.swatchImage(for: peer.name, colorScheme: colorScheme))
+                    Image(uiImage: CollaboratorColor.swatchImage(
+                        for: peer.name,
+                        avatar: avatarFor(peer),
+                        colorScheme: colorScheme
+                    ))
                 }
             }
         } label: {
             Image(uiImage: CollaboratorColor.avatarStripImage(
-                names: names, overflow: max(0, peers.count - names.count), colorScheme: colorScheme
+                participants: participants,
+                overflow: max(0, peers.count - participants.count),
+                colorScheme: colorScheme
             ))
         }
         .accessibilityLabel("People in this note")

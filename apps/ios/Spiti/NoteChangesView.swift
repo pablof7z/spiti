@@ -51,20 +51,7 @@ struct NoteChangesSheet: View {
                         ForEach(dayGroups) { group in
                             Section {
                                 ForEach(group.changes) { change in
-                                    NavigationLink {
-                                        NoteChangeDetailView(
-                                            change: change,
-                                            noteTitle: noteTitle,
-                                            isLocked: isLocked,
-                                            onRestore: { markdown in
-                                                try onRestore(markdown)
-                                                dismiss()
-                                            }
-                                        )
-                                    } label: {
-                                        NoteChangeRow(change: change)
-                                    }
-                                    .accessibilityIdentifier(rowIdentifier(for: change))
+                                    changeLink(for: change)
                                 }
                             } header: {
                                 Text(group.title)
@@ -93,8 +80,37 @@ struct NoteChangesSheet: View {
         }
     }
 
+    @ViewBuilder
+    private func changeLink(for change: NoteChangeEntry) -> some View {
+        let avatar = avatarData(for: change)
+        NavigationLink {
+            NoteChangeDetailView(
+                change: change,
+                authorAvatarData: avatar,
+                noteTitle: noteTitle,
+                isLocked: isLocked,
+                onRestore: { markdown in
+                    try onRestore(markdown)
+                    dismiss()
+                }
+            )
+        } label: {
+            NoteChangeRow(change: change, authorAvatarData: avatar)
+        }
+        .accessibilityIdentifier(rowIdentifier(for: change))
+    }
+
     private func loadChanges() {
         changes = store.noteChanges(for: path)
+    }
+
+    private func avatarData(for change: NoteChangeEntry) -> Data? {
+        guard !change.isFolderSync else { return nil }
+        return store.roster?.avatarData(
+            forAuthorID: change.authorID,
+            isLocalDevice: change.isLocalDevice,
+            localAvatarData: store.avatarData
+        ) ?? (change.isLocalDevice ? store.avatarData : nil)
     }
 
     private func rowIdentifier(for change: NoteChangeEntry) -> String {
@@ -107,6 +123,7 @@ struct NoteChangesSheet: View {
 
 private struct NoteChangeRow: View {
     let change: NoteChangeEntry
+    var authorAvatarData: Data? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var timeLabel: String {
@@ -166,7 +183,7 @@ private struct NoteChangeRow: View {
                 .frame(width: 34, height: 34)
                 .accessibilityHidden(true)
         } else {
-            MemberAvatarView(name: change.authorName, size: 34)
+            MemberAvatarView(name: change.authorName, avatarData: authorAvatarData, size: 34)
                 .accessibilityHidden(true)
         }
     }
@@ -254,6 +271,7 @@ struct NoteChangeDetailView: View {
     }
 
     let change: NoteChangeEntry
+    var authorAvatarData: Data? = nil
     let noteTitle: String
     let isLocked: Bool
     let onRestore: (String) throws -> Void
@@ -266,11 +284,13 @@ struct NoteChangeDetailView: View {
 
     init(
         change: NoteChangeEntry,
+        authorAvatarData: Data? = nil,
         noteTitle: String,
         isLocked: Bool,
         onRestore: @escaping (String) throws -> Void
     ) {
         self.change = change
+        self.authorAvatarData = authorAvatarData
         self.noteTitle = noteTitle
         self.isLocked = isLocked
         self.onRestore = onRestore
@@ -362,7 +382,7 @@ struct NoteChangeDetailView: View {
                     .frame(width: 38, height: 38)
                     .accessibilityHidden(true)
             } else {
-                MemberAvatarView(name: change.authorName, size: 38)
+                MemberAvatarView(name: change.authorName, avatarData: authorAvatarData, size: 38)
                     .accessibilityHidden(true)
             }
 
