@@ -351,4 +351,166 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertTrue(store.exists("family/manual-test.md"))
         XCTAssertTrue(store.exists("family/manual-test/sub.md"))
     }
+
+    func testSidebarDropLogicPinsUnpinsAndPreservesMoves() throws {
+        let entries = [
+            makeEntry(path: "groceries.md", title: "Groceries"),
+            makeEntry(path: "family.md", title: "Family"),
+            makeEntry(path: "move.md", title: "Move"),
+            makeEntry(path: "move/day.md", title: "Day"),
+        ]
+        let tree = WorkspaceSidebarTree.build(from: entries)
+        let groceries = try XCTUnwrap(WorkspaceSidebarTree.node(forNotePath: "groceries.md", in: tree))
+        let family = try XCTUnwrap(WorkspaceSidebarTree.node(forNotePath: "family.md", in: tree))
+        let day = try XCTUnwrap(WorkspaceSidebarTree.node(forNotePath: "move/day.md", in: tree))
+
+        // Dragging an unpinned note onto Pinned pins it
+        XCTAssertEqual(
+            WorkspaceSidebarDropLogic.decide(
+                payload: .notes([groceries]),
+                target: .pinnedSection,
+                pinnedPathsLower: []
+            ),
+            .pin(paths: ["groceries.md"])
+        )
+
+        // Dragging an already-pinned note onto Pinned is a no-op (case-insensitive)
+        XCTAssertNil(
+            WorkspaceSidebarDropLogic.decide(
+                payload: .notes([groceries]),
+                target: .pinnedSection,
+                pinnedPathsLower: ["GROCERIES.MD".lowercased()]
+            )
+        )
+
+        // Multi-selected drag onto Pinned pins only unpinned notes
+        XCTAssertEqual(
+            WorkspaceSidebarDropLogic.decide(
+                payload: .notes([groceries, family, day]),
+                target: .pinnedSection,
+                pinnedPathsLower: ["family.md"]
+            ),
+            .pin(paths: ["groceries.md", "move/day.md"])
+        )
+
+        // Dragging a pinned item onto Notes (row or empty area) unpins it
+        XCTAssertEqual(
+            WorkspaceSidebarDropLogic.decide(
+                payload: .pinned(["groceries.md"]),
+                target: .note(family),
+                pinnedPathsLower: ["groceries.md"]
+            ),
+            .unpin(paths: ["groceries.md"])
+        )
+        XCTAssertEqual(
+            WorkspaceSidebarDropLogic.decide(
+                payload: .pinned(["groceries.md"]),
+                target: .notesEmptyArea,
+                pinnedPathsLower: ["groceries.md"]
+            ),
+            .unpin(paths: ["groceries.md"])
+        )
+
+        // Dragging a pinned item back onto Pinned or top-level nav cancels
+        XCTAssertNil(
+            WorkspaceSidebarDropLogic.decide(
+                payload: .pinned(["groceries.md"]),
+                target: .pinnedSection,
+                pinnedPathsLower: ["groceries.md"]
+            )
+        )
+        XCTAssertNil(
+            WorkspaceSidebarDropLogic.decide(
+                payload: .pinned(["groceries.md"]),
+                target: .home,
+                pinnedPathsLower: ["groceries.md"]
+            )
+        )
+
+        // Existing folder move and move-to-top-level behavior stay intact
+        XCTAssertEqual(
+            WorkspaceSidebarDropLogic.decide(
+                payload: .notes([groceries]),
+                target: .note(family),
+                pinnedPathsLower: []
+            ),
+            .move(node: groceries, toDirectory: "family", targetNodeID: family.id)
+        )
+        XCTAssertEqual(
+            WorkspaceSidebarDropLogic.decide(
+                payload: .notes([day]),
+                target: .home,
+                pinnedPathsLower: []
+            ),
+            .move(node: day, toDirectory: "", targetNodeID: nil)
+        )
+        XCTAssertEqual(
+            WorkspaceSidebarDropLogic.decide(
+                payload: .notes([day]),
+                target: .notesEmptyArea,
+                pinnedPathsLower: []
+            ),
+            .move(node: day, toDirectory: "", targetNodeID: nil)
+        )
+        XCTAssertNil(
+            WorkspaceSidebarDropLogic.decide(
+                payload: .notes([groceries]),
+                target: .topNonHome,
+                pinnedPathsLower: []
+            )
+        )
+        XCTAssertNil(
+            WorkspaceSidebarDropLogic.decide(
+                payload: .notes([groceries, family]),
+                target: .note(day),
+                pinnedPathsLower: []
+            )
+        )
+    }
+
+    @MainActor
+    func testSidebarOutlineControllerUpdatesPinnedSectionWithoutDroppingNotes() throws {
+        let entries = [
+            makeEntry(path: "groceries.md", title: "Groceries"),
+            makeEntry(path: "family.md", title: "Family"),
+        ]
+        let pinnedEntry = WorkspaceEntrySummary(
+            path: "groceries.md",
+            title: "Groceries",
+            preview: "",
+            updatedAt: Date(),
+            dueDateString: nil,
+            dueDate: nil,
+            tags: [],
+            isContact: false,
+            phone: nil,
+            email: nil,
+            role: nil,
+            directoryLabel: nil,
+            icon: nil,
+            isPinned: true
+        )
+        let tree = WorkspaceSidebarTree.build(from: entries)
+
+        let controller = WorkspaceSidebarOutlineController()
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 260, height: 700)
+        controller.update(tree: tree, pinnedItems: [], rootIcon: nil, selection: .home, expandedNodeIDs: [])
+        controller.view.layoutIfNeeded()
+
+        let collectionView = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UICollectionView }.first)
+        XCTAssertEqual(collectionView.numberOfSections, 2)
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 2)
+
+        controller.update(tree: tree, pinnedItems: [pinnedEntry], rootIcon: nil, selection: .home, expandedNodeIDs: [])
+        controller.view.layoutIfNeeded()
+        XCTAssertEqual(collectionView.numberOfSections, 3)
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 1)
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 2), 2)
+
+        controller.update(tree: tree, pinnedItems: [], rootIcon: nil, selection: .home, expandedNodeIDs: [])
+        controller.view.layoutIfNeeded()
+        XCTAssertEqual(collectionView.numberOfSections, 2)
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 2)
+    }
 }
