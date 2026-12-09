@@ -133,7 +133,7 @@ struct WorkspaceSplitView: View {
             }
         )
         .ignoresSafeArea(edges: .bottom)
-        .navigationTitle("Spiti+")
+        .navigationTitle(store.groupName ?? "Spiti+")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: onShowSettings) {

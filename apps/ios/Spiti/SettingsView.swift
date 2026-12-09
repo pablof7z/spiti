@@ -1,19 +1,37 @@
+import NotesPeer
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    let joinedGroups: [JoinedGroupEntry]
+    let activeGroupLocation: WorkspaceLocation?
+    let fallbackGroupName: String?
     let changeFolder: (URL?) throws -> Void
+    let switchGroup: (JoinedGroupEntry) async throws -> Void
+    let createGroup: (String, String) throws -> Void
+    let joinGroup: (NotesInvite) async throws -> Void
     let unlink: () async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var folderError: String?
+    @State private var showingCreateGroup = false
+    @State private var showingJoinGroup = false
+    @State private var joiningGroup = false
+    @State private var switchingLocation: WorkspaceLocation?
+    @State private var groupActionError: String?
 
     private var effectiveDisplayName: String {
         let local = store.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !local.isEmpty { return local }
         let rosterName = store.roster?.currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return rosterName.isEmpty ? "Set Your Name" : rosterName
+    }
+
+    private var defaultNewGroupDisplayName: String {
+        let local = store.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !local.isEmpty { return local }
+        return store.roster?.currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
     private var memberCount: Int {
@@ -23,6 +41,14 @@ struct SettingsView: View {
     private var folderLocation: String {
         guard let url = store.folder?.url else { return "App storage" }
         return DevicePlatform.isMac ? url.path : url.lastPathComponent
+    }
+
+    private func memberCountLabel(_ count: Int) -> String {
+        count == 1 ? "1 member" : "\(count) members"
+    }
+
+    private func activeGroupSubtitle(count: Int) -> String {
+        count > 0 ? "Active · \(memberCountLabel(count))" : "Active"
     }
 
     var body: some View {
@@ -48,31 +74,54 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings-profile-row")
                 }
 
-                if sync.sharingEnabled, sync.isLinked {
+                if sync.sharingEnabled {
                     Section {
-                        NavigationLink {
-                            GroupSettingsView(
-                                store: store,
-                                sync: sync,
-                                unlink: unlink,
-                                onUnlinked: { dismiss() }
-                            )
-                        } label: {
-                            HStack(spacing: 12) {
-                                SettingsIconBadge(systemImage: "person.2.fill", color: .blue)
-                                Text(store.groupName ?? "Group")
-                                    .foregroundStyle(.primary)
-                                Spacer(minLength: 8)
-                                if memberCount > 0 {
-                                    Text("\(memberCount)")
-                                        .foregroundStyle(HighContrastTint.secondaryText)
+                        if !joinedGroups.isEmpty {
+                            ForEach(joinedGroups) { entry in
+                                let isActive = (entry.location == activeGroupLocation) && (store.folder == nil)
+                                if isActive {
+                                    let activeName = store.groupName ?? entry.name
+                                    let activeCount = memberCount > 0 ? memberCount : entry.memberCount
+                                    activeGroupRow(name: activeName, count: activeCount)
+                                } else {
+                                    inactiveGroupRow(entry)
                                 }
                             }
+                        } else if sync.isLinked {
+                            activeGroupRow(name: store.groupName ?? "Group", count: memberCount)
                         }
-                        .accessibilityIdentifier("settings-group-row")
                     } header: {
-                        Text("Group")
-                            .foregroundStyle(HighContrastTint.secondaryText)
+                        HStack(spacing: 8) {
+                            Text("Groups")
+                                .foregroundStyle(HighContrastTint.secondaryText)
+                            Spacer(minLength: 8)
+                            Menu {
+                                Button {
+                                    showingCreateGroup = true
+                                } label: {
+                                    Label("Create a Group", systemImage: "plus.circle")
+                                }
+                                .accessibilityIdentifier("settings-menu-create-group")
+
+                                Button {
+                                    showingJoinGroup = true
+                                } label: {
+                                    Label("Join a Group", systemImage: "qrcode.viewfinder")
+                                }
+                                .accessibilityIdentifier("settings-menu-join-group")
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .frame(minWidth: 44, minHeight: 28, alignment: .trailing)
+                                    .contentShape(Rectangle())
+                            }
+                            .textCase(nil)
+                            .disabled(joiningGroup || switchingLocation != nil)
+                            .accessibilityLabel("Add Group")
+                            .accessibilityHint("Create or join a household group")
+                            .accessibilityIdentifier("settings-add-group-button")
+                        }
                     }
                 }
 
@@ -102,13 +151,157 @@ struct SettingsView: View {
             .listStyle(.insetGrouped)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.large)
+            .navigationDestination(isPresented: $showingCreateGroup) {
+                CreateGroupView(
+                    displayName: defaultNewGroupDisplayName,
+                    create: createGroup,
+                    onCreated: { dismiss() }
+                )
+            }
+            .navigationDestination(isPresented: $showingJoinGroup) {
+                InviteWelcomeView(
+                    accept: acceptJoinFromSettings,
+                    onInvalidPaste: {
+                        groupActionError = "Clipboard doesn’t contain a Spiti+ invite link."
+                    }
+                )
+                .disabled(joiningGroup)
+                .safeAreaInset(edge: .bottom) {
+                    if joiningGroup {
+                        ProgressView("Joining group…")
+                            .padding()
+                    }
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .accessibilityIdentifier("settings-done-button")
                 }
             }
+            .alert("Group", isPresented: Binding(
+                get: { groupActionError != nil },
+                set: { if !$0 { groupActionError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(groupActionError ?? "")
+            }
         }
+    }
+
+    private func activeGroupRow(name: String, count: Int) -> some View {
+        NavigationLink {
+            GroupSettingsView(
+                store: store,
+                sync: sync,
+                fallbackGroupName: fallbackGroupName,
+                unlink: unlink,
+                onUnlinked: { dismiss() }
+            )
+        } label: {
+            HStack(spacing: 12) {
+                SettingsIconBadge(systemImage: "house.fill", color: .blue)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(activeGroupSubtitle(count: count))
+                        .font(.footnote)
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Opens group settings")
+        .accessibilityIdentifier("settings-group-row")
+    }
+
+    private func inactiveGroupRow(_ entry: JoinedGroupEntry) -> some View {
+        Button {
+            Task { await selectInactiveGroup(entry) }
+        } label: {
+            HStack(spacing: 12) {
+                SettingsIconBadge(systemImage: "house.fill", color: Color(.systemGray))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.name)
+                        .foregroundStyle(.primary)
+                    if entry.memberCount > 0 {
+                        Text(memberCountLabel(entry.memberCount))
+                            .font(.footnote)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                    }
+                }
+                .padding(.vertical, 2)
+                Spacer(minLength: 8)
+                if switchingLocation == entry.location {
+                    ProgressView()
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .foregroundStyle(.primary)
+        .disabled(switchingLocation != nil || joiningGroup)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Switches to this group")
+        .accessibilityIdentifier("settings-inactive-group-row-\(entry.location.storageIdentifier)")
+    }
+
+    private func selectInactiveGroup(_ entry: JoinedGroupEntry) async {
+        switchingLocation = entry.location
+        defer { switchingLocation = nil }
+        do {
+            try await switchGroup(entry)
+            UISelectionFeedbackGenerator().selectionChanged()
+            dismiss()
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            groupActionError = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    private func acceptJoinFromSettings(_ url: URL) -> Bool {
+        guard !joiningGroup else { return false }
+        guard let invite = NotesInvite(url: url) else {
+            groupActionError = "This code or link isn’t a Spiti+ invite."
+            return false
+        }
+        if let info = inspectInvite(token: invite.token),
+           let groupID = UUID(uuidString: info.groupId),
+           let existing = joinedGroups.first(where: { $0.groupID == groupID }) {
+            if existing.location == activeGroupLocation && store.folder == nil {
+                groupActionError = "You’re already in “\(existing.name)”."
+                return false
+            }
+            Task {
+                await selectInactiveGroup(existing)
+            }
+            return true
+        }
+        joiningGroup = true
+        Task {
+            defer { joiningGroup = false }
+            do {
+                try await joinGroup(invite)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                dismiss()
+            } catch WorkspaceError.InvalidInvite {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                groupActionError = "This invite is for a different workspace."
+            } catch WorkspaceError.ApprovalRequired {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                groupActionError = "This invite may have been removed from the group. Try again when a group member is online."
+            } catch let switchError as GroupSwitchError {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                groupActionError = switchError.errorDescription
+            } catch {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                groupActionError = "Couldn’t reach a peer in this group. Try again when a member has Spiti+ open."
+            }
+        }
+        return true
     }
 
     private func changeNotesFolder(_ result: Result<URL?, Error>) {
@@ -251,18 +444,71 @@ struct ProfileSettingsView: View {
 struct GroupSettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    let fallbackGroupName: String?
     let unlink: () async throws -> Void
     let onUnlinked: () -> Void
+    @State private var draftGroupName: String
+    @State private var groupNameError: String?
     @State private var confirmingUnlink = false
     @State private var unlinking = false
     @State private var unlinkFailed = false
+    @FocusState private var isGroupNameFocused: Bool
+
+    init(
+        store: WorkspaceStore,
+        sync: WorkspaceSyncCoordinator,
+        fallbackGroupName: String?,
+        unlink: @escaping () async throws -> Void,
+        onUnlinked: @escaping () -> Void
+    ) {
+        self.store = store
+        self.sync = sync
+        self.fallbackGroupName = fallbackGroupName
+        self.unlink = unlink
+        self.onUnlinked = onUnlinked
+        _draftGroupName = State(initialValue: store.groupName ?? "")
+    }
 
     private var members: [HouseholdMember] {
         store.roster?.choices ?? []
     }
 
+    private var savedGroupName: String {
+        (store.groupName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var groupTitle: String {
-        store.groupName ?? "Group"
+        savedGroupName.isEmpty ? "Group" : savedGroupName
+    }
+
+    private var trimmedGroupName: String {
+        draftGroupName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var groupNameTooLong: Bool {
+        trimmedGroupName.utf8.count > NotesInvite.maxNameUTF8Bytes
+    }
+
+    private var hasGroupNameEdits: Bool {
+        trimmedGroupName != savedGroupName
+    }
+
+    private var canSaveGroupName: Bool {
+        sync.canRenameGroup && hasGroupNameEdits && !trimmedGroupName.isEmpty && !groupNameTooLong
+    }
+
+    private var unlinkFooterText: String {
+        if let fallbackGroupName {
+            return "Stops syncing with \(groupTitle) and switches to \(fallbackGroupName). A private copy of your notes stays backed up on this \(DevicePlatform.deviceName)."
+        }
+        return "Stops syncing with \(groupTitle) and returns to setup. A private copy of your notes stays backed up on this \(DevicePlatform.deviceName)."
+    }
+
+    private var unlinkAlertMessage: String {
+        if let fallbackGroupName {
+            return "This \(DevicePlatform.deviceName) will stop sharing with \(groupTitle) and switch to \(fallbackGroupName). A private copy of its notes stays backed up locally."
+        }
+        return "This \(DevicePlatform.deviceName) will stop sharing with \(groupTitle) and return to setup. A private copy of its notes stays backed up locally."
     }
 
     var body: some View {
@@ -276,6 +522,34 @@ struct GroupSettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(.primary)
                 }
+            }
+
+            Section {
+                TextField("Group name", text: $draftGroupName)
+                    .textInputAutocapitalization(.words)
+                    .submitLabel(.done)
+                    .focused($isGroupNameFocused)
+                    .disabled(!sync.canRenameGroup)
+                    .onSubmit(saveGroupName)
+                    .onChange(of: draftGroupName) { _, _ in groupNameError = nil }
+                    .accessibilityLabel("Group name")
+                    .accessibilityIdentifier("group-name-field")
+                if groupNameTooLong {
+                    Text("Shorten the group name to save.")
+                        .font(.footnote)
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                } else if let groupNameError {
+                    Text(groupNameError)
+                        .font(.footnote)
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                }
+            } header: {
+                Text("Group Name")
+                    .foregroundStyle(HighContrastTint.secondaryText)
+            } footer: {
+                Text("Visible to all members of this group.")
+                    .font(.footnote)
+                    .foregroundStyle(HighContrastTint.secondaryText)
             }
 
             Section {
@@ -298,9 +572,11 @@ struct GroupSettingsView: View {
                 Button("Unlink This \(DevicePlatform.deviceName)", role: .destructive) {
                     confirmingUnlink = true
                 }
+                .foregroundStyle(HighContrastTint.overdueText)
                 .accessibilityIdentifier("group-unlink-button")
             } footer: {
-                Text("Stops syncing with \(groupTitle) and returns to setup. A private copy of your notes stays backed up on this \(DevicePlatform.deviceName).")
+                Text(unlinkFooterText)
+                    .font(.footnote)
                     .foregroundStyle(HighContrastTint.secondaryText)
             }
         }
@@ -308,18 +584,57 @@ struct GroupSettingsView: View {
         .interactiveDismissDisabled(unlinking)
         .navigationTitle(groupTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: store.groupName) { _, updated in
+            if !isGroupNameFocused, let updated {
+                draftGroupName = updated
+            }
+        }
+        .toolbar {
+            if canSaveGroupName {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: saveGroupName)
+                        .accessibilityIdentifier("group-name-save-button")
+                }
+            }
+        }
         .alert("Unlink this \(DevicePlatform.deviceName)?", isPresented: $confirmingUnlink) {
             Button("Unlink This \(DevicePlatform.deviceName)", role: .destructive) {
                 Task { await unlinkGroup() }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This \(DevicePlatform.deviceName) will stop sharing with \(groupTitle) and return to setup. A private copy of its notes stays backed up locally.")
+            Text(unlinkAlertMessage)
         }
         .alert("Couldn’t unlink this \(DevicePlatform.deviceName)", isPresented: $unlinkFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Try again after checking that this \(DevicePlatform.deviceName) has enough free storage.")
+        }
+    }
+
+    private func saveGroupName() {
+        guard sync.canRenameGroup else { return }
+        guard !trimmedGroupName.isEmpty else {
+            groupNameError = "Enter a group name."
+            isGroupNameFocused = true
+            return
+        }
+        guard !groupNameTooLong else {
+            groupNameError = "Shorten the group name to save."
+            return
+        }
+        guard hasGroupNameEdits else {
+            isGroupNameFocused = false
+            return
+        }
+        do {
+            try sync.renameGroup(trimmedGroupName)
+            draftGroupName = trimmedGroupName
+            isGroupNameFocused = false
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            groupNameError = "Couldn’t save the group name. Try again."
         }
     }
 

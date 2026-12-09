@@ -22,6 +22,7 @@ private enum UIReviewScenario: String {
     case changesShowcase = "changes-showcase"
     case calendarShowcase = "calendar-showcase"
     case noteImageDisplay = "note-image-display"
+    case multiHouseholdShowcase = "multi-household-showcase"
 }
 
 private final class SimulatedWorkspaceSaveFault {
@@ -46,6 +47,8 @@ struct SpitiApp: App {
     @State private var loadState: AppLoadState = .loading
     @State private var incomingURL: URL?
     @State private var folderError: String?
+    @State private var groupRegistry = GroupRegistry()
+    @State private var activeLocation: WorkspaceLocation = .legacyRoot
     private let bookmarkKey = "notes-folder-bookmark"
 
     private var preferences: UserDefaults {
@@ -108,10 +111,15 @@ struct SpitiApp: App {
             ProgressView("Opening notes…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .ready(let sync):
+            let fallbackName = groupRegistry.fallbackEntry(excluding: activeLocation)?.name
             SpitiRoot(
                 sync: sync,
                 incomingURL: $incomingURL,
+                joinedGroups: groupRegistry.sortedGroups,
+                activeGroupLocation: activeLocation,
+                fallbackGroupName: fallbackName,
                 changeFolder: changeFolder,
+                switchGroup: switchGroup(to:),
                 join: { invite in try await join(invite, from: sync) },
                 create: { name, displayName in
                     try createGroup(name: name, displayName: displayName)
@@ -162,24 +170,80 @@ struct SpitiApp: App {
         storageDirectory.appendingPathComponent("active-workspace")
     }
 
-    private func workspaceDirectory(_ id: UUID) -> URL {
-        storageDirectory.appendingPathComponent("workspaces", isDirectory: true)
-            .appendingPathComponent(id.uuidString, isDirectory: true)
+    private var registryStore: GroupRegistryStore {
+        GroupRegistryStore(storageDirectory: storageDirectory)
     }
 
-    private func selectedDirectory() throws -> URL {
+    private func workspaceDirectory(_ id: UUID) -> URL {
+        WorkspaceLocation.workspace(id).directory(in: storageDirectory)
+    }
+
+    private func selectedLocation() throws -> WorkspaceLocation {
         do {
             let selection = try String(contentsOf: selectionFile, encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             guard let id = UUID(uuidString: selection) else { throw CocoaError(.fileReadCorruptFile) }
-            return workspaceDirectory(id)
+            return .workspace(id)
         } catch CocoaError.fileReadNoSuchFile {
-            return storageDirectory
+            return .legacyRoot
+        }
+    }
+
+    private func writeSelectedLocation(_ location: WorkspaceLocation) throws {
+        try FileManager.default.createDirectory(
+            at: storageDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.complete]
+        )
+        switch location {
+        case .workspace(let id):
+            try Data(id.uuidString.utf8).write(to: selectionFile, options: [.atomic, .completeFileProtection])
+        case .legacyRoot:
+            if FileManager.default.fileExists(atPath: selectionFile.path) {
+                try FileManager.default.removeItem(at: selectionFile)
+            }
+        }
+    }
+
+    private func persistRegistry(_ next: GroupRegistry) throws {
+        try registryStore.save(next)
+        groupRegistry = next
+    }
+
+    private func syncRegistryMetadata(
+        location: WorkspaceLocation,
+        groupID: UUID,
+        name: String,
+        memberCount: Int,
+        activatedAt: Date? = nil
+    ) {
+        var next = groupRegistry
+        if next.upsert(
+            location: location,
+            groupID: groupID,
+            name: name,
+            memberCount: memberCount,
+            activatedAt: activatedAt
+        ) {
+            try? persistRegistry(next)
+        }
+    }
+
+    private func attachMetadataObserver(to store: WorkspaceStore, location: WorkspaceLocation) {
+        store.didUpdateGroupMetadata = { groupID, name, memberCount in
+            syncRegistryMetadata(
+                location: location,
+                groupID: groupID,
+                name: name,
+                memberCount: memberCount
+            )
         }
     }
 
     private func openNotes() {
         folderError = nil
         do {
+            groupRegistry = (try? registryStore.load()) ?? GroupRegistry()
             let data = preferences.data(forKey: bookmarkKey)
             var stale = false
             let folder = try data.map {
@@ -187,7 +251,25 @@ struct SpitiApp: App {
                                   relativeTo: nil, bookmarkDataIsStale: &stale)
                 return try NotesFolder(url: url)
             }
-            let store = try makeStore(folder: folder)
+            var location = try selectedLocation()
+            #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+            if folder == nil, reviewScenario == .multiHouseholdShowcase, groupRegistry.groups.isEmpty {
+                location = try seedMultiHouseholdReviewShowcase()
+            }
+            #endif
+            activeLocation = location
+            let store = try makeStore(folder: folder, location: location)
+            attachMetadataObserver(to: store, location: location)
+            if folder == nil, let groupID = store.groupID, let groupName = store.groupName {
+                let existingDate = groupRegistry.entry(forLocation: location)?.lastActiveAt ?? Date()
+                syncRegistryMetadata(
+                    location: location,
+                    groupID: groupID,
+                    name: groupName,
+                    memberCount: store.roster?.choices.count ?? 0,
+                    activatedAt: existingDate
+                )
+            }
             if stale, let folder, let updated = try? folder.bookmark() {
                 preferences.set(updated, forKey: bookmarkKey)
             }
@@ -203,8 +285,12 @@ struct SpitiApp: App {
         }
         let folder = try url.map { try NotesFolder(url: $0) }
         let bookmark = try folder?.bookmark()
-        let store = try makeStore(folder: folder)
+        let location = try selectedLocation()
+        activeLocation = location
+        let store = try makeStore(folder: folder, location: location)
+        attachMetadataObserver(to: store, location: location)
         preferences.set(bookmark, forKey: bookmarkKey)
+        WorkspaceMedia.clearAllCache()
         activate(WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled))
     }
 
@@ -217,16 +303,17 @@ struct SpitiApp: App {
         }
     }
 
-    private func makeStore(folder: NotesFolder?) throws -> WorkspaceStore {
-        let directory = try selectedDirectory()
+    private func makeStore(folder: NotesFolder?, location: WorkspaceLocation) throws -> WorkspaceStore {
+        let directory = location.directory(in: storageDirectory)
+        let namespace = folder == nil ? location.storageIdentifier : nil
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         if folder == nil {
             let store: WorkspaceStore
             if reviewScenario == .saveFailure {
                 let fault = SimulatedWorkspaceSaveFault()
-                store = try WorkspaceStore(rootDirectory: directory, beforeSave: fault.check)
+                store = try WorkspaceStore(rootDirectory: directory, cacheNamespace: namespace, beforeSave: fault.check)
             } else {
-                store = try WorkspaceStore(rootDirectory: directory)
+                store = try WorkspaceStore(rootDirectory: directory, cacheNamespace: namespace)
             }
             if let scenario = reviewScenario,
                scenario == .sampleWorkspace
@@ -651,12 +738,14 @@ struct SpitiApp: App {
             return store
         }
         #endif
-        return try WorkspaceStore(rootDirectory: directory, folder: folder)
+        return try WorkspaceStore(rootDirectory: directory, folder: folder, cacheNamespace: namespace)
     }
 
-    private func activeWorkspace(_ coordinator: WorkspaceSyncCoordinator, id: UUID) throws {
-        try Data(id.uuidString.utf8).write(to: selectionFile, options: [.atomic, .completeFileProtection])
+    private func activeWorkspace(_ coordinator: WorkspaceSyncCoordinator, location: WorkspaceLocation) throws {
+        try writeSelectedLocation(location)
         preferences.removeObject(forKey: bookmarkKey)
+        activeLocation = location
+        WorkspaceMedia.clearAllCache()
         activate(coordinator)
     }
 
@@ -691,41 +780,239 @@ struct SpitiApp: App {
         coordinator.setActive(phase == .active)
     }
 
+    private func switchGroup(to entry: JoinedGroupEntry) async throws {
+        let current: WorkspaceSyncCoordinator?
+        if case .ready(let sync) = loadState {
+            if sync.store.hasUnsavedDrafts {
+                throw GroupSwitchError.unsavedDraft
+            }
+            if entry.location == activeLocation && sync.store.folder == nil {
+                return
+            }
+            current = sync
+        } else {
+            current = nil
+        }
+        let directory = entry.location.directory(in: storageDirectory)
+        guard FileManager.default.fileExists(atPath: directory.path) else {
+            throw GroupSwitchError.workspaceUnavailable
+        }
+        await current?.stopSharing()
+        do {
+            let store = try WorkspaceStore(
+                rootDirectory: directory,
+                cacheNamespace: entry.location.storageIdentifier
+            )
+            attachMetadataObserver(to: store, location: entry.location)
+            let coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
+            var next = groupRegistry
+            next.upsert(
+                location: entry.location,
+                groupID: store.groupID ?? entry.groupID,
+                name: store.groupName ?? entry.name,
+                memberCount: store.roster?.choices.count ?? entry.memberCount,
+                activatedAt: Date()
+            )
+            try persistRegistry(next)
+            try activeWorkspace(coordinator, location: entry.location)
+        } catch {
+            current?.setActive(phase == .active)
+            throw error
+        }
+    }
+
     private func createGroup(name: String, displayName: String) throws {
+        if case .ready(let current) = loadState, current.store.hasUnsavedDrafts {
+            throw GroupSwitchError.unsavedDraft
+        }
         let id = UUID()
-        let store = try WorkspaceStore(rootDirectory: workspaceDirectory(id))
-        let coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
-        try coordinator.createGroup(name: name, displayName: displayName)
-        store.seedStarterHomeIfEmpty(groupName: name)
-        try activeWorkspace(coordinator, id: id)
+        let location = WorkspaceLocation.workspace(id)
+        let directory = location.directory(in: storageDirectory)
+        do {
+            let store = try WorkspaceStore(rootDirectory: directory, cacheNamespace: location.storageIdentifier)
+            let coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
+            try coordinator.createGroup(name: name, displayName: displayName)
+            store.seedStarterHomeIfEmpty(groupName: name)
+            attachMetadataObserver(to: store, location: location)
+            if let groupID = store.groupID, let groupName = store.groupName {
+                var next = groupRegistry
+                next.upsert(
+                    location: location,
+                    groupID: groupID,
+                    name: groupName,
+                    memberCount: store.roster?.choices.count ?? 1,
+                    activatedAt: Date()
+                )
+                try persistRegistry(next)
+            }
+            try activeWorkspace(coordinator, location: location)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
     }
 
     private func join(_ invite: NotesInvite, from current: WorkspaceSyncCoordinator) async throws {
+        if current.store.hasUnsavedDrafts {
+            throw GroupSwitchError.unsavedDraft
+        }
+        if let info = inspectInvite(token: invite.token),
+           let groupID = UUID(uuidString: info.groupId),
+           let existing = groupRegistry.entry(forGroupID: groupID) {
+            if existing.location == activeLocation && current.store.folder == nil {
+                throw GroupSwitchError.alreadyInGroup(existing.name)
+            }
+            try await switchGroup(to: existing)
+            return
+        }
         let id = UUID()
-        let store = try WorkspaceStore(rootDirectory: workspaceDirectory(id))
-        let coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
-        try await coordinator.enroll(invite)
+        let location = WorkspaceLocation.workspace(id)
+        let directory = location.directory(in: storageDirectory)
+        let store: WorkspaceStore
+        let coordinator: WorkspaceSyncCoordinator
+        do {
+            store = try WorkspaceStore(rootDirectory: directory, cacheNamespace: location.storageIdentifier)
+            coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
+            try await coordinator.enroll(invite)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
         await current.stopSharing()
         do {
-            try activeWorkspace(coordinator, id: id)
+            attachMetadataObserver(to: store, location: location)
+            if let groupID = store.groupID, let groupName = store.groupName {
+                var next = groupRegistry
+                next.upsert(
+                    location: location,
+                    groupID: groupID,
+                    name: groupName,
+                    memberCount: store.roster?.choices.count ?? 1,
+                    activatedAt: Date()
+                )
+                try persistRegistry(next)
+            }
+            try activeWorkspace(coordinator, location: location)
         } catch {
+            try? FileManager.default.removeItem(at: directory)
             current.setActive(phase == .active)
             throw error
         }
     }
 
     private func unlink(_ current: WorkspaceSyncCoordinator) async throws {
-        let id = UUID()
-        let store = try WorkspaceStore(rootDirectory: workspaceDirectory(id))
+        let unlinkingLocation = activeLocation
+        let backupID = UUID()
+        let backupLocation = WorkspaceLocation.workspace(backupID)
+        let backupStore = try WorkspaceStore(
+            rootDirectory: backupLocation.directory(in: storageDirectory),
+            cacheNamespace: backupLocation.storageIdentifier
+        )
         await current.stopSharing()
         do {
-            try current.store.copyNotesForOfflineUse(to: store)
-            try activeWorkspace(WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled), id: id)
+            try current.store.copyNotesForOfflineUse(to: backupStore)
+            var nextRegistry = groupRegistry
+            nextRegistry.remove(location: unlinkingLocation)
+
+            if let fallback = nextRegistry.fallbackEntry(excluding: unlinkingLocation) {
+                let fallbackDir = fallback.location.directory(in: storageDirectory)
+                let fallbackStore = try WorkspaceStore(
+                    rootDirectory: fallbackDir,
+                    cacheNamespace: fallback.location.storageIdentifier
+                )
+                attachMetadataObserver(to: fallbackStore, location: fallback.location)
+                nextRegistry.upsert(
+                    location: fallback.location,
+                    groupID: fallbackStore.groupID ?? fallback.groupID,
+                    name: fallbackStore.groupName ?? fallback.name,
+                    memberCount: fallbackStore.roster?.choices.count ?? fallback.memberCount,
+                    activatedAt: Date()
+                )
+                try persistRegistry(nextRegistry)
+                try activeWorkspace(
+                    WorkspaceSyncCoordinator(store: fallbackStore, sharingEnabled: sharingEnabled),
+                    location: fallback.location
+                )
+            } else {
+                try persistRegistry(nextRegistry)
+                try activeWorkspace(
+                    WorkspaceSyncCoordinator(store: backupStore, sharingEnabled: sharingEnabled),
+                    location: backupLocation
+                )
+            }
         } catch {
             current.setActive(phase == .active)
             throw error
         }
     }
+
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+    private func seedMultiHouseholdReviewShowcase() throws -> WorkspaceLocation {
+        let athensID = UUID()
+        let athensLocation = WorkspaceLocation.workspace(athensID)
+        let athensStore = try WorkspaceStore(
+            rootDirectory: athensLocation.directory(in: storageDirectory),
+            cacheNamespace: athensLocation.storageIdentifier
+        )
+        try athensStore.setDisplayName("Alex")
+        try athensStore.notes?.createGroup(name: "Athens Home", displayName: "Alex", localFixture: true)
+        _ = try? athensStore.notes?.issueInvite(name: "Casey")
+        try athensStore.reload()
+        if let photo = Self.makeEdgeMarkedPhotoJPEG(size: CGSize(width: 320, height: 240)) {
+            try? athensStore.saveAsset(path: "assets/shared-photo.jpg", data: photo)
+        }
+        athensStore.edit("README.md", text: """
+        # Athens Home Hub
+        Main family workspace. #athens
+        - [ ] Water balcony plants
+
+        ![Athens photo](assets/shared-photo.jpg)
+        """)
+
+        let cabinID = UUID()
+        let cabinLocation = WorkspaceLocation.workspace(cabinID)
+        let cabinStore = try WorkspaceStore(
+            rootDirectory: cabinLocation.directory(in: storageDirectory),
+            cacheNamespace: cabinLocation.storageIdentifier
+        )
+        try cabinStore.setDisplayName("Alex")
+        try cabinStore.notes?.createGroup(name: "Island Cabin", displayName: "Alex", localFixture: true)
+        try cabinStore.reload()
+        if let photo = Self.makeSamplePhotoJPEG() {
+            try? cabinStore.saveAsset(path: "assets/shared-photo.jpg", data: photo)
+        }
+        cabinStore.edit("README.md", text: """
+        # Island Cabin Hub
+        Summer retreat notes. #cabin
+        - [ ] Book ferry tickets
+
+        ![Cabin photo](assets/shared-photo.jpg)
+        """)
+
+        var registry = GroupRegistry()
+        if let gid = cabinStore.groupID, let gname = cabinStore.groupName {
+            registry.upsert(
+                location: cabinLocation,
+                groupID: gid,
+                name: gname,
+                memberCount: cabinStore.roster?.choices.count ?? 1,
+                activatedAt: Date().addingTimeInterval(-3600)
+            )
+        }
+        if let gid = athensStore.groupID, let gname = athensStore.groupName {
+            registry.upsert(
+                location: athensLocation,
+                groupID: gid,
+                name: gname,
+                memberCount: athensStore.roster?.choices.count ?? 2,
+                activatedAt: Date()
+            )
+        }
+        try persistRegistry(registry)
+        try writeSelectedLocation(athensLocation)
+        return athensLocation
+    }
+    #endif
 
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     private static func makeEdgeMarkedPhotoJPEG(size: CGSize) -> Data? {
@@ -777,12 +1064,18 @@ struct SpitiApp: App {
 private struct SpitiRoot: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @Binding var incomingURL: URL?
+    let joinedGroups: [JoinedGroupEntry]
+    let activeGroupLocation: WorkspaceLocation
+    let fallbackGroupName: String?
     let changeFolder: (URL?) throws -> Void
+    let switchGroup: (JoinedGroupEntry) async throws -> Void
     let join: (NotesInvite) async throws -> Void
     let create: (String, String) throws -> Void
     let unlink: () async throws -> Void
     @State private var joining = false
     @State private var message: String?
+    @State private var pendingExternalJoin: (invite: NotesInvite, groupName: String)?
+    @State private var pendingExternalSwitch: JoinedGroupEntry?
 
     private var needsOnboarding: Bool {
         sync.sharingEnabled && !sync.isLinked && sync.store.folder == nil
@@ -805,7 +1098,13 @@ private struct SpitiRoot: View {
                 WorkspaceRootView(
                     store: sync.store,
                     sync: sync,
+                    joinedGroups: joinedGroups,
+                    activeGroupLocation: activeGroupLocation,
+                    fallbackGroupName: fallbackGroupName,
                     changeFolder: changeFolder,
+                    switchGroup: switchGroup,
+                    createGroup: create,
+                    joinGroup: join,
                     unlink: unlink
                 )
             }
@@ -813,7 +1112,7 @@ private struct SpitiRoot: View {
         .onChange(of: incomingURL, initial: true) { _, url in
             guard let url else { return }
             incomingURL = nil
-            _ = accept(url)
+            handleExternalInviteURL(url)
         }
         .alert("Spiti+ invite", isPresented: Binding(
             get: { message != nil }, set: { if !$0 { message = nil } }
@@ -821,6 +1120,50 @@ private struct SpitiRoot: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(message ?? "")
+        }
+        .alert(
+            "Join “\(pendingExternalJoin?.groupName ?? "Group")”?",
+            isPresented: Binding(
+                get: { pendingExternalJoin != nil },
+                set: { if !$0 { pendingExternalJoin = nil } }
+            )
+        ) {
+            Button("Join") {
+                if let pending = pendingExternalJoin {
+                    pendingExternalJoin = nil
+                    performJoin(pending.invite)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingExternalJoin = nil
+            }
+        } message: {
+            Text("You’ll switch to “\(pendingExternalJoin?.groupName ?? "this group")” while keeping your other groups in Settings.")
+        }
+        .alert(
+            "You’re already in “\(pendingExternalSwitch?.name ?? "Group")”",
+            isPresented: Binding(
+                get: { pendingExternalSwitch != nil },
+                set: { if !$0 { pendingExternalSwitch = nil } }
+            )
+        ) {
+            Button("Switch to Group") {
+                if let entry = pendingExternalSwitch {
+                    pendingExternalSwitch = nil
+                    Task {
+                        do {
+                            try await switchGroup(entry)
+                        } catch {
+                            message = error.localizedDescription
+                        }
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingExternalSwitch = nil
+            }
+        } message: {
+            Text("Switch to “\(pendingExternalSwitch?.name ?? "this group")” now?")
         }
     }
 
@@ -833,6 +1176,30 @@ private struct SpitiRoot: View {
         }
     }
 
+    private func handleExternalInviteURL(_ url: URL) {
+        guard !joining else { return }
+        guard sync.sharingEnabled, let invite = NotesInvite(url: url) else {
+            message = "This code or link isn’t a Spiti+ invite."
+            return
+        }
+        if !sync.isLinked && joinedGroups.isEmpty {
+            performJoin(invite)
+            return
+        }
+        let info = inspectInvite(token: invite.token)
+        if let info,
+           let groupID = UUID(uuidString: info.groupId),
+           let existing = joinedGroups.first(where: { $0.groupID == groupID }) {
+            if existing.location == activeGroupLocation && sync.store.folder == nil {
+                message = "You’re already in “\(existing.name)”."
+            } else {
+                pendingExternalSwitch = existing
+            }
+            return
+        }
+        pendingExternalJoin = (invite, info?.groupName ?? "this group")
+    }
+
     @discardableResult
     private func accept(_ url: URL) -> Bool {
         guard !joining else { return false }
@@ -840,10 +1207,12 @@ private struct SpitiRoot: View {
             message = "This code or link isn’t a Spiti+ invite."
             return false
         }
-        guard !sync.isLinked else {
-            message = "Unlink this \(DevicePlatform.deviceName) in Settings before joining another group."
-            return false
-        }
+        performJoin(invite)
+        return true
+    }
+
+    private func performJoin(_ invite: NotesInvite) {
+        guard !joining else { return }
         joining = true
         Task {
             defer { joining = false }
@@ -853,11 +1222,12 @@ private struct SpitiRoot: View {
                 message = "This invite is for a different workspace."
             } catch WorkspaceError.ApprovalRequired {
                 message = "This invite may have been removed from the group. Try again when a group member is online."
+            } catch let switchError as GroupSwitchError {
+                message = switchError.errorDescription
             } catch {
                 message = "Couldn’t reach a peer in this group. Try again when a member has Spiti+ open."
             }
         }
-        return true
     }
 }
 

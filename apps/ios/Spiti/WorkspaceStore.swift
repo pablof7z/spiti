@@ -30,11 +30,13 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var assetRevisionTick = 0
     @Published private(set) var displayName = ""
     @Published private(set) var roster: HouseholdRoster?
+    @Published private(set) var groupID: UUID?
     @Published private(set) var groupName: String?
     @Published private(set) var pendingPaths: Set<String> = []
 
     let notes: LocalNotes?
     let folder: NotesFolder?
+    let cacheNamespace: String
     @Published private(set) var folderUnavailable = false
     private let nameURL: URL
     private let beforeSave: ((String) throws -> Void)?
@@ -54,8 +56,14 @@ final class WorkspaceStore: ObservableObject {
 
     var didSave: (() -> Void)?
     var didReloadFromRemote: (([String: String], [String: String]) -> Void)?
+    var didUpdateGroupMetadata: ((UUID, String, Int) -> Void)?
 
-    init(rootDirectory: URL, folder: NotesFolder? = nil, beforeSave: ((String) throws -> Void)? = nil) throws {
+    init(
+        rootDirectory: URL,
+        folder: NotesFolder? = nil,
+        cacheNamespace: String? = nil,
+        beforeSave: ((String) throws -> Void)? = nil
+    ) throws {
         try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.complete])
         var directory = rootDirectory
@@ -64,6 +72,9 @@ final class WorkspaceStore: ObservableObject {
         try directory.setResourceValues(resources)
         self.nameURL = directory.appendingPathComponent("display-name")
         self.folder = folder
+        self.cacheNamespace = cacheNamespace
+            ?? folder?.url.standardizedFileURL.path
+            ?? directory.standardizedFileURL.path
         self.notes = try folder == nil ? LocalNotes.open(path: directory.appendingPathComponent("workspace.sqlite").path) : nil
         self.beforeSave = beforeSave
         self.displayName = (try? String(contentsOf: nameURL, encoding: .utf8)) ?? ""
@@ -108,6 +119,8 @@ final class WorkspaceStore: ObservableObject {
                 return HouseholdMember(id: id, name: person.name, detail: person.detail, active: person.active)
             })
         }
+        let remoteGroupID = try notes.groupId().flatMap(UUID.init(uuidString:))
+        if groupID != remoteGroupID { groupID = remoteGroupID }
         let name = try notes.groupName()
         if groupName != name { groupName = name }
         let changed = (previous != files)
@@ -120,7 +133,7 @@ final class WorkspaceStore: ObservableObject {
             for asset in peerAssets {
                 if cachedAssets[asset.path] != asset.bytes {
                     cachedAssets[asset.path] = asset.bytes
-                    WorkspaceMedia.clearCache(for: asset.path)
+                    WorkspaceMedia.clearCache(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: asset.path))
                     assetUpdated = true
                 }
             }
@@ -135,6 +148,9 @@ final class WorkspaceStore: ObservableObject {
         let visibleRoster = remoteRoster
         #endif
         if let visibleRoster, roster != visibleRoster { roster = visibleRoster }
+        if let gid = groupID, let gname = groupName {
+            didUpdateGroupMetadata?(gid, gname, roster?.choices.count ?? 0)
+        }
     }
 
     func copyNotesForOfflineUse(to local: WorkspaceStore) throws {
@@ -206,7 +222,7 @@ final class WorkspaceStore: ObservableObject {
         }
         cachedAssets[path] = data
         if let image = UIImage(data: data) {
-            WorkspaceMedia.storeCachedImage(image, for: path)
+            WorkspaceMedia.storeCachedImage(image, for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: path))
         }
         assetRevisionTick += 1
         didSave?()
@@ -229,7 +245,7 @@ final class WorkspaceStore: ObservableObject {
 
     func image(for rawPath: String) -> UIImage? {
         guard let path = WorkspacePath.normalizeAsset(rawPath) else { return nil }
-        return WorkspaceMedia.cachedImage(for: path) {
+        return WorkspaceMedia.cachedImage(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: path)) {
             self.assetData(for: path)
         }
     }

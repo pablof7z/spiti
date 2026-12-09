@@ -52,6 +52,7 @@ struct ShareInviteView: View {
                     .accessibilityIdentifier("invite-copy-link")
                 } footer: {
                     Text("Anyone with this invite can join as \(trimmedName).")
+                        .font(.footnote)
                         .foregroundStyle(HighContrastTint.secondaryText)
                 }
             } else {

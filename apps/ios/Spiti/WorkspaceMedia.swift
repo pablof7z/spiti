@@ -60,6 +60,10 @@ enum WorkspaceMedia {
         return "![\(alt)](\(relative))"
     }
 
+    static func cacheKey(namespace: String, assetPath: String) -> String {
+        "\(namespace)::\(assetPath)"
+    }
+
     static func cachedImage(for key: String, dataProvider: () -> Data?) -> UIImage? {
         let nsKey = key as NSString
         if let existing = cache.object(forKey: nsKey) {
@@ -80,5 +84,9 @@ enum WorkspaceMedia {
 
     static func clearCache(for key: String) {
         cache.removeObject(forKey: key as NSString)
+    }
+
+    static func clearAllCache() {
+        cache.removeAllObjects()
     }
 }

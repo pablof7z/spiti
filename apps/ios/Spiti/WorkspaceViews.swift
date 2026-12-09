@@ -29,7 +29,13 @@ enum WorkspaceTab: Hashable {
 struct WorkspaceRootView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    let joinedGroups: [JoinedGroupEntry]
+    let activeGroupLocation: WorkspaceLocation?
+    let fallbackGroupName: String?
     let changeFolder: (URL?) throws -> Void
+    let switchGroup: (JoinedGroupEntry) async throws -> Void
+    let createGroup: (String, String) throws -> Void
+    let joinGroup: (NotesInvite) async throws -> Void
     let unlink: () async throws -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -175,7 +181,13 @@ struct WorkspaceRootView: View {
             SettingsView(
                 store: store,
                 sync: sync,
+                joinedGroups: joinedGroups,
+                activeGroupLocation: activeGroupLocation,
+                fallbackGroupName: fallbackGroupName,
                 changeFolder: changeFolder,
+                switchGroup: switchGroup,
+                createGroup: createGroup,
+                joinGroup: joinGroup,
                 unlink: unlink
             )
         }

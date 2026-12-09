@@ -130,6 +130,14 @@ impl GroupMobile {
         group::rename_person(store, self.endpoint_id(), display_name)
     }
 
+    pub fn rename_group(
+        &self,
+        store: &mut CheckpointStore,
+        name: &str,
+    ) -> Result<Group> {
+        group::rename_group(store, self.endpoint_id(), name)
+    }
+
     pub async fn enroll(
         &self,
         store: &Mutex<CheckpointStore>,
@@ -180,12 +188,13 @@ impl GroupMobile {
                 let _ = group::register_peer_author(&mut storage, self.endpoint_id());
             }
             let (group, network, addresses) = self.routes(&store)?;
+            let group_id = group.id;
             let endpoint = self
-                .endpoint(&network, store.clone(), group.clone(), generation, false)
+                .endpoint(&network, store.clone(), group_id, generation, false)
                 .await?;
             let mut rounds = addresses
                 .into_iter()
-                .map(|address| synchronize_with(&endpoint, address, &store, &group))
+                .map(|address| synchronize_with(&endpoint, address, &store, group_id))
                 .collect::<FuturesUnordered<_>>();
             let mut last_error = None;
             let mut connected = false;
@@ -210,7 +219,7 @@ impl GroupMobile {
     ) -> Result<(), WorkspaceError> {
         let generation = self.active.lock().await.generation;
         let (group, network, _) = self.routes(&store).map_err(peer_error)?;
-        self.endpoint(&network, store, group, generation, true)
+        self.endpoint(&network, store, group.id, generation, true)
             .await
             .map_err(peer_error)?;
         Ok(())
@@ -228,7 +237,7 @@ impl GroupMobile {
         &self,
         network: &PeerNetwork,
         store: Arc<Mutex<CheckpointStore>>,
-        group: Group,
+        group_id: Uuid,
         generation: u64,
         start_presence: bool,
     ) -> Result<Endpoint> {
@@ -239,7 +248,7 @@ impl GroupMobile {
             let listener = tokio::spawn(accept_peers(
                 endpoint.clone(),
                 store.clone(),
-                group.clone(),
+                group_id,
                 self.presence.clone(),
                 matches!(network, PeerNetwork::Loopback),
             ));
@@ -254,7 +263,7 @@ impl GroupMobile {
             active.presence_worker = Some(tokio::spawn(publish_presence(
                 active.endpoint.clone(),
                 store,
-                group,
+                group_id,
                 self.presence.clone(),
             )));
         }
@@ -289,7 +298,7 @@ async fn join_with(
             let connection = connection?;
             let mut rooms = SharedRooms {
                 store,
-                group: &invite.group,
+                group_id: invite.group.id,
                 joining: Some((invite, connection.remote_id())),
             };
             exchange(
@@ -314,15 +323,15 @@ async fn synchronize_with(
     endpoint: &Endpoint,
     address: EndpointAddr,
     store: &Mutex<CheckpointStore>,
-    group: &Group,
+    group_id: Uuid,
 ) -> Result<()> {
     let conn = dial(endpoint, address).await?;
     let mut rooms = SharedRooms {
         store,
-        group,
+        group_id,
         joining: None,
     };
-    let auth = group.id.as_bytes();
+    let auth = group_id.as_bytes();
     exchange(&conn, PEOPLE_ROOM, auth, false, &mut rooms).await?;
     {
         let storage = lock(store)?;
@@ -398,7 +407,7 @@ fn routes(
 async fn publish_presence(
     endpoint: Endpoint,
     store: Arc<Mutex<CheckpointStore>>,
-    group: Group,
+    group_id: Uuid,
     presence: Arc<Presence>,
 ) {
     let own = endpoint.id();
@@ -410,7 +419,7 @@ async fn publish_presence(
     loop {
         let routes = lock(&store).and_then(|store| routes(&store, own));
         let addresses: BTreeMap<_, _> = match routes {
-            Ok((current, network, addresses)) if current == group => addresses
+            Ok((current, network, addresses)) if current.id == group_id => addresses
                 .into_iter()
                 .filter(|address| matches!(network, PeerNetwork::Loopback) || own < address.id)
                 .map(|address| (address.id, address))
@@ -430,7 +439,7 @@ async fn publish_presence(
                     endpoint.clone(),
                     address.clone(),
                     store.clone(),
-                    group.clone(),
+                    group_id,
                     presence.clone(),
                 ));
                 (address, job)
@@ -447,7 +456,7 @@ async fn presence_with(
     endpoint: Endpoint,
     address: EndpointAddr,
     store: Arc<Mutex<CheckpointStore>>,
-    group: Group,
+    group_id: Uuid,
     presence: Arc<Presence>,
 ) {
     let mut local = presence.local();
@@ -471,12 +480,12 @@ async fn presence_with(
             let room = local.borrow().as_ref().map(|(room, _)| room.clone());
             if let Some(room) = room {
                 let allowed =
-                    || note_presence_allowed(&store, &group, endpoint.id(), address.id, &room);
+                    || note_presence_allowed(&store, group_id, endpoint.id(), address.id, &room);
                 let access_changed = lock(&store)?.access_changes();
                 presence::request(
                     &connection,
                     &room,
-                    group.id.as_bytes(),
+                    group_id.as_bytes(),
                     &presence,
                     access_changed,
                     allowed,
@@ -510,7 +519,7 @@ async fn presence_with(
 async fn accept_peers(
     endpoint: Endpoint,
     store: Arc<Mutex<CheckpointStore>>,
-    group: Group,
+    group_id: Uuid,
     presence: Arc<Presence>,
     loopback: bool,
 ) {
@@ -524,7 +533,6 @@ async fn accept_peers(
                 let Some(incoming) = incoming else { break };
                 let Ok(handshake) = handshakes.clone().try_acquire_owned() else { continue };
                 let storage = store.clone();
-                let group = group.clone();
                 let presence = presence.clone();
                 let own = endpoint.id();
                 let documents = documents.clone();
@@ -538,10 +546,10 @@ async fn accept_peers(
                     drop(handshake);
                     if join.crdt == CrdtType::LoroEphemeralStore {
                         let _permit = live.try_acquire_owned()?;
-                        return serve_presence(connection, join, own, &storage, &group, &presence, loopback).await;
+                        return serve_presence(connection, join, own, &storage, group_id, &presence, loopback).await;
                     }
                     let _permit = documents.try_acquire_owned()?;
-                    serve_documents(connection, join, own, &storage, &group).await
+                    serve_documents(connection, join, own, &storage, group_id).await
                 });
             }
             _ = connections.join_next(), if !connections.is_empty() => {}
@@ -554,7 +562,7 @@ async fn serve_presence(
     mut join: crate::session::IncomingRoom,
     own: EndpointId,
     store: &Mutex<CheckpointStore>,
-    group: &Group,
+    group_id: Uuid,
     presence: &Presence,
     loopback: bool,
 ) -> Result<()> {
@@ -569,9 +577,9 @@ async fn serve_presence(
         );
         let room = join.room_id.clone();
         let access_changed = lock(store)?.access_changes();
-        let group_matches = join.auth == group.id.as_bytes();
+        let group_matches = join.auth == group_id.as_bytes();
         presence::receive(join, remote, presence, access_changed, || {
-            group_matches && note_presence_allowed(store, group, own, remote, &room)
+            group_matches && note_presence_allowed(store, group_id, own, remote, &room)
         })
         .await?;
         join = accept_join(&connection).await?;
@@ -580,13 +588,13 @@ async fn serve_presence(
 
 fn note_presence_allowed(
     store: &Mutex<CheckpointStore>,
-    group: &Group,
+    group_id: Uuid,
     own: EndpointId,
     remote: EndpointId,
     room: &str,
 ) -> bool {
     room.starts_with("note/")
-        && room_permission(store, group, own, remote, room)
+        && room_permission(store, group_id, own, remote, room)
             .ok()
             .flatten()
             .is_some()
@@ -594,14 +602,14 @@ fn note_presence_allowed(
 
 fn room_permission(
     store: &Mutex<CheckpointStore>,
-    group: &Group,
+    group_id: Uuid,
     own: EndpointId,
     remote: EndpointId,
     room: &str,
 ) -> Result<Option<Permission>> {
     let storage = lock(store)?;
     let people = GroupMobile::people(&storage)?.context("missing people file")?;
-    if &people.group != group
+    if people.group.id != group_id
         || !people.peers.contains_key(&own)
         || !people.peers.contains_key(&remote)
     {
@@ -638,18 +646,18 @@ async fn serve_documents(
     mut join: crate::session::IncomingRoom,
     own: EndpointId,
     store: &Mutex<CheckpointStore>,
-    group: &Group,
+    group_id: Uuid,
 ) -> Result<()> {
     let remote = connection.remote_id();
     let mut rooms = SharedRooms {
         store,
-        group,
+        group_id,
         joining: None,
     };
     loop {
         receive_document(join, &mut rooms, |rooms, room, auth| {
-            if auth == group.id.as_bytes() {
-                room_permission(rooms.store, group, own, remote, room)
+            if auth == group_id.as_bytes() {
+                room_permission(rooms.store, group_id, own, remote, room)
             } else {
                 Ok(None)
             }
@@ -690,7 +698,7 @@ fn lock(store: &Mutex<CheckpointStore>) -> Result<std::sync::MutexGuard<'_, Chec
 
 struct SharedRooms<'a> {
     store: &'a Mutex<CheckpointStore>,
-    group: &'a Group,
+    group_id: Uuid,
     joining: Option<(&'a GroupInvite, EndpointId)>,
 }
 
@@ -728,7 +736,7 @@ impl RoomStore for SharedRooms<'_> {
         if room == PEOPLE_ROOM {
             let people = People::load(&current.document)?;
             ensure!(
-                &people.group == self.group,
+                people.group.id == self.group_id,
                 "membership belongs to another group"
             );
             if let Some((invite, contact)) = self.joining {
@@ -850,7 +858,7 @@ mod tests {
         let bad = Mutex::new(CheckpointStore::open(&temp.path().join("outside.sqlite"))?);
         let mut rooms = SharedRooms {
             store: &bad,
-            group: &invite.group,
+            group_id: invite.group.id,
             joining: None,
         };
         let rejected = exchange(
@@ -900,6 +908,52 @@ mod tests {
             .collect();
         names.sort_unstable();
         assert_eq!(names, vec!["Alex", "Casey"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn group_rename_replicates_without_interrupting_sync_or_presence() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let open = |name| LocalNotes::open(temp.path().join(name).to_string_lossy().into_owned());
+        let founder = open("founder.sqlite")?;
+        founder.create_group("Household".into(), "Alex".into(), true)?;
+        let original_id = founder.group_id()?.context("missing group id")?;
+        founder.save_note("README.md".into(), "Initial note".into())?;
+        founder.synchronize().await?;
+        founder.start_presence().await?;
+
+        let token = founder.issue_invite("Casey".into())?;
+        let guest = open("guest.sqlite")?;
+        guest.enroll(token, true).await?;
+        guest.synchronize().await?;
+        guest.start_presence().await?;
+        assert_eq!(guest.group_id()?.as_deref(), Some(original_id.as_str()));
+        assert_eq!(guest.group_name()?.as_deref(), Some("Household"));
+
+        founder.set_open_note(Some("README.md".into()), "Alex".into(), false, Some(0), Some(0));
+        guest.set_open_note(Some("README.md".into()), "Casey".into(), false, Some(0), Some(0));
+        wait_for_peer(&founder, |peers| peers.len() == 1 && peers[0].name == "Casey").await?;
+
+        founder.rename_group("  Athens Home  ".into())?;
+        assert_eq!(founder.group_name()?.as_deref(), Some("Athens Home"));
+        assert_eq!(founder.group_id()?.as_deref(), Some(original_id.as_str()));
+        assert!(founder.rename_group("   ".into()).is_err());
+
+        guest.synchronize().await?;
+        assert_eq!(guest.group_name()?.as_deref(), Some("Athens Home"));
+        assert_eq!(guest.group_id()?.as_deref(), Some(original_id.as_str()));
+
+        guest.save_note("README.md".into(), "Edited after rename".into())?;
+        guest.synchronize().await?;
+        assert_eq!(founder.notes()?[0].markdown, "Edited after rename");
+
+        guest.set_open_note(Some("README.md".into()), "Casey".into(), true, Some(4), Some(9));
+        wait_for_peer(&founder, |peers| {
+            peers
+                .first()
+                .is_some_and(|p| p.editing && p.selection_start == Some(4))
+        })
+        .await?;
         Ok(())
     }
     #[tokio::test]
@@ -1038,7 +1092,7 @@ mod tests {
         let listener = tokio::spawn(accept_peers(
             b.clone(),
             Arc::new(Mutex::new(b_store)),
-            invite.group.clone(),
+            invite.group.id,
             receiver.clone(),
             false,
         ));
@@ -1061,7 +1115,7 @@ mod tests {
                 invite.group.id.as_bytes(),
                 &sender,
                 access_changed,
-                || note_presence_allowed(&a_store, &invite.group, a.id(), b_id, &room),
+                || note_presence_allowed(&a_store, invite.group.id, a.id(), b_id, &room),
             )
             .await
         };

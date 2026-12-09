@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     checkpoint::CheckpointStore,
-    group::{self, PEOPLE_ROOM, People, PeopleFile},
+    group::{self, GroupInvite, PEOPLE_ROOM, People, PeopleFile},
     group_mobile::GroupMobile,
     history::{self, RESTORE_COMMIT_MESSAGE},
     presence::PeerPresence,
@@ -87,10 +87,24 @@ pub struct PeerRoster {
     pub members: Vec<PeerPerson>,
 }
 
+#[derive(uniffi::Record)]
+pub struct PeerInviteInfo {
+    pub group_id: String,
+    pub group_name: String,
+}
+
 #[derive(uniffi::Object)]
 pub struct LocalNotes {
     store: Arc<Mutex<CheckpointStore>>,
     peer: GroupMobile,
+}
+
+#[uniffi::export]
+pub fn inspect_invite(token: String) -> Option<PeerInviteInfo> {
+    GroupInvite::decode(&token).ok().map(|invite| PeerInviteInfo {
+        group_id: invite.group.id.to_string(),
+        group_name: invite.group.name,
+    })
 }
 
 #[uniffi::export]
@@ -117,11 +131,32 @@ impl LocalNotes {
         Self::from_store(Arc::new(Mutex::new(store))).map_err(|_| WorkspaceError::Open)
     }
 
+    pub fn group_id(&self) -> Result<Option<String>, WorkspaceError> {
+        let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        Ok(GroupMobile::people(&store)
+            .map_err(|_| WorkspaceError::Read)?
+            .map(|people| people.group.id.to_string()))
+    }
+
     pub fn group_name(&self) -> Result<Option<String>, WorkspaceError> {
         let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
         Ok(GroupMobile::people(&store)
             .map_err(|_| WorkspaceError::Read)?
             .map(|people| people.group.name))
+    }
+
+    pub fn rename_group(&self, name: String) -> Result<(), WorkspaceError> {
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        let people = GroupMobile::people(&store)
+            .map_err(|_| WorkspaceError::Save)?
+            .ok_or(WorkspaceError::ApprovalRequired)?;
+        if !people.peers.contains_key(&self.peer.endpoint_id()) {
+            return Err(WorkspaceError::ApprovalRequired);
+        }
+        self.peer
+            .rename_group(&mut store, &name)
+            .map(|_| ())
+            .map_err(|_| WorkspaceError::Save)
     }
 
     pub fn create_group(

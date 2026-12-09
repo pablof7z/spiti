@@ -126,6 +126,32 @@ pub fn rename_person(
     Ok(())
 }
 
+pub fn rename_group(
+    store: &mut CheckpointStore,
+    endpoint: EndpointId,
+    name: &str,
+) -> Result<Group> {
+    let trimmed = label(name)?;
+    ensure!(
+        store.contains(PEOPLE_ROOM)?,
+        "this device is not linked to a group"
+    );
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    ensure!(
+        roster.peers.contains_key(&endpoint),
+        "only a group member can rename the group"
+    );
+    let mut group = roster.group;
+    if group.name == trimmed {
+        return Ok(group);
+    }
+    group.name = trimmed.to_owned();
+    write(&checkpoint.document, GROUP, IDENTITY, &group)?;
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(group)
+}
+
 /// Records this device's local Loro `peer_id` on its `GroupPeer` entry in `.household.json`
 /// so all household members can attribute historical CRDT edits to the right person.
 pub fn register_peer_author(store: &mut CheckpointStore, endpoint: EndpointId) -> Result<bool> {

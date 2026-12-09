@@ -132,6 +132,7 @@ struct CreateGroupView: View {
     @State private var name = ""
     @State var displayName: String
     let create: (String, String) throws -> Void
+    var onCreated: () -> Void = {}
     @State private var failed = false
     @FocusState private var focusedField: Field?
 
@@ -225,6 +226,7 @@ struct CreateGroupView: View {
         do {
             try create(trimmedGroupName, trimmedDisplayName)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
+            onCreated()
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             failed = true

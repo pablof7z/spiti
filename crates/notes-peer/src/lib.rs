@@ -3,7 +3,9 @@ mod ffi;
 pub mod group;
 mod group_mobile;
 pub mod history;
-pub use ffi::{LocalNotes, PeerNoteChange, PeerNoteWrite, WorkspaceError};
+pub use ffi::{
+    LocalNotes, PeerInviteInfo, PeerNoteChange, PeerNoteWrite, WorkspaceError, inspect_invite,
+};
 mod presence;
 pub mod session;
 pub mod transport;

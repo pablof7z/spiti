@@ -69,3 +69,40 @@ fn a_folder_replica_can_join_by_the_same_invite_path() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn group_rename_updates_name_preserving_id_and_enforces_membership() -> Result<()> {
+    let fixture = tempdir()?;
+    let mut store = CheckpointStore::open(&fixture.path().join("group.sqlite"))?;
+    let founder = SecretKey::generate().public();
+    let outsider = SecretKey::generate().public();
+    let original = group::create(&mut store, "Family", founder, "Alex")?;
+
+    let renamed = group::rename_group(&mut store, founder, "  Beach House  ")?;
+    assert_eq!(renamed.id, original.id);
+    assert_eq!(renamed.name, "Beach House");
+    assert_eq!(
+        People::load(&store.load(PEOPLE_ROOM)?.document)?.group,
+        renamed
+    );
+
+    assert!(group::rename_group(&mut store, outsider, "Hijacked").is_err());
+    assert!(group::rename_group(&mut store, founder, "   ").is_err());
+    assert!(group::rename_group(&mut store, founder, &"x".repeat(121)).is_err());
+    Ok(())
+}
+
+#[test]
+fn inspect_invite_extracts_group_id_and_name() -> Result<()> {
+    let fixture = tempdir()?;
+    let mut store = CheckpointStore::open(&fixture.path().join("group.sqlite"))?;
+    let founder = SecretKey::generate().public();
+    let created = group::create(&mut store, "Cabin", founder, "Alex")?;
+    let token = group::issue(&mut store, founder, Some("Casey"))?.encode()?;
+
+    let info = notes_peer::inspect_invite(token).expect("valid invite info");
+    assert_eq!(info.group_id, created.id.to_string());
+    assert_eq!(info.group_name, "Cabin");
+    assert!(notes_peer::inspect_invite("not-a-valid-token".into()).is_none());
+    Ok(())
+}

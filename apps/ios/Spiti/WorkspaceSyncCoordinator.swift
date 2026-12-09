@@ -41,6 +41,10 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         sharingEnabled && status != .approvalRequired && store.roster?.currentMember != nil
     }
 
+    var canRenameGroup: Bool {
+        sharingEnabled && isLinked && status != .approvalRequired && store.notes != nil
+    }
+
     var isLinked: Bool {
         store.groupName != nil
     }
@@ -97,6 +101,19 @@ final class WorkspaceSyncCoordinator: ObservableObject {
             wakeup?.yield(())
         }
         refreshActivity()
+    }
+
+    func renameGroup(_ name: String) throws {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= NotesInvite.maxNameUTF8Bytes else {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        guard canRenameGroup, let notes = store.notes else {
+            throw WorkspaceError.ApprovalRequired
+        }
+        try notes.renameGroup(name: trimmed)
+        try store.reload()
+        wakeup?.yield(())
     }
 
     func setActive(_ active: Bool) {
