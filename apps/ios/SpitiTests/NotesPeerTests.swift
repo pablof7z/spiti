@@ -29,6 +29,31 @@ final class NotesPeerTests: XCTestCase {
     }
 
     @MainActor
+    func testCoordinatorPublishesOnlySyncStatusChangesAcrossPolls() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try WorkspaceStore(rootDirectory: directory)
+        let notes = try XCTUnwrap(store.notes)
+        try notes.createGroup(name: "Sync status review", displayName: "Alex", localFixture: true)
+        try store.reload()
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: true)
+
+        let reloaded = expectation(description: "Initial sync and two recurring polls reload the workspace")
+        reloaded.expectedFulfillmentCount = 3
+        store.didUpdateGroupMetadata = { _, _, _ in reloaded.fulfill() }
+        var statuses: [WorkspaceSyncCoordinator.Status] = []
+        let subscription = sync.$status.sink { statuses.append($0) }
+        defer { subscription.cancel() }
+
+        sync.setActive(true)
+        await fulfillment(of: [reloaded], timeout: 12)
+        await sync.stopSharing()
+
+        XCTAssertEqual(statuses, [.waiting, .synced])
+    }
+
+    @MainActor
     func testCoordinatorPublishesPresenceOnReceipt() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

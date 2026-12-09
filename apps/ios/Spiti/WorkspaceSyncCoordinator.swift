@@ -329,9 +329,9 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                     try Task.checkCancellation()
                     try self.store.reload()
                     self.refreshActivity()
-                    self.status = self.store.hasPendingChanges ? .waiting : .synced
+                    self.updateStatus(self.store.hasPendingChanges ? .waiting : .synced)
                 } catch WorkspaceError.ApprovalRequired {
-                    self.status = .approvalRequired
+                    self.updateStatus(.approvalRequired)
                     self.presenceUpdates?.cancel()
                     self.collaborators = []
                     self.liveMarkers = []
@@ -340,9 +340,14 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 } catch {
                     if Task.isCancelled { break }
                     try? self.store.reload()
-                    self.status = .waiting
+                    self.updateStatus(.waiting)
                 }
             }
         }
+    }
+
+    private func updateStatus(_ next: Status) {
+        guard status != next else { return }
+        status = next
     }
 }
