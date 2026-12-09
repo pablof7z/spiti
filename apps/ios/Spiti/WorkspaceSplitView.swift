@@ -437,18 +437,22 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
         #if targetEnvironment(macCatalyst)
         content.toolbar {
-            ToolbarItemGroup(placement: .topBarLeading) {
-                Button(action: onGoBack) {
-                    Label("Back", systemImage: "chevron.backward")
-                }
-                .disabled(!canGoBack)
-                .accessibilityIdentifier("mac-history-back")
+            if canGoBack || canGoForward {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    if canGoBack {
+                        Button(action: onGoBack) {
+                            Label("Back", systemImage: "chevron.backward")
+                        }
+                        .accessibilityIdentifier("mac-history-back")
+                    }
 
-                Button(action: onGoForward) {
-                    Label("Forward", systemImage: "chevron.forward")
+                    if canGoForward {
+                        Button(action: onGoForward) {
+                            Label("Forward", systemImage: "chevron.forward")
+                        }
+                        .accessibilityIdentifier("mac-history-forward")
+                    }
                 }
-                .disabled(!canGoForward)
-                .accessibilityIdentifier("mac-history-forward")
             }
         }
         #else

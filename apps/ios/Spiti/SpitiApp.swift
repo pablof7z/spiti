@@ -85,24 +85,46 @@ struct SpitiApp: App {
                 mainContent
                 #endif
             }
+            #if targetEnvironment(macCatalyst)
+            .frame(minWidth: 640, minHeight: 480)
+            .onAppear {
+                configureMacWindowSizeRestrictions()
+            }
+            #endif
             .task {
                 if case .loading = loadState { openNotes() }
             }
             .onOpenURL { incomingURL = $0 }
             .onChange(of: phase) { _, phase in
+                #if targetEnvironment(macCatalyst)
+                if phase == .active {
+                    configureMacWindowSizeRestrictions()
+                }
+                #endif
                 if case .ready(let sync) = loadState {
                     if phase == .active { sync.store.refreshFolder() }
                     sync.setActive(phase == .active)
                 }
             }
         }
-        #if targetEnvironment(macCatalyst)
-        .defaultSize(width: 1080, height: 740)
-        #endif
         .commands {
             SpitiCommands()
         }
     }
+
+    #if targetEnvironment(macCatalyst)
+    private func configureMacWindowSizeRestrictions() {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            windowScene.sizeRestrictions?.minimumSize = CGSize(width: 640, height: 480)
+            windowScene.sizeRestrictions?.maximumSize = CGSize(
+                width: CGFloat.greatestFiniteMagnitude,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+            windowScene.sizeRestrictions?.allowsFullScreen = true
+        }
+    }
+    #endif
 
     @ViewBuilder
     private var mainContent: some View {
