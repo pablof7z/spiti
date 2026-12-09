@@ -749,11 +749,6 @@ struct WorkspaceDocumentScreen: View {
         return stem.count > 24 ? String(stem.prefix(23)) + "…" : stem
     }
 
-    private var firstPathSubtitle: String? {
-        guard !isRoot, !isContact, let path = activePath ?? initialPath else { return nil }
-        return WorkspacePath.firstPathSegment(for: path)
-    }
-
     var body: some View {
         let _ = store.revisionTick
         let assetTick = store.assetRevisionTick
@@ -784,8 +779,8 @@ struct WorkspaceDocumentScreen: View {
             assetRevisionTick: assetTick,
             pendingInsertToken: pendingInsertToken,
             pendingInsertText: pendingInsertText,
-            liveMarkers: (isDraft || isOutlineMode) ? [] : sync.liveMarkers,
-            liveHighlights: (isDraft || isOutlineMode) ? [] : sync.liveHighlights,
+            liveMarkers: (isDraft || isOutlineMode || isLocked) ? [] : sync.liveMarkers,
+            liveHighlights: (isDraft || isOutlineMode || isLocked) ? [] : sync.liveHighlights,
             localCollaboratorColor: CollaboratorColor.forName(store.displayName.isEmpty ? "Me" : store.displayName),
             directoryCards: directoryCards,
             linkIcons: store.index.iconsByPath,
@@ -871,12 +866,12 @@ struct WorkspaceDocumentScreen: View {
                 if !focused && isDraft {
                     commitDraftIfReady(force: true)
                 }
-                if let activePath, !isOutlineMode {
+                if let activePath, !isOutlineMode, !isLocked {
                     sync.showNote(activePath, editing: focused)
                 }
             },
             onSelectionChange: { selection in
-                if let activePath, !isOutlineMode {
+                if let activePath, !isOutlineMode, !isLocked {
                     sync.updateLocalSelection(selection, for: activePath)
                 }
             }
@@ -908,20 +903,12 @@ struct WorkspaceDocumentScreen: View {
                 }
             }
         }
-        .navigationTitle(titleText)
+        .navigationTitle(isOutlineMode ? titleText : "")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(isOutlineMode || (!isRoot && showsBackButton))
-        .modifier(NavigationTitleHierarchyModifier(
-            title: titleText,
-            subtitle: isOutlineMode ? "Outline Mode" : firstPathSubtitle,
-            hierarchy: (isOutlineMode || navigationHierarchy.isEmpty) ? nil : navigationHierarchy,
-            onFocusTitle: {
-                if !isLocked { focusTitleTrigger += 1 }
-            },
-            onSelectHierarchy: { target in
-                if isDraft { commitDraftIfReady(force: true) }
-                onJumpToHierarchy(target)
-            }
+        .modifier(OutlineModeTitleModifier(
+            isOutlineMode: isOutlineMode,
+            title: titleText
         ))
         .toolbar {
             if isOutlineMode {
@@ -950,19 +937,21 @@ struct WorkspaceDocumentScreen: View {
                     }
                 } else if !isRoot && showsBackButton {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            if isDraft { commitDraftIfReady(force: true) }
-                            onNavigateBack()
-                        } label: {
-                            Image(systemName: "chevron.backward")
-                                .font(.body.weight(.semibold))
-                        }
-                        .accessibilityLabel("Back")
-                        .accessibilityIdentifier("nav-back-button")
+                        BackHierarchyButton(
+                            hierarchy: navigationHierarchy.isEmpty ? nil : navigationHierarchy,
+                            onBack: {
+                                if isDraft { commitDraftIfReady(force: true) }
+                                onNavigateBack()
+                            },
+                            onSelectHierarchy: { target in
+                                if isDraft { commitDraftIfReady(force: true) }
+                                onJumpToHierarchy(target)
+                            }
+                        )
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !isDraft && !sync.collaborators.isEmpty {
+                    if !isDraft && !isLocked && !sync.collaborators.isEmpty {
                         peopleMenu
                     }
                     if let path = activePath {
@@ -1163,7 +1152,15 @@ struct WorkspaceDocumentScreen: View {
             }
         }
         .onAppear {
-            if let activePath {
+            if let activePath, !isLocked {
+                sync.showNote(activePath, editing: isEditorFocused)
+            }
+        }
+        .onChange(of: isLocked) { _, locked in
+            guard let activePath else { return }
+            if locked {
+                sync.hideNote(activePath)
+            } else {
                 sync.showNote(activePath, editing: isEditorFocused)
             }
         }
@@ -1493,64 +1490,77 @@ struct WorkspaceDocumentScreen: View {
     }
 }
 
-private struct NavigationTitleHierarchyModifier: ViewModifier {
-    let title: String
-    let subtitle: String?
+private struct BackHierarchyButton: View {
     let hierarchy: WorkspaceNavigationHierarchy?
-    let onFocusTitle: () -> Void
+    let onBack: () -> Void
     let onSelectHierarchy: (WorkspaceHierarchyTarget) -> Void
 
     @State private var showingHierarchy = false
+    @State private var didTriggerLongPress = false
+
+    var body: some View {
+        Button {
+            if showingHierarchy || didTriggerLongPress {
+                didTriggerLongPress = false
+                return
+            }
+            onBack()
+        } label: {
+            Image(systemName: "chevron.backward")
+                .font(.body.weight(.semibold))
+        }
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.4)
+                .onEnded { _ in
+                    guard hierarchy != nil else { return }
+                    didTriggerLongPress = true
+                    showingHierarchy = true
+                }
+        )
+        .sensoryFeedback(.selection, trigger: showingHierarchy) { _, isPresented in
+            isPresented
+        }
+        .onChange(of: showingHierarchy) { _, isPresented in
+            if !isPresented {
+                didTriggerLongPress = false
+            }
+        }
+        .accessibilityLabel("Back")
+        .accessibilityHint(hierarchy == nil ? "" : "Long press to view page hierarchy")
+        .accessibilityIdentifier("nav-back-button")
+        .accessibilityActions {
+            if hierarchy != nil {
+                Button("Show page hierarchy") {
+                    showingHierarchy = true
+                }
+            }
+        }
+        .popover(isPresented: $showingHierarchy, arrowEdge: .top) {
+            if let hierarchy {
+                HierarchyTreePopover(hierarchy: hierarchy) { target in
+                    showingHierarchy = false
+                    if let target {
+                        onSelectHierarchy(target)
+                    }
+                }
+                .presentationCompactAdaptation(.popover)
+            }
+        }
+    }
+}
+
+private struct OutlineModeTitleModifier: ViewModifier {
+    let isOutlineMode: Bool
+    let title: String
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if let hierarchy {
-            content.toolbar {
-                ToolbarItem(placement: .principal) {
-                    Button {
-                        showingHierarchy = true
-                    } label: {
-                        VStack(spacing: 0) {
-                            HStack(spacing: 4) {
-                                Text(title)
-                                    .font(.headline)
-                                    .foregroundStyle(Color(.label))
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.down")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            if let subtitle {
-                                Text(subtitle)
-                                    .font(.caption)
-                                    .foregroundStyle(Color(MarkdownPresentation.secondaryTextColor))
-                                    .lineLimit(1)
-                            }
-                        }
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(title)
-                    .accessibilityHint("Navigate to parents and siblings")
-                    .accessibilityIdentifier("note-title-menu")
-                    .popover(isPresented: $showingHierarchy, arrowEdge: .top) {
-                        HierarchyTreePopover(hierarchy: hierarchy) { target in
-                            showingHierarchy = false
-                            if let target {
-                                onSelectHierarchy(target)
-                            }
-                        }
-                        .presentationCompactAdaptation(.popover)
-                    }
-                }
-            }
-        } else {
+        if isOutlineMode {
             #if !targetEnvironment(macCatalyst)
-            if #available(iOS 26.0, *), let subtitle {
+            if #available(iOS 26.0, *) {
                 content
-                    .navigationSubtitle(subtitle)
-            } else if let subtitle {
+                    .navigationSubtitle("Outline Mode")
+            } else {
                 content.toolbar {
                     ToolbarItem(placement: .principal) {
                         VStack(spacing: 0) {
@@ -1558,7 +1568,7 @@ private struct NavigationTitleHierarchyModifier: ViewModifier {
                                 .font(.headline)
                                 .foregroundStyle(Color(.label))
                                 .lineLimit(1)
-                            Text(subtitle)
+                            Text("Outline Mode")
                                 .font(.caption)
                                 .foregroundStyle(Color(MarkdownPresentation.secondaryTextColor))
                                 .lineLimit(1)
@@ -1567,32 +1577,13 @@ private struct NavigationTitleHierarchyModifier: ViewModifier {
                         .accessibilityIdentifier("note-title-subtitle")
                     }
                 }
-            } else {
-                content.toolbar {
-                    ToolbarItem(placement: .principal) {
-                        Button(action: onFocusTitle) {
-                            Text(title)
-                                .font(.headline)
-                                .foregroundStyle(Color(.label))
-                                .lineLimit(1)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(title)
-                        .accessibilityHint("Edits the note title")
-                        .accessibilityIdentifier("note-title-button")
-                    }
-                }
             }
             #else
-            if let subtitle {
-                content
-                    .navigationSubtitle(subtitle)
-            } else {
-                content
-            }
+            content
+                .navigationSubtitle("Outline Mode")
             #endif
+        } else {
+            content
         }
     }
 }

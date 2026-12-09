@@ -416,7 +416,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(choose.waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["current-notes-folder"].label, "App storage")
         app.navigationBars["Settings"].buttons["Done"].tap()
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["home-settings-button"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -552,7 +552,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let tallFrame = tallPhoto.frame
         XCTAssertEqual(tallFrame.height, tallFrame.width * 560 / 320, accuracy: 2)
 
-        let noteBarTop = app.navigationBars["Photo review"].frame.minY
+        let noteBarTop = app.navigationBars.firstMatch.frame.minY
         tallPhoto.tap()
         let viewer = app.navigationBars["Tall photo"]
         XCTAssertTrue(viewer.waitForExistence(timeout: 5))
@@ -656,8 +656,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             subDraftEditor.tap()
         }
         subDraftEditor.typeText("Sub Idea\nNested under 3")
-        XCTAssertTrue(app.navigationBars["sub-idea"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.navigationBars.staticTexts["3"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons["nav-back-button"].label, "Back")
         if app.buttons["Dismiss keyboard"].exists {
             app.buttons["Dismiss keyboard"].tap()
@@ -685,7 +684,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertFalse(app.buttons["Outdent"].exists)
         XCTAssertFalse(app.buttons["Mention"].exists)
         draftEditor.typeText("Garden Plan\nBuy compost")
-        XCTAssertTrue(app.navigationBars["garden-plan"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Buy compost"))
             .firstMatch.waitForExistence(timeout: 5))
         if app.buttons["Dismiss keyboard"].exists {
@@ -722,7 +721,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(caret.waitForExistence(timeout: 5))
         XCTAssertEqual(caret.label, "Open item2")
         caret.tap()
-        XCTAssertTrue(app.navigationBars["item2"].waitForExistence(timeout: 5))
         XCTAssertTrue(childEditor.waitForExistence(timeout: 5))
         if !app.keyboards.firstMatch.exists {
             childEditor.tap()
@@ -734,8 +732,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let backButton = app.buttons["nav-back-button"]
         XCTAssertTrue(backButton.waitForExistence(timeout: 5))
         XCTAssertEqual(backButton.label, "Back")
-        XCTAssertTrue(app.navigationBars["item-2-a"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.navigationBars.staticTexts["item2"].waitForExistence(timeout: 5))
         let nestedEditor = app.textViews["Note text"]
         XCTAssertTrue(nestedEditor.waitForExistence(timeout: 5))
         XCTAssertTrue((nestedEditor.value as? String ?? "").contains("# item 2 a"))
@@ -791,48 +787,44 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(draftEditor.waitForExistence(timeout: 5))
         if !app.keyboards.firstMatch.exists { draftEditor.tap() }
         draftEditor.typeText("Child 2\nSecond sibling under Something else")
-        XCTAssertTrue(app.navigationBars["child-2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
         if app.buttons["Dismiss keyboard"].exists {
             app.buttons["Dismiss keyboard"].tap()
         }
-        XCTAssertEqual(app.buttons["nav-back-button"].label, "Back")
-        capture("Nested note child-2 with chevron-only back button and title menu", in: app)
+        let backButton = app.buttons["nav-back-button"]
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5))
+        XCTAssertEqual(backButton.label, "Back")
+        XCTAssertFalse(app.buttons["note-title-menu"].exists)
+        XCTAssertFalse(app.navigationBars.buttons["child-2"].exists)
+        capture("Nested note child-2 without nav title and with Back button", in: app)
         try audit(app)
 
-        // Tap navigation title to open Parents & Siblings menu
-        let titleControl = app.navigationBars.buttons["child-2"].firstMatch
-        XCTAssertTrue(titleControl.waitForExistence(timeout: 5), app.navigationBars.firstMatch.debugDescription)
-        titleControl.tap()
+        // Long-press < Back button to open Parents & Siblings tree
+        backButton.press(forDuration: 0.7)
 
         let siblingButton = app.buttons["Child 1"].firstMatch
         XCTAssertTrue(siblingButton.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["Something else"].firstMatch.exists)
-        XCTAssertTrue(app.buttons["Household Home"].firstMatch.exists)
-        capture("Title menu showing Parents and Siblings", in: app)
+        capture("Back long-press tree showing Parents and Siblings", in: app)
 
         // Navigate to sibling Child 1
         siblingButton.tap()
-        XCTAssertTrue(app.navigationBars["child-1"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "First-level child note"))
             .firstMatch.waitForExistence(timeout: 5))
-        capture("Navigated to sibling Child 1 via title menu", in: app)
+        capture("Navigated to sibling Child 1 via Back long-press tree", in: app)
 
-        // Open title menu on Child 1 and jump up to parent Something else
-        let child1TitleButton = app.navigationBars.buttons["child-1"].firstMatch
-        XCTAssertTrue(child1TitleButton.waitForExistence(timeout: 5))
-        child1TitleButton.tap()
+        // Long-press < Back button on Child 1 and jump up to parent Something else
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5))
+        backButton.press(forDuration: 0.7)
         let parentButton = app.buttons["Something else"].firstMatch
-        XCTAssertTrue(parentButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(parentButton.waitForExistence(timeout: 5), app.debugDescription)
         parentButton.tap()
-        XCTAssertTrue(app.navigationBars["something-else"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Something else"))
+            .firstMatch.waitForExistence(timeout: 5))
 
-        // Open title menu on Something else and jump straight to root Household Home
-        let parentTitleButton = app.navigationBars.buttons["something-else"].firstMatch
-        XCTAssertTrue(parentTitleButton.waitForExistence(timeout: 5))
-        parentTitleButton.tap()
-        let rootButton = app.buttons["Household Home"].firstMatch
-        XCTAssertTrue(rootButton.waitForExistence(timeout: 5))
-        rootButton.tap()
+        // Short-tap < Back button on Something else returns normally to root Household Home
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5))
+        backButton.tap()
         XCTAssertFalse(app.buttons["nav-back-button"].waitForExistence(timeout: 2))
         XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Household Home"))
             .firstMatch.waitForExistence(timeout: 5))
@@ -1168,10 +1160,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         }
 
         // 5. Picker dismisses and Spiti+ saves immediately and opens imported contact detail
-        XCTAssertTrue(app.navigationBars["Kate Bell"].waitForExistence(timeout: 10), app.debugDescription)
-        _ = app.buttons["Cancel"].firstMatch.waitForNonExistence(timeout: 5)
-        _ = app.searchFields["Search"].firstMatch.waitForNonExistence(timeout: 5)
-        XCTAssertTrue(app.buttons["Call (555) 564-8583"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Call (555) 564-8583"].waitForExistence(timeout: 10), app.debugDescription)
         let messageButton = app.buttons["Message (555) 564-8583"].firstMatch
         XCTAssertTrue(messageButton.exists, app.debugDescription)
         XCTAssertTrue(app.buttons["Email kate-bell@mac.com"].exists, app.debugDescription)
@@ -1478,10 +1467,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertFalse(originalText.isEmpty)
 
         // Unlocked actions menu shows Lock, Outline Mode, Insert, Properties, and Delete
-        let newNoteButton = app.buttons["new-note-button"]
         let menu = app.buttons["note-actions"]
-        XCTAssertTrue(newNoteButton.waitForExistence(timeout: 5))
+        let newNoteButton = app.buttons["new-note-button"]
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        XCTAssertTrue(newNoteButton.waitForExistence(timeout: 5))
         XCTAssertNotEqual(menu.value as? String, "Locked")
         menu.tap()
 
@@ -1494,10 +1483,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         lockButton.tap()
         _ = lockButton.waitForNonExistence(timeout: 3)
 
-        // Toolbar button now reflects locked state and editor is read-only (no keyboard on tap)
+        // Toolbar button now reflects locked state, hides New Note +, and editor is read-only (no keyboard on tap)
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        XCTAssertTrue(newNoteButton.waitForNonExistence(timeout: 5))
         XCTAssertEqual(menu.value as? String, "Locked")
+        XCTAssertTrue(newNoteButton.waitForNonExistence(timeout: 5))
         editor.tap()
         XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 1.5))
         XCTAssertEqual(editor.value as? String ?? "", originalText)
@@ -1524,16 +1513,16 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(link.waitForExistence(timeout: 5))
         link.tap()
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        XCTAssertFalse(newNoteButton.exists)
         XCTAssertEqual(menu.value as? String, "Locked")
+        XCTAssertFalse(newNoteButton.exists)
 
-        // Unlock restores editable state and full actions menu (including Delete)
+        // Unlock restores editable state, New Note + button, and full actions menu (including Delete)
         menu.tap()
         XCTAssertTrue(unlockButton.waitForExistence(timeout: 5))
         unlockButton.tap()
         _ = unlockButton.waitForNonExistence(timeout: 3)
-        XCTAssertTrue(newNoteButton.waitForExistence(timeout: 5))
         XCTAssertNotEqual(menu.value as? String, "Locked")
+        XCTAssertTrue(newNoteButton.waitForExistence(timeout: 5))
 
         menu.tap()
         XCTAssertTrue(app.buttons["Lock"].firstMatch.waitForExistence(timeout: 5))
@@ -1546,6 +1535,47 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             XCTAssertTrue(app.buttons["Delete"].firstMatch.exists)
         }
         capture("Lock flow - unlocked again", in: app)
+    }
+
+    @MainActor
+    func testLockedNoteHidesPresenceIndicatorAndNewNoteButton() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launchEnvironment["SPITI_UI_REVIEW_COLLABORATOR"] = "1"
+        app.launch()
+
+        openNotesTab(app)
+        let peopleButton = app.buttons["People in this note"]
+        let newNoteButton = app.buttons["new-note-button"]
+        let menu = app.buttons["note-actions"]
+        XCTAssertTrue(peopleButton.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(newNoteButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        capture("Unlocked README showing presence indicator and New Note button", in: app)
+
+        menu.tap()
+        let lockButton = app.buttons["Lock"].firstMatch
+        XCTAssertTrue(lockButton.waitForExistence(timeout: 5), app.debugDescription)
+        lockButton.tap()
+        _ = lockButton.waitForNonExistence(timeout: 3)
+
+        XCTAssertEqual(menu.value as? String, "Locked")
+        XCTAssertTrue(peopleButton.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(newNoteButton.waitForNonExistence(timeout: 5))
+        capture("Locked README hiding presence indicator and New Note button", in: app)
+        try audit(app)
+
+        menu.tap()
+        let unlockButton = app.buttons["Unlock"].firstMatch
+        XCTAssertTrue(unlockButton.waitForExistence(timeout: 5), app.debugDescription)
+        unlockButton.tap()
+        _ = unlockButton.waitForNonExistence(timeout: 3)
+
+        XCTAssertNotEqual(menu.value as? String, "Locked")
+        XCTAssertTrue(peopleButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(newNoteButton.waitForExistence(timeout: 5))
     }
 
     @MainActor
