@@ -31,6 +31,90 @@ final class MarkdownTextView: UITextView {
         view is InlinePhotoButton || super.touchesShouldCancel(in: view)
     }
 
+    override func caretRect(for position: UITextPosition) -> CGRect {
+        var rect = super.caretRect(for: position)
+        guard !rect.isNull, !rect.isInfinite else { return rect }
+
+        let fallbackFont = (typingAttributes[.font] as? UIFont)
+            ?? font
+            ?? UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+
+        let length = textStorage.length
+        let rawOffset = offset(from: beginningOfDocument, to: position)
+        guard rawOffset >= 0, rawOffset <= length else {
+            rect.size.height = ceil(fallbackFont.lineHeight)
+            return rect
+        }
+
+        if length == 0 {
+            rect.origin.y = textContainerInset.top
+            rect.size.height = ceil(fallbackFont.lineHeight)
+            return rect
+        }
+
+        let nsText = textStorage.string as NSString
+        let isAtTrailingEmptyLine = rawOffset == length
+            && (nsText.character(at: length - 1) == 0x0A || nsText.character(at: length - 1) == 0x0D)
+        if isAtTrailingEmptyLine {
+            let extra = layoutManager.extraLineFragmentRect
+            if !extra.isEmpty {
+                rect.origin.y = extra.minY + textContainerInset.top
+            }
+            rect.size.height = ceil(fallbackFont.lineHeight)
+            return rect
+        }
+
+        // Measure the visible character on the same line (not trailing '\n' on a non-empty line)
+        // so caret height & baseline match the line's font without extending into line/paragraph spacing.
+        let charIndex: Int
+        if rawOffset == length {
+            charIndex = max(0, length - 1)
+        } else {
+            let ch = nsText.character(at: rawOffset)
+            let isNewline = (ch == 0x0A || ch == 0x0D)
+            if isNewline && rawOffset > 0 {
+                let prev = nsText.character(at: rawOffset - 1)
+                let prevIsNewline = (prev == 0x0A || prev == 0x0D)
+                charIndex = prevIsNewline ? rawOffset : (rawOffset - 1)
+            } else {
+                charIndex = rawOffset
+            }
+        }
+
+        let resolvedFont = (textStorage.attribute(.font, at: charIndex, effectiveRange: nil) as? UIFont)
+            ?? fallbackFont
+
+        let glyphCount = layoutManager.numberOfGlyphs
+        if glyphCount > 0 {
+            let glyphIndex = min(layoutManager.glyphIndexForCharacter(at: charIndex), glyphCount - 1)
+            let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+            if !fragment.isEmpty {
+                let ch = nsText.character(at: charIndex)
+                let isNewlineGlyph = (ch == 0x0A || ch == 0x0D)
+                let lineTop: CGFloat
+                if !isNewlineGlyph {
+                    let glyphLocation = layoutManager.location(forGlyphAt: glyphIndex)
+                    if glyphLocation.y > 0 {
+                        lineTop = max(
+                            fragment.minY + textContainerInset.top,
+                            fragment.minY + glyphLocation.y - resolvedFont.ascender + textContainerInset.top
+                        )
+                    } else {
+                        lineTop = fragment.minY + textContainerInset.top
+                    }
+                } else {
+                    lineTop = fragment.minY + textContainerInset.top
+                }
+                rect.origin.y = lineTop
+                rect.size.height = ceil(resolvedFont.lineHeight)
+                return rect
+            }
+        }
+
+        rect.size.height = ceil(resolvedFont.lineHeight)
+        return rect
+    }
+
     override var keyCommands: [UIKeyCommand]? {
         guard isEditable else { return super.keyCommands }
         var commands = (super.keyCommands ?? []) + [

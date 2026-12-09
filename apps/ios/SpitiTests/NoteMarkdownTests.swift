@@ -556,6 +556,69 @@ final class NoteMarkdownTests: XCTestCase {
         XCTAssertEqual(edit.selection, NSRange(location: "- [ ] to".utf16.count, length: 0))
     }
 
+    @MainActor
+    func testCaretRectMatchesFontLineHeightAcrossTitleHeadingBlankAndBodyLines() throws {
+        let controller = BlockNoteEditorController()
+        let content = "# Household\n\n## Projects\ntesting\n"
+        let parent = BlockNoteEditor(
+            path: "README.md",
+            body: content,
+            autoFocus: false,
+            focusTitleTrigger: 0,
+            assetRevisionTick: 0,
+            pendingInsertToken: 0,
+            pendingInsertText: nil,
+            liveMarkers: [],
+            liveHighlights: [],
+            localCollaboratorColor: .systemRed,
+            directoryCards: [],
+            linkIcons: [:],
+            imageProvider: { _ in nil },
+            onEdit: { _ in },
+            onCreateOrOpenSubNote: { _ in },
+            onOpenLinkedTarget: { _, _ in },
+            onOpenTag: { _ in },
+            onTapImage: { _, _ in },
+            onInsertPhoto: {},
+            onOpenDirectoryCard: { _ in },
+            onFocusChange: { _ in },
+            onSelectionChange: { _ in }
+        )
+        controller.configure(from: parent)
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 600, height: 600)
+        controller.view.layoutIfNeeded()
+
+        let textView = try XCTUnwrap(controller.view.subviews.first(where: { $0 is UITextView }) as? UITextView)
+        let bodyFont = UIFont.preferredFont(forTextStyle: .body, compatibleWith: textView.traitCollection)
+        let titleBase = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: textView.traitCollection)
+        let titleFont = UIFont(descriptor: titleBase.fontDescriptor.withSymbolicTraits(.traitBold) ?? titleBase.fontDescriptor, size: titleBase.pointSize)
+        let headingBase = UIFont.preferredFont(forTextStyle: .title2, compatibleWith: textView.traitCollection)
+        let headingFont = UIFont(descriptor: headingBase.fontDescriptor.withSymbolicTraits(.traitBold) ?? headingBase.fontDescriptor, size: headingBase.pointSize)
+
+        let titleOffset = "# Househo".utf16.count
+        let blankOffset = "# Household\n".utf16.count
+        let headingOffset = "# Household\n\n## Projects".utf16.count
+        let bodyOffset = "# Household\n\n## Projects\ntesting".utf16.count
+
+        let titlePos = try XCTUnwrap(textView.position(from: textView.beginningOfDocument, offset: titleOffset))
+        let blankPos = try XCTUnwrap(textView.position(from: textView.beginningOfDocument, offset: blankOffset))
+        let headingPos = try XCTUnwrap(textView.position(from: textView.beginningOfDocument, offset: headingOffset))
+        let bodyPos = try XCTUnwrap(textView.position(from: textView.beginningOfDocument, offset: bodyOffset))
+
+        let titleCaret = textView.caretRect(for: titlePos)
+        let blankCaret = textView.caretRect(for: blankPos)
+        let headingCaret = textView.caretRect(for: headingPos)
+        let bodyCaret = textView.caretRect(for: bodyPos)
+
+        XCTAssertEqual(titleCaret.height, ceil(titleFont.lineHeight), accuracy: 1.0)
+        XCTAssertEqual(titleCaret.minY, textView.textContainerInset.top, accuracy: 2.0)
+        XCTAssertEqual(blankCaret.height, ceil(bodyFont.lineHeight), accuracy: 1.0)
+        XCTAssertEqual(headingCaret.height, ceil(headingFont.lineHeight), accuracy: 1.0)
+        XCTAssertLessThanOrEqual(blankCaret.maxY, headingCaret.minY + 0.5)
+        XCTAssertEqual(bodyCaret.height, ceil(bodyFont.lineHeight), accuracy: 1.0)
+    }
+
     private func applying(_ edit: MarkdownEdit, to text: String) -> String {
         (text as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
     }
