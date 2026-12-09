@@ -148,20 +148,27 @@ final class Spec010FeatureTests: XCTestCase {
             role: "Plumber",
             notes: "Great work #plumber #home"
         )
-        XCTAssertEqual(contactPath, "crm/maria-garcia.md")
+        XCTAssertEqual(contactPath, "contacts/maria-garcia.md")
+        XCTAssertTrue(NoteDocument(store.text(for: contactPath)).isContact)
+
+        // Contact outside /contacts/ and non-contact inside /crm/ both follow frontmatter type: contact strictly
+        store.edit("projects/dr-patel.md", text: "---\ntype: contact\n\"role\": \"Pediatrician\"\n---\n# Dr. Patel\n#doctor")
+        store.edit("crm/not-a-contact.md", text: "# CRM Notes\nRegular note stored under crm/")
 
         let index = store.index
         let upcoming = index.upcomingDueItems(withinDays: 7, now: today, calendar: calendar)
         XCTAssertEqual(upcoming.map(\.path), ["taxes.md"])
 
-        XCTAssertEqual(index.contacts.map(\.path), ["crm/maria-garcia.md"])
-        XCTAssertEqual(index.contacts.first?.phone, "+1-555-0142")
+        XCTAssertEqual(Set(index.contacts.map(\.path)), Set(["contacts/maria-garcia.md", "projects/dr-patel.md"]))
+        XCTAssertEqual(index.contacts.first(where: { $0.path == "contacts/maria-garcia.md" })?.phone, "+1-555-0142")
+        XCTAssertFalse(index.isContact(path: "crm/not-a-contact.md"))
+        XCTAssertTrue(index.isContact(path: "projects/dr-patel.md"))
 
-        // Workspace-wide hashtag search finds both README.md and crm/maria-garcia.md for #home
+        // Workspace-wide hashtag search finds both README.md and contacts/maria-garcia.md for #home
         let homeTagged = index.search(query: "", selectedTag: "home") { store.text(for: $0) }
-        XCTAssertEqual(Set(homeTagged.map(\.path)), Set(["README.md", "crm/maria-garcia.md"]))
+        XCTAssertEqual(Set(homeTagged.map(\.path)), Set(["README.md", "contacts/maria-garcia.md"]))
 
-        // Directory cards under README.md exclude README.md itself and /crm/ contacts
+        // Directory cards under README.md exclude README.md itself and contacts
         let cards = index.directoryCards(forReadmePath: "README.md")
         XCTAssertEqual(Set(cards.map(\.path)), Set(["taxes.md", "far-future.md"]))
 
@@ -179,7 +186,8 @@ final class Spec010FeatureTests: XCTestCase {
             excludingLinkedInBody: "# Something\n\n* [Child Note](something/child.md)\n"
         )
         XCTAssertEqual(Set(somethingFiltered.map(\.path)), Set(["something/nested/README.md"]))
-        XCTAssertTrue(updatedIndex.directoryCards(forDocumentPath: "crm/maria-garcia.md").isEmpty)
+        XCTAssertTrue(updatedIndex.directoryCards(forDocumentPath: "contacts/maria-garcia.md").isEmpty)
+        XCTAssertTrue(updatedIndex.directoryCards(forDocumentPath: "projects/dr-patel.md").isEmpty)
 
         // Binary asset round-trip through WorkspaceStore
         let sampleBytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0xFF, 0xD9])
@@ -188,14 +196,15 @@ final class Spec010FeatureTests: XCTestCase {
     }
 
     @MainActor
-    func testRecentItemsExcludesCRMEntriesWhenRequested() throws {
+    func testRecentItemsExcludesContactsWhenRequested() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
         store.edit("README.md", text: "# Household Home\nOverview")
         store.edit("notes/roof.md", text: "# Roof repair\nCheck gutters")
-        store.edit("crm/README.md", text: "# Contacts\nDirectory notes")
+        store.edit("crm/README.md", text: "# CRM Folder\nDirectory notes without contact type")
+        store.edit("root-contact.md", text: "---\ntype: contact\n---\n# Root Contact\nLives at workspace root")
         _ = store.createContact(
             name: "Maria Garcia",
             phone: "+1-555-0142",
@@ -205,12 +214,13 @@ final class Spec010FeatureTests: XCTestCase {
         )
 
         let index = store.index
-        let recentWithoutCRM = index.recentItems(limit: 25, excludingPinned: true, excludingCRM: true)
-        XCTAssertEqual(Set(recentWithoutCRM.map(\.path)), Set(["README.md", "notes/roof.md"]))
-        XCTAssertFalse(recentWithoutCRM.contains(where: { $0.path.lowercased().hasPrefix("crm/") }))
+        let recentWithoutContacts = index.recentItems(limit: 25, excludingPinned: true, excludingContacts: true)
+        XCTAssertEqual(Set(recentWithoutContacts.map(\.path)), Set(["README.md", "notes/roof.md", "crm/README.md"]))
+        XCTAssertFalse(recentWithoutContacts.contains(where: \.isContact))
 
         let allRecent = index.recentItems(limit: 25, excludingPinned: true)
-        XCTAssertTrue(allRecent.contains(where: { $0.path == "crm/maria-garcia.md" }))
+        XCTAssertTrue(allRecent.contains(where: { $0.path == "contacts/maria-garcia.md" }))
+        XCTAssertTrue(allRecent.contains(where: { $0.path == "root-contact.md" }))
     }
 
     @MainActor

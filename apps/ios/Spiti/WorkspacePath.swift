@@ -3,7 +3,6 @@ import NotesPeer
 
 enum WorkspacePath {
     static let rootReadme = "README.md"
-    static let crmDirectory = "crm"
     static let assetsDirectory = "assets"
     static let supportedImageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "heic"]
 
@@ -13,11 +12,6 @@ enum WorkspacePath {
 
     static func normalizeAsset(_ input: String) -> String? {
         normalizeAssetPath(path: input)
-    }
-
-    static func isCRMPath(_ path: String) -> Bool {
-        let lower = path.lowercased()
-        return lower.hasPrefix("\(crmDirectory)/") && !isReadme(path)
     }
 
     static func isSupportedImagePath(_ path: String) -> Bool {

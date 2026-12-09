@@ -618,8 +618,7 @@ enum WorkspaceCalendarExtractor {
         for item in sortedItems {
             let existing = pageCounts[item.pagePath]
             pageCounts[item.pagePath] = (item.title, (existing?.count ?? 0) + 1)
-            if let folder = item.topLevelFolder,
-               folder.caseInsensitiveCompare(WorkspacePath.crmDirectory) != .orderedSame {
+            if !item.isContact, let folder = item.topLevelFolder {
                 folderSet.insert(folder)
             }
             for tag in item.effectiveTags {

@@ -434,8 +434,9 @@ struct SpitiApp: App {
                 - [ ] Confirm tile delivery
                 - [ ] Pick up grout #errands
                 """)
-                store.edit("crm/maria-garcia.md", text: """
+                store.edit("contacts/maria-garcia.md", text: """
                 ---
+                type: contact
                 due: \(tomorrow)
                 "phone": "+1-555-0142"
                 "role": "Plumber"
@@ -448,7 +449,7 @@ struct SpitiApp: App {
                 // Distinct recency timestamps: Maria (newest) > README (middle) > Kitchen (oldest)
                 store.setReviewModifiedAt(now.addingTimeInterval(-3600 * 48), for: "projects/kitchen.md")
                 store.setReviewModifiedAt(now.addingTimeInterval(-3600 * 6), for: "README.md")
-                store.setReviewModifiedAt(now.addingTimeInterval(-120), for: "crm/maria-garcia.md")
+                store.setReviewModifiedAt(now.addingTimeInterval(-120), for: "contacts/maria-garcia.md")
             }
             if reviewScenario == .sidebarShowcase, store.paths.isEmpty {
                 let calendar = Calendar.current
@@ -484,8 +485,9 @@ struct SpitiApp: App {
                 # Child 1.1
                 Deep nested child note in the sidebar tree.
                 """)
-                store.edit("crm/maria-garcia.md", text: """
+                store.edit("contacts/maria-garcia.md", text: """
                 ---
+                type: contact
                 due: \(tomorrow)
                 "phone": "+1-555-0142"
                 "email": "maria@example.com"
@@ -541,8 +543,9 @@ struct SpitiApp: App {
 
                 ![Kitchen renovation](assets/sample-kitchen.jpg)
                 """)
-                store.edit("crm/maria-garcia.md", text: """
+                store.edit("contacts/maria-garcia.md", text: """
                 ---
+                type: contact
                 due: \(tomorrow)
                 "phone": "+1-555-0142"
                 "email": "maria@example.com"
@@ -552,8 +555,9 @@ struct SpitiApp: App {
 
                 Fixed the kitchen sink quickly. #plumber #home
                 """)
-                store.edit("crm/dr-patel.md", text: """
+                store.edit("contacts/dr-patel.md", text: """
                 ---
+                type: contact
                 "phone": "+1-555-0188"
                 "role": "Pediatrician"
                 ---
@@ -585,16 +589,17 @@ struct SpitiApp: App {
                 ---
                 # Move to Platy Gialos
                 Move date: **January 15, 2027**. #move
-                [Pantelis](crm/pantelis.md) offered to help with the van.
+                [Pantelis](contacts/pantelis.md) offered to help with the van.
                 """)
                 store.edit("deliveries-and-errands.md", text: """
                 # Deliveries and errands
                 - [ ] Ask _Eleni_ about `package` at [Post Office](https://example.com)
-                - See [crm/pantelis.md] for gate code
+                - See [contacts/pantelis.md] for gate code
                 #errands
                 """)
-                store.edit("crm/pantelis.md", text: """
+                store.edit("contacts/pantelis.md", text: """
                 ---
+                type: contact
                 "role": "Mover"
                 ---
                 # Pantelis
@@ -643,8 +648,9 @@ struct SpitiApp: App {
                 [[todo:path=^/projects/project1,status=blocked|Blocked TODO items]]
                 - [ ] Waiting on permit
                 """)
-                store.edit("crm/maria-garcia.md", text: """
+                store.edit("contacts/maria-garcia.md", text: """
                 ---
+                type: contact
                 due: \(tomorrow)
                 "phone": "+1-555-0142"
                 "email": "maria@example.com"
@@ -654,8 +660,9 @@ struct SpitiApp: App {
 
                 Fixed the kitchen sink quickly. #plumber #home
                 """)
-                store.edit("crm/dr-patel.md", text: """
+                store.edit("contacts/dr-patel.md", text: """
                 ---
+                type: contact
                 "phone": "+1-555-0188"
                 "role": "Pediatrician"
                 ---
@@ -666,7 +673,7 @@ struct SpitiApp: App {
 
                 store.setReviewModifiedAt(now.addingTimeInterval(-3600), for: "3.md")
                 store.setReviewModifiedAt(now.addingTimeInterval(-600), for: "projects/project1.md")
-                store.setReviewModifiedAt(now.addingTimeInterval(-60), for: "crm/maria-garcia.md")
+                store.setReviewModifiedAt(now.addingTimeInterval(-60), for: "contacts/maria-garcia.md")
             }
             if reviewScenario == .calendarShowcase, store.paths.isEmpty {
                 let calendar = Calendar.current
@@ -710,8 +717,9 @@ struct SpitiApp: App {
                 # Island Weekend
                 Ferry and cabin stay #travel #family
                 """)
-                store.edit("crm/maria-garcia.md", text: """
+                store.edit("contacts/maria-garcia.md", text: """
                 ---
+                type: contact
                 due: \(todayISO)
                 "role": "Plumber"
                 ---

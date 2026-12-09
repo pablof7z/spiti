@@ -305,11 +305,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Unified Home with embedded Pinned and Recent widgets", in: app)
         try audit(app)
 
-        // 1b. Embedded Recent widget excludes CRM entries and hosting README.md; tapping opens on Home stack with Back to Home
+        // 1b. Embedded Recent widget excludes contact entries and hosting README.md; tapping opens on Home stack with Back to Home
         let recentProject = app.buttons["widget-recent-projects/project1.md"]
         XCTAssertTrue(scrollToFind(recentProject, in: app, maxSwipes: 4), app.debugDescription)
-        XCTAssertFalse(app.buttons["widget-recent-crm/maria-garcia.md"].exists)
-        XCTAssertFalse(app.buttons["widget-recent-crm/dr-patel.md"].exists)
+        XCTAssertFalse(app.buttons["widget-recent-contacts/maria-garcia.md"].exists)
+        XCTAssertFalse(app.buttons["widget-recent-contacts/dr-patel.md"].exists)
         XCTAssertFalse(app.buttons["widget-recent-README.md"].exists)
         recentProject.tap()
         XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5))
@@ -361,7 +361,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Workspace search filtered by #home", in: app)
         try audit(app)
         XCTAssertTrue(scrollToFind(app.buttons["search-result-README.md"], in: app))
-        XCTAssertTrue(scrollToFind(app.buttons["search-result-crm/maria-garcia.md"], in: app))
+        XCTAssertTrue(scrollToFind(app.buttons["search-result-contacts/maria-garcia.md"], in: app))
         let activeHomeTag = app.buttons["search-active-tag-home"]
         for _ in 0..<4 where !activeHomeTag.exists {
             app.swipeDown()
@@ -370,14 +370,14 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             activeHomeTag.tap()
         }
 
-        // 3. Contacts tab (Markdown CRM under /crm/) with Filter sheet and New Contact creation
+        // 3. Contacts tab (type: contact frontmatter) with Filter sheet and New Contact creation
         openContactsTab(app)
         XCTAssertTrue(app.navigationBars["Contacts"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["crm-tag-plumber"].exists)
-        capture("Contacts CRM list", in: app)
+        capture("Contacts list", in: app)
         try audit(app)
-        XCTAssertTrue(scrollToFind(app.buttons["contact-row-crm/maria-garcia.md"], in: app))
-        XCTAssertTrue(scrollToFind(app.buttons["contact-row-crm/dr-patel.md"], in: app))
+        XCTAssertTrue(scrollToFind(app.buttons["contact-row-contacts/maria-garcia.md"], in: app))
+        XCTAssertTrue(scrollToFind(app.buttons["contact-row-contacts/dr-patel.md"], in: app))
         let contactsFilterButton = app.buttons["contacts-filter-button"]
         XCTAssertTrue(contactsFilterButton.waitForExistence(timeout: 5))
         contactsFilterButton.tap()
@@ -385,13 +385,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(plumberCheckbox.waitForExistence(timeout: 5), app.debugDescription)
         plumberCheckbox.tap()
         app.buttons["filter-sheet-done"].tap()
-        XCTAssertTrue(scrollToFind(app.buttons["contact-row-crm/maria-garcia.md"], in: app))
-        XCTAssertFalse(app.buttons["contact-row-crm/dr-patel.md"].exists)
+        XCTAssertTrue(scrollToFind(app.buttons["contact-row-contacts/maria-garcia.md"], in: app))
+        XCTAssertFalse(app.buttons["contact-row-contacts/dr-patel.md"].exists)
         let activePlumberTag = app.buttons["crm-active-tag-plumber"]
         XCTAssertTrue(activePlumberTag.waitForExistence(timeout: 5))
         activePlumberTag.tap()
 
-        // Create a new contact -> saves /crm/carlos-vega.md with frontmatter + notes
+        // Create a new contact -> saves contacts/carlos-vega.md with type: contact frontmatter + notes
         app.buttons["add-contact-button"].tap()
         let nameField = app.textFields["new-contact-name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5))
@@ -1157,7 +1157,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             _ = pickerCancel.waitForNonExistence(timeout: 5)
         }
         XCTAssertTrue(addButton.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["contact-row-crm/kate-bell.md"].exists)
+        XCTAssertFalse(app.buttons["contact-row-contacts/kate-bell.md"].exists)
 
         // 3. Open system picker again -> select built-in synthetic contact "Kate Bell"
         openContactsPicker(false)
@@ -1203,7 +1203,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         // 6. Navigate back to Contacts list and verify imported row exists
         app.buttons["nav-back-button"].firstMatch.tap()
         XCTAssertTrue(addButton.waitForExistence(timeout: 5))
-        XCTAssertTrue(scrollToFind(app.buttons["contact-row-crm/kate-bell.md"], in: app))
+        XCTAssertTrue(scrollToFind(app.buttons["contact-row-contacts/kate-bell.md"], in: app))
         capture("Contacts list after import", in: app)
         try audit(app)
     }
@@ -1232,7 +1232,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Todos grouped by page (Most Recent)", in: app)
         try audit(app)
 
-        XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-crm/maria-garcia.md"], in: app, maxSwipes: 6))
+        XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-contacts/maria-garcia.md"], in: app, maxSwipes: 6))
         XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-README.md"], in: app, maxSwipes: 6))
         XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-projects/kitchen.md"], in: app, maxSwipes: 6))
         XCTAssertFalse(app.staticTexts["Pay electricity bill"].exists)
@@ -1242,7 +1242,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         for _ in 0..<4 { app.swipeDown() }
 
         // 3. Verify default Most Recent ordering (Maria above README when both visible)
-        let mariaHeader = app.buttons["todos-page-header-crm/maria-garcia.md"]
+        let mariaHeader = app.buttons["todos-page-header-contacts/maria-garcia.md"]
         let readmeHeader = app.buttons["todos-page-header-README.md"]
         if mariaHeader.exists && readmeHeader.exists {
             XCTAssertLessThan(mariaHeader.frame.minY, readmeHeader.frame.minY)

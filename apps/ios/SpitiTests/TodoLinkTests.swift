@@ -44,6 +44,15 @@ final class TodoLinkTests: XCTestCase {
         XCTAssertEqual(launch.initialFilter.scope, .notesOnly)
         XCTAssertEqual(launch.initialFilter.searchQuery, "permit")
         XCTAssertEqual(launch.initialSort, .dueDate)
+
+        XCTAssertEqual(
+            TodoLinkParser.parseLaunch(rawQuery: "scope=contacts", label: nil).initialFilter.scope,
+            .contactsOnly
+        )
+        XCTAssertEqual(
+            TodoLinkParser.parseLaunch(rawQuery: "scope=crm", label: nil).initialFilter.scope,
+            .folder("crm")
+        )
     }
 
     func testURLRoundTripPreservesQueryAndLabel() throws {

@@ -504,7 +504,7 @@ struct WorkspaceRootView: View {
     private func openEntry(_ selectedPath: String) {
         if usesSidebarNavigation {
             pendingAutoFocusPath = nil
-            if WorkspacePath.isCRMPath(selectedPath) {
+            if store.index.isContact(path: selectedPath) {
                 contactsNavPath = [.file(path: selectedPath, autoFocus: false)]
                 navigateSidebar(to: .contacts)
             } else if selectedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
@@ -515,7 +515,7 @@ struct WorkspaceRootView: View {
             }
             return
         }
-        if WorkspacePath.isCRMPath(selectedPath) {
+        if store.index.isContact(path: selectedPath) {
             contactsNavPath = [.file(path: selectedPath, autoFocus: false)]
             selectedTab = .contacts
             return
@@ -805,7 +805,7 @@ struct WorkspaceDocumentScreen: View {
             && !(path.map { store.exists($0) || store.didFailSave($0) } ?? false)
         _activePath = State(initialValue: isUnwrittenSubNote ? nil : path)
         _draftBody = State(initialValue: pendingSubNote?.initialBody ?? "")
-        _showsProperties = State(initialValue: path.map { WorkspacePath.isCRMPath($0) } ?? false)
+        _showsProperties = State(initialValue: path.map { NoteDocument(store.text(for: $0)).isContact } ?? false)
     }
 
     private var canCapturePhotoWithCamera: Bool {
@@ -846,8 +846,8 @@ struct WorkspaceDocumentScreen: View {
     }
 
     private var isContact: Bool {
-        guard let activePath else { return false }
-        return WorkspacePath.isCRMPath(activePath)
+        guard activePath != nil else { return false }
+        return NoteDocument(currentSource).isContact
     }
 
     private var currentDirectory: String {

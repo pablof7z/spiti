@@ -360,7 +360,7 @@ struct WorkspaceSplitView: View {
             detailNavPath.append(destination)
         case .file(let path, let autoFocus, nil):
             pendingAutoFocusPath = autoFocus ? path : nil
-            if WorkspacePath.isCRMPath(path) {
+            if store.index.isContact(path: path) {
                 contactsNavPath = [.file(path: path, autoFocus: autoFocus)]
                 onSelectHistoryTarget(.contacts)
             } else if path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {

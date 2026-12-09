@@ -377,8 +377,7 @@ enum WorkspaceTodoExtractor {
                 title: group.title,
                 count: group.items.count
             ))
-            if let folder = group.topLevelFolder,
-               folder.caseInsensitiveCompare(WorkspacePath.crmDirectory) != .orderedSame {
+            if !group.isContact, let folder = group.topLevelFolder {
                 folderSet.insert(folder)
             }
             for item in group.items {

@@ -557,7 +557,7 @@ enum WorkspaceFilterQueryParser {
                 switch rawValue.lowercased() {
                 case "notes", "notesonly":
                     filter.scope = .notesOnly
-                case "contacts", "contactsonly", "crm":
+                case "contacts", "contactsonly":
                     filter.scope = .contactsOnly
                 case "all":
                     filter.scope = .all

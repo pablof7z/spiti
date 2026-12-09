@@ -25,7 +25,7 @@ final class CalendarTests: XCTestCase {
                 "bills/electric.md",
                 "trips/kalymnos.md",
                 "meetings/plumber.md",
-                "crm/maria.md",
+                "contacts/maria.md",
                 "notes/undated.md",
                 "notes/malformed.md",
             ],
@@ -68,9 +68,10 @@ final class CalendarTests: XCTestCase {
                     # Plumber Visit
                     Kitchen sink inspection #home
                     """
-                case "crm/maria.md":
+                case "contacts/maria.md":
                     return """
                     ---
+                    type: contact
                     due: 2026-12-16
                     "role": "Plumber"
                     ---
@@ -104,7 +105,7 @@ final class CalendarTests: XCTestCase {
             "trips/kalymnos.md#due",
             "trips/kalymnos.md#date-range",
             "meetings/plumber.md#date-range",
-            "crm/maria.md#due",
+            "contacts/maria.md#due",
         ]))
 
         let play = items.first { $0.id == "events/school-play.md#date" }!
@@ -254,7 +255,7 @@ final class CalendarTests: XCTestCase {
         let now = date(2026, 12, 12)
 
         let index = WorkspaceIndex.build(
-            paths: ["projects/kitchen.md", "trips/ferry.md", "crm/maria.md"],
+            paths: ["projects/kitchen.md", "trips/ferry.md", "people/maria.md", "crm/regular-note.md"],
             textForPath: { path in
                 switch path {
                 case "projects/kitchen.md":
@@ -276,13 +277,22 @@ final class CalendarTests: XCTestCase {
                     # Ferry Booking
                     - [ ] Print tickets #travel
                     """
-                case "crm/maria.md":
+                case "people/maria.md":
                     return """
                     ---
+                    type: contact
                     due: 2026-12-14
                     ---
                     # Maria Plumber
                     - [ ] Confirm pipe quote #home
+                    """
+                case "crm/regular-note.md":
+                    return """
+                    ---
+                    date: 2026-12-18
+                    ---
+                    # Regular CRM Folder Note
+                    - [ ] Review binder
                     """
                 default:
                     return ""
@@ -308,10 +318,14 @@ final class CalendarTests: XCTestCase {
         XCTAssertEqual(index.calendar.filtered(by: overdueFilter, now: now, calendar: calendar).map(\.pagePath), ["projects/kitchen.md"])
         XCTAssertEqual(index.todos.filteredAndSorted(filter: overdueFilter, sort: .mostRecent, now: now, calendar: calendar).map(\.pagePath), ["projects/kitchen.md"])
 
-        // Contacts only scope
+        // Contacts only scope matches type: contact anywhere and ignores non-contact files under crm/
         let contactsFilter = WorkspaceFilterState(scope: .contactsOnly)
-        XCTAssertEqual(index.calendar.filtered(by: contactsFilter, now: now, calendar: calendar).map(\.pagePath), ["crm/maria.md"])
-        XCTAssertEqual(index.todos.filteredAndSorted(filter: contactsFilter, sort: .mostRecent, now: now, calendar: calendar).map(\.pagePath), ["crm/maria.md"])
+        XCTAssertEqual(index.calendar.filtered(by: contactsFilter, now: now, calendar: calendar).map(\.pagePath), ["people/maria.md"])
+        XCTAssertEqual(index.todos.filteredAndSorted(filter: contactsFilter, sort: .mostRecent, now: now, calendar: calendar).map(\.pagePath), ["people/maria.md"])
+
+        // Folder facets omit contact-only folders and include non-contact crm/ folder
+        XCTAssertEqual(index.calendar.facets.folders, ["crm", "projects", "trips"])
+        XCTAssertEqual(index.todos.facets.folders, ["crm", "projects", "trips"])
 
         // Typo-tolerant search
         let typoFilter = WorkspaceFilterState(searchQuery: "kitchn")

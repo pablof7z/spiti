@@ -241,12 +241,19 @@ final class PageOutlineTests: XCTestCase {
 
     func testDuplicateSiblingTitlesAllocateUniquePathsAndSkipInvalidTargets() {
         let rootPath = "README.md"
-        let files = [rootPath: "# Home\n"]
+        let files: [String: String] = [
+            rootPath: "# Home\n\n* [Alex](people/alex.md)\n* [CRM Note](crm/plan.md)\n",
+            "people/alex.md": "---\ntype: contact\n---\n# Alex\nContact body stays untouched\n",
+            "crm/plan.md": "# CRM Note\nNon-contact under crm/ hydrates normally\n",
+        ]
         let snapshot = PageOutlineEngine.hydrate(
             rootPath: rootPath,
             existingPaths: Set(files.keys),
             textForPath: { files[$0] ?? "" }
         )
+
+        XCTAssertFalse(snapshot.initialBuffer.contains("Contact body stays untouched"))
+        XCTAssertTrue(snapshot.initialBuffer.contains("Non-contact under crm/ hydrates normally"))
 
         let outline = """
         # Home
@@ -257,8 +264,10 @@ final class PageOutlineTests: XCTestCase {
           Second notes body
         * [Apple](https://apple.com)
           External link child stays inline
-        * [Alex](crm/alex.md)
-          CRM link child stays inline
+        * [Alex](people/alex.md)
+          Contact link child stays inline
+        * [CRM Note](crm/plan.md)
+          Updated non-contact CRM folder body
         * 
           Empty bullet child stays inline
         """
@@ -274,7 +283,9 @@ final class PageOutlineTests: XCTestCase {
         XCTAssertTrue(plan.writes[rootPath]?.contains("* [Notes](notes.md)") == true)
         XCTAssertTrue(plan.writes[rootPath]?.contains("* [Notes](notes-2.md)") == true)
         XCTAssertTrue(plan.writes[rootPath]?.contains("* [Apple](https://apple.com)\n  External link child stays inline") == true)
-        XCTAssertTrue(plan.writes[rootPath]?.contains("* [Alex](crm/alex.md)\n  CRM link child stays inline") == true)
+        XCTAssertTrue(plan.writes[rootPath]?.contains("* [Alex](people/alex.md)\n  Contact link child stays inline") == true)
+        XCTAssertNil(plan.writes["people/alex.md"])
+        XCTAssertTrue(plan.writes["crm/plan.md"]?.contains("Updated non-contact CRM folder body") == true)
     }
 
     // MARK: - User Story 2: Round-Trip Hydration, Frontmatter, Renames, Cycles

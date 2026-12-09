@@ -92,22 +92,35 @@ enum WorkspaceHashtags {
 struct WorkspaceIndex {
     let entries: [WorkspaceEntrySummary]
     let allTags: [WorkspaceTagSummary]
-    let crmTags: [WorkspaceTagSummary]
+    let contactTags: [WorkspaceTagSummary]
     let todos: WorkspaceTodoSnapshot
     let calendar: WorkspaceCalendarSnapshot
+    private let entriesByLowerPath: [String: WorkspaceEntrySummary]
 
     init(
         entries: [WorkspaceEntrySummary],
         allTags: [WorkspaceTagSummary],
-        crmTags: [WorkspaceTagSummary],
+        contactTags: [WorkspaceTagSummary],
         todos: WorkspaceTodoSnapshot = .empty,
         calendar: WorkspaceCalendarSnapshot = .empty
     ) {
         self.entries = entries
         self.allTags = allTags
-        self.crmTags = crmTags
+        self.contactTags = contactTags
         self.todos = todos
         self.calendar = calendar
+        self.entriesByLowerPath = Dictionary(
+            entries.map { ($0.path.lowercased(), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+
+    func entry(forPath path: String) -> WorkspaceEntrySummary? {
+        entriesByLowerPath[path.lowercased()]
+    }
+
+    func isContact(path: String) -> Bool {
+        entry(forPath: path)?.isContact ?? false
     }
 
     var iconsByPath: [String: String] {
@@ -123,7 +136,7 @@ struct WorkspaceIndex {
     ) -> WorkspaceIndex {
         var summaries: [WorkspaceEntrySummary] = []
         var globalTagCounts: [String: Int] = [:]
-        var crmTagCounts: [String: Int] = [:]
+        var contactTagCounts: [String: Int] = [:]
         var todoGroups: [WorkspaceTodoPageGroup] = []
         var todoFallbackNames: [UUID: String] = [:]
         var calendarItems: [WorkspaceCalendarItem] = []
@@ -138,13 +151,13 @@ struct WorkspaceIndex {
             let title = noteSummary.isUntitled ? fallbackTitle : noteSummary.title
             let preview = Self.twoLinePreview(from: body, omittingTitle: noteSummary.isUntitled ? nil : noteSummary.title)
             let tags = WorkspaceHashtags.extract(from: body)
-            let isContact = WorkspacePath.isCRMPath(path)
+            let isContact = document.isContact
             let dir = WorkspacePath.parentDirectory(of: path)
 
             for tag in tags {
                 globalTagCounts[tag, default: 0] += 1
                 if isContact {
-                    crmTagCounts[tag, default: 0] += 1
+                    contactTagCounts[tag, default: 0] += 1
                 }
             }
 
@@ -195,13 +208,13 @@ struct WorkspaceIndex {
         let allTags = globalTagCounts
             .map { WorkspaceTagSummary(tag: $0.key, count: $0.value) }
             .sorted { ($0.count, $1.tag) > ($1.count, $0.tag) }
-        let crmTags = crmTagCounts
+        let contactTags = contactTagCounts
             .map { WorkspaceTagSummary(tag: $0.key, count: $0.value) }
             .sorted { ($0.count, $1.tag) > ($1.count, $0.tag) }
         let todos = WorkspaceTodoExtractor.buildSnapshot(groups: todoGroups, fallbackNames: todoFallbackNames)
         let calendar = WorkspaceCalendarExtractor.buildSnapshot(items: calendarItems, fallbackNames: calendarFallbackNames)
 
-        return WorkspaceIndex(entries: summaries, allTags: allTags, crmTags: crmTags, todos: todos, calendar: calendar)
+        return WorkspaceIndex(entries: summaries, allTags: allTags, contactTags: contactTags, todos: todos, calendar: calendar)
     }
 
     func upcomingDueItems(
@@ -235,14 +248,12 @@ struct WorkspaceIndex {
     func recentItems(
         limit: Int = 30,
         excludingPinned: Bool = false,
-        excludingCRM: Bool = false
+        excludingContacts: Bool = false
     ) -> [WorkspaceEntrySummary] {
         entries
             .filter { entry in
                 if excludingPinned && entry.isPinned { return false }
-                if excludingCRM && (entry.isContact || entry.path.lowercased().hasPrefix("\(WorkspacePath.crmDirectory)/")) {
-                    return false
-                }
+                if excludingContacts && entry.isContact { return false }
                 return true
             }
             .sorted { lhs, rhs in
@@ -261,14 +272,14 @@ struct WorkspaceIndex {
 
     /// Direct child files in the companion directory of a note (sorted by most recent activity),
     /// omitting any file already linked inside `body`.
-    /// - For `README.md` -> sibling files in `/` and `<subdir>/README.md` (excluding `/crm/`).
+    /// - For `README.md` -> sibling files in `/` and `<subdir>/README.md` (excluding contacts).
     /// - For `trips/README.md` -> sibling files in `trips/` and `trips/<subdir>/README.md`.
     /// - For `something.md` -> child files in `something/` and `something/<subdir>/README.md`.
     func directoryCards(
         forDocumentPath documentPath: String,
         excludingLinkedInBody body: String? = nil
     ) -> [WorkspaceEntrySummary] {
-        guard !WorkspacePath.isCRMPath(documentPath) else { return [] }
+        guard !isContact(path: documentPath) else { return [] }
         let dir = WorkspacePath.companionDirectory(for: documentPath)
         let lowerPaths = Set(entries.map { $0.path.lowercased() })
         let linkedLowerPaths: Set<String> = body.map {
@@ -285,8 +296,7 @@ struct WorkspaceIndex {
                 }
                 if WorkspacePath.isReadme(entry.path) {
                     let grandParent = WorkspacePath.parentDirectory(of: parent)
-                    if grandParent.caseInsensitiveCompare(dir) == .orderedSame,
-                       parent.caseInsensitiveCompare(WorkspacePath.crmDirectory) != .orderedSame {
+                    if grandParent.caseInsensitiveCompare(dir) == .orderedSame {
                         if lowerPaths.contains("\(parent.lowercased()).md") {
                             return false
                         }

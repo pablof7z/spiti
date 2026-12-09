@@ -91,7 +91,7 @@ enum EmbeddedWidgetItemType: String, CaseIterable, Identifiable, Hashable {
             return .notes
         case "todo", "todos", "checkbox", "checkboxes", "task", "tasks", "checklist":
             return .todos
-        case "contact", "contacts", "crm", "people":
+        case "contact", "contacts", "people":
             return .contacts
         case "all", "any":
             return .all
@@ -457,7 +457,7 @@ enum EmbeddedWidgetEvaluator {
         case .pinned:
             let includeContacts = block.config.includeContacts ?? true
             results = index.pinnedItems.filter { entry in
-                if !includeContacts && isContactEntry(entry) { return false }
+                if !includeContacts && entry.isContact { return false }
                 return true
             }
             if let pathFilter {
@@ -484,10 +484,10 @@ enum EmbeddedWidgetEvaluator {
             results = index.recentItems(
                 limit: max(index.entries.count, limit + 5),
                 excludingPinned: excludePinned,
-                excludingCRM: !includeContacts
+                excludingContacts: !includeContacts
             )
             if itemType == .contacts {
-                results = results.filter { isContactEntry($0) }
+                results = results.filter(\.isContact)
             }
             if let hostingPath, !hostingPath.isEmpty {
                 results = results.filter { $0.path.caseInsensitiveCompare(hostingPath) != .orderedSame }
@@ -507,7 +507,7 @@ enum EmbeddedWidgetEvaluator {
             let limit = block.config.limit ?? 10
             results = index.upcomingDueItems(withinDays: days, now: now).filter { entry in
                 if excludePinned && entry.isPinned { return false }
-                if !includeContacts && isContactEntry(entry) { return false }
+                if !includeContacts && entry.isContact { return false }
                 return true
             }
             if let pathFilter {
@@ -773,15 +773,11 @@ enum EmbeddedWidgetEvaluator {
     }
 
     private static func folderDisplayName(for path: String, isContact: Bool) -> String {
-        if isContact || path.lowercased().hasPrefix("\(WorkspacePath.crmDirectory)/") {
+        if isContact {
             return "Contacts"
         }
         let dir = WorkspacePath.parentDirectory(of: path)
         if dir.isEmpty { return "Home" }
         return dir
-    }
-
-    private static func isContactEntry(_ entry: WorkspaceEntrySummary) -> Bool {
-        entry.isContact || entry.path.lowercased().hasPrefix("\(WorkspacePath.crmDirectory)/")
     }
 }

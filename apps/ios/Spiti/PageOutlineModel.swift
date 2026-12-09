@@ -94,8 +94,14 @@ enum PageOutlineEngine {
                       depth < maxDepth,
                       let resolved = WorkspacePath.resolveLink(rawTarget, from: ownerPath),
                       let canonicalChild = canonicalByLower[resolved.lowercased()],
-                      !WorkspacePath.isCRMPath(canonicalChild),
                       !visited.contains(canonicalChild.lowercased()) else {
+                    output.append(line.rawText)
+                    continue
+                }
+
+                let childSource = textForPath(canonicalChild)
+                let childDoc = NoteDocument(childSource)
+                guard !childDoc.isContact else {
                     output.append(line.rawText)
                     continue
                 }
@@ -104,9 +110,8 @@ enum PageOutlineEngine {
                 let rawKey = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 rawTargetCounts[rawKey, default: []].insert(canonicalChild)
 
-                let childSource = textForPath(canonicalChild)
                 originalSources[canonicalChild] = childSource
-                let childBody = NoteDocument(childSource).body
+                let childBody = childDoc.body
                 let hadTrailingNewline = childBody.hasSuffix("\n")
                 let childLinesRaw = splitLinesPreservingStructure(childBody)
 
@@ -317,7 +322,7 @@ enum PageOutlineEngine {
                 // Case 1: Leaf list item (no indented descendants)
                 if !hasChildren {
                     if let targetPath = resolvedExisting,
-                       !WorkspacePath.isCRMPath(targetPath) {
+                       !NoteDocument(textForPath(targetPath)).isContact {
                         let lower = targetPath.lowercased()
                         if let hydrated = snapshot.hydratedPages[lower],
                            hydrated.hadHydratedBody,
@@ -355,7 +360,7 @@ enum PageOutlineEngine {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 let isInvalidTarget = plainTitle.isEmpty
                     || item.isExternalLink
-                    || (resolvedExisting.map(WorkspacePath.isCRMPath) ?? false)
+                    || (resolvedExisting.map { NoteDocument(textForPath($0)).isContact } ?? false)
 
                 if isInvalidTarget {
                     output.append(line.rawText)

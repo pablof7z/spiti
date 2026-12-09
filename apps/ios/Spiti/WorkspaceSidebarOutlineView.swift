@@ -298,7 +298,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             case .note(let path):
                 stillMatchesSelection = pinnedPath.caseInsensitiveCompare(path) == .orderedSame
             case .contacts:
-                stillMatchesSelection = WorkspacePath.isCRMPath(pinnedPath)
+                stillMatchesSelection = pinnedByPath[pinnedPath]?.isContact == true
             case .calendar, .todos, .search, .newDraft, .none:
                 stillMatchesSelection = false
             }
@@ -826,8 +826,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             return .todos
         case .contacts:
             if let pinnedPath = lastSelectedPinnedPath,
-               WorkspacePath.isCRMPath(pinnedPath),
-               pinnedByPath[pinnedPath] != nil {
+               pinnedByPath[pinnedPath]?.isContact == true {
                 return .pinned(pinnedPath)
             }
             return .contacts

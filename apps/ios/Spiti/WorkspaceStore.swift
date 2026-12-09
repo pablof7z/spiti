@@ -48,7 +48,7 @@ final class WorkspaceStore: ObservableObject {
     private var fileConflicts: Set<String> = []
     private var failedLinkSaves: [String: (String) -> Void] = [:]
     private var cachedIndexTick = -1
-    private var cachedIndex = WorkspaceIndex(entries: [], allTags: [], crmTags: [])
+    private var cachedIndex = WorkspaceIndex(entries: [], allTags: [], contactTags: [])
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     private var reviewRoster: HouseholdRoster?
     private var reviewModifiedAtOverrides: [String: Date] = [:]
@@ -593,17 +593,21 @@ final class WorkspaceStore: ObservableObject {
         email: String = "",
         role: String = "",
         address: String = "",
-        notes bodyNotes: String = ""
+        notes bodyNotes: String = "",
+        inDirectory directory: String = "contacts"
     ) -> String {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveName = trimmedName.isEmpty ? "New Contact" : trimmedName
-        let candidate = availablePath(inDirectory: WorkspacePath.crmDirectory, slug: WorkspacePath.slugify(effectiveName))
+        let candidate = availablePath(inDirectory: directory, slug: WorkspacePath.slugify(effectiveName))
         var body = "# \(effectiveName)\n"
         let trimmedNotes = bodyNotes.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedNotes.isEmpty {
             body += "\n\(trimmedNotes)\n"
         }
         var content = body
+        if let withType = try? NoteDocument(content).settingType("contact") {
+            content = withType
+        }
         if let creator = roster?.currentMember,
            let withCreator = try? NoteDocument(content).settingPerson(.createdBy, reference: creator.reference) {
             content = withCreator

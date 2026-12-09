@@ -7,12 +7,12 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         let fixtures = [
             "README.md": "---\npinned: true\n---\n# Household",
             "build/README.md": "---\nicon: 🏗️\npinned: true\n---\n# House Construction",
-            "crm/casey.md": "---\nicon: 👤\npinned: true\n---\n# Casey",
+            "people/casey.md": "---\ntype: contact\nicon: 👤\npinned: true\n---\n# Casey",
             "build/permits.md": "---\nicon: 📦\n---\n# Permits",
         ]
         let index = WorkspaceIndex.build(paths: Array(fixtures.keys), textForPath: { fixtures[$0] ?? "" },
                                          modifiedAtForPath: { _ in .distantPast })
-        XCTAssertEqual(Set(index.pinnedItems.map(\.path)), ["README.md", "build/README.md", "crm/casey.md"])
+        XCTAssertEqual(Set(index.pinnedItems.map(\.path)), ["README.md", "build/README.md", "people/casey.md"])
         XCTAssertEqual(index.recentItems(excludingPinned: true).map(\.path), ["build/permits.md"])
         XCTAssertEqual(index.contacts.first?.icon, "👤")
         let directory = try XCTUnwrap(WorkspaceSidebarTree.build(from: index.entries).first)
@@ -40,11 +40,12 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         )
     }
 
-    func testBuildsNestedFoldersAndCompanionNoteHierarchyAndExcludesRootAndCRM() {
+    func testBuildsNestedFoldersAndCompanionNoteHierarchyAndExcludesRootAndContacts() {
         let entries = [
             makeEntry(path: "README.md", title: "Household Home"),
-            makeEntry(path: "crm/maria-garcia.md", title: "Maria Garcia", isContact: true),
-            makeEntry(path: "crm/README.md", title: "Contacts"),
+            makeEntry(path: "contacts/maria-garcia.md", title: "Maria Garcia", isContact: true),
+            makeEntry(path: "projects/plumber.md", title: "Local Plumber", isContact: true),
+            makeEntry(path: "crm/README.md", title: "CRM Notes"),
             makeEntry(path: "projects/README.md", title: "Projects"),
             makeEntry(path: "projects/project-1.md", title: "Project 1"),
             makeEntry(path: "something-else.md", title: "Something else"),
@@ -54,9 +55,13 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
         let tree = WorkspaceSidebarTree.build(from: entries)
 
-        XCTAssertEqual(tree.map(\.title), ["Projects", "Something else"])
+        XCTAssertEqual(tree.map(\.title), ["CRM Notes", "Projects", "Something else"])
 
-        let projects = tree[0]
+        let crmFolder = tree[0]
+        XCTAssertTrue(crmFolder.isDirectory)
+        XCTAssertEqual(crmFolder.notePath, "crm/README.md")
+
+        let projects = tree[1]
         XCTAssertTrue(projects.isDirectory)
         XCTAssertEqual(projects.notePath, "projects/README.md")
         XCTAssertEqual(projects.childDirectory, "projects")
@@ -64,7 +69,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(projects.children?.first?.notePath, "projects/project-1.md")
         XCTAssertNil(projects.children?.first?.children)
 
-        let somethingElse = tree[1]
+        let somethingElse = tree[2]
         XCTAssertFalse(somethingElse.isDirectory)
         XCTAssertEqual(somethingElse.notePath, "something-else.md")
         XCTAssertEqual(somethingElse.childDirectory, "something-else")
@@ -119,9 +124,9 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             makeEntry(path: "house-construction/excavation-calls.md", title: "Excavation calls"),
             makeEntry(path: "house-construction/permits.md", title: "Permits"),
             makeEntry(path: "trips/README.md", title: "Trips"),
-            makeEntry(path: "crm/maria-garcia.md", title: "Maria Garcia", isContact: true),
+            makeEntry(path: "contacts/maria-garcia.md", title: "Maria Garcia", isContact: true),
         ]
-        let index = WorkspaceIndex(entries: entries, allTags: [], crmTags: [])
+        let index = WorkspaceIndex(entries: entries, allTags: [], contactTags: [])
 
         let hierarchy = WorkspaceSidebarTree.navigationHierarchy(
             forPath: "house-construction/excavation-calls.md",
@@ -155,10 +160,10 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             makeEntry(path: "3.md", title: "Kitchen renovation"),
             makeEntry(path: "house-construction.md", title: "House construction"),
             makeEntry(path: "house-construction/excavation-calls.md", title: "Excavation calls"),
-            makeEntry(path: "crm/dr-patel.md", title: "Dr. Patel", isContact: true),
-            makeEntry(path: "crm/maria-garcia.md", title: "Maria Garcia", isContact: true),
+            makeEntry(path: "people/dr-patel.md", title: "Dr. Patel", isContact: true),
+            makeEntry(path: "projects/maria-garcia.md", title: "Maria Garcia", isContact: true),
         ]
-        let index = WorkspaceIndex(entries: entries, allTags: [], crmTags: [])
+        let index = WorkspaceIndex(entries: entries, allTags: [], contactTags: [])
 
         // Root README has neither parents nor siblings
         let rootHierarchy = WorkspaceSidebarTree.navigationHierarchy(
@@ -204,15 +209,15 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(draftHierarchy.siblings.map(\.title), ["Excavation calls"])
         XCTAssertTrue(draftHierarchy.showsSiblings)
 
-        // Contact lists Contacts root as parent and other contacts as siblings
+        // Contact lists Contacts root as parent and other contacts as siblings regardless of path
         let contactHierarchy = WorkspaceSidebarTree.navigationHierarchy(
-            forPath: "crm/maria-garcia.md",
+            forPath: "projects/maria-garcia.md",
             draftDirectory: nil,
             in: index
         )
         XCTAssertEqual(contactHierarchy.parents.map(\.target), [.contactsRoot])
         XCTAssertEqual(contactHierarchy.siblings.map(\.title), ["Dr. Patel", "Maria Garcia"])
-        XCTAssertEqual(contactHierarchy.siblings.filter(\.isCurrent).map(\.target), [.note(path: "crm/maria-garcia.md")])
+        XCTAssertEqual(contactHierarchy.siblings.filter(\.isCurrent).map(\.target), [.note(path: "projects/maria-garcia.md")])
     }
 
     func testClassifiesIconsByNoteContent() {
@@ -269,9 +274,20 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             * item 1
             - item 2
             """,
+            "contacts-list.md": """
+            # Handy people
+            - [Alex](people/alex.md)
+            - [Maria](maria.md)
+            """,
+            "people/alex.md": "---\ntype: contact\n---\n# Alex\n",
+            "maria.md": "---\ntype: contact\n---\n# Maria\n",
         ]
         let entries = contents.keys.sorted().map { path in
-            makeEntry(path: path, title: WorkspacePath.displayName(for: path))
+            makeEntry(
+                path: path,
+                title: WorkspacePath.displayName(for: path),
+                isContact: NoteDocument(contents[path] ?? "").isContact
+            )
         }
 
         let tree = WorkspaceSidebarTree.build(from: entries, textForPath: { contents[$0] ?? "" })
@@ -284,9 +300,11 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(WorkspaceSidebarTree.node(forNotePath: "house/excavation.md", in: tree)?.iconKind, .checklist)
         XCTAssertEqual(WorkspaceSidebarTree.node(forNotePath: "photos.md", in: tree)?.iconKind, .photo)
         XCTAssertEqual(WorkspaceSidebarTree.node(forNotePath: "manual-test.md", in: tree)?.iconKind, .document)
+        // Links to contacts (anywhere in the tree) do not turn a note into a folder hub icon
+        XCTAssertEqual(WorkspaceSidebarTree.node(forNotePath: "contacts-list.md", in: tree)?.iconKind, .document)
     }
 
-    func testCanMoveValidationRejectsSelfDescendantsNoOpsAndCRM() {
+    func testCanMoveValidationRejectsSelfDescendantsAndNoOps() {
         let entries = [
             makeEntry(path: "manual-test.md", title: "Manual test"),
             makeEntry(path: "family.md", title: "Family"),
@@ -300,9 +318,9 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
         XCTAssertTrue(WorkspaceSidebarTree.canMove(node: manual, toDirectory: "family"))
         XCTAssertTrue(WorkspaceSidebarTree.canMove(node: manual, toDirectory: "move"))
+        XCTAssertTrue(WorkspaceSidebarTree.canMove(node: manual, toDirectory: "crm"))
         XCTAssertFalse(WorkspaceSidebarTree.canMove(node: manual, toDirectory: ""))
         XCTAssertFalse(WorkspaceSidebarTree.canMove(node: manual, toDirectory: "manual-test"))
-        XCTAssertFalse(WorkspaceSidebarTree.canMove(node: manual, toDirectory: "crm"))
 
         XCTAssertFalse(WorkspaceSidebarTree.canMove(node: move, toDirectory: "move"))
         XCTAssertFalse(WorkspaceSidebarTree.canMove(node: move, toDirectory: "move/day"))

@@ -45,8 +45,9 @@ final class TodosTests: XCTestCase {
             - [ ] Ignore tilde fence checkbox
             ~~~
             """,
-            "crm/maria-garcia.md": """
+            "contacts/maria-garcia.md": """
             ---
+            type: contact
             "role": "Plumber"
             ---
             # Maria Garcia
@@ -87,7 +88,7 @@ final class TodosTests: XCTestCase {
         XCTAssertEqual(homeGroup.items[2].displayText, "Plus marker task")
         XCTAssertEqual(homeGroup.items[2].occurrenceIndex, 2)
 
-        let contactGroup = try! XCTUnwrap(index.todos.groups.first(where: { $0.pagePath == "crm/maria-garcia.md" }))
+        let contactGroup = try! XCTUnwrap(index.todos.groups.first(where: { $0.pagePath == "contacts/maria-garcia.md" }))
         XCTAssertTrue(contactGroup.isContact)
         XCTAssertEqual(contactGroup.items.map(\.displayText), ["Confirm invoice #plumber"])
     }
@@ -171,8 +172,9 @@ final class TodosTests: XCTestCase {
             - [ ] Book cabin for \(caseyRef) #travel
             - [ ] Pack passports
             """,
-            "crm/maria.md": """
+            "contacts/maria.md": """
             ---
+            type: contact
             "role": "Plumber"
             ---
             # Maria Garcia
@@ -216,7 +218,7 @@ final class TodosTests: XCTestCase {
         f.selectedTag = "home"
         XCTAssertEqual(
             index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar).map(\.pagePath),
-            ["projects/kitchen.md", "crm/maria.md"]
+            ["projects/kitchen.md", "contacts/maria.md"]
         )
 
         // 4. Person filter (Assigned to, inline mention, and Unassigned)
@@ -233,7 +235,7 @@ final class TodosTests: XCTestCase {
 
         f.person = .unassigned
         let unassignedRes = index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar)
-        XCTAssertEqual(unassignedRes.map(\.pagePath), ["crm/maria.md", "trips/ferry.md"])
+        XCTAssertEqual(unassignedRes.map(\.pagePath), ["contacts/maria.md", "trips/ferry.md"])
         XCTAssertEqual(unassignedRes.last?.items.map(\.displayText), ["Pack passports"])
 
         // 5. Scope filters (Notes, Contacts, Folder, Page)
@@ -241,7 +243,7 @@ final class TodosTests: XCTestCase {
         f.scope = .contactsOnly
         XCTAssertEqual(
             index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar).map(\.pagePath),
-            ["crm/maria.md"]
+            ["contacts/maria.md"]
         )
         f.scope = .folder("projects")
         XCTAssertEqual(

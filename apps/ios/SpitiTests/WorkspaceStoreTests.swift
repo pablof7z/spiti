@@ -26,7 +26,8 @@ final class WorkspaceStoreTests: XCTestCase {
         let files = [
             "trips/family.md": "Family\nPacking list\nTrain times\n- [ ] Book **Olimpia** tickets #travel",
             "local.md": "Olympia",
-            "crm/travel-office.md": "---\nrole: Travel agent\n---\nRail office\nOlimpia tickets #travel",
+            "people/travel-office.md": "---\ntype: contact\nrole: Travel agent\n---\nRail office\nOlimpia tickets #travel",
+            "crm/plain-note.md": "---\nrole: Travel agent\n---\nPlain note under crm/ about Olimpia tickets",
             "other.md": "Other\nOlympics\nCab",
         ]
         let index = WorkspaceIndex.build(
@@ -39,14 +40,14 @@ final class WorkspaceStoreTests: XCTestCase {
             index.search(query: query, selectedTag: tag, contactsOnly: contactsOnly) { files[$0, default: ""] }.map(\.path)
         }
 
-        XCTAssertEqual(search("Olympia"), ["local.md", "trips/family.md", "crm/travel-office.md"])
+        XCTAssertEqual(search("Olympia"), ["local.md", "trips/family.md", "crm/plain-note.md", "people/travel-office.md"])
         for query in ["Olmpia tickets", "Olimppia tickets", "Olipmia tickets", "Olympia tickets"] {
-            XCTAssertEqual(search(query), ["trips/family.md", "crm/travel-office.md"], query)
+            XCTAssertEqual(search(query), ["trips/family.md", "crm/plain-note.md", "people/travel-office.md"], query)
         }
-        XCTAssertEqual(search("Olympia tickets", contactsOnly: true), ["crm/travel-office.md"])
-        XCTAssertEqual(search("trvael agent", contactsOnly: true), ["crm/travel-office.md"])
-        XCTAssertEqual(search("Olympia", tag: "travel"), ["trips/family.md", "crm/travel-office.md"])
-        XCTAssertEqual(search("#trav"), ["trips/family.md", "crm/travel-office.md"])
+        XCTAssertEqual(search("Olympia tickets", contactsOnly: true), ["people/travel-office.md"])
+        XCTAssertEqual(search("trvael agent", contactsOnly: true), ["people/travel-office.md"])
+        XCTAssertEqual(search("Olympia", tag: "travel"), ["trips/family.md", "people/travel-office.md"])
+        XCTAssertEqual(search("#trav"), ["trips/family.md", "people/travel-office.md"])
         XCTAssertTrue(search("#trvael").isEmpty)
         XCTAssertTrue(search("Olympia ticktes").isEmpty)
         XCTAssertTrue(search("Olyx").isEmpty)

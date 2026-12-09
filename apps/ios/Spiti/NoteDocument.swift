@@ -397,6 +397,37 @@ struct NoteDocument {
         return (row.value ?? Self.extractRawValue(from: row.line.text))?.lowercased() == "true"
     }
 
+    var noteType: String? {
+        guard let row = rows.first(where: { $0.id == "type" }) else { return nil }
+        if let value = row.value {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        guard let raw = Self.extractRawValue(from: row.line.text) else { return nil }
+        let unquoted: String
+        if raw.count >= 2 && ((raw.first == "\"" && raw.last == "\"") || (raw.first == "'" && raw.last == "'")) {
+            unquoted = String(raw.dropFirst().dropLast())
+        } else {
+            unquoted = raw
+        }
+        let trimmed = unquoted.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    var isContact: Bool {
+        noteType?.lowercased() == "contact"
+    }
+
+    func settingType(_ type: String?) throws -> String {
+        let trimmed = type?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawValue = (trimmed?.isEmpty == false) ? trimmed : nil
+        let previous = rows.first { $0.id == "type" }?.key
+        if let rawValue, Self.parseValue(rawValue) == rawValue {
+            return try changingRawScalarProperty(key: previous ?? "type", rawValue: rawValue, replacingKey: previous)
+        }
+        return try changingProperty(key: previous ?? "type", value: rawValue, replacingKey: previous)
+    }
+
     static func isEmoji(_ value: String) -> Bool {
         value.count == 1 && value.unicodeScalars.contains {
             $0.properties.isEmojiPresentation || $0 == "\u{FE0F}" || $0 == "\u{20E3}"

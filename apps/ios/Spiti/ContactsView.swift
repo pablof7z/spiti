@@ -27,7 +27,7 @@ struct ContactsTabView: View {
                     ContentUnavailableView {
                         Label("No Contacts", systemImage: "person.crop.circle")
                     } description: {
-                        Text("Keep household contractors, doctors, teachers, and family in Markdown files under /crm/.")
+                        Text("Keep household contractors, doctors, teachers, and family in Markdown files with frontmatter type: contact.")
                     } actions: {
                         Button("Add Contact") {
                             showingNewContact = true
@@ -105,7 +105,7 @@ struct ContactsTabView: View {
             .searchable(text: $searchQuery, prompt: "Name, phone, role, or #tag")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !index.crmTags.isEmpty || !selectedTags.isEmpty {
+                    if !index.contactTags.isEmpty || !selectedTags.isEmpty {
                         Button {
                             showingTagFilter = true
                         } label: {
@@ -143,7 +143,7 @@ struct ContactsTabView: View {
             .sheet(isPresented: $showingTagFilter) {
                 TagFilterSheet(
                     title: "Filter Contacts",
-                    tags: index.crmTags,
+                    tags: index.contactTags,
                     selectedTags: $selectedTags,
                     tagAccessibilityIDPrefix: "crm-tag-",
                     clearAccessibilityID: "contacts-filter-clear"
@@ -170,7 +170,7 @@ struct ContactsTabView: View {
                         case .contactsRoot:
                             navPath = []
                         case .note(let path):
-                            if WorkspacePath.isCRMPath(path) {
+                            if store.index.isContact(path: path) {
                                 navPath = [.file(path: path, autoFocus: false)]
                             } else {
                                 navPath.append(.file(path: path, autoFocus: false))

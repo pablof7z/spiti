@@ -52,6 +52,31 @@ final class NoteDocumentTests: XCTestCase {
         XCTAssertEqual(NoteDocument(relocked).dueDateString, "2027-01-15")
     }
 
+    func testContactTypeFrontmatterParsesAndUpdatesCleanly() throws {
+        XCTAssertFalse(NoteDocument("# Maria\n").isContact)
+        XCTAssertFalse(NoteDocument("---\ntype: note\n---\n# Maria\n").isContact)
+        XCTAssertFalse(NoteDocument("---\ntype:\n---\n# Maria\n").isContact)
+        XCTAssertFalse(NoteDocument("---\nphone: \"555-0100\"\n---\n# Maria\n").isContact)
+
+        XCTAssertTrue(NoteDocument("---\ntype: contact\n---\n# Maria\n").isContact)
+        XCTAssertTrue(NoteDocument("---\n\"type\": \"contact\"\n---\n# Maria\n").isContact)
+        XCTAssertTrue(NoteDocument("---\ntype: 'contact'\n---\n# Maria\n").isContact)
+        XCTAssertTrue(NoteDocument("---\nType: Contact # household\n---\n# Maria\n").isContact)
+
+        let plain = "# Maria\nPlumber\n"
+        let tagged = try NoteDocument(plain).settingType("contact")
+        XCTAssertEqual(tagged, "---\ntype: contact\n---\n" + plain)
+        let contactDoc = NoteDocument(tagged)
+        XCTAssertTrue(contactDoc.isContact)
+        XCTAssertEqual(contactDoc.noteType, "contact")
+        XCTAssertFalse(contactDoc.hasUnsupportedProperties)
+        XCTAssertEqual(contactDoc.body, plain)
+
+        let cleared = try contactDoc.settingType(nil)
+        XCTAssertEqual(cleared, plain)
+        XCTAssertFalse(NoteDocument(cleared).isContact)
+    }
+
     func testPlainNoteUsesTheWholeBodyAndAcceptsAProperty() throws {
         let body = "Groceries 🥛\r\nMilk\r\n"
         let plain = NoteDocument(body)

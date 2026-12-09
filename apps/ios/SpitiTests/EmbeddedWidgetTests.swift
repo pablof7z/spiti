@@ -78,16 +78,18 @@ final class EmbeddedWidgetTests: XCTestCase {
             "groceries.md": "---\npinned: true\n---\n# Groceries\n- [ ] Milk",
             "projects/project1.md": "# Project 1\nNotes here",
             "projects/project1/sub.md": "---\ndue: 2026-12-09\n---\n# Subtask\nBody",
-            "crm/alice.md": "---\nphone: \"555-0100\"\npinned: true\n---\n# Alice\nPlumber",
-            "crm/bob.md": "---\nphone: \"555-0101\"\n---\n# Bob\nElectrician",
+            "contacts/alice.md": "---\ntype: contact\nphone: \"555-0100\"\npinned: true\n---\n# Alice\nPlumber",
+            "people/bob.md": "---\ntype: contact\nphone: \"555-0101\"\n---\n# Bob\nElectrician",
+            "crm/not-contact.md": "# CRM Folder Note\nNo contact type",
         ]
         let dates: [String: Date] = [
             "README.md": now,
-            "crm/bob.md": now.addingTimeInterval(-10),
+            "people/bob.md": now.addingTimeInterval(-10),
             "projects/project1/sub.md": now.addingTimeInterval(-20),
             "groceries.md": now.addingTimeInterval(-30),
             "projects/project1.md": now.addingTimeInterval(-40),
-            "crm/alice.md": now.addingTimeInterval(-50),
+            "contacts/alice.md": now.addingTimeInterval(-50),
+            "crm/not-contact.md": now.addingTimeInterval(-60),
         ]
 
         let index = WorkspaceIndex.build(
@@ -107,9 +109,10 @@ final class EmbeddedWidgetTests: XCTestCase {
             documentHasPinnedWidget: true,
             now: now
         )
-        XCTAssertEqual(pinnedEntries.map(\.path), ["crm/alice.md", "groceries.md"])
+        XCTAssertEqual(pinnedEntries.map(\.path), ["contacts/alice.md", "groceries.md"])
 
-        // Recent excludes hosting page (README.md), excludes CRM by default, and excludes pinned because pinned widget is on same page
+        // Recent excludes hosting page (README.md), excludes contacts by default (while keeping non-contact notes under crm/),
+        // and excludes pinned because pinned widget is on same page
         let recentEntries = EmbeddedWidgetEvaluator.entries(
             for: blocks[1],
             in: index,
@@ -117,7 +120,7 @@ final class EmbeddedWidgetTests: XCTestCase {
             documentHasPinnedWidget: true,
             now: now
         )
-        XCTAssertEqual(recentEntries.map(\.path), ["projects/project1/sub.md", "projects/project1.md"])
+        XCTAssertEqual(recentEntries.map(\.path), ["projects/project1/sub.md", "projects/project1.md", "crm/not-contact.md"])
 
         // Scoped recent widget with path regex
         let scopedBody = """

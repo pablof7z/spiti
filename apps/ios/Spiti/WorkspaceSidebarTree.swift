@@ -78,12 +78,14 @@ enum WorkspaceSidebarTree {
         textForPath: ((String) -> String)? = nil
     ) -> [WorkspaceSidebarNode] {
         let root = FolderBucket(segment: "", fullDirPath: "")
+        var contactPaths: Set<String> = []
 
         for entry in entries {
-            if entry.isContact { continue }
+            if entry.isContact {
+                contactPaths.insert(entry.path.lowercased())
+                continue
+            }
             if entry.path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame { continue }
-            // Skip any README inside /crm/ too — CRM belongs to Contacts.
-            if entry.path.lowercased().hasPrefix("\(WorkspacePath.crmDirectory)/") { continue }
 
             let parts = entry.path.split(separator: "/").map(String.init)
             guard !parts.isEmpty else { continue }
@@ -110,21 +112,14 @@ enum WorkspaceSidebarTree {
             }
         }
 
-        return buildNodes(in: root, textForPath: textForPath)
+        return buildNodes(in: root, textForPath: textForPath, contactPaths: contactPaths)
     }
 
     static func canMove(node: WorkspaceSidebarNode, toDirectory rawDestination: String) -> Bool {
         if node.notePath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
             return false
         }
-        if WorkspacePath.isCRMPath(node.notePath) {
-            return false
-        }
         let destination = rawDestination.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if destination.lowercased() == WorkspacePath.crmDirectory
-            || destination.lowercased().hasPrefix("\(WorkspacePath.crmDirectory)/") {
-            return false
-        }
         let currentParent: String
         if node.isDirectory {
             currentParent = WorkspacePath.parentDirectory(of: node.childDirectory)
@@ -159,7 +154,8 @@ enum WorkspaceSidebarTree {
         forPath path: String,
         markdown: String?,
         isDirectory: Bool,
-        hasChildren: Bool
+        hasChildren: Bool,
+        contactPaths: Set<String> = []
     ) -> WorkspaceSidebarIconKind {
         guard let markdown else {
             return isDirectory ? .folder : .document
@@ -181,7 +177,7 @@ enum WorkspaceSidebarTree {
             meaningfulCount += 1
             if block.isChecklist {
                 checklistCount += 1
-            } else if isInternalNoteLinkBlock(block, sourcePath: path) {
+            } else if isInternalNoteLinkBlock(block, sourcePath: path, contactPaths: contactPaths) {
                 internalLinkCount += 1
             } else if isImageOnlyLine(trimmed) {
                 imageCount += 1
@@ -223,10 +219,14 @@ enum WorkspaceSidebarTree {
         return hasTag
     }
 
-    private static func isInternalNoteLinkBlock(_ block: MarkdownBlock, sourcePath: String) -> Bool {
+    private static func isInternalNoteLinkBlock(
+        _ block: MarkdownBlock,
+        sourcePath: String,
+        contactPaths: Set<String>
+    ) -> Bool {
         if let target = block.linkTarget, !block.isExternalLink,
            let resolved = WorkspacePath.resolveLink(target, from: sourcePath),
-           !WorkspacePath.isCRMPath(resolved) {
+           !contactPaths.contains(resolved.lowercased()) {
             return true
         }
         let trimmed = block.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -239,14 +239,14 @@ enum WorkspaceSidebarTree {
             let target = ns.substring(with: match.range(at: 2))
             if !WorkspacePath.isExternalURL(target),
                let resolved = WorkspacePath.resolveLink(target, from: sourcePath),
-               !WorkspacePath.isCRMPath(resolved) {
+               !contactPaths.contains(resolved.lowercased()) {
                 linkRanges.append(match.range)
             }
         }
         for match in inlineBareFileLinkRegex.matches(in: trimmed, range: full) {
             let target = ns.substring(with: match.range(at: 1))
             if let resolved = WorkspacePath.resolveLink(target, from: sourcePath),
-               !WorkspacePath.isCRMPath(resolved) {
+               !contactPaths.contains(resolved.lowercased()) {
                 linkRanges.append(match.range)
             }
         }
@@ -303,7 +303,7 @@ enum WorkspaceSidebarTree {
             if activePath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
                 return WorkspaceNavigationHierarchy(parents: [], siblings: [])
             }
-            if WorkspacePath.isCRMPath(activePath) {
+            if index.isContact(path: activePath) {
                 let parent = WorkspaceHierarchyItem(
                     target: .contactsRoot,
                     title: "Contacts",
@@ -442,7 +442,8 @@ enum WorkspaceSidebarTree {
 
     private static func buildNodes(
         in bucket: FolderBucket,
-        textForPath: ((String) -> String)?
+        textForPath: ((String) -> String)?,
+        contactPaths: Set<String>
     ) -> [WorkspaceSidebarNode] {
         var nodes: [WorkspaceSidebarNode] = []
         var absorbedSubfolders: Set<String> = []
@@ -458,7 +459,8 @@ enum WorkspaceSidebarTree {
                         forPath: extraReadme.path,
                         markdown: textForPath?(extraReadme.path),
                         isDirectory: false,
-                        hasChildren: false
+                        hasChildren: false,
+                        contactPaths: contactPaths
                     )
                     childNodes.append(
                         WorkspaceSidebarNode(
@@ -473,7 +475,7 @@ enum WorkspaceSidebarTree {
                         )
                     )
                 }
-                childNodes.append(contentsOf: buildNodes(in: companion, textForPath: textForPath))
+                childNodes.append(contentsOf: buildNodes(in: companion, textForPath: textForPath, contactPaths: contactPaths))
                 childNodes.sort(by: sortNodes)
             }
 
@@ -481,7 +483,8 @@ enum WorkspaceSidebarTree {
                 forPath: leaf.path,
                 markdown: textForPath?(leaf.path),
                 isDirectory: false,
-                hasChildren: !childNodes.isEmpty
+                hasChildren: !childNodes.isEmpty,
+                contactPaths: contactPaths
             )
             nodes.append(
                 WorkspaceSidebarNode(
@@ -498,7 +501,7 @@ enum WorkspaceSidebarTree {
         }
 
         for (key, subfolder) in bucket.subfolders where !absorbedSubfolders.contains(key) {
-            let subChildren = buildNodes(in: subfolder, textForPath: textForPath)
+            let subChildren = buildNodes(in: subfolder, textForPath: textForPath, contactPaths: contactPaths)
             let fallbackReadmePath = "\(subfolder.fullDirPath)/README.md"
             let notePath = subfolder.readmeEntry?.path ?? fallbackReadmePath
             let title = subfolder.readmeEntry?.title ?? WorkspacePath.displayName(for: fallbackReadmePath)
@@ -508,7 +511,8 @@ enum WorkspaceSidebarTree {
                 forPath: notePath,
                 markdown: readmeMarkdown,
                 isDirectory: true,
-                hasChildren: !subChildren.isEmpty
+                hasChildren: !subChildren.isEmpty,
+                contactPaths: contactPaths
             )
 
             nodes.append(

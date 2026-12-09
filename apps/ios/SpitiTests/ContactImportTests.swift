@@ -118,9 +118,11 @@ final class ContactImportTests: XCTestCase {
             address: "165 Davis Street\nHillsborough CA 94010",
             notes: "- Work phone: (415) 555-3695"
         )
-        XCTAssertEqual(firstPath, "crm/kate-bell.md")
+        XCTAssertEqual(firstPath, "contacts/kate-bell.md")
 
         let doc = NoteDocument(store.text(for: firstPath))
+        XCTAssertTrue(doc.isContact)
+        XCTAssertEqual(doc.noteType, "contact")
         XCTAssertEqual(doc.propertyValue(forKey: "phone"), "(555) 564-8583")
         XCTAssertEqual(doc.propertyValue(forKey: "email"), "kate-bell@mac.com")
         XCTAssertEqual(doc.propertyValue(forKey: "role"), "Producer, Creative Consulting")
@@ -130,11 +132,12 @@ final class ContactImportTests: XCTestCase {
 
         // Search indexes the single-line address property automatically
         let matches = store.index.search(query: "Hillsborough", contactsOnly: true) { store.text(for: $0) }
-        XCTAssertEqual(matches.map(\.path), ["crm/kate-bell.md"])
+        XCTAssertEqual(matches.map(\.path), ["contacts/kate-bell.md"])
 
         // Importing a duplicate name creates kate-bell-2.md without overwriting the first contact
         let secondPath = store.createContact(name: "Kate Bell", phone: "+1-555-9999")
-        XCTAssertEqual(secondPath, "crm/kate-bell-2.md")
+        XCTAssertEqual(secondPath, "contacts/kate-bell-2.md")
+        XCTAssertTrue(NoteDocument(store.text(for: secondPath)).isContact)
         XCTAssertEqual(NoteDocument(store.text(for: firstPath)).propertyValue(forKey: "phone"), "(555) 564-8583")
         XCTAssertEqual(NoteDocument(store.text(for: secondPath)).propertyValue(forKey: "phone"), "+1-555-9999")
     }
