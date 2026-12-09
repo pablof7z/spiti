@@ -1054,7 +1054,7 @@ struct WorkspaceDocumentScreen: View {
                         .accessibilityValue(isLocked ? "Locked" : "")
                         .accessibilityIdentifier("note-actions")
                     }
-                    if !isContact && !isDraft {
+                    if !isContact && !isDraft && !isLocked {
                         Button {
                             onNavigate(.newDraft(directory: currentDirectory))
                         } label: {

@@ -1478,7 +1478,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertFalse(originalText.isEmpty)
 
         // Unlocked actions menu shows Lock, Outline Mode, Insert, Properties, and Delete
+        let newNoteButton = app.buttons["new-note-button"]
         let menu = app.buttons["note-actions"]
+        XCTAssertTrue(newNoteButton.waitForExistence(timeout: 5))
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
         XCTAssertNotEqual(menu.value as? String, "Locked")
         menu.tap()
@@ -1494,6 +1496,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         // Toolbar button now reflects locked state and editor is read-only (no keyboard on tap)
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        XCTAssertTrue(newNoteButton.waitForNonExistence(timeout: 5))
         XCTAssertEqual(menu.value as? String, "Locked")
         editor.tap()
         XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 1.5))
@@ -1521,6 +1524,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(link.waitForExistence(timeout: 5))
         link.tap()
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        XCTAssertFalse(newNoteButton.exists)
         XCTAssertEqual(menu.value as? String, "Locked")
 
         // Unlock restores editable state and full actions menu (including Delete)
@@ -1528,6 +1532,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(unlockButton.waitForExistence(timeout: 5))
         unlockButton.tap()
         _ = unlockButton.waitForNonExistence(timeout: 3)
+        XCTAssertTrue(newNoteButton.waitForExistence(timeout: 5))
         XCTAssertNotEqual(menu.value as? String, "Locked")
 
         menu.tap()
