@@ -150,23 +150,36 @@ def record(simulator, output, test_run, fixture):
         "SIMCTL_CHILD_SPITI_PEER_REVIEW": "1",
         "SIMCTL_CHILD_SPITI_IDLE_RENDER_REVIEW": "1",
     }
-    launch = run("xcrun", "simctl", "launch", simulator, "app.pfer.spiti",
-                 capture=True, env=launch_env)
-    pid = int(launch.rsplit(":", 1)[1].strip())
     trace_log = output / "xctrace.log"
-    with trace_log.open("w") as log:
-        recorder = subprocess.Popen(
-            ["xcrun", "xctrace", "record", "--device", simulator, "--template", "Logging",
-             "--attach", str(pid), "--time-limit", "3m", "--no-prompt",
-             "--output", str(output / "idle.trace")],
-            stdout=log, stderr=subprocess.STDOUT,
-        )
+    with trace_log.open("ab") as log:
+        recorder = None
         try:
-            deadline = time.monotonic() + 60
-            while "Ctrl-C to stop the recording" not in trace_log.read_text():
-                if recorder.poll() is not None or time.monotonic() >= deadline:
+            for attempt in range(3):
+                launch = run("xcrun", "simctl", "launch", simulator, "app.pfer.spiti",
+                             capture=True, env=launch_env)
+                pid = int(launch.rsplit(":", 1)[1].strip())
+                offset = trace_log.stat().st_size
+                recorder = subprocess.Popen(
+                    ["xcrun", "xctrace", "record", "--device", simulator, "--template", "Logging",
+                     "--attach", str(pid), "--time-limit", "3m", "--no-prompt",
+                     "--output", str(output / "idle.trace")],
+                    stdout=log, stderr=subprocess.STDOUT,
+                )
+                deadline = time.monotonic() + 60
+                while recorder.poll() is None:
+                    attempt_log = trace_log.read_bytes()[offset:]
+                    if b"Ctrl-C to stop the recording" in attempt_log:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(f"trace did not start, see {trace_log}")
+                    time.sleep(0.25)
+                attempt_log = trace_log.read_bytes()[offset:]
+                if b"Ctrl-C to stop the recording" in attempt_log:
+                    break
+                if attempt == 2 or b"Cannot find process for provided pid" not in attempt_log:
                     raise RuntimeError(f"trace did not start, see {trace_log}")
-                time.sleep(0.25)
+                # The simulator can return a PID before Instruments can see it.
+                time.sleep(2)
             run("xcodebuild", "test-without-building", "-xctestrun", test_run,
                 "-destination", f"platform=iOS Simulator,id={simulator}", "-parallel-testing-enabled",
                 "NO", f"-only-testing:{TEST}", "-resultBundlePath", output / "ui.xcresult",
@@ -176,7 +189,7 @@ def record(simulator, output, test_run, fixture):
                 recorder.send_signal(signal.SIGINT)
             status = recorder.wait(timeout=60)
         finally:
-            if recorder.poll() is None:
+            if recorder is not None and recorder.poll() is None:
                 # Preserve the XCT failure and leave the recorder no longer running.
                 recorder.send_signal(signal.SIGINT)
                 try:
