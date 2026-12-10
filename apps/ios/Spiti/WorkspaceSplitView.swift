@@ -239,13 +239,7 @@ struct WorkspaceSplitView: View {
                     selectedTags: $searchSelectedTags,
                     pendingFocus: $pendingSearchFocus,
                     usesBottomSearchTabPlacement: false,
-                    onSelectPath: onOpenEntry,
-                    onOpenCalendar: {
-                        detailNavPath.append(.calendar(.unfiltered))
-                    },
-                    onOpenTodos: {
-                        detailNavPath.append(.todos(.unfiltered))
-                    }
+                    onSelectPath: onOpenEntry
                 )
                 .modifier(DetailHistoryToolbarModifier(
                     canGoBack: canGoBack,

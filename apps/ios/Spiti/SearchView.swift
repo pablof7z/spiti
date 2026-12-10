@@ -7,10 +7,7 @@ struct WorkspaceSearchView: View {
     @Binding var pendingFocus: Bool
     var usesBottomSearchTabPlacement: Bool = false
     let onSelectPath: (String) -> Void
-    let onOpenCalendar: (() -> Void)?
-    let onOpenTodos: (() -> Void)?
 
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var isSearchFieldPresented = false
     @State private var showingTagFilter = false
 
@@ -20,9 +17,7 @@ struct WorkspaceSearchView: View {
         selectedTags: Binding<Set<String>>,
         pendingFocus: Binding<Bool> = .constant(false),
         usesBottomSearchTabPlacement: Bool = false,
-        onSelectPath: @escaping (String) -> Void,
-        onOpenCalendar: (() -> Void)? = nil,
-        onOpenTodos: (() -> Void)? = nil
+        onSelectPath: @escaping (String) -> Void
     ) {
         self.store = store
         self._query = query
@@ -30,8 +25,6 @@ struct WorkspaceSearchView: View {
         self._pendingFocus = pendingFocus
         self.usesBottomSearchTabPlacement = usesBottomSearchTabPlacement
         self.onSelectPath = onSelectPath
-        self.onOpenCalendar = onOpenCalendar
-        self.onOpenTodos = onOpenTodos
     }
 
     var body: some View {
@@ -73,33 +66,6 @@ struct WorkspaceSearchView: View {
                     }
                     .textCase(nil)
                     .padding(.vertical, 2)
-                }
-            }
-
-            if !hasActiveFilter, (onOpenCalendar != nil || onOpenTodos != nil) {
-                Section {
-                    if let onOpenCalendar {
-                        let scheduledCount = index.calendar.totalItemCount
-                        quickViewShortcutRow(
-                            title: "Calendar",
-                            systemImage: "calendar",
-                            count: scheduledCount,
-                            accessibilityCountSuffix: "scheduled",
-                            accessibilityID: "search-quick-calendar",
-                            action: onOpenCalendar
-                        )
-                    }
-                    if let onOpenTodos {
-                        let openCount = index.todos.totalOpenCount
-                        quickViewShortcutRow(
-                            title: "Todos",
-                            systemImage: "checklist",
-                            count: openCount,
-                            accessibilityCountSuffix: "open",
-                            accessibilityID: "search-quick-todos",
-                            action: onOpenTodos
-                        )
-                    }
                 }
             }
 
@@ -190,59 +156,6 @@ struct WorkspaceSearchView: View {
                 isSearchFieldPresented = true
             }
         }
-    }
-
-    private func quickViewShortcutRow(
-        title: String,
-        systemImage: String,
-        count: Int,
-        accessibilityCountSuffix: String,
-        accessibilityID: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Group {
-                if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 10) {
-                            Image(systemName: systemImage)
-                                .font(.body)
-                                .foregroundStyle(Color.spitiAccent)
-                                .accessibilityHidden(true)
-                            Text(title)
-                                .font(.headline)
-                                .foregroundStyle(.primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Text("\(count) \(accessibilityCountSuffix)")
-                            .font(.subheadline)
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                } else {
-                    HStack(spacing: 12) {
-                        Image(systemName: systemImage)
-                            .font(.body)
-                            .foregroundStyle(Color.spitiAccent)
-                            .accessibilityHidden(true)
-                        Text(title)
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Text("\(count)")
-                            .font(.subheadline)
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                            .fixedSize(horizontal: true, vertical: true)
-                    }
-                }
-            }
-            .padding(.vertical, 4)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(accessibilityID)
     }
 }
 

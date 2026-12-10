@@ -26,7 +26,7 @@
   - Uses existing compact `TodosView` chrome: `.large` navigation title (`"Todos"`), `.searchable(placement: .automatic)`, trailing `Filter` + `Sort` menus, `.insetGrouped` `List`, and bottom `Undo` `.safeAreaInset` sitting above the tab bar.
   - `.navigationDestination(for: WorkspaceDestination.self)` wired to `WorkspaceDestinationRouter` with `todosNavPath` handlers.
 - **Contacts tab (`compactContactsTab`)**: Unchanged.
-- **Search tab (`compactSearchTab`)**: Unchanged (retains quick `Calendar` and `Todos` shortcut rows in empty Search with live counts, matching Mac `WorkspaceSplitView`).
+- **Search tab (`compactSearchTab`)**: Shows recent items when the query and tag filters are empty, matching Mac/iPad Search.
 
 ## 3. Accessibility Contract
 
@@ -37,4 +37,4 @@
 
 Update the **Home**, **Calendar**, and **Todos** rows in `apps/ios/DESIGN.md` to record:
 - Compact iPhone bottom tab bar matches Mac/iPad sidebar's 5 top-level destinations in order: `Home`, `Calendar`, `Todos`, `Contacts` in the main bottom bar + separated trailing `Search` via `Tab(role: .search)` (iOS 17 fallback: 5 `.tabItem` tabs).
-- **Calendar** and **Todos** are reached directly via their dedicated bottom tabs on compact iPhone (as well as inline `[[calendar:...]]` / `[[todo:...]]` links and empty Search quick shortcuts).
+- **Calendar** and **Todos** are reached directly via their dedicated bottom tabs on compact iPhone (as well as inline `[[calendar:...]]` / `[[todo:...]]` links).

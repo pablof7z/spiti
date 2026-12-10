@@ -449,12 +449,6 @@ struct WorkspaceRootView: View {
                 usesBottomSearchTabPlacement: true,
                 onSelectPath: { selectedPath in
                     searchNavPath.append(.file(path: selectedPath, autoFocus: false))
-                },
-                onOpenCalendar: {
-                    searchNavPath.append(.calendar(.unfiltered))
-                },
-                onOpenTodos: {
-                    searchNavPath.append(.todos(.unfiltered))
                 }
             )
             .navigationDestination(for: WorkspaceDestination.self) { destination in

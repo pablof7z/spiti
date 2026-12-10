@@ -41,7 +41,9 @@ Inspected current `apps/ios/Spiti/` sources (`HEAD` commit `d4cc208` + concurren
 - **Alternatives considered**:
   - *Sharing `homeNavPath` across Home/Calendar/Todos*: Rejected — switching tabs would wipe or collide with the user's open note stack on Home.
 
-### Decision 3: Keep Empty `Search` Quick Shortcuts Intact
+### Decision 3: Keep Empty `Search` Quick Shortcuts Intact (Superseded)
+
+The later Search change removes both shortcuts on all layouts. The decision below records the original tab bar design.
 
 - **Decision**: Keep `onOpenCalendar` and `onOpenTodos` in `compactSearchTab`'s `WorkspaceSearchView` (identical to Mac's `WorkspaceSplitView` lines 243–248).
 - **Rationale**:

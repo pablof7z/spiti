@@ -82,6 +82,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launch()
 
         openSearchTab(app)
+        XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["search-quick-calendar"].exists)
+        XCTAssertFalse(app.buttons["search-quick-todos"].exists)
+        capture("Search with recent notes", in: app)
+
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
@@ -235,7 +240,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         searchRow.tap()
         XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.navigationBars["Search"].buttons["Done"].exists)
-        XCTAssertTrue(app.buttons["search-quick-todos"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["search-quick-calendar"].exists)
+        XCTAssertFalse(app.buttons["search-quick-todos"].exists)
         capture("Sidebar Search tab in detail pane", in: app)
 
         // Search for Project 1 and open it
@@ -344,11 +351,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             app.buttons["Dismiss keyboard"].tap()
         }
 
-        // 2. Workspace-wide Search tab (non-modal) + quick Todos shortcut + Filter sheet with tag checkboxes
+        // 2. Workspace-wide Search tab (non-modal) + Filter sheet with tag checkboxes
         openSearchTab(app)
         XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.navigationBars["Search"].buttons["Done"].exists)
-        XCTAssertTrue(app.buttons["search-quick-todos"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["search-quick-calendar"].exists)
+        XCTAssertFalse(app.buttons["search-quick-todos"].exists)
         XCTAssertFalse(app.buttons["search-tag-home"].exists)
         let searchFilterButton = app.buttons["search-filter-button"]
         XCTAssertTrue(searchFilterButton.waitForExistence(timeout: 5))
@@ -1700,12 +1709,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "calendar-showcase"
         app.launch()
 
-        // 1. Open Calendar from empty Search quick shortcut (verifying compact 3-tab reachability).
-        openSearchTab(app)
-        let quickCalendar = app.buttons["search-quick-calendar"]
-        XCTAssertTrue(quickCalendar.waitForExistence(timeout: 8))
-        XCTAssertTrue(app.buttons["search-quick-todos"].exists)
-        quickCalendar.tap()
+        // 1. Open Calendar from its dedicated tab.
+        openCalendarTab(app)
 
         // 2. Verify Month view shows grid + today's date/timed/due items and passes accessibility audit.
         XCTAssertTrue(app.buttons["calendar-today-button"].waitForExistence(timeout: 5))

@@ -28,14 +28,14 @@ As a household member using Spiti+ on iPhone, I want the bottom tab bar to inclu
 
 ### User Story 2 - Preserve Inline Links, Editor Chrome, and Mac/iPad Sidebar (Priority: P1)
 
-As a household member using Spiti+ across iPhone, iPad, and Mac, I want inline `[[calendar:...]]` / `[[todo:...]]` links, the clean note editor chrome (`<` long-press hierarchy popover), empty Search shortcuts, and the Mac/iPad sidebar to continue working without regression.
+As a household member using Spiti+ across iPhone, iPad, and Mac, I want inline `[[calendar:...]]` / `[[todo:...]]` links, the clean note editor chrome (`<` long-press hierarchy popover), and the Mac/iPad sidebar to continue working without regression.
 
 **Acceptance Scenarios**:
 
 1. **Given** a note contains a pre-filtered inline link (`[[calendar:...]]` or `[[todo:...]]`), **When** tapped on iPhone, **Then** it still pushes the pre-filtered view onto the current tab's navigation stack so Back returns directly to the note containing that link.
 2. **Given** a note is open on iPhone (from Home, Calendar, Todos, Contacts, or Search), **When** viewing its navigation bar, **Then** it preserves the clean title-free editor chrome and `<` long-press `BackHierarchyButton` introduced in commit `3151ef6` (with zero center title dropdown re-introduced).
 3. **Given** the user opens **Calendar** or **Todos** when no items exist yet, **When** they tap **Open Home**, **Then** Spiti+ switches to the **Home** tab at `/README.md`.
-4. **Given** Spiti+ runs on Mac Catalyst or iPad regular width, **When** viewing the sidebar and detail pane, **Then** behavior is 100% unchanged.
+4. **Given** Spiti+ runs on Mac Catalyst or iPad regular width, **When** viewing the sidebar and detail pane, **Then** Calendar and Todos are available from the sidebar and Search opens in the detail pane.
 
 ---
 
@@ -44,7 +44,7 @@ As a household member using Spiti+ across iPhone, iPad, and Mac, I want inline `
 - **iPhone SE (375pt) & Accessibility Dynamic Type (AXXXL)**: 4 primary tabs (`Home`, `Calendar`, `Todos`, `Contacts`) + separated `Search` (`Tab(role: .search)`) fit within Apple's 5-tab HIG maximum and automatically support iOS's Large Content Viewer on tab long-press without overlapping or clipping.
 - **Undo banner above tab bar**: Completing a checkbox in the **Todos** tab displays the bottom `Undo` banner inside `.safeAreaInset(edge: .bottom)` cleanly above the tab bar without obscuring tab controls.
 - **Search bar inside Calendar & Todos tabs**: `.searchable(placement: .automatic)` inside `CalendarView` and `TodosView` sits cleanly below the large navigation bar inside each tab's `NavigationStack` without interfering with the bottom `Search` tab.
-- **Empty Search quick rows**: Empty **Search** retains its quick `Calendar` and `Todos` shortcut rows (showing live scheduled/open counts, matching Mac `WorkspaceSplitView` and preserving existing Search flows).
+- **Empty Search**: Empty **Search** shows recent items. Calendar and Todos are accessed through their dedicated tabs or sidebar entries.
 - **Hierarchy jumps from a note opened inside Calendar or Todos tab**: Long-pressing `<` (`BackHierarchyButton`) on a nested note pushed from Calendar or Todos and choosing a parent/sibling note routes cleanly via `handleJumpToHierarchy` (`openEntry`), just like from Home or Search.
 - **New note shortcut (`⌘N`) while viewing a note pushed on Calendar or Todos tab**: `activeNewNoteDirectory` resolves the companion directory of the currently visible note across Home, Calendar, and Todos stacks (or `""` at tab root).
 
