@@ -1,0 +1,21 @@
+[Unit]
+Description=Spiti+ Household Agent (Streaming API + Unified Telegram Bridge)
+After=network.target spiti.service
+Wants=spiti.service
+
+[Service]
+Type=simple
+User=household-agent
+Group=spiti-agent
+StateDirectory=household-agent
+StateDirectoryMode=0700
+WorkingDirectory=/opt/household-agent/app
+EnvironmentFile=-/etc/household-agent.env
+ExecStart=/opt/household-telegram/runtime/node_modules/node-linux-x64/bin/node /opt/household-agent/app/src/main.ts run --config /var/lib/household-agent/config.json
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

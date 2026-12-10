@@ -79,6 +79,10 @@ impl GroupMobile {
         self.secret_key().public()
     }
 
+    pub fn sign_agent_auth(&self, payload: &[u8]) -> Vec<u8> {
+        self.secret_key().sign(payload).to_bytes().to_vec()
+    }
+
     fn secret_key(&self) -> SecretKey {
         self.key.read().expect("endpoint key lock").clone()
     }

@@ -5,11 +5,13 @@ After=network.target
 [Service]
 Type=simple
 User=spiti
-Group=spiti
+Group=spiti-agent
 StateDirectory=spiti
 StateDirectoryMode=0700
+RuntimeDirectory=spiti
+RuntimeDirectoryMode=0750
 WorkingDirectory=/opt/spiti/current
-ExecStart=/opt/spiti/current/bin/notes-kind2 serve /var/lib/spiti/peer /var/lib/spiti/markdown
+ExecStart=/opt/spiti/current/bin/notes-kind2 serve /var/lib/spiti/peer /var/lib/spiti/markdown --control-socket /run/spiti/peer.sock
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes

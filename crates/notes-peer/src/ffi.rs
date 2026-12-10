@@ -63,6 +63,8 @@ pub struct PeerNoteChange {
     pub timestamp_ms: i64,
     pub author_id: Option<String>,
     pub author_name: Option<String>,
+    pub agent_session_id: Option<String>,
+    pub agent_session_title: Option<String>,
     pub is_local_device: bool,
     pub is_folder_sync: bool,
     pub is_restore: bool,
@@ -182,6 +184,10 @@ impl LocalNotes {
 
     pub fn endpoint_id(&self) -> String {
         self.peer.endpoint_id().to_string()
+    }
+
+    pub fn sign_agent_auth(&self, payload: Vec<u8>) -> Vec<u8> {
+        self.peer.sign_agent_auth(&payload)
     }
 
     pub fn roster(&self) -> Result<Option<PeerRoster>, WorkspaceError> {
@@ -308,6 +314,18 @@ impl LocalNotes {
 
     pub fn restore_note(&self, path: String, markdown: String) -> Result<(), WorkspaceError> {
         self.save_notes_with_message(&[(path, markdown)], &[], Some(RESTORE_COMMIT_MESSAGE))
+            .map_err(|_| WorkspaceError::Save)
+    }
+
+    pub fn save_note_with_agent_session(
+        &self,
+        path: String,
+        markdown: String,
+        session_id: String,
+        session_title: Option<String>,
+    ) -> Result<(), WorkspaceError> {
+        let message = history::format_agent_session_message(&session_id, session_title.as_deref());
+        self.save_notes_with_message(&[(path, markdown)], &[], Some(&message))
             .map_err(|_| WorkspaceError::Save)
     }
 
@@ -603,6 +621,8 @@ impl LocalNotes {
                 timestamp_ms: change.timestamp_ms,
                 author_id: change.author_id,
                 author_name: change.author_name,
+                agent_session_id: change.agent_session_id,
+                agent_session_title: change.agent_session_title,
                 is_local_device: change.is_local_device,
                 is_folder_sync: change.is_folder_sync,
                 is_restore: change.is_restore,

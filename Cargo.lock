@@ -2723,10 +2723,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "iroh",
  "loro",
  "notes-peer",
  "rustix",
+ "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "uuid",

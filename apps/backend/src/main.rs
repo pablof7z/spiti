@@ -2,19 +2,20 @@ use std::{
     env, fs,
     io::{Read, Write, read_to_string},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use notes_kind2::workspace_peer::FolderWorkspace;
+use notes_kind2::{control_socket::ControlSocketServer, workspace_peer::FolderWorkspace};
 use notes_peer::{LocalNotes, group::GroupInvite};
 use tokio::time::interval;
 
 const USAGE: &str = "Usage:
   notes-kind2 join STATE
   notes-kind2 invite STATE OUTPUT [DISPLAY_NAME]
-  notes-kind2 serve STATE MARKDOWN
+  notes-kind2 serve STATE MARKDOWN [--control-socket SOCKET]
   notes-kind2 sync-once STATE MARKDOWN
 
 Pass the invite link or token to join on standard input.";
@@ -53,14 +54,22 @@ async fn main() -> Result<()> {
             file.sync_all()?;
             Ok(())
         }
-        [command, state, notes]
+        [command, state, notes, rest @ ..]
             if command == "serve" || command == "sync" || command == "sync-once" =>
         {
+            let control_socket: Option<PathBuf> = match rest {
+                [] => None,
+                [flag, socket] if flag == "--control-socket" && command != "sync-once" => {
+                    Some(PathBuf::from(socket))
+                }
+                _ => bail!("{USAGE}"),
+            };
+
             let root = Path::new(notes);
             let state = Path::new(state);
             ensure!(state.is_dir(), "join a group before serving");
-            let folder = FolderWorkspace::open(&state.join("workspace.sqlite"), root)?;
-            let peer = folder.peer()?;
+            let folder = Arc::new(FolderWorkspace::open(&state.join("workspace.sqlite"), root)?);
+            let peer = Arc::new(folder.peer()?);
             ensure!(peer.group_name()?.is_some(), "join a group before serving");
 
             if command == "sync-once" {
@@ -70,6 +79,19 @@ async fn main() -> Result<()> {
                 peer.pause().await;
                 return Ok(());
             }
+
+            let _control_task = if let Some(socket_path) = control_socket {
+                let server =
+                    ControlSocketServer::bind(&socket_path, folder.clone(), peer.clone())?;
+                let _ = peer.start_presence().await;
+                Some(tokio::spawn(async move {
+                    if let Err(err) = server.run().await {
+                        eprintln!("Control socket stopped: {err:#}");
+                    }
+                }))
+            } else {
+                None
+            };
 
             let mut poll = interval(Duration::from_secs(2));
             let shutdown = tokio::signal::ctrl_c();

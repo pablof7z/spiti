@@ -1,27 +1,40 @@
 use std::{
     env,
     fs::{self, File},
-    io::{Write, stdout},
+    io::{Read, Write, stdin, stdout},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use notes_kind2::{
+    control_socket::ControlRequest,
+    live_edit::{EditAfter, EditBase, EditItem, EditRequest, EditSession, sha256_hex},
+};
 use notes_peer::{LocalNotes, group::label};
 use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::UnixStream,
     signal::unix::{SignalKind, signal},
     time::timeout,
 };
+use uuid::Uuid;
+
+const DEFAULT_PEER_SOCKET: &str = "/run/spiti/peer.sock";
+const MAX_STDIN_BYTES: u64 = 4 * 1024 * 1024;
 
 const USAGE: &str = "Usage:
   spiti group create GROUP --display-name CREATOR
   spiti group invite GROUP --name RECIPIENT
   spiti group serve GROUP
+  spiti [--socket PATH] list [PREFIX] [--json]
+  spiti [--socket PATH] read PATH [--json]
+  spiti [--socket PATH] edit --json
+  spiti [--socket PATH] edit PATH (--replace-file FILE [--base-sha256 HEX] | --append TEXT | --create --content-file FILE)
 
-Create prints the group ID. Invite prints a private Spiti+ join link.
-Run serve to keep the group reachable while recipients join.
-Set SPITI_STATE_DIR to use a different local state directory.";
+Set SPITI_STATE_DIR for group storage, SPITI_PEER_SOCKET for the live peer socket,
+and SPITI_SESSION_ID / SPITI_SESSION_TITLE for agent session attribution.";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
@@ -32,15 +45,33 @@ async fn main() {
 }
 
 async fn run() -> Result<()> {
-    let args = env::args_os()
+    let raw_args = env::args_os()
         .skip(1)
         .map(|arg| arg.into_string().ok().context("arguments must be UTF-8"))
         .collect::<Result<Vec<_>>>()?;
+
+    // Extract optional global --socket PATH before dispatching subcommands.
+    let mut socket_override: Option<PathBuf> = None;
+    let mut args = Vec::with_capacity(raw_args.len());
+    let mut i = 0;
+    while i < raw_args.len() {
+        if raw_args[i] == "--socket" {
+            let value = raw_args
+                .get(i + 1)
+                .context("--socket requires a path argument")?;
+            socket_override = Some(PathBuf::from(value));
+            i += 2;
+        } else {
+            args.push(raw_args[i].clone());
+            i += 1;
+        }
+    }
+
     let help = |arg: &String| matches!(arg.as_str(), "--help" | "-h");
     let show_help = match args.as_slice() {
         [] => true,
         [arg] => help(arg),
-        [group, arg] => group == "group" && help(arg),
+        [sub, arg] if matches!(sub.as_str(), "group" | "list" | "read" | "edit") => help(arg),
         [group, action, arg] => {
             group == "group"
                 && matches!(action.as_str(), "create" | "invite" | "serve")
@@ -53,7 +84,281 @@ async fn run() -> Result<()> {
         return Ok(());
     }
 
-    match args.as_slice() {
+    match args.first().map(String::as_str) {
+        Some("group") => run_group(&args).await,
+        Some("list") => run_list(resolve_socket(socket_override), &args[1..]).await,
+        Some("read") => run_read(resolve_socket(socket_override), &args[1..]).await,
+        Some("edit") => run_edit(resolve_socket(socket_override), &args[1..]).await,
+        _ => bail!("{USAGE}"),
+    }
+}
+
+fn resolve_socket(override_path: Option<PathBuf>) -> PathBuf {
+    override_path
+        .or_else(|| env::var_os("SPITI_PEER_SOCKET").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_PEER_SOCKET))
+}
+
+fn env_session() -> Option<EditSession> {
+    let id = env::var("SPITI_SESSION_ID").ok()?;
+    let trimmed = id.trim().to_owned();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let title = env::var("SPITI_SESSION_TITLE")
+        .ok()
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty());
+    Some(EditSession { id: trimmed, title })
+}
+
+async fn send_rpc(socket: &Path, request: &ControlRequest) -> Result<serde_json::Value> {
+    let mut stream = UnixStream::connect(socket)
+        .await
+        .with_context(|| format!("could not connect to Spiti peer socket {}", socket.display()))?;
+    let mut payload = serde_json::to_vec(request)?;
+    payload.push(b'\n');
+    stream.write_all(&payload).await?;
+    stream.flush().await?;
+
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    let n = reader.read_line(&mut line).await?;
+    ensure!(n > 0, "empty response from Spiti peer socket");
+    let value: serde_json::Value = serde_json::from_str(&line)?;
+    if value.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+        let code = value
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("rpc_error");
+        let message = value
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("request failed");
+        if code == "invalid_path" {
+            eprintln!("spiti: {code}: {message}");
+            std::process::exit(2);
+        }
+        bail!("{code}: {message}");
+    }
+    Ok(value)
+}
+
+async fn run_list(socket: PathBuf, rest: &[String]) -> Result<()> {
+    let mut json_mode = false;
+    let mut prefix: Option<String> = None;
+    for arg in rest {
+        if arg == "--json" {
+            json_mode = true;
+        } else if !arg.starts_with('-') && prefix.is_none() {
+            prefix = Some(arg.clone());
+        } else {
+            bail!("{USAGE}");
+        }
+    }
+    let response = send_rpc(&socket, &ControlRequest::List { prefix }).await?;
+    if json_mode {
+        writeln!(stdout().lock(), "{}", serde_json::to_string_pretty(&response)?)?;
+    } else if let Some(notes) = response.get("notes").and_then(|v| v.as_array()) {
+        let mut out = stdout().lock();
+        for item in notes {
+            if let Some(path) = item.get("path").and_then(|v| v.as_str()) {
+                let locked = item.get("locked").and_then(|v| v.as_bool()).unwrap_or(false);
+                if locked {
+                    writeln!(out, "{path} [locked]")?;
+                } else {
+                    writeln!(out, "{path}")?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn run_read(socket: PathBuf, rest: &[String]) -> Result<()> {
+    let mut json_mode = false;
+    let mut path: Option<String> = None;
+    for arg in rest {
+        if arg == "--json" {
+            json_mode = true;
+        } else if !arg.starts_with('-') && path.is_none() {
+            path = Some(arg.clone());
+        } else {
+            bail!("{USAGE}");
+        }
+    }
+    let path = path.context("spiti read requires a note path")?;
+    let response = send_rpc(&socket, &ControlRequest::Read { path }).await?;
+    if json_mode {
+        writeln!(stdout().lock(), "{}", serde_json::to_string_pretty(&response)?)?;
+    } else if response.get("exists").and_then(|v| v.as_bool()) == Some(true) {
+        let text = response
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        write!(stdout().lock(), "{text}")?;
+    } else {
+        bail!("note not found");
+    }
+    Ok(())
+}
+
+async fn run_edit(socket: PathBuf, rest: &[String]) -> Result<()> {
+    if rest == ["--json"] {
+        let mut input = String::new();
+        stdin()
+            .take(MAX_STDIN_BYTES + 1)
+            .read_to_string(&mut input)
+            .context("read JSON edit request from stdin")?;
+        ensure!(
+            input.len() as u64 <= MAX_STDIN_BYTES,
+            "edit request exceeds 4 MiB limit"
+        );
+        let mut request: EditRequest =
+            serde_json::from_str(&input).context("invalid edit request JSON")?;
+        if request.session.is_none() {
+            request.session = env_session();
+        }
+        let response = send_rpc(
+            &socket,
+            &ControlRequest::Edit {
+                request,
+                pace_ms: None,
+            },
+        )
+        .await?;
+        writeln!(stdout().lock(), "{}", serde_json::to_string_pretty(&response)?)?;
+        return Ok(());
+    }
+
+    // Ergonomic shorthand: spiti edit <path> (--replace-file FILE [--base-sha256 HEX] | --append TEXT | --create --content-file FILE)
+    let path = rest.first().context("spiti edit requires --json or a note path")?.clone();
+    let mut replace_file: Option<String> = None;
+    let mut content_file: Option<String> = None;
+    let mut append_text: Option<String> = None;
+    let mut base_sha256: Option<String> = None;
+    let mut create = false;
+    let mut session_id: Option<String> = None;
+    let mut session_title: Option<String> = None;
+
+    let mut i = 1;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--replace-file" => {
+                replace_file = Some(rest.get(i + 1).context("--replace-file requires a path")?.clone());
+                i += 2;
+            }
+            "--content-file" => {
+                content_file = Some(rest.get(i + 1).context("--content-file requires a path")?.clone());
+                i += 2;
+            }
+            "--append" => {
+                append_text = Some(rest.get(i + 1).context("--append requires text")?.clone());
+                i += 2;
+            }
+            "--base-sha256" => {
+                base_sha256 = Some(rest.get(i + 1).context("--base-sha256 requires a hex hash")?.clone());
+                i += 2;
+            }
+            "--create" => {
+                create = true;
+                i += 1;
+            }
+            "--session-id" => {
+                session_id = Some(rest.get(i + 1).context("--session-id requires a value")?.clone());
+                i += 2;
+            }
+            "--session-title" => {
+                session_title = Some(rest.get(i + 1).context("--session-title requires a value")?.clone());
+                i += 2;
+            }
+            other => bail!("unknown flag {other:?}\n{USAGE}"),
+        }
+    }
+
+    let session = match session_id {
+        Some(id) => Some(EditSession {
+            id,
+            title: session_title,
+        }),
+        None => env_session(),
+    };
+
+    let edit_item = if create {
+        let file = content_file
+            .or(replace_file)
+            .context("--create requires --content-file")?;
+        let text = fs::read_to_string(&file).with_context(|| format!("read {file}"))?;
+        EditItem {
+            id: "e1".into(),
+            path,
+            base: None,
+            after: Some(EditAfter { text }),
+        }
+    } else {
+        let current = send_rpc(&socket, &ControlRequest::Read { path: path.clone() }).await?;
+        ensure!(
+            current.get("exists").and_then(|v| v.as_bool()) == Some(true),
+            "note {path:?} does not exist (use --create to create it)"
+        );
+        let current_text = current
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let current_sha = current
+            .get("sha256")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| sha256_hex(&current_text));
+        if let Some(expected) = base_sha256 {
+            ensure!(
+                expected.eq_ignore_ascii_case(&current_sha),
+                "base sha256 mismatch (current is {current_sha})"
+            );
+        }
+        let after_text = if let Some(file) = replace_file {
+            fs::read_to_string(&file).with_context(|| format!("read {file}"))?
+        } else if let Some(append) = append_text {
+            if current_text.is_empty() || current_text.ends_with('\n') {
+                format!("{current_text}{append}\n")
+            } else {
+                format!("{current_text}\n{append}\n")
+            }
+        } else {
+            bail!("specify --replace-file, --append, or --create --content-file");
+        };
+        EditItem {
+            id: "e1".into(),
+            path,
+            base: Some(EditBase {
+                sha256: current_sha,
+                text: current_text,
+            }),
+            after: Some(EditAfter { text: after_text }),
+        }
+    };
+
+    let request = EditRequest {
+        version: 1,
+        id: Uuid::new_v4().to_string(),
+        session,
+        edits: vec![edit_item],
+    };
+    let response = send_rpc(
+        &socket,
+        &ControlRequest::Edit {
+            request,
+            pace_ms: None,
+        },
+    )
+    .await?;
+    writeln!(stdout().lock(), "{}", serde_json::to_string_pretty(&response)?)?;
+    Ok(())
+}
+
+async fn run_group(args: &[String]) -> Result<()> {
+    match args {
         [group, action, name, flag, creator]
             if group == "group" && action == "create" && flag == "--display-name" =>
         {

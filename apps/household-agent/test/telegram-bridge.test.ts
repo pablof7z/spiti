@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import type { GroupConfig, TelegramConfig } from '../src/config.ts';
+import { PiSessionManager } from '../src/pi-manager.ts';
+import { AgentStore } from '../src/store.ts';
+import { TelegramBridge, type TelegramTransport } from '../src/telegram.ts';
+
+const mockPiScript = new URL('./mock-pi-rpc.ts', import.meta.url).pathname;
+
+test('TelegramBridge routes DM, @mention, reply continuation, /new, Brain dump, voice STT, quiet group, pause, and zero legacy tasks.md', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'spiti-tg-test-'));
+  const piBin = join(dir, 'mock-pi.sh');
+  writeFileSync(piBin, `#!/bin/sh\nexec "${process.execPath}" "${mockPiScript}" "$@"\n`, { mode: 0o755 });
+  chmodSync(piBin, 0o755);
+
+  const store = new AgentStore(join(dir, 'agent.sqlite'));
+  const group: GroupConfig = {
+    groupId: '550e8400-e293-41d4-a716-446655440000',
+    name: 'Home',
+    peerSocket: join(dir, 'peer.sock'),
+    markdownDir: join(dir, 'md'),
+    sessionsDir: join(dir, 'sessions'),
+  };
+  const tgConfig: TelegramConfig = {
+    botId: 999,
+    botUsername: 'transparent_agent_bot',
+    botToken: 'test-token',
+    webhookSecret: 'secret-token-value-1234567890123456',
+    householdGroupChatId: -1005780982225,
+    brainDumpChatId: -5350689487,
+    users: [
+      { telegramUserId: 101, memberId: 'member-pablo', groupId: group.groupId, isOperator: true },
+      { telegramUserId: 102, memberId: 'member-marina', groupId: group.groupId, isOperator: false },
+    ],
+  };
+
+  const sent: Array<{ chatId: number; text: string; replyTo?: number; messageId: number }> = [];
+  let nextMsgId = 5000;
+  const transport: TelegramTransport = {
+    async sendMessage(chatId, text, replyTo) {
+      const message_id = ++nextMsgId;
+      sent.push({ chatId, text, replyTo, messageId: message_id });
+      return { message_id };
+    },
+    async downloadVoice() {
+      return Buffer.from('fake-ogg-bytes');
+    },
+  };
+
+  const pi = new PiSessionManager(store, { piBin, spitiBin: 'spiti', idleTimeoutMs: 60_000 });
+  const bridge = new TelegramBridge({
+    config: tgConfig,
+    groups: [group],
+    store,
+    pi,
+    transport,
+    transcribe: async () => 'EDIT_NOTE add milk to groceries',
+  });
+
+  try {
+    // 1. Ordinary group conversation stays completely silent.
+    await bridge.handleUpdate({
+      update_id: 1,
+      message: {
+        message_id: 10,
+        date: 1765280000,
+        chat: { id: -1005780982225, type: 'supergroup' },
+        from: { id: 101, is_bot: false },
+        text: 'What are we having for dinner tonight?',
+      },
+    });
+    assert.equal(sent.length, 0);
+
+    // 2. Unauthorized user is dropped silently.
+    await bridge.handleUpdate({
+      update_id: 2,
+      message: {
+        message_id: 11,
+        date: 1765280001,
+        chat: { id: 777, type: 'private' },
+        from: { id: 777, is_bot: false },
+        text: 'Hello stranger',
+      },
+    });
+    assert.equal(sent.length, 0);
+
+    // 3. Explicit @mention in Household Mgmt creates a session and replies with updated Spiti+ doc path.
+    await bridge.handleUpdate({
+      update_id: 3,
+      message: {
+        message_id: 12,
+        date: 1765280002,
+        chat: { id: -1005780982225, type: 'supergroup' },
+        from: { id: 101, is_bot: false },
+        text: '@transparent_agent_bot EDIT_NOTE compare kitchen tiles',
+      },
+    });
+    assert.equal(sent.length, 1);
+    assert.ok(sent[0].text.includes('Updated projects/kitchen.md'));
+    const sessionsAfterMention = store.listSessions(group.groupId, 'member-pablo');
+    assert.equal(sessionsAfterMention.length, 1);
+    assert.ok(sessionsAfterMention[0].source_channels.includes('telegram'));
+
+    // 4. Reply to that bot message continues the EXACT same Pi session.
+    await bridge.handleUpdate({
+      update_id: 4,
+      message: {
+        message_id: 13,
+        date: 1765280003,
+        chat: { id: -1005780982225, type: 'supergroup' },
+        from: { id: 101, is_bot: false },
+        text: 'Add pricing too',
+        reply_to_message: { message_id: sent[0].messageId },
+      },
+    });
+    assert.equal(sent.length, 2);
+    assert.equal(store.listSessions(group.groupId, 'member-pablo').length, 1);
+    assert.ok(sent[1].text.includes(sessionsAfterMention[0].id));
+
+    // 5. Duplicate webhook delivery is idempotent (no extra reply).
+    await bridge.handleUpdate({
+      update_id: 4,
+      message: {
+        message_id: 13,
+        date: 1765280003,
+        chat: { id: -1005780982225, type: 'supergroup' },
+        from: { id: 101, is_bot: false },
+        text: 'Add pricing too',
+        reply_to_message: { message_id: sent[0].messageId },
+      },
+    });
+    assert.equal(sent.length, 2);
+
+    // 6. Voice note in Brain dump transcribes and routes into Spiti+ (never legacy tasks.md).
+    await bridge.handleUpdate({
+      update_id: 5,
+      message: {
+        message_id: 14,
+        date: 1765280004,
+        chat: { id: -5350689487, type: 'group' },
+        from: { id: 102, is_bot: false },
+        voice: { file_id: 'voice-1', duration: 8 },
+      },
+    });
+    assert.equal(sent.length, 3);
+    assert.ok(sent[2].text.includes('Updated projects/kitchen.md'));
+    assert.equal(store.listSessions(group.groupId, 'member-marina').length, 1);
+    assert.equal(existsSync(join(dir, 'tasks.md')), false);
+
+    // 7. /new creates a second distinct session for Pablo.
+    await bridge.handleUpdate({
+      update_id: 6,
+      message: {
+        message_id: 15,
+        date: 1765280005,
+        chat: { id: 101, type: 'private' },
+        from: { id: 101, is_bot: false },
+        text: '/new Plan summer trip to Crete',
+      },
+    });
+    assert.equal(store.listSessions(group.groupId, 'member-pablo').length, 2);
+
+    // 8. Operator /pause blocks subsequent requests; non-operator /resume is ignored; operator /resume restores.
+    await bridge.handleUpdate({
+      update_id: 7,
+      message: {
+        message_id: 16,
+        date: 1765280006,
+        chat: { id: 101, type: 'private' },
+        from: { id: 101, is_bot: false },
+        text: '/pause',
+      },
+    });
+    assert.equal(store.getServiceState(group.groupId).paused, true);
+
+    await bridge.handleUpdate({
+      update_id: 8,
+      message: {
+        message_id: 17,
+        date: 1765280007,
+        chat: { id: 102, type: 'private' },
+        from: { id: 102, is_bot: false },
+        text: '/resume',
+      },
+    });
+    assert.equal(store.getServiceState(group.groupId).paused, true);
+
+    await bridge.handleUpdate({
+      update_id: 9,
+      message: {
+        message_id: 18,
+        date: 1765280008,
+        chat: { id: 101, type: 'private' },
+        from: { id: 101, is_bot: false },
+        text: 'Are you paused?',
+      },
+    });
+    assert.ok(sent.at(-1)?.text.toLowerCase().includes('paused'));
+  } finally {
+    pi.shutdownAll();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

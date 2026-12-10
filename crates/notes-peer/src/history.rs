@@ -7,9 +7,57 @@ use loro::{ID, LoroDoc, LoroValue, ValueOrContainer, VersionVector};
 use crate::group::{PeerAuthor, People};
 
 pub const RESTORE_COMMIT_MESSAGE: &str = "restore";
+pub const AGENT_SESSION_PREFIX: &str = "agent-session:";
+const MAX_AGENT_SESSION_TITLE_CHARS: usize = 60;
 const COALESCE_GAP_MS: i64 = 30_000;
 const MAX_BURST_SPAN_MS: i64 = 300_000;
 const DEFAULT_HISTORY_LIMIT: usize = 100;
+
+pub fn format_agent_session_message(session_id: &str, session_title: Option<&str>) -> String {
+    let clean_id: String = session_id
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && *c != ':')
+        .take(64)
+        .collect();
+    let clean_title: String = session_title
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_AGENT_SESSION_TITLE_CHARS)
+        .collect();
+    if clean_title.is_empty() {
+        format!("{AGENT_SESSION_PREFIX}{clean_id}")
+    } else {
+        format!("{AGENT_SESSION_PREFIX}{clean_id}:{clean_title}")
+    }
+}
+
+pub fn parse_agent_session_message(message: Option<&str>) -> (Option<String>, Option<String>) {
+    let Some(rest) = message.and_then(|msg| msg.strip_prefix(AGENT_SESSION_PREFIX)) else {
+        return (None, None);
+    };
+    let (id, title) = match rest.split_once(':') {
+        Some((id, title)) => (id.trim(), title.trim()),
+        None => (rest.trim(), ""),
+    };
+    if id.is_empty() {
+        return (None, None);
+    }
+    let title = if title.is_empty() {
+        None
+    } else {
+        Some(
+            title
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(MAX_AGENT_SESSION_TITLE_CHARS)
+                .collect(),
+        )
+    };
+    (Some(id.to_owned()), title)
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NoteChange {
@@ -17,6 +65,8 @@ pub struct NoteChange {
     pub timestamp_ms: i64,
     pub author_id: Option<String>,
     pub author_name: Option<String>,
+    pub agent_session_id: Option<String>,
+    pub agent_session_title: Option<String>,
     pub is_local_device: bool,
     pub is_folder_sync: bool,
     pub is_restore: bool,
@@ -33,6 +83,8 @@ struct RawBucket {
     start_ts_ms: i64,
     end_ts_ms: i64,
     is_restore: bool,
+    agent_session_id: Option<String>,
+    agent_session_title: Option<String>,
     vv: VersionVector,
 }
 
@@ -42,6 +94,8 @@ struct MaterializedVersion {
     start_ts_ms: i64,
     end_ts_ms: i64,
     is_restore: bool,
+    agent_session_id: Option<String>,
+    agent_session_title: Option<String>,
     markdown: String,
 }
 
@@ -90,6 +144,8 @@ pub fn extract_note_changes_with_limit(
             vv.insert(meta.id.peer, end_counter);
         }
         let is_restore = meta.message.as_deref() == Some(RESTORE_COMMIT_MESSAGE);
+        let (agent_session_id, agent_session_title) =
+            parse_agent_session_message(meta.message.as_deref());
         let ts_ms = if meta.timestamp > 0 {
             meta.timestamp.saturating_mul(1000)
         } else {
@@ -101,6 +157,7 @@ pub fn extract_note_changes_with_limit(
             !is_restore
                 && !last.is_restore
                 && last.peer_id == meta.id.peer
+                && last.agent_session_id == agent_session_id
                 && last.end_ts_ms > 0
                 && ts_ms > 0
                 && ts_ms.saturating_sub(last.end_ts_ms) <= COALESCE_GAP_MS
@@ -111,6 +168,9 @@ pub fn extract_note_changes_with_limit(
             if let Some(last) = buckets.last_mut() {
                 last.end_ts_ms = ts_ms;
                 last.tip_id = tip_id;
+                if last.agent_session_title.is_none() && agent_session_title.is_some() {
+                    last.agent_session_title = agent_session_title;
+                }
                 last.vv = vv.clone();
             }
         } else {
@@ -120,6 +180,8 @@ pub fn extract_note_changes_with_limit(
                 start_ts_ms: ts_ms,
                 end_ts_ms: ts_ms,
                 is_restore,
+                agent_session_id,
+                agent_session_title,
                 vv: vv.clone(),
             });
         }
@@ -174,6 +236,7 @@ pub fn extract_note_changes_with_limit(
             !bucket.is_restore
                 && !last.is_restore
                 && last.peer_id == bucket.peer_id
+                && last.agent_session_id == bucket.agent_session_id
                 && last.end_ts_ms > 0
                 && effective_ts > 0
                 && effective_ts.saturating_sub(last.end_ts_ms) <= COALESCE_GAP_MS
@@ -184,6 +247,9 @@ pub fn extract_note_changes_with_limit(
             if let Some(last) = versions.last_mut() {
                 last.end_ts_ms = effective_ts;
                 last.tip_id = bucket.tip_id;
+                if last.agent_session_title.is_none() && bucket.agent_session_title.is_some() {
+                    last.agent_session_title = bucket.agent_session_title.clone();
+                }
                 last.markdown = markdown;
             }
         } else {
@@ -193,6 +259,8 @@ pub fn extract_note_changes_with_limit(
                 start_ts_ms: effective_ts,
                 end_ts_ms: effective_ts,
                 is_restore: bucket.is_restore,
+                agent_session_id: bucket.agent_session_id.clone(),
+                agent_session_title: bucket.agent_session_title.clone(),
                 markdown,
             });
         }
@@ -223,6 +291,8 @@ pub fn extract_note_changes_with_limit(
             timestamp_ms: current.end_ts_ms,
             author_id,
             author_name,
+            agent_session_id: current.agent_session_id.clone(),
+            agent_session_title: current.agent_session_title.clone(),
             is_local_device: current.peer_id == local_author,
             is_folder_sync,
             is_restore: current.is_restore,

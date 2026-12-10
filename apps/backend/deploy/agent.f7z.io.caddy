@@ -1,0 +1,13 @@
+agent.f7z.io {
+    handle /healthz {
+        reverse_proxy 127.0.0.1:3420
+    }
+    handle /v1/* {
+        reverse_proxy 127.0.0.1:3420 {
+            flush_interval -1
+        }
+    }
+    handle {
+        respond 404
+    }
+}

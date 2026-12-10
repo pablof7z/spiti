@@ -61,6 +61,148 @@ impl FolderWorkspace {
     pub fn reconcile_external(&self, path: &WorkspacePath) -> Result<()> {
         self.with_projection(|projection| projection.reconcile_external(path))
     }
+
+    pub fn verify_enrolled_peer(
+        &self,
+        endpoint_id: &str,
+    ) -> Result<Option<(String, Option<String>, Option<String>)>> {
+        let parsed: iroh::EndpointId = match endpoint_id.trim().parse() {
+            Ok(id) => id,
+            Err(_) => return Ok(None),
+        };
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not open folder checkpoints"))?;
+        if !store.contains(PEOPLE_ROOM)? {
+            return Ok(None);
+        }
+        let roster = People::load(&store.load(PEOPLE_ROOM)?.document)?;
+        let Some(peer) = roster.peers.get(&parsed) else {
+            return Ok(None);
+        };
+        let person = peer.person.and_then(|id| roster.people.get(&id));
+        Ok(Some((
+            roster.group.id.to_string(),
+            person.map(|p| p.id.to_string()),
+            person.map(|p| p.name.clone()),
+        )))
+    }
+
+    pub fn list_live_notes(
+        &self,
+        prefix: Option<&str>,
+    ) -> Result<(Option<String>, Vec<crate::control_socket::NoteListItem>)> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not open folder checkpoints"))?;
+        let group_id = if store.contains(PEOPLE_ROOM)? {
+            Some(People::load(&store.load(PEOPLE_ROOM)?.document)?.group.id.to_string())
+        } else {
+            None
+        };
+        if !store.contains(CATALOG_ROOM)? {
+            return Ok((group_id, Vec::new()));
+        }
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        let normalized_prefix = prefix.map(|p| p.trim_start_matches('/').to_ascii_lowercase());
+        let mut items = Vec::new();
+        for entry in catalog.entries() {
+            let path_str = entry.path.as_str();
+            if let Some(ref pref) = normalized_prefix
+                && !path_str.to_ascii_lowercase().starts_with(pref)
+            {
+                continue;
+            }
+            let room = format!("note/{}", entry.document);
+            if !store.contains(&room)? {
+                continue;
+            }
+            let checkpoint = store.load(&room)?;
+            let text = checkpoint.document.get_text("content").to_string();
+            let updated_at_ms = match checkpoint.document.get_map("note").get("updated_at_ms") {
+                Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(ts))) => ts,
+                _ => 0,
+            };
+            items.push(crate::control_socket::NoteListItem {
+                path: path_str.to_owned(),
+                locked: crate::live_edit::has_frontmatter_lock(&text),
+                updated_at_ms,
+            });
+        }
+        items.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok((group_id, items))
+    }
+
+    pub fn read_live_note(&self, path: &WorkspacePath) -> Result<Option<(i64, String)>> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not open folder checkpoints"))?;
+        if !store.contains(CATALOG_ROOM)? {
+            return Ok(None);
+        }
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        let Some(entry) = catalog
+            .entries()
+            .find(|entry| entry.path.comparison_key() == path.comparison_key())
+        else {
+            return Ok(None);
+        };
+        let room = format!("note/{}", entry.document);
+        if !store.contains(&room)? {
+            return Ok(None);
+        }
+        let checkpoint = store.load(&room)?;
+        let text = checkpoint.document.get_text("content").to_string();
+        let updated_at_ms = match checkpoint.document.get_map("note").get("updated_at_ms") {
+            Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(ts))) => ts,
+            _ => 0,
+        };
+        Ok(Some((updated_at_ms, text)))
+    }
+
+    pub fn write_live_note(
+        &self,
+        path: &WorkspacePath,
+        markdown: &str,
+        commit_message: Option<&str>,
+    ) -> Result<String> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not open folder checkpoints"))?;
+        crate::live_edit::write_live_note_to_store(&mut store, &self.files, path, markdown, commit_message)
+    }
+
+    pub fn delete_live_note(&self, path: &WorkspacePath) -> Result<()> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not open folder checkpoints"))?;
+        let catalog_doc = store.load(CATALOG_ROOM)?;
+        let catalog = Catalog::load(&catalog_doc.document)?;
+        let claims = catalog.claims();
+        if let Some(matches) = claims.get(&path.comparison_key()) {
+            for entry in matches {
+                catalog.delete(&catalog_doc.document, entry.document)?;
+                let room = format!("note/{}", entry.document);
+                if let Some(mut job) = store.projection(&room)? {
+                    if let Some(expected_hex) = job.expected.as_deref() {
+                        let expected = blake3::Hash::from_hex(expected_hex)?;
+                        let _ = self.files.remove_if_unmodified(&entry.path, expected)?;
+                    }
+                    job.expected = None;
+                    job.pending = false;
+                    store.save_with_projection(&[(CATALOG_ROOM, &catalog_doc)], Some(&job))?;
+                } else {
+                    store.save(CATALOG_ROOM, &catalog_doc)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Projection<'_> {
