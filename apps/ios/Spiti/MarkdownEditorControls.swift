@@ -522,10 +522,8 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         for item in document.listItems {
             switch item.kind {
             case .bullet, .checklist:
-                let fullPrefixEnd = NSMaxRange(item.prefix)
-                if fullPrefixEnd > item.line.location + 1 {
-                    suppressed.insert(integersIn: (item.line.location + 1)..<fullPrefixEnd)
-                }
+                suppressed.insert(integersIn: item.line.location..<NSMaxRange(item.prefix))
+                suppressed.remove(item.marker.location)
             case .ordered:
                 if item.indent.length > 0 {
                     suppressed.insert(integersIn: item.indent.location..<NSMaxRange(item.indent))
@@ -672,7 +670,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
                     let fullPrefixRange = NSRange(location: item.line.location, length: NSMaxRange(item.prefix) - item.line.location)
                     storage.addAttribute(.foregroundColor, value: UIColor.clear, range: fullPrefixRange)
 
-                    let anchorRange = NSRange(location: item.line.location, length: 1)
+                    let anchorRange = NSRange(location: item.marker.location, length: 1)
                     let anchorChar = document.source.substring(with: anchorRange) as NSString
                     let anchorWidth = anchorChar.size(withAttributes: [.font: font]).width
                     let kern = max(0, gutter - anchorWidth)
