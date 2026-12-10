@@ -36,6 +36,34 @@ final class NoteMarkdownTests: XCTestCase {
     }
 
     @MainActor
+    func testWrappedNestedBulletAlignsAtMaximumTextSize() throws {
+        let editor = MarkdownTextView(frame: CGRect(x: 0, y: 0, width: 315, height: 600))
+        editor.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+        editor.updateTraitsIfNeeded()
+        XCTAssertEqual(editor.traitCollection.preferredContentSizeCategory, .accessibilityExtraExtraExtraLarge)
+        editor.textContainer.lineFragmentPadding = 0
+        editor.text = "- [ ] Pack socks\n\t- Warm clothes\n\t\t- [ ] Pack a warm jacket"
+        let presentation = MarkdownPresentation()
+        let layout = editor.layoutManager
+        layout.delegate = presentation
+        presentation.update(editor, sourcePath: "packing.md", focusedListLine: nil)
+        layout.ensureLayout(for: editor.textContainer)
+
+        let item = try XCTUnwrap(presentation.document.listItems.first { $0.label == "Warm clothes" })
+        let first = layout.glyphIndexForCharacter(at: item.content.location)
+        let firstFragment = layout.lineFragmentRect(forGlyphAt: first, effectiveRange: nil)
+        let wrapped = layout.glyphIndexForCharacter(at: item.content.location + "Warm ".utf16.count)
+        let wrappedFragment = layout.lineFragmentRect(forGlyphAt: wrapped, effectiveRange: nil)
+
+        XCTAssertGreaterThan(wrappedFragment.minY, firstFragment.minY)
+        XCTAssertEqual(
+            firstFragment.minX + layout.location(forGlyphAt: first).x,
+            wrappedFragment.minX + layout.location(forGlyphAt: wrapped).x,
+            accuracy: 0.5
+        )
+    }
+
+    @MainActor
     func testEmptyNestedListItemKeepsItsOwnMarkerAndCaretLine() throws {
         for prefix in ["\t- ", "\t- [ ] "] {
             let editor = MarkdownTextView(frame: CGRect(x: 0, y: 0, width: 250, height: 300))
