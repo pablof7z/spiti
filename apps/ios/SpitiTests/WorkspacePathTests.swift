@@ -91,4 +91,11 @@ final class WorkspacePathTests: XCTestCase {
         XCTAssertEqual(WorkspacePath.relativeLink(from: "README.md", to: "project1.md"), "project1.md")
         XCTAssertEqual(WorkspacePath.relativeLink(from: "project1.md", to: "project1/budget.md"), "project1/budget.md")
     }
+
+    func testDisplayNamePreservesISODateStems() {
+        XCTAssertEqual(WorkspacePath.displayName(for: "Archive/Journal/2026-12-09.md"), "2026-12-09")
+        XCTAssertEqual(WorkspacePath.displayName(for: "2026-12.md"), "2026-12")
+        XCTAssertEqual(WorkspacePath.displayName(for: "2026-12-09-call-notes.md"), "2026-12-09 call notes")
+        XCTAssertEqual(WorkspacePath.displayName(for: "house-construction.md"), "House construction")
+    }
 }

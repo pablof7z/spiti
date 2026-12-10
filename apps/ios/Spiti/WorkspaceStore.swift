@@ -592,7 +592,7 @@ final class WorkspaceStore: ObservableObject {
     func createNote(inDirectory directory: String = "", title: String = "", body: String? = nil) -> String {
         let slug = WorkspacePath.slugify(title.isEmpty ? "note" : title)
         let candidate = availablePath(inDirectory: directory, slug: slug)
-        var initial = body ?? title
+        var initial = body ?? (title.isEmpty ? "" : "# \(title)\n")
         if let creator = roster?.currentMember,
            let withCreator = try? NoteDocument(initial).settingPerson(.createdBy, reference: creator.reference) {
             initial = withCreator

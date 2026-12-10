@@ -1159,6 +1159,33 @@ final class NoteMarkdownTests: XCTestCase {
         )
     }
 
+    func testLeadingTitleRangeRequiresExplicitH1Heading() {
+        let plainDoc = NoteMarkdown("Last night I had my call with Stephen.\n\nNot sure how productive it was.")
+        XCTAssertNil(plainDoc.leadingTitleRange)
+        XCTAssertNil(plainDoc.leadingTitleAnchorLocation)
+
+        let h2Doc = NoteMarkdown("## Section\nBody")
+        XCTAssertNil(h2Doc.leadingTitleRange)
+
+        let h1Doc = NoteMarkdown("# Real Title\nBody")
+        XCTAssertEqual(h1Doc.leadingTitleRange, NSRange(location: 0, length: "# Real Title\n".utf16.count))
+        XCTAssertEqual(h1Doc.leadingTitleAnchorLocation, "# ".utf16.count)
+    }
+
+    func testAutoTitleEditForEmptyDocumentPrefixesPlainTypingOnly() throws {
+        let edit = try XCTUnwrap(
+            NoteMarkdown.autoTitleEditForEmptyDocument(replacing: NSRange(location: 0, length: 0), with: "W")
+        )
+        XCTAssertEqual(edit.replacement, "# W")
+        XCTAssertEqual(edit.selection, NSRange(location: 3, length: 0))
+
+        XCTAssertNil(NoteMarkdown.autoTitleEditForEmptyDocument(replacing: NSRange(location: 0, length: 0), with: "#"))
+        XCTAssertNil(NoteMarkdown.autoTitleEditForEmptyDocument(replacing: NSRange(location: 0, length: 0), with: "-"))
+        XCTAssertNil(NoteMarkdown.autoTitleEditForEmptyDocument(replacing: NSRange(location: 0, length: 0), with: "\n"))
+        XCTAssertNil(NoteMarkdown.autoTitleEditForEmptyDocument(replacing: NSRange(location: 0, length: 0), with: " "))
+        XCTAssertNil(NoteMarkdown.autoTitleEditForEmptyDocument(replacing: NSRange(location: 0, length: 0), with: "Line 1\nLine 2"))
+    }
+
     private func applying(_ edit: MarkdownEdit, to text: String) -> String {
         (text as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
     }

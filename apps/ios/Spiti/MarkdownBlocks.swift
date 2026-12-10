@@ -239,18 +239,14 @@ enum MarkdownBlocks {
                 continue
             }
 
-            // Paragraph or implicit title (first non-empty plain line)
+            // Plain paragraph (no implicit title promotion)
             let isBlank = lineText.trimmingCharacters(in: .whitespaces).isEmpty
-            let kind: MarkdownBlock.Kind
-            if !isBlank && !sawFirstNonEmpty {
-                kind = .heading(level: 2, isImplicitTitle: true)
+            if !isBlank {
                 sawFirstNonEmpty = true
-            } else {
-                kind = .paragraph
             }
             blocks.append(MarkdownBlock(
                 id: "block-\(blocks.count)",
-                kind: kind,
+                kind: .paragraph,
                 rawRange: rawRange,
                 lineRange: lineRange,
                 prefixRange: NSRange(location: offset, length: 0),

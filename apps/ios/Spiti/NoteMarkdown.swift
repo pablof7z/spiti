@@ -104,13 +104,11 @@ struct NoteMarkdown {
     let source: NSString
     let listItems: [ListItem]
     let headings: [Heading]
-    let titleLine: NSRange?
 
-    /// The leading document title line — either an unprefixed plain title line (`titleLine`)
-    /// or a leading Markdown heading (`# Title`) at the top of the document.
+    /// The leading document title line — only an explicit leading `# ` (H1) Markdown heading
+    /// at the top of the document. Plain first lines are rendered as normal body paragraphs.
     var leadingTitleRange: NSRange? {
-        if let titleLine { return titleLine }
-        if let firstHeading = headings.first {
+        if let firstHeading = headings.first, firstHeading.level == 1 {
             let prefix = source.substring(to: firstHeading.line.location)
             if prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return firstHeading.line
@@ -120,8 +118,7 @@ struct NoteMarkdown {
     }
 
     var leadingTitleAnchorLocation: Int? {
-        if let titleLine { return titleLine.location }
-        if let firstHeading = headings.first {
+        if let firstHeading = headings.first, firstHeading.level == 1 {
             let prefix = source.substring(to: firstHeading.line.location)
             if prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return firstHeading.content.location
@@ -318,8 +315,6 @@ struct NoteMarkdown {
                 && !overlapsNonStyledSyntax(match.range)
                 && !boldRanges.contains { NSIntersectionRange($0, match.range).length > 0 }
         }
-
-        titleLine = Self.findTitleLine(in: source, listItems: listItems, headings: headings, literalRanges: literalRanges)
     }
 
     func activeFormats(at selection: NSRange) -> ActiveFormats {
@@ -1529,27 +1524,22 @@ struct NoteMarkdown {
         return columns / 2
     }
 
-    private static func findTitleLine(in source: NSString, listItems: [ListItem], headings: [Heading],
-                                      literalRanges: [NSRange]) -> NSRange? {
-        guard source.length > 0 else { return nil }
-        var offset = 0
-        while offset < source.length {
-            var lineEnd = 0
-            var contentsEnd = 0
-            source.getLineStart(nil, end: &lineEnd, contentsEnd: &contentsEnd, for: NSRange(location: offset, length: 0))
-            let contentRange = NSRange(location: offset, length: max(0, contentsEnd - offset))
-            let lineText = source.substring(with: contentRange)
-            if !lineText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let lineRange = NSRange(location: offset, length: max(0, lineEnd - offset))
-                if listItems.contains(where: { $0.line.location == offset }) { return nil }
-                if headings.contains(where: { $0.line.location == offset }) { return nil }
-                if literalRanges.contains(where: { NSIntersectionRange($0, lineRange).length > 0 }) { return nil }
-                return contentRange
-            }
-            if lineEnd <= offset { break }
-            offset = lineEnd
+    /// When typing plain single-line text into an empty document (e.g. a brand-new note),
+    /// auto-prefixes `# ` so the first line is saved as an explicit Markdown H1 title.
+    static func autoTitleEditForEmptyDocument(replacing range: NSRange, with text: String) -> MarkdownEdit? {
+        guard range.location == 0, range.length == 0 else { return nil }
+        guard !text.isEmpty, !text.contains("\n"), !text.contains("\r") else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        guard let first = trimmed.first, !["#", "-", "*", "+", ">", "`"].contains(first) else {
+            return nil
         }
-        return nil
+        let prefixed = "# \(text)"
+        return MarkdownEdit(
+            range: range,
+            replacement: prefixed,
+            selection: NSRange(location: (prefixed as NSString).length, length: 0)
+        )
     }
 
     internal func contains(_ range: NSRange) -> Bool {

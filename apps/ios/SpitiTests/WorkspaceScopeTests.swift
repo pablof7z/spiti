@@ -52,6 +52,7 @@ final class WorkspaceScopeTests: XCTestCase {
             "README.md": "# Casa Fernandez\nWelcome",
             "projects/house.md": "---\nicon: \"🏠\"\n---\n# House Construction\nDetails",
             "projects/scratch-pad.md": "---\ntags: [draft]\n---\n\n   ",
+            "Archive/Journal/2026-12-09.md": "Last night I had my call with Stephen.\n\n- [ ] Need to book tickets for Nosara",
         ]
         let now = makeDate(2026, 12, 10)
         let index = WorkspaceIndex.build(
@@ -77,6 +78,16 @@ final class WorkspaceScopeTests: XCTestCase {
             .headerTitle(in: index, textForPath: { files[$0] ?? "" })
         XCTAssertEqual(fallbackTitle.title, "scratch-pad.md")
         XCTAssertTrue(fallbackTitle.isFilenameFallback)
+
+        let untitledJournalHeader = WorkspaceScope(rootPath: "Archive/Journal/2026-12-09.md")
+            .headerTitle(in: index, textForPath: { files[$0] ?? "" })
+        XCTAssertEqual(untitledJournalHeader.title, "2026-12-09.md")
+        XCTAssertTrue(untitledJournalHeader.isFilenameFallback)
+        XCTAssertEqual(index.entry(forPath: "Archive/Journal/2026-12-09.md")?.title, "2026-12-09")
+        XCTAssertEqual(
+            index.todos.groups.first(where: { $0.pagePath == "Archive/Journal/2026-12-09.md" })?.title,
+            "2026-12-09"
+        )
     }
 
     func testRelativeBreadcrumbResolvesTitlesAndStripsActiveScopePrefix() {

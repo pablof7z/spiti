@@ -188,6 +188,10 @@ enum WorkspacePath {
         return path
     }
 
+    private static let leadingISODatePattern = try! NSRegularExpression(
+        pattern: #"^(\d{4}-\d{2}(?:-\d{2})?)(?:[-_]+(.*))?$"#
+    )
+
     static func displayName(for path: String) -> String {
         if path.caseInsensitiveCompare(rootReadme) == .orderedSame {
             return "Notes"
@@ -199,6 +203,19 @@ enum WorkspacePath {
         } else {
             let last = parts.last ?? path
             stem = last.lowercased().hasSuffix(".md") ? String(last.dropLast(3)) : last
+        }
+        let nsStem = stem as NSString
+        if let match = leadingISODatePattern.firstMatch(in: stem, range: NSRange(location: 0, length: nsStem.length)) {
+            let datePart = nsStem.substring(with: match.range(at: 1))
+            let restRange = match.range(at: 2)
+            if restRange.location == NSNotFound || restRange.length == 0 {
+                return datePart
+            }
+            let rest = nsStem.substring(with: restRange)
+                .replacingOccurrences(of: "-", with: " ")
+                .replacingOccurrences(of: "_", with: " ")
+                .trimmingCharacters(in: .whitespaces)
+            return rest.isEmpty ? datePart : "\(datePart) \(rest)"
         }
         let spaced = stem.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
         guard let first = spaced.first else { return "Untitled" }

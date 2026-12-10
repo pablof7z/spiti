@@ -438,6 +438,71 @@ final class BlockNoteEditorController: UIViewController,
         let titleFont = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: textView.traitCollection)
         let iconSize = computedTitleIconVisualSize()
 
+        let isEmpty = (textView.text ?? "").isEmpty
+        let hasLeadingTitle = isEmpty || presentation.document.leadingTitleRange != nil
+
+        if !hasLeadingTitle {
+            // Untitled non-empty note: place any icon / properties header above the body text
+            // by reserving top inset space instead of overlapping the first paragraph.
+            let cardWidth = max(200, width - horizontalInset * 2)
+            var cursorY: CGFloat = 14
+            if shouldShowTitleIcon {
+                let targetFrame = CGRect(x: horizontalInset, y: cursorY, width: iconSize.width, height: iconSize.height)
+                if titleIconButton.frame != targetFrame {
+                    titleIconButton.frame = targetFrame
+                }
+                if pageIcon == nil {
+                    let boxRect = titleIconButton.bounds.insetBy(dx: 1, dy: 1)
+                    titleIconPlaceholderBorder.frame = titleIconButton.bounds
+                    titleIconPlaceholderBorder.path = UIBezierPath(roundedRect: boxRect, cornerRadius: 8).cgPath
+                    titleIconPlaceholderBorder.strokeColor = UIColor.tertiaryLabel.resolvedColor(with: textView.traitCollection).cgColor
+                }
+                cursorY += iconSize.height + 8
+            }
+            if let hosting = propertiesHostingController, shouldShowPropertiesPanel {
+                lastPropertiesMeasureWidth = width
+                if measuredPropertiesHeight <= 0 {
+                    let fitting = hosting.sizeThatFits(in: CGSize(width: cardWidth, height: .greatestFiniteMagnitude))
+                    measuredPropertiesHeight = max(28, ceil(fitting.height))
+                }
+                let frameInTextView = CGRect(x: horizontalInset, y: cursorY, width: cardWidth, height: measuredPropertiesHeight)
+                let targetFrame = textView.convert(frameInTextView, to: propertiesOverlayContainer)
+                if hosting.view.frame != targetFrame {
+                    hosting.view.frame = targetFrame
+                }
+                propertiesOverlayContainer.bringSubviewToFront(hosting.view)
+                layoutPropertyDropdownOverlay()
+                cursorY += measuredPropertiesHeight + 12
+            } else if let summaryHosting = propertiesSummaryHostingController, shouldShowPropertiesSummary {
+                lastPropertiesMeasureWidth = width
+                if measuredSummaryHeight <= 0 {
+                    let fitting = summaryHosting.sizeThatFits(in: CGSize(width: cardWidth, height: .greatestFiniteMagnitude))
+                    measuredSummaryHeight = max(18, ceil(fitting.height))
+                }
+                let frameInTextView = CGRect(x: horizontalInset, y: cursorY, width: cardWidth, height: measuredSummaryHeight)
+                let targetFrame = textView.convert(frameInTextView, to: propertiesOverlayContainer)
+                if summaryHosting.view.frame != targetFrame {
+                    summaryHosting.view.frame = targetFrame
+                }
+                propertiesOverlayContainer.bringSubviewToFront(summaryHosting.view)
+                cursorY += measuredSummaryHeight + 10
+            }
+            let desiredTopInset = cursorY
+            if abs(textView.textContainerInset.top - desiredTopInset) > 0.5 {
+                var inset = textView.textContainerInset
+                inset.top = desiredTopInset
+                textView.textContainerInset = inset
+            }
+            placeholderLeadingConstraint?.constant = horizontalInset + computedTitleLeadingIndent()
+            return
+        }
+
+        if abs(textView.textContainerInset.top - 14) > 0.5 {
+            var inset = textView.textContainerInset
+            inset.top = 14
+            textView.textContainerInset = inset
+        }
+
         textView.layoutManager.ensureLayout(for: textView.textContainer)
         let nsText = (textView.text ?? "") as NSString
 
@@ -1654,6 +1719,12 @@ final class BlockNoteEditorController: UIViewController,
 
         if isOutlineMode && text == "\t" {
             applyIndent(outdent: false)
+            return false
+        }
+
+        if !isOutlineMode, (textView.text ?? "").isEmpty,
+           let autoTitle = NoteMarkdown.autoTitleEditForEmptyDocument(replacing: range, with: text) {
+            applyMarkdownEdit(autoTitle)
             return false
         }
 

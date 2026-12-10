@@ -92,6 +92,9 @@ struct NoteSummary: Equatable {
     private static let leadingHeadingPattern = try! NSRegularExpression(
         pattern: #"^[ \t]*#{1,6}(?:[ \t]+|$)"#
     )
+    private static let leadingH1Pattern = try! NSRegularExpression(
+        pattern: #"^[ \t]{0,3}#(?:[ \t]+|$)"#
+    )
     private static let trailingHeadingHashesPattern = try! NSRegularExpression(
         pattern: #"[ \t]+#+[ \t]*$"#
     )
@@ -326,12 +329,34 @@ struct NoteSummary: Equatable {
         return mutable as String
     }
 
+    /// Returns the cleaned title text only when the first non-empty line is an explicit `# ` (H1) heading.
+    static func explicitTitle(from markdown: String) -> String? {
+        for rawLine in markdown.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let trimmed = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if codeFenceDelimiter(in: rawLine) != nil { return nil }
+            let range = NSRange(trimmed.startIndex..., in: trimmed)
+            guard leadingH1Pattern.firstMatch(in: trimmed, range: range) != nil else {
+                return nil
+            }
+            let cleaned = plainLine(from: rawLine)
+            return cleaned.isEmpty ? nil : cleaned
+        }
+        return nil
+    }
+
     init(text: String, pending: Bool, blocked: Bool, showsApproval: Bool) {
         let nonEmptyLines = Self.plainLines(from: text)
 
-        self.isUntitled = nonEmptyLines.isEmpty
-        self.title = nonEmptyLines.first ?? "Untitled"
-        self.preview = nonEmptyLines.count > 1 ? nonEmptyLines[1] : nil
+        if let explicit = Self.explicitTitle(from: text) {
+            self.isUntitled = false
+            self.title = explicit
+            self.preview = nonEmptyLines.count > 1 ? nonEmptyLines[1] : nil
+        } else {
+            self.isUntitled = true
+            self.title = "Untitled"
+            self.preview = nonEmptyLines.first
+        }
 
         if !showsApproval || !pending {
             self.syncIndicator = .none

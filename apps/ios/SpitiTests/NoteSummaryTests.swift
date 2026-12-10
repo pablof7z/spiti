@@ -2,16 +2,39 @@ import XCTest
 @testable import Spiti
 
 final class NoteSummaryTests: XCTestCase {
-    func testDerivesTrimmedTitleAndPreview() {
+    func testDerivesTrimmedTitleAndPreviewFromExplicitH1() {
         let summary = NoteSummary(
-            text: "   \n  Weekend groceries  \n\n  Oats and oranges  \nThird line",
+            text: "   \n#   Weekend groceries  \n\n  Oats and oranges  \nThird line",
             pending: false,
             blocked: false,
             showsApproval: true
         )
+        XCTAssertFalse(summary.isUntitled)
         XCTAssertEqual(summary.title, "Weekend groceries")
         XCTAssertEqual(summary.preview, "Oats and oranges")
         XCTAssertEqual(summary.syncIndicator, .none)
+    }
+
+    func testPlainFirstLineWithoutH1IsUntitledAndBecomesPreview() {
+        let plain = NoteSummary(
+            text: "Last night I had my call with Stephen.\n\nNot sure how productive it was.",
+            pending: false,
+            blocked: false,
+            showsApproval: false
+        )
+        XCTAssertTrue(plain.isUntitled)
+        XCTAssertEqual(plain.title, "Untitled")
+        XCTAssertEqual(plain.preview, "Last night I had my call with Stephen.")
+
+        let h2Only = NoteSummary(
+            text: "## Notes\nBody line",
+            pending: false,
+            blocked: false,
+            showsApproval: false
+        )
+        XCTAssertTrue(h2Only.isUntitled)
+        XCTAssertEqual(h2Only.title, "Untitled")
+        XCTAssertEqual(h2Only.preview, "Notes")
     }
 
     func testBlankOrWhitespaceFallsBackToUntitledWithoutPreview() {
