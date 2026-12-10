@@ -523,7 +523,9 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             switch item.kind {
             case .bullet, .checklist:
                 suppressed.insert(integersIn: item.line.location..<NSMaxRange(item.prefix))
-                suppressed.remove(item.marker.location)
+                if item.content.length == 0 {
+                    suppressed.remove(item.marker.location)
+                }
             case .ordered:
                 if item.indent.length > 0 {
                     suppressed.insert(integersIn: item.indent.location..<NSMaxRange(item.indent))
@@ -654,6 +656,9 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
                 case .bullet, .checklist:
                     let gutter = Self.gutterWidth(for: item.kind, font: font)
                     paragraph.headIndent = indent + gutter
+                    if item.content.length > 0 {
+                        paragraph.firstLineHeadIndent = paragraph.headIndent
+                    }
                     if let preview = checklistPreviewText[item.line.location] {
                         let previewFont = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: textView.traitCollection)
                         let width = max(1, availableWidth - paragraph.headIndent)
@@ -667,15 +672,11 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
                         checklistPreviews.append(.init(line: item.content, text: preview, inset: paragraph.headIndent, height: height))
                     }
                     storage.addAttribute(.paragraphStyle, value: paragraph, range: item.line)
-                    let fullPrefixRange = NSRange(location: item.line.location, length: NSMaxRange(item.prefix) - item.line.location)
-                    storage.addAttribute(.foregroundColor, value: UIColor.clear, range: fullPrefixRange)
-
-                    let anchorRange = NSRange(location: item.marker.location, length: 1)
-                    let anchorChar = document.source.substring(with: anchorRange) as NSString
-                    let anchorWidth = anchorChar.size(withAttributes: [.font: font]).width
-                    let kern = max(0, gutter - anchorWidth)
-                    if kern > 0 {
-                        storage.addAttribute(.kern, value: kern, range: anchorRange)
+                    if item.content.length == 0 {
+                        let anchor = NSRange(location: item.marker.location, length: 1)
+                        let marker = document.source.substring(with: anchor) as NSString
+                        let width = marker.size(withAttributes: [.font: font]).width
+                        storage.addAttributes([.foregroundColor: UIColor.clear, .kern: gutter - width], range: anchor)
                     }
 
                     if case .checklist(true) = item.kind, item.content.length > 0 {
@@ -1166,7 +1167,16 @@ final class MarkdownGutter: UIView {
             }
 
             for item in document.listItems where NSIntersectionRange(item.line, characters).length > 0 {
-                let glyphIndex = layout.glyphIndexForCharacter(at: item.prefix.location)
+                let glyphIndex: Int
+                if item.content.length == 0 {
+                    glyphIndex = layout.glyphIndexForCharacter(at: item.marker.location)
+                } else {
+                    let content = layout.glyphRange(forCharacterRange: item.content, actualCharacterRange: nil)
+                    guard let firstVisibleGlyph = (content.location..<NSMaxRange(content)).first(where: {
+                        !layout.propertyForGlyph(at: $0).contains(.null)
+                    }) else { continue }
+                    glyphIndex = firstVisibleGlyph
+                }
                 guard glyphIndex < layout.numberOfGlyphs else { continue }
                 let lineRect = layout.lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: nil)
                 let indent = MarkdownPresentation.indentWidth(for: item.indentLevel)
