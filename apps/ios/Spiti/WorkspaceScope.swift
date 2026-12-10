@@ -49,6 +49,9 @@ struct WorkspaceScope: Equatable, Hashable {
         if !summary.isUntitled {
             return (summary.title, false)
         }
+        if index.entry(forPath: rootPath) == nil && WorkspacePath.isReadme(rootPath) {
+            return (WorkspacePath.displayName(for: rootPath), false)
+        }
         return (WorkspacePath.fileName(for: rootPath), true)
     }
 

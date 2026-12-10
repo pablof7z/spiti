@@ -1409,6 +1409,7 @@ struct CalendarView: View {
                 Text("No items on \(selectedKey.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())).")
                     .font(.subheadline)
                     .foregroundStyle(HighContrastTint.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 4)
             } else {
                 ForEach(selectedItems) { item in

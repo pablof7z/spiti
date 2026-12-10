@@ -779,15 +779,16 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(gapToChild, 7.5)
     }
 
-    func testWorkspaceTabMatchesMacSidebarOrderAndMapping() {
-        XCTAssertEqual(WorkspaceTab.allCases, [.home, .calendar, .todos, .contacts, .search])
-        XCTAssertEqual(WorkspaceTab.allCases.map(\.title), ["Home", "Calendar", "Todos", "Contacts", "Search"])
+    func testWorkspaceTabMatchesCompactVariantFOrderAndMapping() {
+        XCTAssertEqual(WorkspaceTab.allCases, [.home, .todos, .calendar, .contacts, .search])
+        XCTAssertEqual(WorkspaceTab.allCases.map(\.title), ["Notes", "Todos", "Calendar", "Contacts", "Search"])
         XCTAssertEqual(
             WorkspaceTab.allCases.map(\.systemImage),
-            ["house", "calendar", "checklist", "person.crop.circle", "magnifyingglass"]
+            ["doc.text", "checklist", "calendar", "person.crop.circle", "magnifyingglass"]
         )
 
         XCTAssertEqual(WorkspaceTab.tab(for: .home), .home)
+        XCTAssertEqual(WorkspaceTab.tab(for: .agent), .home)
         XCTAssertEqual(WorkspaceTab.tab(for: .calendar), .calendar)
         XCTAssertEqual(WorkspaceTab.tab(for: .todos), .todos)
         XCTAssertEqual(WorkspaceTab.tab(for: .contacts), .contacts)

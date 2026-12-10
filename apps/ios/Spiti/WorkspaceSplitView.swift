@@ -228,6 +228,13 @@ struct WorkspaceSplitView: View {
                     onOpenPage: { path in
                         detailNavPath.append(.file(path: path, autoFocus: false))
                     },
+                    onOpenSubNote: { draft in
+                        detailNavPath.append(.file(
+                            path: store.proposedSubNotePath(for: draft),
+                            autoFocus: true,
+                            pendingSubNote: draft
+                        ))
+                    },
                     onJumpToNotes: {
                         detailNavPath = []
                         onSelectHistoryTarget(.home)

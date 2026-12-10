@@ -22,18 +22,16 @@ struct PendingSubNote: Hashable {
 
 enum WorkspaceTab: Hashable, CaseIterable {
     case home
-    case agent
-    case calendar
     case todos
+    case calendar
     case contacts
     case search
 
     var title: String {
         switch self {
-        case .home: return "Home"
-        case .agent: return "Agent"
-        case .calendar: return "Calendar"
+        case .home: return "Notes"
         case .todos: return "Todos"
+        case .calendar: return "Calendar"
         case .contacts: return "Contacts"
         case .search: return "Search"
         }
@@ -41,10 +39,9 @@ enum WorkspaceTab: Hashable, CaseIterable {
 
     var systemImage: String {
         switch self {
-        case .home: return "house"
-        case .agent: return "sparkles"
-        case .calendar: return "calendar"
+        case .home: return "doc.text"
         case .todos: return "checklist"
+        case .calendar: return "calendar"
         case .contacts: return "person.crop.circle"
         case .search: return "magnifyingglass"
         }
@@ -52,10 +49,8 @@ enum WorkspaceTab: Hashable, CaseIterable {
 
     static func tab(for sidebarSelection: WorkspaceSidebarSelection) -> WorkspaceTab {
         switch sidebarSelection {
-        case .home, .note, .newDraft:
+        case .home, .agent, .note, .newDraft:
             return .home
-        case .agent:
-            return .agent
         case .calendar:
             return .calendar
         case .todos:
@@ -70,7 +65,6 @@ enum WorkspaceTab: Hashable, CaseIterable {
     var defaultSidebarSelection: WorkspaceSidebarSelection {
         switch self {
         case .home: return .home
-        case .agent: return .agent
         case .calendar: return .calendar
         case .todos: return .todos
         case .contacts: return .contacts
@@ -95,6 +89,11 @@ struct WorkspaceRootView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var selectedTab: WorkspaceTab = .home
+    @State private var activeScopePath: String = WorkspacePath.rootReadme
+    @State private var showingTreeSheet = false
+    @State private var showingAgentSheet = false
+    @State private var pendingSettingsAfterTreeDismiss = false
+    @State private var pendingAgentAfterTreeDismiss = false
     @State private var homeNavPath: [WorkspaceDestination] = []
     @State private var calendarNavPath: [WorkspaceDestination] = []
     @State private var todosNavPath: [WorkspaceDestination] = []
@@ -127,6 +126,16 @@ struct WorkspaceRootView: View {
         usesSidebarNavigation && sidebarHistoryIndex < sidebarHistory.count - 1
     }
 
+    private var effectiveCompactScope: WorkspaceScope {
+        for destination in homeNavPath.reversed() {
+            if case .file(let path, _, let pending) = destination,
+               pending == nil || store.exists(path) {
+                return WorkspaceScope(rootPath: path)
+            }
+        }
+        return WorkspaceScope(rootPath: activeScopePath)
+    }
+
     private var activeNewNoteDirectory: String {
         if usesSidebarNavigation {
             switch sidebarSelection ?? .home {
@@ -143,7 +152,7 @@ struct WorkspaceRootView: View {
         case .home: activeCompactPath = homeNavPath
         case .calendar: activeCompactPath = calendarNavPath
         case .todos: activeCompactPath = todosNavPath
-        case .agent, .contacts, .search: activeCompactPath = []
+        case .contacts, .search: activeCompactPath = []
         }
         if let last = activeCompactPath.last {
             switch last {
@@ -155,7 +164,7 @@ struct WorkspaceRootView: View {
                 return ""
             }
         }
-        return ""
+        return effectiveCompactScope.companionDirectory
     }
 
     var body: some View {
@@ -205,6 +214,7 @@ struct WorkspaceRootView: View {
                     splitDetailNavPath = []
                     navigateSidebar(to: .home)
                 } else {
+                    activeScopePath = WorkspacePath.rootReadme
                     homeNavPath = []
                     selectedTab = .home
                 }
@@ -214,7 +224,7 @@ struct WorkspaceRootView: View {
                     splitDetailNavPath = []
                     navigateSidebar(to: .agent)
                 } else {
-                    selectedTab = .agent
+                    showingAgentSheet = true
                 }
             },
             showCalendar: {
@@ -254,6 +264,48 @@ struct WorkspaceRootView: View {
             goBack: canGoBack ? goBackInSidebar : nil,
             goForward: canGoForward ? goForwardInSidebar : nil
         ))
+        .sheet(isPresented: $showingTreeSheet, onDismiss: {
+            if pendingSettingsAfterTreeDismiss {
+                pendingSettingsAfterTreeDismiss = false
+                showingSettings = true
+            } else if pendingAgentAfterTreeDismiss {
+                pendingAgentAfterTreeDismiss = false
+                showingAgentSheet = true
+            }
+        }) {
+            WorkspaceTreeSheetView(
+                store: store,
+                fallbackGroupName: fallbackGroupName,
+                activeScope: effectiveCompactScope,
+                onSelectPath: { selectedPath in
+                    selectCompactScope(selectedPath)
+                },
+                onOpenAgent: {
+                    pendingAgentAfterTreeDismiss = true
+                    showingTreeSheet = false
+                },
+                onOpenSettings: {
+                    pendingSettingsAfterTreeDismiss = true
+                    showingTreeSheet = false
+                }
+            )
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showingAgentSheet) {
+            NavigationStack {
+                AgentSessionsView(
+                    agentStore: agentStore,
+                    groupName: store.groupName,
+                    onOpenNote: { path in
+                        showingAgentSheet = false
+                        openEntry(path)
+                    },
+                    onShowSettings: nil,
+                    onDismiss: { showingAgentSheet = false }
+                )
+            }
+        }
         .sheet(isPresented: $showingSettings) {
             SettingsView(
                 store: store,
@@ -273,25 +325,33 @@ struct WorkspaceRootView: View {
 
     @ViewBuilder
     private var compactTabView: some View {
+        let _ = store.revisionTick
+        let scope = effectiveCompactScope
+        let index = store.index
+        let headerTitle = scope.headerTitle(in: index, textForPath: { store.text(for: $0) })
+        let todosBadgeCount = index.todoOutline(filter: .init(), sort: .mostRecent, scope: scope).openCount
+        let calendarBadgeCount = index.calendar.filtered(by: .init(), scope: scope).count
+        let contactsBadgeCount = index.contacts(in: scope).count
+
         if #available(iOS 18.0, *) {
             TabView(selection: $selectedTab) {
                 Tab(WorkspaceTab.home.title, systemImage: WorkspaceTab.home.systemImage, value: WorkspaceTab.home) {
                     compactHomeTab
                 }
-                Tab(WorkspaceTab.agent.title, systemImage: WorkspaceTab.agent.systemImage, value: WorkspaceTab.agent) {
-                    compactAgentTab
-                }
-                Tab(WorkspaceTab.calendar.title, systemImage: WorkspaceTab.calendar.systemImage, value: WorkspaceTab.calendar) {
-                    compactCalendarTab
-                }
                 Tab(WorkspaceTab.todos.title, systemImage: WorkspaceTab.todos.systemImage, value: WorkspaceTab.todos) {
-                    compactTodosTab
+                    compactTodosTab(scope: scope, headerTitle: headerTitle)
                 }
+                .badge(todosBadgeCount)
+                Tab(WorkspaceTab.calendar.title, systemImage: WorkspaceTab.calendar.systemImage, value: WorkspaceTab.calendar) {
+                    compactCalendarTab(scope: scope, headerTitle: headerTitle)
+                }
+                .badge(calendarBadgeCount)
                 Tab(WorkspaceTab.contacts.title, systemImage: WorkspaceTab.contacts.systemImage, value: WorkspaceTab.contacts) {
-                    compactContactsTab
+                    compactContactsTab(scope: scope, headerTitle: headerTitle)
                 }
+                .badge(contactsBadgeCount)
                 Tab(value: WorkspaceTab.search, role: .search) {
-                    compactSearchTab
+                    compactSearchTab(scope: scope, headerTitle: headerTitle)
                 }
             }
         } else {
@@ -302,31 +362,28 @@ struct WorkspaceRootView: View {
                     }
                     .tag(WorkspaceTab.home)
 
-                compactAgentTab
-                    .tabItem {
-                        Label(WorkspaceTab.agent.title, systemImage: WorkspaceTab.agent.systemImage)
-                    }
-                    .tag(WorkspaceTab.agent)
-
-                compactCalendarTab
-                    .tabItem {
-                        Label(WorkspaceTab.calendar.title, systemImage: WorkspaceTab.calendar.systemImage)
-                    }
-                    .tag(WorkspaceTab.calendar)
-
-                compactTodosTab
+                compactTodosTab(scope: scope, headerTitle: headerTitle)
                     .tabItem {
                         Label(WorkspaceTab.todos.title, systemImage: WorkspaceTab.todos.systemImage)
                     }
+                    .badge(todosBadgeCount)
                     .tag(WorkspaceTab.todos)
 
-                compactContactsTab
+                compactCalendarTab(scope: scope, headerTitle: headerTitle)
+                    .tabItem {
+                        Label(WorkspaceTab.calendar.title, systemImage: WorkspaceTab.calendar.systemImage)
+                    }
+                    .badge(calendarBadgeCount)
+                    .tag(WorkspaceTab.calendar)
+
+                compactContactsTab(scope: scope, headerTitle: headerTitle)
                     .tabItem {
                         Label(WorkspaceTab.contacts.title, systemImage: WorkspaceTab.contacts.systemImage)
                     }
+                    .badge(contactsBadgeCount)
                     .tag(WorkspaceTab.contacts)
 
-                compactSearchTab
+                compactSearchTab(scope: scope, headerTitle: headerTitle)
                     .tabItem {
                         Label(WorkspaceTab.search.title, systemImage: WorkspaceTab.search.systemImage)
                     }
@@ -335,32 +392,34 @@ struct WorkspaceRootView: View {
         }
     }
 
-    private var compactAgentTab: some View {
-        NavigationStack {
-            AgentSessionsView(
-                agentStore: agentStore,
-                groupName: store.groupName,
-                onOpenNote: openEntry,
-                onShowSettings: { showingSettings = true }
-            )
-        }
+    private func selectCompactScope(_ selectedPath: String) {
+        let normalized = WorkspaceScope(rootPath: selectedPath).rootPath
+        activeScopePath = normalized
+        homeNavPath = []
+        todosNavPath = []
+        calendarNavPath = []
+        contactsNavPath = []
+        searchNavPath = []
+        showingTreeSheet = false
     }
 
     private var compactHomeTab: some View {
         NavigationStack(path: $homeNavPath) {
             WorkspaceDocumentScreen(
-                path: WorkspacePath.rootReadme,
+                path: activeScopePath,
                 isRoot: true,
                 autoFocus: false,
-                showsRootUtilities: true,
+                showsBackButton: false,
+                showsRootUtilities: false,
                 store: store,
                 sync: sync,
                 onNavigate: { homeNavPath.append($0) },
                 onNavigateBack: {},
                 onJumpToHierarchy: handleJumpToHierarchy,
                 onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
-                onShowSettings: { showingSettings = true }
+                onOpenTreeSheet: { showingTreeSheet = true }
             )
+            .id(activeScopePath)
             .navigationDestination(for: WorkspaceDestination.self) { destination in
                 WorkspaceDestinationRouter(
                     destination: destination,
@@ -382,25 +441,32 @@ struct WorkspaceRootView: View {
                     onJumpToHome: {
                         homeNavPath = []
                         selectedTab = .home
-                    }
+                    },
+                    onOpenTreeSheet: { showingTreeSheet = true }
                 )
             }
         }
     }
 
-    private var compactCalendarTab: some View {
+    private func compactCalendarTab(
+        scope: WorkspaceScope,
+        headerTitle: (title: String, isFilenameFallback: Bool)
+    ) -> some View {
         NavigationStack(path: $calendarNavPath) {
             CalendarView(
                 store: store,
                 sync: sync,
                 launch: .unfiltered,
+                activeScope: scope,
                 onOpenPage: { path in
                     calendarNavPath.append(.file(path: path, autoFocus: false))
                 },
                 onJumpToHome: {
                     homeNavPath = []
                     selectedTab = .home
-                }
+                },
+                onOpenTreeSheet: { showingTreeSheet = true },
+                scopeHeaderTitle: headerTitle
             )
             .navigationDestination(for: WorkspaceDestination.self) { destination in
                 WorkspaceDestinationRouter(
@@ -423,25 +489,39 @@ struct WorkspaceRootView: View {
                     onJumpToHome: {
                         homeNavPath = []
                         selectedTab = .home
-                    }
+                    },
+                    onOpenTreeSheet: { showingTreeSheet = true }
                 )
             }
         }
     }
 
-    private var compactTodosTab: some View {
+    private func compactTodosTab(
+        scope: WorkspaceScope,
+        headerTitle: (title: String, isFilenameFallback: Bool)
+    ) -> some View {
         NavigationStack(path: $todosNavPath) {
             TodosView(
                 store: store,
                 sync: sync,
                 launch: .unfiltered,
+                activeScope: scope,
                 onOpenPage: { path in
                     todosNavPath.append(.file(path: path, autoFocus: false))
+                },
+                onOpenSubNote: { draft in
+                    todosNavPath.append(.file(
+                        path: store.proposedSubNotePath(for: draft),
+                        autoFocus: true,
+                        pendingSubNote: draft
+                    ))
                 },
                 onJumpToNotes: {
                     homeNavPath = []
                     selectedTab = .home
-                }
+                },
+                onOpenTreeSheet: { showingTreeSheet = true },
+                scopeHeaderTitle: headerTitle
             )
             .navigationDestination(for: WorkspaceDestination.self) { destination in
                 WorkspaceDestinationRouter(
@@ -464,22 +544,32 @@ struct WorkspaceRootView: View {
                     onJumpToHome: {
                         homeNavPath = []
                         selectedTab = .home
-                    }
+                    },
+                    onOpenTreeSheet: { showingTreeSheet = true }
                 )
             }
         }
     }
 
-    private var compactContactsTab: some View {
+    private func compactContactsTab(
+        scope: WorkspaceScope,
+        headerTitle: (title: String, isFilenameFallback: Bool)
+    ) -> some View {
         ContactsTabView(
             store: store,
             sync: sync,
             navPath: $contactsNavPath,
-            onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) }
+            activeScope: scope,
+            onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
+            onOpenTreeSheet: { showingTreeSheet = true },
+            scopeHeaderTitle: headerTitle
         )
     }
 
-    private var compactSearchTab: some View {
+    private func compactSearchTab(
+        scope: WorkspaceScope,
+        headerTitle: (title: String, isFilenameFallback: Bool)
+    ) -> some View {
         NavigationStack(path: $searchNavPath) {
             WorkspaceSearchView(
                 store: store,
@@ -487,9 +577,12 @@ struct WorkspaceRootView: View {
                 selectedTags: $searchSelectedTags,
                 pendingFocus: $pendingSearchFocus,
                 usesBottomSearchTabPlacement: true,
+                activeScope: scope,
                 onSelectPath: { selectedPath in
                     searchNavPath.append(.file(path: selectedPath, autoFocus: false))
-                }
+                },
+                onOpenTreeSheet: { showingTreeSheet = true },
+                scopeHeaderTitle: headerTitle
             )
             .navigationDestination(for: WorkspaceDestination.self) { destination in
                 WorkspaceDestinationRouter(
@@ -512,7 +605,8 @@ struct WorkspaceRootView: View {
                     onJumpToHome: {
                         homeNavPath = []
                         selectedTab = .home
-                    }
+                    },
+                    onOpenTreeSheet: { showingTreeSheet = true }
                 )
             }
         }
@@ -554,6 +648,7 @@ struct WorkspaceRootView: View {
             selectedTab = .contacts
             return
         }
+        activeScopePath = WorkspacePath.rootReadme
         let trail = WorkspacePath.navigationTrail(to: selectedPath, existingPaths: Set(store.paths))
         homeNavPath = trail.map { .file(path: $0, autoFocus: false) }
         selectedTab = .home
@@ -619,12 +714,17 @@ struct WorkspaceRootView: View {
         selectedTab = WorkspaceTab.tab(for: selection)
         switch selection {
         case .home:
+            activeScopePath = WorkspacePath.rootReadme
             homeNavPath = []
         case .calendar:
             calendarNavPath = []
         case .todos:
             todosNavPath = []
-        case .agent, .contacts, .search:
+        case .agent:
+            if !usesSidebarNavigation {
+                showingAgentSheet = true
+            }
+        case .contacts, .search:
             break
         case .note(let path):
             let trail = WorkspacePath.navigationTrail(to: path, existingPaths: Set(store.paths))
@@ -635,9 +735,12 @@ struct WorkspaceRootView: View {
     }
 
     private func syncSidebarStateFromCompact() {
-        switch selectedTab {
-        case .agent:
+        if showingAgentSheet {
+            showingAgentSheet = false
             sidebarSelection = .agent
+            return
+        }
+        switch selectedTab {
         case .calendar:
             sidebarSelection = .calendar
             splitDetailNavPath = calendarNavPath
@@ -678,6 +781,8 @@ struct WorkspaceRootView: View {
                         splitDetailNavPath = [.calendar(launch)]
                     }
                 }
+            } else if activeScopePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame {
+                sidebarSelection = .note(path: activeScopePath)
             } else {
                 sidebarSelection = .home
             }
@@ -695,6 +800,7 @@ struct WorkspaceDestinationRouter: View {
     let onJumpToHierarchy: (WorkspaceHierarchyTarget) -> Void
     let onOpenTagSearch: (String) -> Void
     var onJumpToHome: () -> Void = {}
+    var onOpenTreeSheet: (() -> Void)? = nil
 
     var body: some View {
         switch destination {
@@ -709,7 +815,8 @@ struct WorkspaceDestinationRouter: View {
                 onNavigate: onNavigate,
                 onNavigateBack: onNavigateBack,
                 onJumpToHierarchy: onJumpToHierarchy,
-                onOpenTagSearch: onOpenTagSearch
+                onOpenTagSearch: onOpenTagSearch,
+                onOpenTreeSheet: onOpenTreeSheet
             )
             .id(destination)
         case .newDraft(let directory):
@@ -723,7 +830,8 @@ struct WorkspaceDestinationRouter: View {
                 onNavigate: onNavigate,
                 onNavigateBack: onNavigateBack,
                 onJumpToHierarchy: onJumpToHierarchy,
-                onOpenTagSearch: onOpenTagSearch
+                onOpenTagSearch: onOpenTagSearch,
+                onOpenTreeSheet: onOpenTreeSheet
             )
             .id(destination)
         case .todos(let launch):
@@ -733,6 +841,13 @@ struct WorkspaceDestinationRouter: View {
                 launch: launch,
                 onOpenPage: { path in
                     onNavigate(.file(path: path, autoFocus: false))
+                },
+                onOpenSubNote: { draft in
+                    onNavigate(.file(
+                        path: store.proposedSubNotePath(for: draft),
+                        autoFocus: true,
+                        pendingSubNote: draft
+                    ))
                 },
                 onJumpToNotes: onJumpToHome
             )
@@ -809,6 +924,7 @@ struct WorkspaceDocumentScreen: View {
     let onOpenTagSearch: (String) -> Void
     let onShowSettings: (() -> Void)?
     let onDraftCommitted: ((String) -> Void)?
+    let onOpenTreeSheet: (() -> Void)?
 
     @State private var activePath: String?
     @State private var draftBody: String
@@ -861,7 +977,8 @@ struct WorkspaceDocumentScreen: View {
         onJumpToHierarchy: @escaping (WorkspaceHierarchyTarget) -> Void,
         onOpenTagSearch: @escaping (String) -> Void,
         onShowSettings: (() -> Void)? = nil,
-        onDraftCommitted: ((String) -> Void)? = nil
+        onDraftCommitted: ((String) -> Void)? = nil,
+        onOpenTreeSheet: (() -> Void)? = nil
     ) {
         self.initialPath = path
         self.draftDirectory = draftDirectory
@@ -878,6 +995,7 @@ struct WorkspaceDocumentScreen: View {
         self.onOpenTagSearch = onOpenTagSearch
         self.onShowSettings = onShowSettings
         self.onDraftCommitted = onDraftCommitted
+        self.onOpenTreeSheet = onOpenTreeSheet
         let isUnwrittenSubNote = pendingSubNote != nil
             && !(path.map { store.exists($0) || store.didFailSave($0) } ?? false)
         _activePath = State(initialValue: isUnwrittenSubNote ? nil : path)
@@ -932,6 +1050,20 @@ struct WorkspaceDocumentScreen: View {
             return WorkspacePath.companionDirectory(for: path)
         }
         return draftDirectory ?? ""
+    }
+
+    private func documentScopeHeader(for summary: NoteSummary) -> (title: String, isFilenameFallback: Bool) {
+        if let activePath {
+            return WorkspaceScope(rootPath: activePath).headerTitle(
+                in: store.index,
+                textForPath: { $0 == activePath ? currentSource : store.text(for: $0) }
+            )
+        }
+        if let pendingSubNote {
+            let fallback = pendingSubNote.title.isEmpty ? "New Note" : pendingSubNote.title
+            return (summary.isUntitled ? fallback : summary.title, false)
+        }
+        return (summary.isUntitled ? "New Note" : summary.title, false)
     }
 
     private func navTitle(for summary: NoteSummary) -> String {
@@ -1128,6 +1260,16 @@ struct WorkspaceDocumentScreen: View {
                     .accessibilityHint("Saves outline and creates nested pages")
                 }
             } else {
+                if let onOpenTreeSheet {
+                    let header = documentScopeHeader(for: summary)
+                    ToolbarItem(placement: .principal) {
+                        WorkspaceScopeTitleButton(
+                            title: header.title,
+                            isFilenameFallback: header.isFilenameFallback,
+                            action: onOpenTreeSheet
+                        )
+                    }
+                }
                 if isRoot && showsRootUtilities, let onShowSettings {
                     ToolbarItem(placement: .topBarLeading) {
                         Button(action: onShowSettings) {

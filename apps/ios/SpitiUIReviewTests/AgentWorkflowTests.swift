@@ -12,15 +12,18 @@ final class AgentWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "agent-showcase"
         app.launch()
 
-        // Locate Agent tab (iPhone bottom tab bar or iPad/Mac sidebar).
-        let agentTab = app.tabBars.buttons["Agent"]
+        // Locate Agent destination (iPad/Mac sidebar or compact iPhone tree sheet via centered scope header).
         let sidebarAgent = app.cells["sidebar-agent"]
-        if agentTab.waitForExistence(timeout: 5) {
-            agentTab.tap()
-        } else if sidebarAgent.waitForExistence(timeout: 5) {
+        let scopeTitleButton = app.buttons["scope-title-button"]
+        if sidebarAgent.waitForExistence(timeout: 2) {
             sidebarAgent.tap()
+        } else if scopeTitleButton.waitForExistence(timeout: 5) {
+            scopeTitleButton.tap()
+            let treeSheetAgent = app.buttons["tree-sheet-agent"]
+            XCTAssertTrue(treeSheetAgent.waitForExistence(timeout: 5), "Expected Agent row in compact tree sheet")
+            treeSheetAgent.tap()
         } else {
-            XCTFail("Agent destination not found in tab bar or sidebar")
+            XCTFail("Agent destination not found in sidebar or compact tree sheet")
         }
 
         let sessionsList = app.collectionViews["agent-sessions-list"]

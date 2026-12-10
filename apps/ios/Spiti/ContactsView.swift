@@ -224,7 +224,8 @@ struct ContactsTabView: View {
                             }
                         }
                     },
-                    onOpenTagSearch: onOpenTagSearch
+                    onOpenTagSearch: onOpenTagSearch,
+                    onOpenTreeSheet: onOpenTreeSheet
                 )
             }
             .sheet(isPresented: $showingNewContact, onDismiss: {

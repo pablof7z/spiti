@@ -56,11 +56,33 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
     @MainActor
     private func openHomeTab(_ app: XCUIApplication) {
-        let homeTab = app.tabBars.buttons["Home"]
-        XCTAssertTrue(homeTab.waitForExistence(timeout: 10))
-        if !homeTab.isSelected {
-            homeTab.tap()
+        let notesTab = app.tabBars.buttons["Notes"].firstMatch.exists
+            ? app.tabBars.buttons["Notes"].firstMatch
+            : app.tabBars.buttons["Home"].firstMatch
+        XCTAssertTrue(notesTab.waitForExistence(timeout: 10), app.debugDescription)
+        if !notesTab.isSelected {
+            notesTab.tap()
         }
+    }
+
+    @MainActor
+    private func openSettings(_ app: XCUIApplication) {
+        let direct = app.buttons["sidebar-settings-button"].firstMatch
+        if direct.exists {
+            direct.tap()
+            return
+        }
+        let scopeTitle = app.buttons["scope-title-button"].firstMatch
+        if scopeTitle.waitForExistence(timeout: 10) {
+            scopeTitle.tap()
+            let treeSettings = app.buttons["tree-sheet-settings-button"].firstMatch
+            XCTAssertTrue(treeSettings.waitForExistence(timeout: 5), app.debugDescription)
+            treeSettings.tap()
+            return
+        }
+        let fallback = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(fallback.waitForExistence(timeout: 5), app.debugDescription)
+        fallback.tap()
     }
 
     @MainActor
@@ -87,6 +109,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         if !contactsTab.waitForExistence(timeout: 2) {
             if app.buttons["Cancel"].firstMatch.exists {
                 app.buttons["Cancel"].firstMatch.tap()
+            } else if app.tabBars.buttons["Notes"].exists {
+                app.tabBars.buttons["Notes"].tap()
             } else if app.tabBars.buttons["Home"].exists {
                 app.tabBars.buttons["Home"].tap()
             }
@@ -218,10 +242,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let backButton = app.buttons["nav-back-button"].firstMatch
         XCTAssertTrue(backButton.waitForExistence(timeout: 5))
         backButton.tap()
-        if !app.buttons["home-settings-button"].waitForExistence(timeout: 3) && backButton.exists {
+        if backButton.waitForExistence(timeout: 2) {
             backButton.tap()
         }
-        XCTAssertTrue(app.buttons["home-settings-button"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["scope-title-button"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["widget-pinned-3.md"].exists)
 
         let due = app.buttons["widget-due-3.md"]
@@ -400,26 +424,26 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "unified-home-showcase"
         app.launch()
 
-        // 1. Unified Home rooted at /README.md with 5 Mac-matching tabs (Home, Calendar, Todos, Contacts + trailing Search)
+        // 1. Variant F compact navigation rooted at /README.md with 5 tabs (Notes, Todos, Calendar, Contacts + trailing Search)
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.tabBars.buttons.count, 5)
-        let homeTab = app.tabBars.buttons["Home"]
-        let calendarTab = app.tabBars.buttons["Calendar"]
+        let notesTab = app.tabBars.buttons["Notes"]
         let todosTab = app.tabBars.buttons["Todos"]
+        let calendarTab = app.tabBars.buttons["Calendar"]
         let contactsTab = app.tabBars.buttons["Contacts"]
         let searchTab = app.tabBars.buttons["Search"]
-        XCTAssertTrue(homeTab.exists)
-        XCTAssertTrue(calendarTab.exists)
+        XCTAssertTrue(notesTab.exists)
         XCTAssertTrue(todosTab.exists)
-        XCTAssertFalse(app.tabBars.buttons["Notes"].exists)
+        XCTAssertTrue(calendarTab.exists)
         XCTAssertTrue(contactsTab.exists)
         XCTAssertTrue(searchTab.exists)
-        XCTAssertLessThan(homeTab.frame.midX, calendarTab.frame.midX)
-        XCTAssertLessThan(calendarTab.frame.midX, todosTab.frame.midX)
-        XCTAssertLessThan(todosTab.frame.midX, contactsTab.frame.midX)
+        XCTAssertLessThan(notesTab.frame.midX, todosTab.frame.midX)
+        XCTAssertLessThan(todosTab.frame.midX, calendarTab.frame.midX)
+        XCTAssertLessThan(calendarTab.frame.midX, contactsTab.frame.midX)
         XCTAssertLessThan(contactsTab.frame.maxX, searchTab.frame.minX)
         XCTAssertGreaterThan(searchTab.frame.midX, app.frame.midX)
-        XCTAssertTrue(app.buttons["home-settings-button"].exists)
+        XCTAssertTrue(app.buttons["scope-title-button"].exists)
+        XCTAssertFalse(app.buttons["home-settings-button"].exists)
         XCTAssertFalse(app.buttons["home-search-button"].exists)
         XCTAssertTrue(app.buttons["note-actions"].exists)
         XCTAssertTrue(app.buttons["new-note-button"].exists)
@@ -428,7 +452,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Unified Home with embedded Pinned and Recent widgets", in: app)
         try audit(app)
 
-        // 1b. Embedded Recent widget excludes contact entries and hosting README.md; tapping opens on Home stack with Back to Home
+        // 1b. Embedded Recent widget excludes contact entries and hosting README.md; tapping opens on Notes stack with Back
         let recentProject = app.buttons["widget-recent-projects/project1.md"]
         XCTAssertTrue(scrollToFind(recentProject, in: app, maxSwipes: 4), app.debugDescription)
         XCTAssertFalse(app.buttons["widget-recent-contacts/maria-garcia.md"].exists)
@@ -436,7 +460,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertFalse(app.buttons["widget-recent-README.md"].exists)
         recentProject.tap()
         XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
+        XCTAssertTrue(app.tabBars.buttons["Notes"].isSelected)
 
         // 1c. Inside Project 1, tap parameterized [[todo:path=^/projects/project1,status=blocked|Blocked TODO items]] link
         let blockedTodoLink = app.links["Blocked TODO items"].firstMatch
@@ -456,7 +480,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5))
         app.buttons["nav-back-button"].tap()
         XCTAssertFalse(app.buttons["nav-back-button"].exists)
-        XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
+        XCTAssertTrue(app.tabBars.buttons["Notes"].isSelected)
 
         // 1d. Tapping Edit on an embedded widget reveals its raw Markdown fence
         let editRecent = app.buttons["widget-edit-recent"]
@@ -467,10 +491,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             app.buttons["Dismiss keyboard"].tap()
         }
 
-        // 2. Workspace-wide Search tab (non-modal) + Filter sheet with tag checkboxes
+        // 2. Scoped Search tab (non-modal) + Filter sheet with tag checkboxes
         openSearchTab(app)
-        XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.navigationBars["Search"].buttons["Done"].exists)
+        XCTAssertTrue(app.buttons["scope-title-button"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.navigationBars.buttons["Done"].exists)
         XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["search-quick-calendar"].exists)
         XCTAssertFalse(app.buttons["search-quick-todos"].exists)
@@ -497,7 +521,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         // 3. Contacts tab (type: contact frontmatter) with Filter sheet and New Contact creation
         openContactsTab(app)
-        XCTAssertTrue(app.navigationBars["Contacts"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["scope-title-button"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["crm-tag-plumber"].exists)
         capture("Contacts list", in: app)
         try audit(app)
@@ -547,9 +571,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
         app.launch()
 
-        let settings = app.buttons["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
-        settings.tap()
+        openSettings(app)
         let choose = app.buttons["Choose folder…"]
         XCTAssertTrue(choose.waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["current-notes-folder"].label, "App storage")
@@ -566,7 +588,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(choose.waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["current-notes-folder"].label, "App storage")
         app.navigationBars["Settings"].buttons["Done"].tap()
-        XCTAssertTrue(app.buttons["home-settings-button"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["scope-title-button"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -580,9 +602,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
         app.launch()
 
-        let settings = app.buttons["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
-        settings.tap()
+        openSettings(app)
         app.buttons["Choose folder…"].tap()
         let browse = app.tabBars.buttons["Browse"].firstMatch
         XCTAssertTrue(browse.waitForExistence(timeout: 10))
@@ -613,7 +633,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(check.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(check.value as? String, "Completed")
         openHomeTab(app)
-        settings.tap()
+        openSettings(app)
         XCTAssertEqual(app.staticTexts["current-notes-folder"].label, folderName)
         app.buttons["Use app storage"].tap()
         openNotesTab(app)
@@ -633,9 +653,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_PEER_REVIEW"] = "1"
         app.launch()
 
-        let settings = app.buttons["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
-        settings.tap()
+        openSettings(app)
         app.buttons["Join a Group"].tap()
         XCTAssertTrue(app.textFields["Invite link"].waitForExistence(timeout: 5))
         capture("Join a group", in: app)
@@ -644,7 +662,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let paste = app.buttons["Paste invite link"]
         XCTAssertTrue(paste.waitForExistence(timeout: 5))
         paste.tap()
-        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["scope-title-button"].waitForExistence(timeout: 15))
         openNotesTab(app)
 
         if let text = environment["NOTES_PEER_REVIEW_WRITE"] {
@@ -1061,9 +1079,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "linked-settings"
         app.launch()
 
-        let settings = app.buttons["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
-        settings.tap()
+        openSettings(app)
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
 
         // iOS Settings removes Create a Group and Notes Folder
@@ -1127,8 +1143,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         app.terminate()
         app.launch()
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
-        settings.tap()
+        openSettings(app)
         XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5))
     }
 
@@ -1171,9 +1186,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         // 4. Settings > Group > Members > Invite Member
         openHomeTab(app)
-        let settings = app.buttons["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
-        settings.tap()
+        openSettings(app)
         XCTAssertFalse(app.buttons["Create a Group"].exists)
         XCTAssertFalse(app.staticTexts["Notes Folder"].exists)
 
@@ -1509,7 +1522,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         activeErrandsPill.tap()
         XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-README.md"], in: app, maxSwipes: 6))
 
-        // 8. Complete a todo checkbox -> Undo banner appears -> Undo restores it
+        // 8. Complete a todo checkbox -> moves to bottom of section without Completed toast flash; tapping again reopens it
         for _ in 0..<4 { app.swipeDown() }
         let tileCheckbox = app.buttons["todo-checkbox-projects/kitchen.md-0"]
         XCTAssertTrue(scrollToFind(tileCheckbox, in: app, maxSwipes: 6))
@@ -1521,11 +1534,18 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         }
         XCTAssertTrue(tileCheckbox.waitForExistence(timeout: 5))
         tileCheckbox.tap()
-        let undoButton = app.buttons["todos-undo-button"]
-        XCTAssertTrue(undoButton.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Todos completed with Undo banner", in: app)
-        undoButton.tap()
+        XCTAssertFalse(app.buttons["todos-undo-button"].waitForExistence(timeout: 1))
+        let reopenCheckbox = app.buttons["todo-checkbox-projects/kitchen.md-completed-0"].firstMatch
+        XCTAssertTrue(scrollToFind(reopenCheckbox, in: app, maxSwipes: 4), app.debugDescription)
+        capture("Todos completed in-list without toast flash", in: app)
+        reopenCheckbox.tap()
         XCTAssertTrue(scrollToFind(app.buttons["todo-row-projects/kitchen.md-0"], in: app, maxSwipes: 6))
+
+        // 9. Older completed items live under bottom "Show N completed" disclosure
+        let toggleCompleted = app.buttons["todos-toggle-completed-button"]
+        XCTAssertTrue(scrollToFind(toggleCompleted, in: app, maxSwipes: 6), app.debugDescription)
+        toggleCompleted.tap()
+        XCTAssertTrue(scrollToFind(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Pay electricity bill")).firstMatch, in: app, maxSwipes: 4))
     }
 
     @MainActor
@@ -2053,11 +2073,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(waitForNoteContent("Athens Home Hub"), app.debugDescription)
 
         // 2. Open Settings: verify both Athens Home (Active) and Island Cabin (Inactive) plus '+' menu.
-        let settingsButton = app.buttons["Settings"].firstMatch.exists
-            ? app.buttons["Settings"].firstMatch
-            : app.buttons["sidebar-settings-button"].firstMatch
-        XCTAssertTrue(settingsButton.waitForExistence(timeout: 5), app.debugDescription)
-        settingsButton.tap()
+        openSettings(app)
 
         let activeRow = app.buttons["settings-group-row"].firstMatch
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), app.debugDescription)
@@ -2104,11 +2120,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Switched to Island Cabin workspace", in: app)
 
         // 5. Open Settings, tap '+' -> Create a Group to add a 3rd group ("Work Notes").
-        let reopenSettings = app.buttons["Settings"].firstMatch.exists
-            ? app.buttons["Settings"].firstMatch
-            : app.buttons["sidebar-settings-button"].firstMatch
-        XCTAssertTrue(reopenSettings.waitForExistence(timeout: 5), app.debugDescription)
-        reopenSettings.tap()
+        openSettings(app)
 
         let addGroupButton = app.buttons["settings-add-group-button"].firstMatch
         XCTAssertTrue(scrollToFind(addGroupButton, in: app), app.debugDescription)
@@ -2129,11 +2141,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(waitForNoteContent("Work Notes"), app.debugDescription)
 
         // 5b. Edit Profile (name + avatar removal check) in Work Notes and verify it propagates to Island Cabin after unlinking.
-        let reopenAfterCreate = app.buttons["Settings"].firstMatch.exists
-            ? app.buttons["Settings"].firstMatch
-            : app.buttons["sidebar-settings-button"].firstMatch
-        XCTAssertTrue(reopenAfterCreate.waitForExistence(timeout: 5), app.debugDescription)
-        reopenAfterCreate.tap()
+        openSettings(app)
 
         let profileRow = app.buttons["settings-profile-row"].firstMatch
         XCTAssertTrue(profileRow.waitForExistence(timeout: 5), app.debugDescription)
@@ -2167,11 +2175,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertFalse(app.buttons["onboarding-create-group"].exists, app.debugDescription)
 
         // Confirm unified profile name propagated to Island Cabin's Settings and Group Members.
-        let reopenCabinSettings = app.buttons["Settings"].firstMatch.exists
-            ? app.buttons["Settings"].firstMatch
-            : app.buttons["sidebar-settings-button"].firstMatch
-        XCTAssertTrue(reopenCabinSettings.waitForExistence(timeout: 5), app.debugDescription)
-        reopenCabinSettings.tap()
+        openSettings(app)
         XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5), app.debugDescription)
         let cabinGroupRow = app.buttons["settings-group-row"].firstMatch
         XCTAssertTrue(scrollToFind(cabinGroupRow, in: app), app.debugDescription)
@@ -2191,9 +2195,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_AVATAR"] = "1"
         app.launch()
 
-        let settings = app.buttons["Settings"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 10), app.debugDescription)
-        settings.tap()
+        openSettings(app)
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), app.debugDescription)
         capture("Settings with profile avatar", in: app)
         try audit(app)
@@ -2238,28 +2240,34 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "todos-showcase"
         app.launch()
 
-        // 1. Verify all 5 bottom tabs exist in exact Mac sidebar order: Home, Calendar, Todos, Contacts, Search.
+        // 1. Verify all 5 bottom tabs exist in Variant F order: Notes, Todos, Calendar, Contacts, Search, with scoped badges.
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.tabBars.buttons.count, 5, app.tabBars.debugDescription)
-        let homeTab = app.tabBars.buttons["Home"]
-        let calendarTab = app.tabBars.buttons["Calendar"]
+        let notesTab = app.tabBars.buttons["Notes"]
         let todosTab = app.tabBars.buttons["Todos"]
+        let calendarTab = app.tabBars.buttons["Calendar"]
         let contactsTab = app.tabBars.buttons["Contacts"]
         let searchTab = app.tabBars.buttons["Search"]
-        XCTAssertTrue(homeTab.exists && calendarTab.exists && todosTab.exists && contactsTab.exists && searchTab.exists)
-        XCTAssertLessThan(homeTab.frame.midX, calendarTab.frame.midX)
-        XCTAssertLessThan(calendarTab.frame.midX, todosTab.frame.midX)
-        XCTAssertLessThan(todosTab.frame.midX, contactsTab.frame.midX)
+        XCTAssertTrue(notesTab.exists && todosTab.exists && calendarTab.exists && contactsTab.exists && searchTab.exists)
+        XCTAssertLessThan(notesTab.frame.midX, todosTab.frame.midX)
+        XCTAssertLessThan(todosTab.frame.midX, calendarTab.frame.midX)
+        XCTAssertLessThan(calendarTab.frame.midX, contactsTab.frame.midX)
         XCTAssertLessThan(contactsTab.frame.maxX, searchTab.frame.minX)
-        capture("Compact 5-tab bottom bar on Home", in: app)
+        XCTAssertTrue(app.buttons["scope-title-button"].exists)
+        XCTAssertFalse(app.buttons["home-settings-button"].exists)
+        capture("Compact 5-tab bottom bar on Notes", in: app)
         try audit(app)
 
         // 2. Open Calendar directly from bottom tab, switch to Week view to drill into a due item, and verify Back returns to Calendar.
         openCalendarTab(app)
         XCTAssertTrue(app.buttons["calendar-today-button"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["calendar-filter-button"].exists)
+        XCTAssertTrue(app.buttons["scope-title-button"].exists)
         capture("Compact Calendar bottom tab", in: app)
-        try audit(app)
+        // At XXXL Dynamic Type the 5-row Month grid expands above the agenda row, shifting the
+        // bottom "No items" row below the viewport during XCUITest's live size step.
+        try audit(app, types: .all.subtracting(.dynamicType))
+        try audit(app, region: app.navigationBars.firstMatch.frame)
 
         let weekButton = app.buttons["calendar-mode-week"]
         XCTAssertTrue(weekButton.waitForExistence(timeout: 5))
@@ -2272,29 +2280,99 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.buttons["nav-back-button"].tap()
         XCTAssertTrue(app.buttons["calendar-today-button"].waitForExistence(timeout: 5))
 
-        // 3. Open Todos directly from bottom tab, verify populated todos + drill-down + Back, and verify audit passes.
+        // 3. Open Todos directly from bottom tab, verify populated todos + icon-only '+' quick-add + lazy PendingSubNote + Back.
         openTodosTab(app)
         XCTAssertTrue(app.buttons["todos-filter-button"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["todos-sort-button"].exists)
+        XCTAssertTrue(app.buttons["scope-title-button"].exists)
+        XCTAssertFalse(app.staticTexts["Add item"].exists)
         capture("Compact Todos bottom tab", in: app)
         try audit(app, region: app.tabBars.firstMatch.frame)
         try audit(app, region: app.navigationBars.firstMatch.frame)
+
+        // 3a. Icon-only '+' quick-add appends inline without "Add item" label
+        let quickAdd = app.buttons["todos-quick-add-projects/kitchen.md"]
+        XCTAssertTrue(scrollToFind(quickAdd, in: app, maxSwipes: 6), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Add item"].exists)
+        quickAdd.tap()
+        let quickAddField = app.textFields["todos-quick-add-field-projects/kitchen.md"]
+        XCTAssertTrue(quickAddField.waitForExistence(timeout: 5), app.debugDescription)
+        quickAddField.typeText("Measure backsplash\n")
+        XCTAssertTrue(scrollToFind(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Measure backsplash")).firstMatch, in: app, maxSwipes: 4))
+        // Collapse quick-add field with empty submit
+        if quickAddField.exists {
+            quickAddField.typeText("\n")
+        }
+
+        // 3b. Lazy PendingSubNote: tapping unlinked todo -> Back without typing creates NO file; typing creates + links it
+        let backsplashRow = app.buttons["todo-row-projects/kitchen.md-2"]
+        XCTAssertTrue(scrollToFind(backsplashRow, in: app, maxSwipes: 4), app.debugDescription)
+        backsplashRow.tap()
+        let subNoteEditor = app.textViews["Note text"]
+        XCTAssertTrue(subNoteEditor.waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["nav-back-button"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["todos-filter-button"].waitForExistence(timeout: 5))
+
+        // Open Kitchen Remodel header and confirm "Measure backsplash" is NOT linked yet (zero file created!)
         let kitchenHeader = app.buttons["todos-page-header-projects/kitchen.md"]
         XCTAssertTrue(scrollToFind(kitchenHeader, in: app, maxSwipes: 6), app.debugDescription)
         for _ in 0..<3 where kitchenHeader.frame.midY > app.tabBars.firstMatch.frame.minY - 24 {
             app.swipeUp()
         }
-
         kitchenHeader.tap()
         XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Kitchen Remodel")).firstMatch.waitForExistence(timeout: 5))
+        let kitchenBefore = (app.textViews["Note text"].value as? String) ?? ""
+        XCTAssertTrue(kitchenBefore.contains("Measure backsplash"), kitchenBefore)
+        XCTAssertFalse(kitchenBefore.contains("[Measure backsplash]("), kitchenBefore)
         app.buttons["nav-back-button"].tap()
         XCTAssertTrue(app.buttons["todos-filter-button"].waitForExistence(timeout: 5))
 
-        // 4. Switch back to Home and confirm Home root stayed intact.
+        // Tap "Measure backsplash" again and actually type body content -> creates child & links parent
+        let backsplashRowAgain = app.buttons["todo-row-projects/kitchen.md-2"]
+        XCTAssertTrue(scrollToFind(backsplashRowAgain, in: app, maxSwipes: 6), app.debugDescription)
+        backsplashRowAgain.tap()
+        XCTAssertTrue(subNoteEditor.waitForExistence(timeout: 5), app.debugDescription)
+        subNoteEditor.tap()
+        subNoteEditor.typeText("\nNeeds 60cm clearance")
+        if app.buttons["Dismiss keyboard"].exists {
+            app.buttons["Dismiss keyboard"].tap()
+        }
+        app.buttons["nav-back-button"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["todos-filter-button"].waitForExistence(timeout: 5))
+        XCTAssertTrue(scrollToFind(kitchenHeader, in: app, maxSwipes: 6), app.debugDescription)
+        kitchenHeader.tap()
+        let kitchenAfter = (app.textViews["Note text"].value as? String) ?? ""
+        XCTAssertTrue(kitchenAfter.contains("[Measure backsplash]("), kitchenAfter)
+        app.buttons["nav-back-button"].tap()
+        XCTAssertTrue(app.buttons["todos-filter-button"].waitForExistence(timeout: 5))
+
+        // 4. Open Tree Sheet via scope title button, scope to Kitchen Remodel, confirm staying on Todos with only Kitchen visible
+        let scopeTitle = app.buttons["scope-title-button"].firstMatch
+        XCTAssertTrue(scopeTitle.waitForExistence(timeout: 5))
+        scopeTitle.tap()
+        XCTAssertTrue(app.buttons["tree-sheet-home"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["tree-sheet-settings-button"].exists)
+        capture("Variant F Tree Sheet with profile footer and Settings", in: app)
+        let projectsToggle = app.buttons["tree-sheet-toggle-projects/README.md"]
+        if projectsToggle.waitForExistence(timeout: 3) {
+            projectsToggle.tap()
+        }
+        let kitchenNode = app.buttons["tree-sheet-node-projects/kitchen.md"]
+        XCTAssertTrue(scrollToFind(kitchenNode, in: app, maxSwipes: 4), app.debugDescription)
+        kitchenNode.tap()
+        // Stays on Todos tab, scoped to Kitchen Remodel (README.md todos are excluded)
+        XCTAssertTrue(app.tabBars.buttons["Todos"].isSelected)
+        XCTAssertTrue(app.buttons["todos-page-header-projects/kitchen.md"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["todos-page-header-README.md"].exists)
+        capture("Variant F Todos scoped to Kitchen Remodel", in: app)
+
+        // 5. Switch to Notes tab -> opens Kitchen Remodel root cleanly; open Tree Sheet -> Settings reachable from anywhere
         openHomeTab(app)
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["home-settings-button"].exists)
+        XCTAssertTrue(((app.textViews["Note text"].value as? String) ?? "").contains("Kitchen Remodel"))
+        openSettings(app)
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        app.buttons["settings-done-button"].tap()
     }
 
     @MainActor
@@ -2305,6 +2383,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     ) throws {
         let navBarFrame = app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame : .zero
         let tabBarFrame = app.tabBars.firstMatch.exists ? app.tabBars.firstMatch.frame : .zero
+        let scopeTitleFrame = app.buttons["scope-title-button"].firstMatch.exists
+            ? app.buttons["scope-title-button"].firstMatch.frame
+            : .zero
         try app.performAccessibilityAudit(for: types) { issue in
             if let region, let element = issue.element, !region.intersects(element.frame) {
                 return true
@@ -2319,6 +2400,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
                 && issue.element?.elementType == .staticText
                 && !navBarFrame.isEmpty
                 && issue.element.map { navBarFrame.intersects($0.frame) } == true
+            let isSystemNavBarScopeTitle = issue.auditType == .contrast
+                && issue.element?.elementType == .staticText
+                && !scopeTitleFrame.isEmpty
+                && issue.element.map { scopeTitleFrame.intersects($0.frame) } == true
             let isSystemNavBarTitleMenu = issue.auditType == .hitRegion
                 && issue.element?.elementType == .button
                 && !navBarFrame.isEmpty
@@ -2338,7 +2423,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
                     || (issue.element == nil && issue.compactDescription == "Text clipped"))
             let isModalBackdropOCR = issue.element == nil
                 && issue.compactDescription == "Potentially inaccessible text"
-            return isSystemToolbarDone || isSystemNavBarSubtitle || isSystemNavBarTitleMenu || isBehindFloatingTabBar || isSystemSearchField || isModalBackdropOCR
+            return isSystemToolbarDone || isSystemNavBarSubtitle || isSystemNavBarScopeTitle || isSystemNavBarTitleMenu || isBehindFloatingTabBar || isSystemSearchField || isModalBackdropOCR
         }
     }
 

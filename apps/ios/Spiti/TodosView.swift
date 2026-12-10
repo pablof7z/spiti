@@ -191,7 +191,6 @@ struct TodosView: View {
                         && !NoteDocument(store.text(for: section.page.pagePath)).isLocked
                         && !store.didFailSave(section.page.pagePath)
                     Section {
-                        if typeSize.isAccessibilitySize { pageSectionHeader(section) }
                         ForEach(section.rows) { row in
                             todoRow(row, in: section)
                         }
@@ -203,7 +202,7 @@ struct TodosView: View {
                             quickAddRow(for: section)
                         }
                     } header: {
-                        if !typeSize.isAccessibilitySize { pageSectionHeader(section) }
+                        pageSectionHeader(section)
                     }
                 }
             }
@@ -218,7 +217,7 @@ struct TodosView: View {
                         HStack(spacing: 8) {
                             Image(systemName: showingHiddenCompleted ? "chevron.down" : "chevron.right")
                                 .font(.footnote.weight(.semibold))
-                                .foregroundStyle(Color(.secondaryLabel))
+                                .foregroundStyle(HighContrastTint.secondaryText)
                                 .accessibilityHidden(true)
                             Text(
                                 showingHiddenCompleted
@@ -226,7 +225,8 @@ struct TodosView: View {
                                     : "Show \(outline.hiddenCompletedCount) completed"
                             )
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Color(.secondaryLabel))
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 0)
                         }
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -400,10 +400,10 @@ struct TodosView: View {
                 if let breadcrumb {
                     Text(breadcrumb)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(Color(.secondaryLabel))
-                        .lineLimit(1)
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                         .truncationMode(.head)
-                        .accessibilityIdentifier("todos-page-breadcrumb-\(group.pagePath)")
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 HStack(spacing: 8) {
@@ -445,7 +445,7 @@ struct TodosView: View {
                 let completed = "\(section.completedCount) completed"
                 let meta = typeSize.isAccessibilitySize
                     ? [completed]
-                    : pageMetadataParts(for: group, omittingDirectory: breadcrumb != nil) + [completed]
+                    : pageMetadataParts(for: group, omittingDirectory: breadcrumb != nil || !activeScope.isHome) + [completed]
                 if !meta.isEmpty || group.dueLabel() != nil {
                     let dueLabel = group.dueLabel()
                     let metaLayout = typeSize.isAccessibilitySize
@@ -613,7 +613,8 @@ struct TodosView: View {
                         .strikethrough(true)
                     Text(sourceTitle)
                         .font(.caption)
-                        .foregroundStyle(Color(.secondaryLabel))
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)

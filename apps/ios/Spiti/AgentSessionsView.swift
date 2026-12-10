@@ -5,6 +5,7 @@ struct AgentSessionsView: View {
     let groupName: String?
     let onOpenNote: (String) -> Void
     let onShowSettings: (() -> Void)?
+    var onDismiss: (() -> Void)? = nil
 
     @State private var activeSessionRoute: AgentSessionRoute?
     @State private var renamingSession: AgentSessionSummary?
@@ -113,7 +114,13 @@ struct AgentSessionsView: View {
         .navigationTitle("Agent")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            if let onShowSettings {
+            if let onDismiss {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Done", action: onDismiss)
+                        .fontWeight(.semibold)
+                        .accessibilityIdentifier("agent-sheet-done-button")
+                }
+            } else if let onShowSettings {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(action: onShowSettings) {
                         Image(systemName: "gearshape")
