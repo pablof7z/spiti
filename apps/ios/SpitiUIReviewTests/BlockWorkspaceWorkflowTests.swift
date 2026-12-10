@@ -324,6 +324,75 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testSidebarTreeVerticalGuidesAndChecklistChildren() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires the regular-width sidebar.") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
+        app.launch()
+
+        let projects = app.descendants(matching: .any)["sidebar-note-projects/README.md"].firstMatch
+        XCTAssertTrue(projects.waitForExistence(timeout: 10), app.debugDescription)
+
+        // Trailing disclosure caret exists on parents with children and toggles expansion
+        let projectsCaret = app.buttons["sidebar-disclosure-projects/README.md"].firstMatch
+        XCTAssertTrue(projectsCaret.waitForExistence(timeout: 5), app.debugDescription)
+
+        // Tapping a collapsed parent opens and expands it
+        projects.tap()
+        let project1 = app.descendants(matching: .any)["sidebar-note-projects/project-1.md"].firstMatch
+        XCTAssertTrue(project1.waitForExistence(timeout: 5), app.debugDescription)
+        let project1Caret = app.buttons["sidebar-disclosure-projects/project-1.md"].firstMatch
+        XCTAssertTrue(project1Caret.waitForExistence(timeout: 5), app.debugDescription)
+
+        // Expand checklist Project 1 via its trailing caret to reveal iconless and explicit-icon checklist children
+        project1Caret.tap()
+        let sidebar = app.collectionViews.firstMatch
+        let plainChild = app.descendants(matching: .any)["sidebar-note-projects/project-1/confirm-tile-delivery.md"].firstMatch
+        let iconChild = app.descendants(matching: .any)["sidebar-note-projects/project-1/tile-samples.md"].firstMatch
+        XCTAssertTrue(plainChild.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["sidebar-disclosure-projects/project-1/confirm-tile-delivery.md"].exists)
+        for _ in 0..<3 where !iconChild.exists {
+            sidebar.swipeUp()
+        }
+        XCTAssertTrue(iconChild.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["sidebar-disclosure-projects/project-1/tile-samples.md"].exists)
+
+        // Also expand Something else -> Child 1 -> Child 1.1 to inspect multi-level vertical guide lines
+        let something = app.descendants(matching: .any)["sidebar-note-something-else.md"].firstMatch
+        for _ in 0..<4 where !something.isHittable {
+            sidebar.swipeUp()
+        }
+        XCTAssertTrue(something.waitForExistence(timeout: 5), app.debugDescription)
+        something.tap()
+        let child1 = app.descendants(matching: .any)["sidebar-note-something-else/child-1.md"].firstMatch
+        for _ in 0..<3 where !child1.isHittable {
+            sidebar.swipeUp()
+        }
+        XCTAssertTrue(child1.waitForExistence(timeout: 5), app.debugDescription)
+        child1.tap()
+        let child11 = app.descendants(matching: .any)["sidebar-note-something-else/child-1/child-1-1.md"].firstMatch
+        for _ in 0..<3 where !child11.exists {
+            sidebar.swipeUp()
+        }
+        XCTAssertTrue(child11.waitForExistence(timeout: 5), app.debugDescription)
+
+        // Select checklist parent Project 1 again to inspect selected state above checklist children
+        for _ in 0..<4 where !project1.isHittable {
+            sidebar.swipeDown()
+        }
+        project1.tap()
+        XCTAssertTrue(plainChild.exists)
+        capture("Sidebar vertical tree guides and checklist children", in: app)
+        try audit(app, region: project1.frame)
+
+        // Tapping already-selected parent collapses it
+        project1.tap()
+        XCTAssertFalse(plainChild.waitForExistence(timeout: 2))
+    }
+
+    @MainActor
     func testHomeFeedSearchHashtagsAndContactsCRM() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -959,9 +1028,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(properties.waitForExistence(timeout: 5))
         properties.tap()
         XCTAssertTrue(app.descendants(matching: .any)["due-date-picker"].waitForExistence(timeout: 5), app.debugDescription)
-        let addProperty = app.buttons["add-property-button"].firstMatch
-        XCTAssertTrue(addProperty.waitForExistence(timeout: 5), app.debugDescription)
-        addProperty.tap()
+        let keyField = app.textFields["property-key"].firstMatch
+        XCTAssertTrue(keyField.waitForExistence(timeout: 5), app.debugDescription)
+        keyField.tap()
         let assignedSuggestion = app.buttons["property-suggestion-assigned-to"].firstMatch
         XCTAssertTrue(assignedSuggestion.waitForExistence(timeout: 5), app.debugDescription)
         capture("Inline note properties key picker list", in: app)
@@ -978,10 +1047,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         member.tap()
         XCTAssertTrue(picker.label.contains("Alex (Garden)") || picker.value as? String == "Alex (Garden)")
         capture("Inline note properties with assignment picker and due date", in: app)
-        picker.tap()
-        let clear = app.buttons["Not set"].firstMatch
-        XCTAssertTrue(clear.waitForExistence(timeout: 5))
-        clear.tap()
+        let removeAssigned = app.buttons["property-remove-assigned-to"].firstMatch
+        XCTAssertTrue(removeAssigned.waitForExistence(timeout: 5), app.debugDescription)
+        removeAssigned.tap()
         XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
     }
 

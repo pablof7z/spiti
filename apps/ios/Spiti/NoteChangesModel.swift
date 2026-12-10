@@ -6,6 +6,8 @@ struct NoteChangeEntry: Identifiable, Equatable {
     let timestamp: Date?
     let authorID: UUID?
     let authorName: String
+    var agentSessionID: String? = nil
+    var agentSessionTitle: String? = nil
     let isLocalDevice: Bool
     let isFolderSync: Bool
     let isRestore: Bool
@@ -14,6 +16,21 @@ struct NoteChangeEntry: Identifiable, Equatable {
     let previousMarkdown: String?
     let addedLines: Int
     let removedLines: Int
+
+    var isAgentEdit: Bool {
+        agentSessionID != nil
+    }
+
+    var displayAuthorLabel: String {
+        if let title = agentSessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty {
+            return "Agent · \(title)"
+        }
+        if isAgentEdit {
+            return "Agent"
+        }
+        return authorName
+    }
 
     var isInitialCreation: Bool {
         previousMarkdown == nil
@@ -116,6 +133,8 @@ struct NoteChangeEntry: Identifiable, Equatable {
             timestamp: timestamp,
             authorID: authorID,
             authorName: resolvedAuthor,
+            agentSessionID: peerChange.agentSessionId,
+            agentSessionTitle: peerChange.agentSessionTitle,
             isLocalDevice: peerChange.isLocalDevice,
             isFolderSync: peerChange.isFolderSync,
             isRestore: peerChange.isRestore,

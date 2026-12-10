@@ -37,16 +37,19 @@ final class NoteChangesTests: XCTestCase {
         let entries = [
             NoteChangeEntry(
                 id: "1", timestamp: now.addingTimeInterval(-600), authorID: nil, authorName: "Alex",
+                agentSessionID: nil, agentSessionTitle: nil,
                 isLocalDevice: true, isFolderSync: false, isRestore: false, isCurrent: true,
                 markdown: "A", previousMarkdown: "B", addedLines: 1, removedLines: 1
             ),
             NoteChangeEntry(
                 id: "2", timestamp: yesterday, authorID: nil, authorName: "Casey",
+                agentSessionID: nil, agentSessionTitle: nil,
                 isLocalDevice: false, isFolderSync: false, isRestore: false, isCurrent: false,
                 markdown: "B", previousMarkdown: "C", addedLines: 1, removedLines: 1
             ),
             NoteChangeEntry(
                 id: "3", timestamp: nil, authorID: nil, authorName: "Folder sync",
+                agentSessionID: nil, agentSessionTitle: nil,
                 isLocalDevice: false, isFolderSync: true, isRestore: false, isCurrent: false,
                 markdown: "C", previousMarkdown: nil, addedLines: 1, removedLines: 0
             ),
@@ -86,5 +89,37 @@ final class NoteChangesTests: XCTestCase {
         XCTAssertEqual(afterRestore[0].addedLines, 1)
         XCTAssertEqual(afterRestore[0].removedLines, 1)
         XCTAssertEqual(store.text(for: "README.md"), "# Home\nRestored line")
+    }
+
+    @MainActor
+    func testAgentSessionChangesPreserveDistinctSessionsAndFormatLabel() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-agent-changes-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.setDisplayName("Agent")
+        try store.notes?.createGroup(name: "Household", displayName: "Agent", localFixture: true)
+        try store.reload()
+
+        try store.notes?.saveNoteWithAgentSession(
+            path: "projects/kitchen.md",
+            markdown: "# Kitchen\n- Porcelain tiles\n",
+            sessionId: "sess-1",
+            sessionTitle: "Kitchen tile research"
+        )
+        try store.notes?.saveNoteWithAgentSession(
+            path: "projects/kitchen.md",
+            markdown: "# Kitchen\n- Porcelain tiles\n- Schedule plumber\n",
+            sessionId: "sess-2",
+            sessionTitle: "Plumber quotes"
+        )
+
+        let changes = store.noteChanges(for: "projects/kitchen.md")
+        XCTAssertEqual(changes.count, 2)
+        XCTAssertTrue(changes[0].isAgentEdit)
+        XCTAssertEqual(changes[0].agentSessionID, "sess-2")
+        XCTAssertEqual(changes[0].displayAuthorLabel, "Agent · Plumber quotes")
+        XCTAssertEqual(changes[1].agentSessionID, "sess-1")
+        XCTAssertEqual(changes[1].displayAuthorLabel, "Agent · Kitchen tile research")
     }
 }

@@ -303,10 +303,11 @@ struct NoteDocument {
         let opening: Line
         var rows: [Row]
         let closing: Line
-        var prefix: String { opening.source + rows.map(\.line.source).joined() + closing.source }
+        let trailingBlankLines: String
+        var prefix: String { opening.source + rows.map(\.line.source).joined() + closing.source + trailingBlankLines }
 
         func document(with body: String) -> String {
-            let separator = closing.ending.isEmpty && !body.isEmpty ? opening.ending : ""
+            let separator = closing.ending.isEmpty && trailingBlankLines.isEmpty && !body.isEmpty ? opening.ending : ""
             return prefix + separator + body
         }
     }
@@ -333,8 +334,16 @@ struct NoteDocument {
         var keys: Set<String> = []
         while let line = Line.take(from: &bytes) {
             if line.text == "---" {
+                var trailingBlankLines = ""
+                var remainder = bytes
+                while let nextLine = Line.take(from: &remainder),
+                      nextLine.text.trimmingCharacters(in: Self.horizontalWhitespace).isEmpty,
+                      !nextLine.ending.isEmpty {
+                    trailingBlankLines += nextLine.source
+                    bytes = remainder
+                }
                 body = String(decoding: bytes, as: UTF8.self)
-                header = .editable(Frontmatter(opening: opening, rows: rows, closing: line))
+                header = .editable(Frontmatter(opening: opening, rows: rows, closing: line, trailingBlankLines: trailingBlankLines))
                 return
             }
             guard let row = Self.parseRow(line) else { break }
@@ -354,6 +363,15 @@ struct NoteDocument {
     var canEditProperties: Bool {
         if case .opaque = header { return false }
         return true
+    }
+
+    var hasDisplayableProperties: Bool {
+        dueDate != nil || !canEditDueDate
+            || calendarDate != nil || !canEditCalendarDate
+            || dateRange != nil || !canEditDateRange
+            || assignedTo != nil || !canEditPerson(.assignedTo)
+            || createdBy != nil || !canEditPerson(.createdBy)
+            || !customProperties.isEmpty
     }
 
     var customProperties: [Property] {
@@ -656,7 +674,7 @@ struct NoteDocument {
             let lineText = nsBody.substring(with: NSRange(location: offset, length: max(0, contentsEnd - offset)))
             let trimmed = lineText.trimmingCharacters(in: .whitespaces)
 
-            if lineIndex == 0 && trimmed.hasPrefix("#") {
+            if lineIndex == 0 && (trimmed.hasPrefix("#") || Self.isPlainLeadingTitleLine(lineText)) {
                 seenTitle = true
                 offset = lineEnd
                 lineIndex += 1
@@ -680,12 +698,12 @@ struct NoteDocument {
             let normalized = Self.normalizedKey(parsed.key)
 
             if BuiltInField.isDueKey(parsed.key) {
-                guard Self.isValidISODate(parsed.value),
-                      let result = try? updatedDoc.settingDueDate(parsed.value) else { return nil }
+                guard let iso = Self.parseFlexibleISODate(from: parsed.value),
+                      let result = try? updatedDoc.settingDueDate(iso) else { return nil }
                 return (result, "due")
             }
             if BuiltInField.isDateKey(parsed.key) {
-                guard let iso = Self.extractCalendarISODate(from: parsed.value),
+                guard let iso = Self.parseFlexibleISODate(from: parsed.value),
                       let result = try? updatedDoc.settingCalendarDate(iso) else { return nil }
                 return (result, "date")
             }
@@ -713,24 +731,61 @@ struct NoteDocument {
         return nil
     }
 
-    private static let contactInlinePropertyKeys: Set<String> = [
-        "role", "phone", "mobile", "tel", "telephone", "email", "mail",
-        "address", "location", "city", "company", "organization", "org",
-        "website", "url", "birthday", "nickname", "specialty", "trade",
-        "profession", "job", "iban", "vat", "afm", "tax id", "whatsapp",
-        "viber", "instagram", "linkedin", "handle", "rate", "price",
-        "relation", "relationship", "referred by", "source", "status",
-        "category", "due", "date", "date-range", "assigned to", "created by"
-    ]
-
-    private static let noteInlinePropertyKeys: Set<String> = [
-        "due", "date", "date-range", "assigned to", "created by", "status", "role", "phone",
-        "email", "address", "company", "website"
+    private static let proseInlinePrefixes: Set<String> = [
+        "note", "fyi", "nb", "ps", "todo"
     ]
 
     private static let inlinePropertyLineRegex = try! NSRegularExpression(
-        pattern: #"^[ \t]*([A-Za-z][A-Za-z0-9 _-]{0,24})[ \t]*:[ \t]+(.+?)[ \t]*$"#
+        pattern: #"^[ \t]*([\p{L}][\p{L}\p{N}_ -]{0,28})[ \t]*:[ \t]+(.+?)[ \t]*$"#
     )
+
+    private static func isPlainLeadingTitleLine(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.hasPrefix("-") || trimmed.hasPrefix("*") || trimmed.hasPrefix("+")
+            || trimmed.hasPrefix(">") || trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+            return false
+        }
+        let ns = line as NSString
+        if inlinePropertyLineRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) != nil {
+            return false
+        }
+        return true
+    }
+
+    private static func parseFlexibleISODate(from raw: String) -> String? {
+        if let iso = extractCalendarISODate(from: raw) {
+            return iso
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(whereSeparator: { $0 == "/" || $0 == "." })
+        if parts.count == 3,
+           let first = Int(parts[0]),
+           let second = Int(parts[1]),
+           let third = Int(parts[2]),
+           (1900...2200).contains(third) {
+            let day: Int
+            let month: Int
+            if first > 12 {
+                day = first
+                month = second
+            } else if second > 12 {
+                month = first
+                day = second
+            } else {
+                // Match current locale order when ambiguous, falling back to DD/MM/YYYY.
+                let format = DateFormatter.dateFormat(fromTemplate: "yMd", options: 0, locale: .current) ?? "dd/MM/yyyy"
+                let monthFirst = (format.firstIndex(of: "M") ?? format.endIndex) < (format.firstIndex(of: "d") ?? format.endIndex)
+                month = monthFirst ? first : second
+                day = monthFirst ? second : first
+            }
+            let candidate = String(format: "%04d-%02d-%02d", third, month, day)
+            if isValidISODate(candidate) {
+                return candidate
+            }
+        }
+        return nil
+    }
 
     private static func parseInlinePropertyCandidate(
         _ line: String,
@@ -745,9 +800,10 @@ struct NoteDocument {
         let rawKey = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
         let rawValue = ns.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespaces)
         guard !rawKey.isEmpty, !rawValue.isEmpty else { return nil }
+        let wordCount = rawKey.split(whereSeparator: \.isWhitespace).count
+        guard wordCount <= 3 else { return nil }
         let normalized = normalizedKey(rawKey)
-        let allowed = isContact ? contactInlinePropertyKeys : noteInlinePropertyKeys
-        guard allowed.contains(normalized) else { return nil }
+        guard !proseInlinePrefixes.contains(normalized) else { return nil }
         let canonicalKey: String
         switch normalized {
         case "phone", "email", "role", "address", "company", "website", "url", "due", "date", "date-range":
@@ -822,7 +878,7 @@ struct NoteDocument {
         case .editable(let existing): frontmatter = existing
         case .absent:
             let fence = Line(text: "---", ending: "\n")
-            frontmatter = Frontmatter(opening: fence, rows: [], closing: fence)
+            frontmatter = Frontmatter(opening: fence, rows: [], closing: fence, trailingBlankLines: "")
         }
 
         let previousID = replacingKey.map(Self.normalizedKey)
@@ -862,7 +918,7 @@ struct NoteDocument {
         case .editable(let existing): frontmatter = existing
         case .absent:
             let fence = Line(text: "---", ending: "\n")
-            frontmatter = Frontmatter(opening: fence, rows: [], closing: fence)
+            frontmatter = Frontmatter(opening: fence, rows: [], closing: fence, trailingBlankLines: "")
         }
 
         let id = Self.normalizedKey(key)

@@ -276,6 +276,7 @@ struct TodosView: View {
                         .tag(option)
                 }
             }
+            .pickerStyle(.inline)
         } label: {
             Label("Sort", systemImage: "arrow.up.arrow.down")
         }
@@ -410,14 +411,30 @@ struct TodosView: View {
         let destination = row.linkedNote?.path ?? item.pagePath
         let sourceTitle = store.index.entry(forPath: item.pagePath)?.title ?? section.page.title
 
-        return HStack(alignment: .top, spacing: 6) {
+        #if targetEnvironment(macCatalyst)
+        let checkboxSize: CGFloat = 26
+        let rowSpacing: CGFloat = 4
+        let textVerticalPadding: CGFloat = 5
+        let rowMinHeight: CGFloat = 28
+        let checkboxFont: Font = .body
+        let rowInsets = EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 14)
+        #else
+        let checkboxSize: CGFloat = 44
+        let rowSpacing: CGFloat = 6
+        let textVerticalPadding: CGFloat = 12
+        let rowMinHeight: CGFloat = 44
+        let checkboxFont: Font = .title3
+        let rowInsets = EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 16)
+        #endif
+
+        return HStack(alignment: .top, spacing: rowSpacing) {
             Button {
                 editBranch(item, action: .toggle, source: source)
             } label: {
                 Image(systemName: item.isChecked ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
+                    .font(checkboxFont)
                     .foregroundStyle(item.isChecked ? HighContrastTint.accent : HighContrastTint.secondaryText)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(minWidth: checkboxSize, minHeight: checkboxSize)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -442,8 +459,8 @@ struct TodosView: View {
                 }
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.vertical, textVerticalPadding)
+                .frame(maxWidth: .infinity, minHeight: rowMinHeight, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -453,7 +470,7 @@ struct TodosView: View {
 
         }
         .padding(.leading, cappedIndent)
-        .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 10))
+        .listRowInsets(rowInsets)
         .moveDisabled(!editable || siblings.count < 2)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if editable {

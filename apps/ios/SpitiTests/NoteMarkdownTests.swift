@@ -619,6 +619,57 @@ final class NoteMarkdownTests: XCTestCase {
         XCTAssertEqual(bodyCaret.height, ceil(bodyFont.lineHeight), accuracy: 1.0)
     }
 
+    @MainActor
+    func testPageIconAlignsVerticallyWithHeadingAfterLeadingBlankLine() throws {
+        func makeEditor(body: String) throws -> (UITextView, UIButton) {
+            let controller = BlockNoteEditorController()
+            let parent = BlockNoteEditor(
+                path: "README.md",
+                body: body,
+                autoFocus: false,
+                focusTitleTrigger: 0,
+                assetRevisionTick: 0,
+                pendingInsertToken: 0,
+                pendingInsertText: nil,
+                liveMarkers: [],
+                liveHighlights: [],
+                localCollaboratorColor: .systemRed,
+                directoryCards: [],
+                linkIcons: [:],
+                pageIcon: "🗂️",
+                imageProvider: { _ in nil },
+                onEdit: { _ in },
+                onCreateOrOpenSubNote: { _ in },
+                onOpenLinkedTarget: { _, _ in },
+                onOpenTag: { _ in },
+                onTapImage: { _, _ in },
+                onInsertPhoto: {},
+                onOpenDirectoryCard: { _ in },
+                onFocusChange: { _ in },
+                onSelectionChange: { _ in }
+            )
+            controller.configure(from: parent)
+            controller.loadViewIfNeeded()
+            controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+            controller.view.layoutIfNeeded()
+            let textView = try XCTUnwrap(controller.view.subviews.first(where: { $0 is UITextView }) as? UITextView)
+            let iconButton = try XCTUnwrap(
+                textView.subviews.first(where: { $0.accessibilityIdentifier == "note-icon-property" }) as? UIButton
+            )
+            return (textView, iconButton)
+        }
+
+        let (textView, iconButton) = try makeEditor(body: "\n# Questions\n\n- Inbox")
+        let titleStart = "\n# ".utf16.count
+        let titlePos = try XCTUnwrap(textView.position(from: textView.beginningOfDocument, offset: titleStart))
+        let titleCaret = textView.caretRect(for: titlePos)
+        XCTAssertEqual(iconButton.frame.midY, titleCaret.midY, accuracy: 2.0)
+
+        let (eofTextView, eofIconButton) = try makeEditor(body: "\n# ")
+        let eofCaret = eofTextView.caretRect(for: eofTextView.endOfDocument)
+        XCTAssertEqual(eofIconButton.frame.midY, eofCaret.midY, accuracy: 2.0)
+    }
+
     private func applying(_ edit: MarkdownEdit, to text: String) -> String {
         (text as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
     }

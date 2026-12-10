@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    var agentStore: AgentStore? = nil
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation?
     let fallbackGroupName: String?
@@ -201,6 +202,7 @@ struct SettingsView: View {
             GroupSettingsView(
                 store: store,
                 sync: sync,
+                agentStore: agentStore,
                 fallbackGroupName: fallbackGroupName,
                 unlink: unlink,
                 onUnlinked: { dismiss() }
@@ -691,10 +693,12 @@ struct ProfileSettingsView: View {
 struct GroupSettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    var agentStore: AgentStore? = nil
     let fallbackGroupName: String?
     let unlink: () async throws -> Void
     let onUnlinked: () -> Void
     @State private var draftGroupName: String
+    @State private var draftAgentEndpoint: String = ""
     @State private var groupNameError: String?
     @State private var confirmingUnlink = false
     @State private var unlinking = false
@@ -704,16 +708,21 @@ struct GroupSettingsView: View {
     init(
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
+        agentStore: AgentStore? = nil,
         fallbackGroupName: String?,
         unlink: @escaping () async throws -> Void,
         onUnlinked: @escaping () -> Void
     ) {
         self.store = store
         self.sync = sync
+        self.agentStore = agentStore
         self.fallbackGroupName = fallbackGroupName
         self.unlink = unlink
         self.onUnlinked = onUnlinked
         _draftGroupName = State(initialValue: store.groupName ?? "")
+        if let rawID = try? store.notes?.groupId(), let groupID = UUID(uuidString: rawID) {
+            _draftAgentEndpoint = State(initialValue: AgentEndpointPreferences.url(for: groupID).absoluteString)
+        }
     }
 
     private var members: [HouseholdMember] {
@@ -813,6 +822,34 @@ struct GroupSettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("group-members-row")
+            }
+
+            if let rawID = try? store.notes?.groupId(), let groupID = UUID(uuidString: rawID) {
+                Section {
+                    HStack {
+                        Text("Status")
+                        Spacer()
+                        Text(agentStore?.isPaused == true ? "Paused" : (agentStore?.isOffline == true ? "Offline" : "Connected"))
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                    }
+                    TextField("https://agent.f7z.io", text: $draftAgentEndpoint)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .onSubmit {
+                            AgentEndpointPreferences.setURLString(draftAgentEndpoint, for: groupID)
+                            agentStore?.reloadEndpoint(peer: store.notes)
+                        }
+                        .accessibilityIdentifier("group-agent-endpoint-field")
+                } header: {
+                    Text("Household Agent")
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                } footer: {
+                    Text("Authenticates automatically using this device’s household key.")
+                        .font(.footnote)
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                }
             }
 
             Section {

@@ -27,9 +27,11 @@ struct BlockNoteEditor: UIViewControllerRepresentable {
     var showsProperties: Bool = false
     var canShowProperties: Bool = false
     var propertiesSource: String = ""
+    var workspacePropertyKeys: [String] = []
     var roster: HouseholdRoster? = nil
     var isContact: Bool = false
     var onTapIcon: (() -> Void)? = nil
+    var onShowProperties: (() -> Void)? = nil
     var onHideProperties: (() -> Void)? = nil
     var onPropertyChange: ((NotePropertiesView.Change) throws -> Void)? = nil
     let imageProvider: (String) -> UIImage?
@@ -60,6 +62,31 @@ struct BlockNoteEditor: UIViewControllerRepresentable {
     }
 }
 
+private final class PassthroughOverlayContainerView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.01, self.point(inside: point, with: event) else { return nil }
+        for subview in subviews.reversed() where !subview.isHidden && subview.alpha > 0.01 {
+            let converted = convert(point, to: subview)
+            if let hit = subview.hitTest(converted, with: event) {
+                return hit
+            }
+        }
+        return nil
+    }
+}
+
+private final class InlineTitleIconButton: UIButton {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        #if targetEnvironment(macCatalyst)
+        return bounds.insetBy(dx: -3, dy: -3).contains(point)
+        #else
+        let dx = min(0, (bounds.width - 44) / 2)
+        let dy = min(0, (bounds.height - 44) / 2)
+        return bounds.insetBy(dx: dx, dy: dy).contains(point)
+        #endif
+    }
+}
+
 @MainActor
 final class BlockNoteEditorController: UIViewController,
                                        UITextViewDelegate,
@@ -75,6 +102,7 @@ final class BlockNoteEditorController: UIViewController,
     private let presentation = MarkdownPresentation()
     private lazy var markerOverlay = CollaboratorMarkerOverlay(textView: textView)
     private let gutter = MarkdownGutter()
+    private let propertiesOverlayContainer = PassthroughOverlayContainerView()
     private let keyboard = MarkdownKeyboard()
     private let addChecklistItemButton = UIButton(type: .system)
     private let placeholderLabel = UILabel()
@@ -84,10 +112,14 @@ final class BlockNoteEditorController: UIViewController,
 
     private var footerHostingController: UIHostingController<DirectoryCardsFooterView>?
     private var propertiesHostingController: UIHostingController<InlinePropertiesPanel>?
+    private var propertiesSummaryHostingController: UIHostingController<InlinePropertiesSummaryBar>?
+    private var propertyDropdownHostingController: UIHostingController<PropertySuggestionsDropdownView>?
+    private var activePropertyDropdown: PropertyDropdownPresentation?
     private var measuredPropertiesHeight: CGFloat = 0
+    private var measuredSummaryHeight: CGFloat = 0
     private var lastPropertiesMeasureWidth: CGFloat = 0
     private var userDidScroll = false
-    private let titleIconButton = UIButton(type: .system)
+    private let titleIconButton = InlineTitleIconButton(type: .custom)
     private let titleIconPlaceholderBorder = CAShapeLayer()
     private var widgetHostingControllers: [Int: UIHostingController<EmbeddedWidgetCardView>] = [:]
     private var measuredWidgetHeights: [Int: CGFloat] = [:]
@@ -102,13 +134,19 @@ final class BlockNoteEditorController: UIViewController,
     private var showsProperties = false
     private var canShowProperties = false
     private var propertiesSource = ""
+    private var workspacePropertyKeys: [String] = []
     private var roster: HouseholdRoster?
     private var isContact = false
     private var onTapIcon: (() -> Void)?
+    private var onShowProperties: (() -> Void)?
     private var onHideProperties: (() -> Void)?
     private var onPropertyChange: ((NotePropertiesView.Change) throws -> Void)?
 
     private var dragGesture: UILongPressGestureRecognizer!
+    #if targetEnvironment(macCatalyst)
+    private var macLinkTapGesture: UITapGestureRecognizer?
+    #endif
+    private var lastLinkActivationTime: TimeInterval = 0
     private var activeDrag: ActiveDrag?
     private var dragPreviewView: UIView?
 
@@ -199,6 +237,11 @@ final class BlockNoteEditorController: UIViewController,
         view.addSubview(placeholderLabel)
         view.addSubview(markerOverlay)
         view.addSubview(gutter)
+        propertiesOverlayContainer.translatesAutoresizingMaskIntoConstraints = false
+        propertiesOverlayContainer.backgroundColor = .clear
+        propertiesOverlayContainer.isOpaque = false
+        propertiesOverlayContainer.clipsToBounds = true
+        view.addSubview(propertiesOverlayContainer)
 
         titleIconButton.isHidden = true
         titleIconButton.backgroundColor = .clear
@@ -232,6 +275,11 @@ final class BlockNoteEditorController: UIViewController,
             gutter.topAnchor.constraint(equalTo: textView.topAnchor),
             gutter.bottomAnchor.constraint(equalTo: textView.bottomAnchor),
 
+            propertiesOverlayContainer.leadingAnchor.constraint(equalTo: textView.leadingAnchor),
+            propertiesOverlayContainer.trailingAnchor.constraint(equalTo: textView.trailingAnchor),
+            propertiesOverlayContainer.topAnchor.constraint(equalTo: textView.topAnchor),
+            propertiesOverlayContainer.bottomAnchor.constraint(equalTo: textView.bottomAnchor),
+
             leadingPlaceholder,
             placeholderLabel.topAnchor.constraint(equalTo: textView.safeAreaLayoutGuide.topAnchor, constant: 14),
         ])
@@ -241,6 +289,19 @@ final class BlockNoteEditorController: UIViewController,
         dragGesture.delegate = self
         dragGesture.cancelsTouchesInView = true
         textView.addGestureRecognizer(dragGesture)
+
+        #if targetEnvironment(macCatalyst)
+        textView.shouldBlockTextViewTapAt = { [weak self] point in
+            self?.hitTestLinkURL(at: point) != nil
+        }
+        let linkTap = UITapGestureRecognizer(target: self, action: #selector(handleMacLinkClick(_:)))
+        linkTap.name = "spiti-mac-link-tap"
+        linkTap.numberOfTapsRequired = 1
+        linkTap.cancelsTouchesInView = true
+        linkTap.delegate = self
+        textView.addGestureRecognizer(linkTap)
+        macLinkTapGesture = linkTap
+        #endif
 
         wireKeyboardActions()
         let handleTraitChange: () -> Void = { [weak self] in
@@ -279,25 +340,53 @@ final class BlockNoteEditorController: UIViewController,
         !isOutlineMode && showsProperties && canShowProperties
     }
 
-    private func computedTitleIconSize() -> CGFloat {
+    private var shouldShowPropertiesSummary: Bool {
+        !isOutlineMode
+            && !showsProperties
+            && canShowProperties
+            && !NotePropertiesView.summaryItems(for: NoteDocument(propertiesSource), roster: roster).isEmpty
+    }
+
+    private func computedTitleIconVisualSize() -> CGSize {
         let titleFont = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: textView.traitCollection)
-        return max(44, min(58, round(titleFont.lineHeight * 1.05)))
+        if let icon = pageIcon {
+            let measured = (icon as NSString).size(withAttributes: [.font: titleFont])
+            return CGSize(width: max(22, ceil(measured.width)), height: ceil(titleFont.lineHeight))
+        }
+        #if targetEnvironment(macCatalyst)
+        let box: CGFloat = max(28, min(36, round(titleFont.lineHeight * 0.92)))
+        #else
+        let box: CGFloat = max(34, min(42, round(titleFont.lineHeight * 0.95)))
+        #endif
+        return CGSize(width: box, height: box)
     }
 
     private func computedTitleLeadingIndent() -> CGFloat {
-        shouldShowTitleIcon ? computedTitleIconSize() + 8 : 0
+        shouldShowTitleIcon ? computedTitleIconVisualSize().width + 8 : 0
     }
 
     private func computedTitleBottomSpacing() -> CGFloat {
-        guard shouldShowPropertiesPanel else { return 10 }
-        let height = measuredPropertiesHeight > 0 ? measuredPropertiesHeight : 48
-        return height + 16
+        if shouldShowPropertiesPanel {
+            let height = measuredPropertiesHeight > 0 ? measuredPropertiesHeight : 36
+            return height + 12
+        }
+        if shouldShowPropertiesSummary {
+            let height = measuredSummaryHeight > 0 ? measuredSummaryHeight : 20
+            return height + 10
+        }
+        return 10
     }
 
     private func refreshInteractiveOverlayViews() {
         var overlays: [UIView] = [titleIconButton, addChecklistItemButton]
         if let propsView = propertiesHostingController?.view {
             overlays.append(propsView)
+        }
+        if let summaryView = propertiesSummaryHostingController?.view {
+            overlays.append(summaryView)
+        }
+        if let dropdownView = propertyDropdownHostingController?.view {
+            overlays.append(dropdownView)
         }
         textView.interactiveOverlayViews = overlays
     }
@@ -312,17 +401,20 @@ final class BlockNoteEditorController: UIViewController,
         }
         titleIconButton.isHidden = false
         titleIconButton.isUserInteractionEnabled = !isReadOnly
+        titleIconButton.backgroundColor = .clear
         let titleFont = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: textView.traitCollection)
         if let icon = pageIcon {
             titleIconButton.setTitle(icon, for: .normal)
+            titleIconButton.setTitleColor(.label, for: .normal)
             titleIconButton.titleLabel?.font = titleFont
             titleIconButton.setImage(nil, for: .normal)
             titleIconButton.accessibilityLabel = isReadOnly ? "Icon, \(icon)" : "Change icon, \(icon)"
             titleIconPlaceholderBorder.isHidden = true
         } else {
             titleIconButton.setTitle(nil, for: .normal)
-            let symbolConfig = UIImage.SymbolConfiguration(textStyle: .title2)
-            titleIconButton.setImage(UIImage(systemName: "face.smiling", withConfiguration: symbolConfig), for: .normal)
+            let symbolConfig = UIImage.SymbolConfiguration(textStyle: .title3)
+            let image = UIImage(systemName: "face.smiling", withConfiguration: symbolConfig)?.withRenderingMode(.alwaysTemplate)
+            titleIconButton.setImage(image, for: .normal)
             titleIconButton.tintColor = .secondaryLabel
             titleIconButton.accessibilityLabel = "Add icon"
             titleIconPlaceholderBorder.isHidden = false
@@ -337,7 +429,7 @@ final class BlockNoteEditorController: UIViewController,
         guard width > 0 else { return }
         let horizontalInset = responsiveHorizontalInset(for: width)
         let titleFont = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: textView.traitCollection)
-        let iconSize = computedTitleIconSize()
+        let iconSize = computedTitleIconVisualSize()
 
         textView.layoutManager.ensureLayout(for: textView.textContainer)
         let nsText = (textView.text ?? "") as NSString
@@ -348,11 +440,23 @@ final class BlockNoteEditorController: UIViewController,
            titleRange.length > 0,
            nsText.length > 0,
            textView.layoutManager.numberOfGlyphs > 0 {
-            let firstGlyph = min(
-                textView.layoutManager.glyphIndexForCharacter(at: titleRange.location),
-                textView.layoutManager.numberOfGlyphs - 1
-            )
-            let firstLineRect = textView.layoutManager.lineFragmentUsedRect(forGlyphAt: firstGlyph, effectiveRange: nil)
+            let anchorLocation = presentation.document.leadingTitleAnchorLocation ?? titleRange.location
+            let firstLineRect: CGRect
+            if anchorLocation >= nsText.length {
+                let extra = textView.layoutManager.extraLineFragmentRect
+                if extra.height > 0 {
+                    firstLineRect = extra
+                } else {
+                    let estimatedHeight = ceil(titleFont.lineHeight)
+                    firstLineRect = CGRect(x: 0, y: 0, width: 0, height: estimatedHeight)
+                }
+            } else {
+                let firstGlyph = min(
+                    textView.layoutManager.glyphIndexForCharacter(at: anchorLocation),
+                    textView.layoutManager.numberOfGlyphs - 1
+                )
+                firstLineRect = textView.layoutManager.lineFragmentUsedRect(forGlyphAt: firstGlyph, effectiveRange: nil)
+            }
             firstTitleMidY = firstLineRect.midY + textView.textContainerInset.top
 
             var lastChar = NSMaxRange(titleRange) - 1
@@ -373,77 +477,223 @@ final class BlockNoteEditorController: UIViewController,
         }
 
         if shouldShowTitleIcon {
-            let iconOriginY = max(4, round(firstTitleMidY - iconSize / 2))
-            let targetFrame = CGRect(x: horizontalInset, y: iconOriginY, width: iconSize, height: iconSize)
+            let iconOriginY = max(2, round(firstTitleMidY - iconSize.height / 2))
+            let targetFrame = CGRect(x: horizontalInset, y: iconOriginY, width: iconSize.width, height: iconSize.height)
             if titleIconButton.frame != targetFrame {
                 titleIconButton.frame = targetFrame
             }
-            let boxSize = min(36, iconSize - 6)
-            let boxRect = CGRect(
-                x: (iconSize - boxSize) / 2,
-                y: (iconSize - boxSize) / 2,
-                width: boxSize,
-                height: boxSize
-            )
-            titleIconPlaceholderBorder.frame = titleIconButton.bounds
-            titleIconPlaceholderBorder.path = UIBezierPath(roundedRect: boxRect, cornerRadius: 9).cgPath
-            titleIconPlaceholderBorder.strokeColor = UIColor.tertiaryLabel.resolvedColor(with: textView.traitCollection).cgColor
+            if pageIcon == nil {
+                let boxRect = titleIconButton.bounds.insetBy(dx: 1, dy: 1)
+                titleIconPlaceholderBorder.frame = titleIconButton.bounds
+                titleIconPlaceholderBorder.path = UIBezierPath(roundedRect: boxRect, cornerRadius: 8).cgPath
+                titleIconPlaceholderBorder.strokeColor = UIColor.tertiaryLabel.resolvedColor(with: textView.traitCollection).cgColor
+            }
         }
 
         placeholderLeadingConstraint?.constant = horizontalInset + computedTitleLeadingIndent()
 
+        let cardWidth = max(200, width - horizontalInset * 2)
         if let hosting = propertiesHostingController, shouldShowPropertiesPanel {
-            let cardWidth = max(200, width - horizontalInset * 2)
             lastPropertiesMeasureWidth = width
             if measuredPropertiesHeight <= 0 {
                 let fitting = hosting.sizeThatFits(in: CGSize(width: cardWidth, height: .greatestFiniteMagnitude))
-                measuredPropertiesHeight = max(44, ceil(fitting.height))
+                measuredPropertiesHeight = max(28, ceil(fitting.height))
             }
-            let targetFrame = CGRect(
+            let frameInTextView = CGRect(
                 x: horizontalInset,
-                y: ceil(titleBottomY) + 10,
+                y: ceil(titleBottomY) + 6,
                 width: cardWidth,
                 height: measuredPropertiesHeight
             )
+            let targetFrame = textView.convert(frameInTextView, to: propertiesOverlayContainer)
             if hosting.view.frame != targetFrame {
                 hosting.view.frame = targetFrame
             }
+            propertiesOverlayContainer.bringSubviewToFront(hosting.view)
+            layoutPropertyDropdownOverlay()
+        } else if let summaryHosting = propertiesSummaryHostingController, shouldShowPropertiesSummary {
+            lastPropertiesMeasureWidth = width
+            if measuredSummaryHeight <= 0 {
+                let fitting = summaryHosting.sizeThatFits(in: CGSize(width: cardWidth, height: .greatestFiniteMagnitude))
+                measuredSummaryHeight = max(18, ceil(fitting.height))
+            }
+            let frameInTextView = CGRect(
+                x: horizontalInset,
+                y: ceil(titleBottomY) + 4,
+                width: cardWidth,
+                height: measuredSummaryHeight
+            )
+            let targetFrame = textView.convert(frameInTextView, to: propertiesOverlayContainer)
+            if summaryHosting.view.frame != targetFrame {
+                summaryHosting.view.frame = targetFrame
+            }
+            propertiesOverlayContainer.bringSubviewToFront(summaryHosting.view)
         }
+    }
+
+    private func updatePropertyDropdownOverlay(_ dropdown: PropertyDropdownPresentation?) {
+        activePropertyDropdown = dropdown
+        guard isViewLoaded, shouldShowPropertiesPanel, let dropdown, !dropdown.suggestions.isEmpty else {
+            if let existing = propertyDropdownHostingController {
+                existing.willMove(toParent: nil)
+                existing.view.removeFromSuperview()
+                existing.removeFromParent()
+                propertyDropdownHostingController = nil
+                refreshInteractiveOverlayViews()
+            }
+            return
+        }
+
+        let dropdownView = PropertySuggestionsDropdownView(
+            suggestions: dropdown.suggestions,
+            highlightedIndex: dropdown.highlightedIndex,
+            onSelect: dropdown.onSelect
+        )
+        if let existing = propertyDropdownHostingController {
+            existing.rootView = dropdownView
+        } else {
+            let created = UIHostingController(rootView: dropdownView)
+            created.view.backgroundColor = .clear
+            created.view.isOpaque = false
+            created.safeAreaRegions = []
+            addChild(created)
+            propertiesOverlayContainer.addSubview(created.view)
+            created.didMove(toParent: self)
+            propertyDropdownHostingController = created
+        }
+        if let dropdownUIView = propertyDropdownHostingController?.view {
+            propertiesOverlayContainer.bringSubviewToFront(dropdownUIView)
+        }
+        refreshInteractiveOverlayViews()
+        layoutPropertyDropdownOverlay()
+    }
+
+    private func layoutPropertyDropdownOverlay() {
+        guard let dropdown = activePropertyDropdown,
+              let dropdownHosting = propertyDropdownHostingController,
+              let propsView = propertiesHostingController?.view else { return }
+        let anchor = dropdown.anchorRectInPanel
+        guard !anchor.isEmpty else { return }
+        let dropdownWidth = min(max(anchor.width, 195), 240)
+        let fitting = dropdownHosting.sizeThatFits(in: CGSize(width: dropdownWidth, height: .greatestFiniteMagnitude))
+        let dropdownHeight = max(36, ceil(fitting.height))
+        let originX = min(
+            max(8, propsView.frame.minX + anchor.minX),
+            max(8, propertiesOverlayContainer.bounds.width - dropdownWidth - 8)
+        )
+        let originY = propsView.frame.minY + anchor.maxY + 4
+        let targetFrame = CGRect(x: originX, y: originY, width: dropdownWidth, height: dropdownHeight)
+        if dropdownHosting.view.frame != targetFrame {
+            dropdownHosting.view.frame = targetFrame
+        }
+        propertiesOverlayContainer.bringSubviewToFront(dropdownHosting.view)
     }
 
     private func updatePropertiesHeader() {
         guard isViewLoaded else { return }
         updateTitleIconButton()
 
-        guard shouldShowPropertiesPanel else {
-            if let hosting = propertiesHostingController {
-                hosting.willMove(toParent: nil)
-                hosting.view.removeFromSuperview()
-                hosting.removeFromParent()
-                propertiesHostingController = nil
+        let containerWidth = max(textView.bounds.width, 320)
+        let horizontalInset = responsiveHorizontalInset(for: containerWidth)
+        let cardWidth = max(200, containerWidth - horizontalInset * 2)
+
+        if shouldShowPropertiesPanel {
+            if let summary = propertiesSummaryHostingController {
+                summary.willMove(toParent: nil)
+                summary.view.removeFromSuperview()
+                summary.removeFromParent()
+                propertiesSummaryHostingController = nil
+                measuredSummaryHeight = 0
             }
-            measuredPropertiesHeight = 0
+
+            let panel = InlinePropertiesPanel(
+                source: propertiesSource,
+                roster: roster,
+                isContact: isContact,
+                isReadOnly: isReadOnly,
+                workspacePropertyKeys: workspacePropertyKeys,
+                onChange: { [weak self] change in
+                    try self?.onPropertyChange?(change)
+                },
+                onHide: { [weak self] in
+                    self?.view.endEditing(true)
+                    self?.onHideProperties?()
+                },
+                onHeightChange: { [weak self] newHeight in
+                    guard let self else { return }
+                    let rounded = max(28, ceil(newHeight))
+                    if abs(self.measuredPropertiesHeight - rounded) > 1 {
+                        self.measuredPropertiesHeight = rounded
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self, self.isViewLoaded else { return }
+                            self.refreshPresentationAndGutter()
+                            self.layoutDirectoryCardsFooter()
+                            self.pinToTopIfUntouched()
+                        }
+                    }
+                },
+                onDropdownChange: { [weak self] presentation in
+                    self?.updatePropertyDropdownOverlay(presentation)
+                }
+            )
+
+            let hosting: UIHostingController<InlinePropertiesPanel>
+            if let existing = propertiesHostingController {
+                existing.rootView = panel
+                hosting = existing
+            } else {
+                let created = UIHostingController(rootView: panel)
+                created.view.backgroundColor = .clear
+                created.view.isOpaque = false
+                created.safeAreaRegions = []
+                addChild(created)
+                propertiesOverlayContainer.addSubview(created.view)
+                created.didMove(toParent: self)
+                propertiesHostingController = created
+                hosting = created
+            }
+
+            let fitting = hosting.sizeThatFits(in: CGSize(width: cardWidth, height: .greatestFiniteMagnitude))
+            if fitting.height > 10 {
+                measuredPropertiesHeight = max(28, ceil(fitting.height))
+            }
             refreshInteractiveOverlayViews()
             return
         }
 
-        let panel = InlinePropertiesPanel(
+        if let hosting = propertiesHostingController {
+            hosting.willMove(toParent: nil)
+            hosting.view.removeFromSuperview()
+            hosting.removeFromParent()
+            propertiesHostingController = nil
+        }
+        measuredPropertiesHeight = 0
+        updatePropertyDropdownOverlay(nil)
+
+        guard shouldShowPropertiesSummary else {
+            if let summary = propertiesSummaryHostingController {
+                summary.willMove(toParent: nil)
+                summary.view.removeFromSuperview()
+                summary.removeFromParent()
+                propertiesSummaryHostingController = nil
+            }
+            measuredSummaryHeight = 0
+            refreshInteractiveOverlayViews()
+            return
+        }
+
+        let summaryBar = InlinePropertiesSummaryBar(
             source: propertiesSource,
             roster: roster,
-            isContact: isContact,
             isReadOnly: isReadOnly,
-            onChange: { [weak self] change in
-                try self?.onPropertyChange?(change)
-            },
-            onHide: { [weak self] in
-                self?.view.endEditing(true)
-                self?.onHideProperties?()
+            onTap: { [weak self] in
+                self?.onShowProperties?()
             },
             onHeightChange: { [weak self] newHeight in
                 guard let self else { return }
-                let rounded = max(44, ceil(newHeight))
-                if abs(self.measuredPropertiesHeight - rounded) > 1 {
-                    self.measuredPropertiesHeight = rounded
+                let rounded = max(18, ceil(newHeight))
+                if abs(self.measuredSummaryHeight - rounded) > 1 {
+                    self.measuredSummaryHeight = rounded
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.isViewLoaded else { return }
                         self.refreshPresentationAndGutter()
@@ -454,28 +704,25 @@ final class BlockNoteEditorController: UIViewController,
             }
         )
 
-        let hosting: UIHostingController<InlinePropertiesPanel>
-        if let existing = propertiesHostingController {
-            existing.rootView = panel
-            hosting = existing
+        let summaryHosting: UIHostingController<InlinePropertiesSummaryBar>
+        if let existing = propertiesSummaryHostingController {
+            existing.rootView = summaryBar
+            summaryHosting = existing
         } else {
-            let created = UIHostingController(rootView: panel)
+            let created = UIHostingController(rootView: summaryBar)
             created.view.backgroundColor = .clear
             created.view.isOpaque = false
             created.safeAreaRegions = []
             addChild(created)
-            textView.addSubview(created.view)
+            propertiesOverlayContainer.addSubview(created.view)
             created.didMove(toParent: self)
-            propertiesHostingController = created
-            hosting = created
+            propertiesSummaryHostingController = created
+            summaryHosting = created
         }
 
-        let containerWidth = max(textView.bounds.width, 320)
-        let horizontalInset = responsiveHorizontalInset(for: containerWidth)
-        let cardWidth = max(200, containerWidth - horizontalInset * 2)
-        let fitting = hosting.sizeThatFits(in: CGSize(width: cardWidth, height: .greatestFiniteMagnitude))
-        if fitting.height > 10 {
-            measuredPropertiesHeight = max(44, ceil(fitting.height))
+        let fitting = summaryHosting.sizeThatFits(in: CGSize(width: cardWidth, height: .greatestFiniteMagnitude))
+        if fitting.height > 6 {
+            measuredSummaryHeight = max(18, ceil(fitting.height))
         }
         refreshInteractiveOverlayViews()
     }
@@ -496,7 +743,8 @@ final class BlockNoteEditorController: UIViewController,
         let insetChanged = abs(textView.textContainerInset.left - horizontalInset) > 0.5
             || abs(textView.textContainerInset.right - horizontalInset) > 0.5
         let widgetWidthChanged = !widgetHostingControllers.isEmpty && abs(textView.bounds.width - lastWidgetMeasureWidth) > 2
-        let propertiesWidthChanged = propertiesHostingController != nil && abs(textView.bounds.width - lastPropertiesMeasureWidth) > 2
+        let propertiesWidthChanged = (propertiesHostingController != nil || propertiesSummaryHostingController != nil)
+            && abs(textView.bounds.width - lastPropertiesMeasureWidth) > 2
         let previewWidthChanged = !checklistPreviewLabels.isEmpty
             && abs(textView.bounds.width - checklistPreviewLayoutWidth) > 0.5
         let categoryChanged = lastContentSizeCategory != textView.traitCollection.preferredContentSizeCategory
@@ -564,6 +812,7 @@ final class BlockNoteEditorController: UIViewController,
             || self.showsProperties != parent.showsProperties
             || self.canShowProperties != parent.canShowProperties
             || self.propertiesSource != parent.propertiesSource
+            || self.workspacePropertyKeys != parent.workspacePropertyKeys
             || self.isContact != parent.isContact
             || (self.roster == nil) != (parent.roster == nil)
 
@@ -578,9 +827,11 @@ final class BlockNoteEditorController: UIViewController,
         self.showsProperties = parent.showsProperties
         self.canShowProperties = parent.canShowProperties
         self.propertiesSource = parent.propertiesSource
+        self.workspacePropertyKeys = parent.workspacePropertyKeys
         self.roster = parent.roster
         self.isContact = parent.isContact
         self.onTapIcon = parent.onTapIcon
+        self.onShowProperties = parent.onShowProperties
         self.onHideProperties = parent.onHideProperties
         self.onPropertyChange = parent.onPropertyChange
         self.liveMarkers = parent.liveMarkers
@@ -864,7 +1115,11 @@ final class BlockNoteEditorController: UIViewController,
         let previewsBottom = checklistPreviewLabels.values.map { $0.frame.maxY }.max() ?? 0
         var textBottomY = max(usedBottomY, previewsBottom, 88)
         if let propsView = propertiesHostingController?.view, shouldShowPropertiesPanel {
-            textBottomY = max(textBottomY, propsView.frame.maxY + 12)
+            let propsInTextView = propertiesOverlayContainer.convert(propsView.frame, to: textView)
+            textBottomY = max(textBottomY, propsInTextView.maxY + 12)
+        } else if let summaryView = propertiesSummaryHostingController?.view, shouldShowPropertiesSummary {
+            let summaryInTextView = propertiesOverlayContainer.convert(summaryView.frame, to: textView)
+            textBottomY = max(textBottomY, summaryInTextView.maxY + 10)
         }
         let nsLength = (textView.text as NSString?)?.length ?? 0
         for span in presentation.imageSpans where span.fullRange.location < nsLength {
@@ -1420,9 +1675,80 @@ final class BlockNoteEditorController: UIViewController,
             isOutlineMode: isOutlineMode,
             isReadOnly: isReadOnly
         )
+        layoutTitleIconAndProperties()
         layoutEmbeddedWidgetViews()
         markerOverlay.setNeedsDisplay()
     }
+
+    private func activateParsedLink(_ parsed: MarkdownPresentation.ParsedLink) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastLinkActivationTime > 0.25 else { return }
+        lastLinkActivationTime = now
+        view.endEditing(true)
+        switch parsed {
+        case .noteOrExternal(_, let target, let isExternal):
+            onOpenLinkedTarget?(target, isExternal)
+        case .tag(let tag):
+            onOpenTag?(tag)
+        case .todo(let launch):
+            onOpenTodoLink?(launch)
+        case .calendar(let launch):
+            onOpenCalendarLink?(launch)
+        }
+    }
+
+    #if targetEnvironment(macCatalyst)
+    private func hitTestLinkURL(at pointInTextView: CGPoint) -> URL? {
+        guard !isOutlineMode, textView.textStorage.length > 0 else { return nil }
+        for overlay in textView.interactiveOverlayViews where !overlay.isHidden && overlay.superview != nil {
+            let point = textView.convert(pointInTextView, to: overlay)
+            if overlay.bounds.contains(point) {
+                return nil
+            }
+        }
+        let pointInGutter = textView.convert(pointInTextView, to: gutter)
+        if gutter.point(inside: pointInGutter, with: nil) {
+            return nil
+        }
+
+        let inset = textView.textContainerInset
+        let containerPoint = CGPoint(x: pointInTextView.x - inset.left, y: pointInTextView.y - inset.top)
+        guard containerPoint.x >= 0, containerPoint.y >= 0 else { return nil }
+
+        let layout = textView.layoutManager
+        let container = textView.textContainer
+        layout.ensureLayout(for: container)
+        let glyphCount = layout.numberOfGlyphs
+        guard glyphCount > 0 else { return nil }
+
+        var fraction: CGFloat = 0
+        let glyphIndex = layout.glyphIndex(for: containerPoint, in: container, fractionOfDistanceThroughGlyph: &fraction)
+        guard glyphIndex < glyphCount else { return nil }
+
+        let glyphRect = layout.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: container)
+        guard glyphRect.insetBy(dx: -3, dy: -3).contains(containerPoint) else { return nil }
+
+        let charIndex = layout.characterIndexForGlyph(at: glyphIndex)
+        guard charIndex >= 0, charIndex < textView.textStorage.length else { return nil }
+
+        if let url = textView.textStorage.attribute(.link, at: charIndex, effectiveRange: nil) as? URL {
+            return url
+        }
+        if let link = presentation.linkSpans.first(where: { $0.fullRange.location == charIndex }),
+           let url = MarkdownPresentation.makeLinkURL(sourcePath: path, target: link.target, isExternal: link.isExternal) {
+            return url
+        }
+        return nil
+    }
+
+    @objc private func handleMacLinkClick(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        let point = gesture.location(in: textView)
+        guard let url = hitTestLinkURL(at: point),
+              let parsed = MarkdownPresentation.parseURL(url) else { return }
+        activateParsedLink(parsed)
+    }
+    #endif
 
     func textView(
         _ textView: UITextView,
@@ -1437,27 +1763,34 @@ final class BlockNoteEditorController: UIViewController,
             return defaultAction
         }
         return UIAction { [weak self] _ in
-            self?.view.endEditing(true)
-            switch parsed {
-            case .noteOrExternal(_, let target, let isExternal):
-                self?.onOpenLinkedTarget?(target, isExternal)
-            case .tag(let tag):
-                self?.onOpenTag?(tag)
-            case .todo(let launch):
-                self?.onOpenTodoLink?(launch)
-            case .calendar(let launch):
-                self?.onOpenCalendarLink?(launch)
-            }
+            self?.activateParsedLink(parsed)
         }
     }
 
     // MARK: - Gutter Drag-and-Drop List Reordering
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        #if targetEnvironment(macCatalyst)
+        if gestureRecognizer === macLinkTapGesture {
+            return hitTestLinkURL(at: gestureRecognizer.location(in: textView)) != nil
+        }
+        #endif
         guard gestureRecognizer === dragGesture else { return true }
         guard !isReadOnly else { return false }
         let point = gestureRecognizer.location(in: gutter)
         return gutter.hitTestListGutter(at: point) != nil
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        #if targetEnvironment(macCatalyst)
+        if gestureRecognizer === macLinkTapGesture || otherGestureRecognizer === macLinkTapGesture {
+            return true
+        }
+        #endif
+        return false
     }
 
     @objc private func handleGutterDrag(_ gesture: UILongPressGestureRecognizer) {

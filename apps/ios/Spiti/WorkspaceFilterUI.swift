@@ -132,12 +132,15 @@ struct WorkspaceFilterMenu: View {
             }
 
             Menu {
-                Picker("Due", selection: $filter.due) {
-                    ForEach(WorkspaceDueFilter.allCases) { option in
-                        Text(option.label)
-                            .tag(option)
-                            .accessibilityIdentifier("\(accessibilityIDPrefix)-filter-due-\(option.rawValue)")
-                    }
+                ForEach(WorkspaceDueFilter.allCases) { option in
+                    Toggle(
+                        option.label,
+                        isOn: Binding(
+                            get: { filter.due == option },
+                            set: { _ in filter.due = option }
+                        )
+                    )
+                    .accessibilityIdentifier("\(accessibilityIDPrefix)-filter-due-\(option.rawValue)")
                 }
             } label: {
                 if filter.due != .all {
@@ -176,14 +179,6 @@ struct WorkspaceFilterMenu: View {
                         ) {
                             filter.person = .member(choice.id)
                         }
-                    }
-
-                    personMenuItem(
-                        title: "Unassigned",
-                        isSelected: filter.person == .unassigned,
-                        accessibilityID: "\(accessibilityIDPrefix)-filter-person-unassigned"
-                    ) {
-                        filter.person = .unassigned
                     }
                 } label: {
                     if let personLabel {

@@ -25,6 +25,146 @@ private enum UIReviewScenario: String {
     case calendarShowcase = "calendar-showcase"
     case noteImageDisplay = "note-image-display"
     case multiHouseholdShowcase = "multi-household-showcase"
+    case agentShowcase = "agent-showcase"
+}
+
+private final class ShowcaseAgentBackend: AgentBackend {
+    private let lock = NSLock()
+    private let groupID: UUID
+    private var sessions: [AgentSessionSummary]
+    private var transcripts: [UUID: [AgentTranscriptItem]]
+
+    init(groupID: UUID) {
+        self.groupID = groupID
+        let s1 = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let s2 = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+        let now = Date()
+        self.sessions = [
+            AgentSessionSummary(
+                id: s1,
+                groupID: groupID,
+                title: "Kitchen tile research",
+                status: .idle,
+                lastMessagePreview: "Updated projects/kitchen.md with 3 porcelain tile options.",
+                sourceChannels: ["app", "telegram"],
+                createdAt: now.addingTimeInterval(-3600),
+                updatedAt: now.addingTimeInterval(-300)
+            ),
+            AgentSessionSummary(
+                id: s2,
+                groupID: groupID,
+                title: "Summer Crete itinerary",
+                status: .idle,
+                lastMessagePreview: "Drafted flight and ferry times in trips/crete.md.",
+                sourceChannels: ["app"],
+                createdAt: now.addingTimeInterval(-7200),
+                updatedAt: now.addingTimeInterval(-1800)
+            ),
+        ]
+        self.transcripts = [
+            s1: [
+                AgentTranscriptItem(
+                    id: "u1",
+                    turnID: "t1",
+                    role: .user,
+                    text: "Compare porcelain vs ceramic tiles under €40/m² and add the top picks to Kitchen.",
+                    timestamp: now.addingTimeInterval(-400)
+                ),
+                AgentTranscriptItem(
+                    id: "a1",
+                    turnID: "t1",
+                    role: .assistant,
+                    text: "I researched 3 durable porcelain options under €40/m² and added a comparison table to your Kitchen note.",
+                    activities: [
+                        AgentActivityItem(id: "act1", kind: .webSearch, label: "Searched tile durability & EU pricing", notePath: nil, state: .done),
+                        AgentActivityItem(id: "act2", kind: .editingNote, label: "Updated projects/kitchen.md", notePath: "projects/kitchen.md", state: .done),
+                    ],
+                    editedPaths: ["projects/kitchen.md"],
+                    status: .completed,
+                    timestamp: now.addingTimeInterval(-300)
+                ),
+            ],
+            s2: [
+                AgentTranscriptItem(
+                    id: "u2",
+                    turnID: "t2",
+                    role: .user,
+                    text: "Check July ferry schedules to Chania.",
+                    timestamp: now.addingTimeInterval(-1900)
+                ),
+                AgentTranscriptItem(
+                    id: "a2",
+                    turnID: "t2",
+                    role: .assistant,
+                    text: "Overnight ferries depart Piraeus at 21:00 and arrive in Chania at 06:30.",
+                    status: .completed,
+                    timestamp: now.addingTimeInterval(-1800)
+                ),
+            ],
+        ]
+    }
+
+    func fetchStatus(groupID: UUID) async throws -> AgentServerStatus {
+        AgentServerStatus(groupID: groupID, available: true, paused: false, memberID: "alex", memberName: "Alex")
+    }
+
+    func listSessions(groupID: UUID) async throws -> [AgentSessionSummary] {
+        lock.withLock { sessions }
+    }
+
+    func createSession(groupID: UUID, title: String?) async throws -> AgentSessionSummary {
+        let summary = AgentSessionSummary(
+            id: UUID(),
+            groupID: groupID,
+            title: title?.isEmpty == false ? title! : "New session",
+            status: .idle,
+            sourceChannels: ["app"]
+        )
+        lock.withLock {
+            sessions.insert(summary, at: 0)
+            transcripts[summary.id] = []
+        }
+        return summary
+    }
+
+    func fetchSessionDetail(groupID: UUID, sessionID: UUID) async throws -> AgentSessionDetail {
+        lock.withLock {
+            let session = sessions.first(where: { $0.id == sessionID }) ?? sessions[0]
+            return AgentSessionDetail(session: session, transcript: transcripts[sessionID] ?? [], lastEventSeq: 2)
+        }
+    }
+
+    func renameSession(groupID: UUID, sessionID: UUID, title: String) async throws -> AgentSessionSummary {
+        lock.withLock {
+            if let idx = sessions.firstIndex(where: { $0.id == sessionID }) {
+                sessions[idx].title = title
+                return sessions[idx]
+            }
+            return sessions[0]
+        }
+    }
+
+    func deleteSession(groupID: UUID, sessionID: UUID) async throws {
+        lock.withLock {
+            sessions.removeAll { $0.id == sessionID }
+            transcripts.removeValue(forKey: sessionID)
+        }
+    }
+
+    func sendMessage(groupID: UUID, sessionID: UUID, clientMessageID: String, text: String) async throws -> AgentSendResult {
+        AgentSendResult(turnID: "turn-\(clientMessageID)", status: .streaming, sessionID: sessionID, deduplicated: false)
+    }
+
+    func stopTurn(groupID: UUID, sessionID: UUID) async throws {}
+
+    func streamEvents(groupID: UUID, sessionID: UUID, afterSeq: Int) -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.yield(.textDelta(seq: afterSeq + 1, turnID: "live", delta: "Done — updated the household note."))
+            continuation.yield(.noteLink(seq: afterSeq + 2, turnID: "live", path: "projects/kitchen.md", action: "edited"))
+            continuation.yield(.turnCompleted(seq: afterSeq + 3, turnID: "live", title: nil, editedPaths: ["projects/kitchen.md"]))
+            continuation.finish()
+        }
+    }
 }
 
 private final class SimulatedWorkspaceSaveFault {
@@ -390,7 +530,8 @@ struct SpitiApp: App {
                 || scenario == .unifiedHomeShowcase
                 || scenario == .changesShowcase
                 || scenario == .calendarShowcase
-                || scenario == .noteImageDisplay,
+                || scenario == .noteImageDisplay
+                || scenario == .agentShowcase,
                store.groupName == nil,
                let notes = store.notes {
                 try? store.setDisplayName("Alex")
@@ -407,6 +548,20 @@ struct SpitiApp: App {
             }
             if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_ROSTER"] == "1" {
                 store.setReviewRoster(Self.reviewRoster)
+            }
+            if reviewScenario == .agentShowcase, store.paths.isEmpty {
+                store.edit("README.md", text: """
+                # Household Home
+
+                - [Kitchen](projects/kitchen.md)
+                """)
+                try? store.notes?.saveNoteWithAgentSession(
+                    path: "projects/kitchen.md",
+                    markdown: "# Kitchen\n\n- [ ] Compare porcelain vs ceramic tiles\n- Matte porcelain 60x60 (€34/m²)\n",
+                    sessionId: "11111111-1111-1111-1111-111111111111",
+                    sessionTitle: "Kitchen tile research"
+                )
+                try? store.reload()
             }
             if reviewScenario == .checklistQuickAdd, store.paths.isEmpty {
                 store.edit("README.md", text: """
@@ -503,6 +658,17 @@ struct SpitiApp: App {
                 Kitchen renovation timeline and budget notes. #home
                 - [ ] Confirm tile delivery
                 - [ ] Call Maria
+                """)
+                store.edit("projects/project-1/confirm-tile-delivery.md", text: """
+                # Confirm tile delivery
+                Check delivery window with the supplier.
+                """)
+                store.edit("projects/project-1/tile-samples.md", text: """
+                ---
+                icon: 🎨
+                ---
+                # Tile samples
+                Compare matte vs glossy finish.
                 """)
                 store.edit("something-else.md", text: """
                 # Something else
@@ -1229,9 +1395,28 @@ private struct SpitiRoot: View {
     @State private var message: String?
     @State private var pendingExternalJoin: (invite: NotesInvite, groupName: String)?
     @State private var pendingExternalSwitch: JoinedGroupEntry?
+    @StateObject private var agentStore = AgentStore()
 
     private var needsOnboarding: Bool {
         sync.sharingEnabled && !sync.isLinked && sync.store.folder == nil
+    }
+
+    private func configureAgentStore() {
+        let groupID = (try? sync.store.notes?.groupId()).flatMap(UUID.init(uuidString:))
+        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+        if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"] == "agent-showcase",
+           let gid = groupID ?? UUID(uuidString: "550e8400-e293-41d4-a716-446655440000") {
+            agentStore.configureWithCustomBackend(groupID: gid, backend: ShowcaseAgentBackend(groupID: gid))
+            return
+        }
+        #endif
+        let cacheDir = activeGroupLocation.directory(in: URL.applicationSupportDirectory.appendingPathComponent("Spiti", isDirectory: true))
+        agentStore.configure(
+            groupID: groupID,
+            peer: sync.store.notes,
+            isLocalFolderOnly: sync.store.folder != nil,
+            cacheDirectory: cacheDir
+        )
     }
 
     var body: some View {
@@ -1251,6 +1436,7 @@ private struct SpitiRoot: View {
                 WorkspaceRootView(
                     store: sync.store,
                     sync: sync,
+                    agentStore: agentStore,
                     joinedGroups: joinedGroups,
                     activeGroupLocation: activeGroupLocation,
                     fallbackGroupName: fallbackGroupName,
@@ -1262,6 +1448,9 @@ private struct SpitiRoot: View {
                 )
             }
         }
+        .onAppear { configureAgentStore() }
+        .onChange(of: activeGroupLocation) { _, _ in configureAgentStore() }
+        .onChange(of: sync.isLinked) { _, _ in configureAgentStore() }
         .onChange(of: incomingURL, initial: true) { _, url in
             guard let url else { return }
             incomingURL = nil

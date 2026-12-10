@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum ContactMessagingURL {
     static func normalizedPhone(_ raw: String) -> String {
@@ -90,6 +91,77 @@ enum NotePropertiesView {
             }
         }
     }
+
+    static func summaryItems(for document: NoteDocument, roster: HouseholdRoster?) -> [String] {
+        var items: [String] = []
+        if let createdBy = document.createdBy {
+            items.append("Created by: \(personLabel(createdBy, roster: roster))")
+        }
+        if let assignedTo = document.assignedTo {
+            items.append("Assigned to: \(personLabel(assignedTo, roster: roster))")
+        }
+        for prop in document.customProperties {
+            let trimmedVal = prop.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedVal.isEmpty {
+                items.append(prop.key)
+            } else {
+                items.append("\(prop.key): \(trimmedVal)")
+            }
+        }
+        if let calDate = document.calendarDate {
+            items.append("Date: \(calDate.formatted(date: .numeric, time: .omitted))")
+        }
+        if let due = document.dueDate {
+            items.append("Due: \(due.formatted(date: .numeric, time: .omitted))")
+        }
+        if let range = document.dateRange {
+            items.append("Date range: \(formattedDateRangeSummary(range))")
+        }
+        return items
+    }
+
+    static func personLabel(_ reference: String, roster: HouseholdRoster?) -> String {
+        if let roster, let member = roster.member(for: reference) {
+            let name = member.choiceLabel(in: roster)
+            return member.active ? name : "\(name) (former member)"
+        }
+        return HouseholdMember.fallbackName(for: reference)
+    }
+
+    static func formattedDateRangeSummary(_ range: WorkspaceDateRange) -> String {
+        if range.hasTime {
+            return "\(range.start.formatted(date: .numeric, time: .shortened)) – \(range.end.formatted(date: .numeric, time: .shortened))"
+        }
+        if Calendar.current.isDate(range.start, inSameDayAs: range.end) {
+            return range.start.formatted(date: .numeric, time: .omitted)
+        }
+        return "\(range.start.formatted(date: .numeric, time: .omitted)) – \(range.end.formatted(date: .numeric, time: .omitted))"
+    }
+}
+
+private enum PropertyPanelMetrics {
+    #if targetEnvironment(macCatalyst)
+    static let isMac = true
+    static let rowMinHeight: CGFloat = 28
+    static let fieldHeight: CGFloat = 26
+    static let iconButtonSize: CGFloat = 24
+    static let rowSpacing: CGFloat = 2
+    static let dropdownRowHeight: CGFloat = 28
+    #else
+    static let isMac = false
+    static let rowMinHeight: CGFloat = 38
+    static let fieldHeight: CGFloat = 36
+    static let iconButtonSize: CGFloat = 44
+    static let rowSpacing: CGFloat = 2
+    static let dropdownRowHeight: CGFloat = 40
+    #endif
+}
+
+struct PropertyDropdownPresentation {
+    let suggestions: [String]
+    let highlightedIndex: Int
+    let anchorRectInPanel: CGRect
+    let onSelect: (String) -> Void
 }
 
 private enum PropertyValueKind: Equatable {
@@ -142,30 +214,153 @@ private struct InlinePropertiesHeightKey: PreferenceKey {
     }
 }
 
+private struct KeyFieldRectKey: PreferenceKey {
+    static var defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if !next.isEmpty { value = next }
+    }
+}
+
+struct InlinePropertiesSummaryBar: View {
+    let source: String
+    let roster: HouseholdRoster?
+    let isReadOnly: Bool
+    let onTap: () -> Void
+    var onHeightChange: ((CGFloat) -> Void)? = nil
+
+    var body: some View {
+        let document = NoteDocument(source)
+        let items = NotePropertiesView.summaryItems(for: document, roster: roster)
+        let summaryText = items.joined(separator: " • ")
+
+        Group {
+            if !summaryText.isEmpty {
+                if isReadOnly {
+                    summaryLabel(summaryText)
+                } else {
+                    Button(action: onTap) {
+                        summaryLabel(summaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Properties: \(summaryText)")
+                    .accessibilityHint("Opens properties editor")
+                    .accessibilityIdentifier("inline-properties-summary")
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(key: InlinePropertiesHeightKey.self, value: proxy.size.height)
+            }
+        )
+        .onPreferenceChange(InlinePropertiesHeightKey.self) { height in
+            if height > 0 {
+                onHeightChange?(height)
+            }
+        }
+    }
+
+    private func summaryLabel(_ text: String) -> some View {
+        Text(text)
+            .font(PropertyPanelMetrics.isMac ? .caption : .footnote)
+            .foregroundStyle(HighContrastTint.secondaryText)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+    }
+}
+
+struct PropertySuggestionsDropdownView: View {
+    let suggestions: [String]
+    let highlightedIndex: Int
+    let onSelect: (String) -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var hoveredSuggestion: String?
+
+    var body: some View {
+        let rowHeight: CGFloat = typeSize.isAccessibilitySize ? 48 : PropertyPanelMetrics.dropdownRowHeight
+        let maxVisibleRows: CGFloat = PropertyPanelMetrics.isMac ? 8 : 5
+        let listHeight = min(CGFloat(suggestions.count) * rowHeight, maxVisibleRows * rowHeight)
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 1) {
+                ForEach(Array(suggestions.enumerated()), id: \.element) { index, suggestion in
+                    let isHighlighted = hoveredSuggestion == suggestion
+                        || (hoveredSuggestion == nil && index == highlightedIndex)
+                    Button {
+                        onSelect(suggestion)
+                    } label: {
+                        Text(suggestion)
+                            .font(PropertyPanelMetrics.isMac ? .subheadline : .subheadline)
+                            .foregroundStyle(Color(.label))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isHighlighted ? Color(.tertiarySystemFill) : Color.clear)
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovering in
+                        if hovering {
+                            hoveredSuggestion = suggestion
+                        } else if hoveredSuggestion == suggestion {
+                            hoveredSuggestion = nil
+                        }
+                    }
+                    .accessibilityIdentifier("property-suggestion-\(suggestion.lowercased().replacingOccurrences(of: " ", with: "-"))")
+                }
+            }
+            .padding(4)
+        }
+        .frame(height: listHeight + 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color(.secondarySystemBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color(.separator).opacity(0.6), lineWidth: 0.75)
+        )
+        .shadow(color: Color.black.opacity(0.22), radius: 10, x: 0, y: 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("property-suggestions-dropdown")
+    }
+}
+
 struct InlinePropertiesPanel: View {
     let source: String
     let roster: HouseholdRoster?
     let isContact: Bool
     var isReadOnly: Bool = false
+    var workspacePropertyKeys: [String] = []
     let onChange: (NotePropertiesView.Change) throws -> Void
     let onHide: () -> Void
     var onHeightChange: ((CGFloat) -> Void)? = nil
+    var onDropdownChange: ((PropertyDropdownPresentation?) -> Void)? = nil
 
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .subheadline) private var keyColumnWidth: CGFloat = 104
+    @ScaledMetric(relativeTo: .subheadline) private var keyColumnWidth: CGFloat = 112
 
-    @State private var isAddingProperty = false
     @State private var draftKey = ""
     @State private var draftValue = ""
     @State private var draftDate = Date()
-    @State private var draftRangeStart = Date()
-    @State private var draftRangeEnd = Calendar.current.date(byAdding: .hour, value: 1, to: Date()) ?? Date()
+    @State private var draftRangeStart = Calendar.current.startOfDay(for: Date())
+    @State private var draftRangeEnd = Calendar.current.startOfDay(for: Date())
     @State private var draftRangeHasTime = false
-    @State private var pendingDeleteTitle: String?
-    @State private var pendingDeleteAction: (() -> Void)?
     @State private var issue: String?
     @State private var focusedDraftField: DraftFocus?
+    @State private var highlightedSuggestionIndex = 0
+    @State private var keyFieldRect: CGRect = .zero
 
     private enum DraftFocus: Hashable {
         case key
@@ -190,32 +385,30 @@ struct InlinePropertiesPanel: View {
         }
     }
 
+    private var effectiveKeyColumnWidth: CGFloat {
+        PropertyPanelMetrics.isMac ? max(116, keyColumnWidth) : keyColumnWidth
+    }
+
     var body: some View {
         let document = NoteDocument(source)
         let rows = orderedRows(for: document)
+        let matchingSuggestions = filteredSuggestions(for: document)
+        let showsDropdown = !isReadOnly && focusedDraftField == .key && !matchingSuggestions.isEmpty
 
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: PropertyPanelMetrics.rowSpacing) {
             if !document.canEditProperties {
                 Text("This note’s frontmatter format can’t be safely edited here.")
                     .font(.footnote)
                     .foregroundStyle(HighContrastTint.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 4)
             } else {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                ForEach(rows) { row in
                     rowView(for: row, document: document)
-                    if index < rows.count - 1 || isAddingProperty {
-                        Divider()
-                            .opacity(0.55)
-                    }
                 }
 
                 if !isReadOnly {
-                    if isAddingProperty {
-                        addPropertyDraftRow(document: document)
-                    } else {
-                        addPropertyButton
-                    }
+                    addPropertyDraftRow(document: document, matchingSuggestions: matchingSuggestions)
                 }
 
                 if document.hasUnsupportedProperties {
@@ -223,16 +416,17 @@ struct InlinePropertiesPanel: View {
                         .font(.caption)
                         .foregroundStyle(HighContrastTint.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 6)
+                        .padding(.vertical, 2)
                 }
 
                 if !rows.isEmpty || !isReadOnly {
                     Divider()
-                        .opacity(0.65)
-                        .padding(.top, 2)
+                        .opacity(0.45)
+                        .padding(.top, 4)
                 }
             }
         }
+        .coordinateSpace(name: "inline-properties-panel")
         .fixedSize(horizontal: false, vertical: true)
         .background(
             GeometryReader { proxy in
@@ -244,23 +438,52 @@ struct InlinePropertiesPanel: View {
                 onHeightChange?(height)
             }
         }
+        .onPreferenceChange(KeyFieldRectKey.self) { rect in
+            if rect != keyFieldRect {
+                keyFieldRect = rect
+                publishDropdownState(
+                    showsDropdown: showsDropdown,
+                    suggestions: matchingSuggestions,
+                    rect: rect
+                )
+            }
+        }
+        .onChange(of: showsDropdown) { _, isVisible in
+            publishDropdownState(
+                showsDropdown: isVisible,
+                suggestions: matchingSuggestions,
+                rect: keyFieldRect
+            )
+        }
+        .onChange(of: draftKey) { _, _ in
+            highlightedSuggestionIndex = 0
+            publishDropdownState(
+                showsDropdown: !isReadOnly && focusedDraftField == .key && !filteredSuggestions(for: NoteDocument(source)).isEmpty,
+                suggestions: filteredSuggestions(for: NoteDocument(source)),
+                rect: keyFieldRect
+            )
+        }
+        .onChange(of: highlightedSuggestionIndex) { _, _ in
+            publishDropdownState(
+                showsDropdown: showsDropdown,
+                suggestions: matchingSuggestions,
+                rect: keyFieldRect
+            )
+        }
+        .onChange(of: source) { _, newSource in
+            let nextSuggestions = filteredSuggestions(for: NoteDocument(newSource))
+            let nextVisible = !isReadOnly && focusedDraftField == .key && !nextSuggestions.isEmpty
+            publishDropdownState(
+                showsDropdown: nextVisible,
+                suggestions: nextSuggestions,
+                rect: keyFieldRect
+            )
+        }
+        .onDisappear {
+            onDropdownChange?(nil)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("inline-properties-panel")
-        .confirmationDialog(
-            pendingDeleteTitle.map { "Delete \($0)?" } ?? "Delete property?",
-            isPresented: Binding(
-                get: { pendingDeleteTitle != nil },
-                set: { if !$0 { pendingDeleteTitle = nil; pendingDeleteAction = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button("Delete", role: .destructive) {
-                pendingDeleteAction?()
-                pendingDeleteTitle = nil
-                pendingDeleteAction = nil
-            }
-            Button("Cancel", role: .cancel) {}
-        }
         .alert("Couldn’t change property", isPresented: Binding(
             get: { issue != nil },
             set: { if !$0 { issue = nil } }
@@ -269,6 +492,28 @@ struct InlinePropertiesPanel: View {
         } message: {
             Text(issue ?? "")
         }
+    }
+
+    private func publishDropdownState(
+        showsDropdown: Bool,
+        suggestions: [String],
+        rect: CGRect
+    ) {
+        guard showsDropdown, !suggestions.isEmpty, !rect.isEmpty else {
+            onDropdownChange?(nil)
+            return
+        }
+        let clampedIndex = max(0, min(highlightedSuggestionIndex, suggestions.count - 1))
+        onDropdownChange?(
+            PropertyDropdownPresentation(
+                suggestions: suggestions,
+                highlightedIndex: clampedIndex,
+                anchorRectInPanel: rect,
+                onSelect: { suggestion in
+                    selectSuggestion(suggestion)
+                }
+            )
+        )
     }
 
     private func orderedRows(for document: NoteDocument) -> [DisplayRow] {
@@ -339,7 +584,7 @@ struct InlinePropertiesPanel: View {
         case .custom(let property):
             InlineCustomPropertyRow(
                 property: property,
-                keyColumnWidth: keyColumnWidth,
+                keyColumnWidth: effectiveKeyColumnWidth,
                 isReadOnly: isReadOnly,
                 onSave: { newValue in
                     apply(.save(key: property.key, value: newValue, renaming: property.key))
@@ -351,13 +596,22 @@ struct InlinePropertiesPanel: View {
         }
     }
 
-    private func dueRow(_ document: NoteDocument) -> some View {
-        let keyLabel = propertyKeyLabel(
-            title: "Due",
-            canDelete: !isReadOnly && document.canEditDueDate
-        ) {
-            apply(.setDueDate(nil))
+    private func removeRowButton(title: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(HighContrastTint.secondaryText.opacity(0.8))
+                .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Remove \(title)")
+        .accessibilityIdentifier("property-remove-\(id)")
+    }
+
+    private func dueRow(_ document: NoteDocument) -> some View {
+        let canDelete = !isReadOnly && document.canEditDueDate
+        let keyLabel = propertyKeyLabel(title: "Due")
         let valueControl = Group {
             if !document.canEditDueDate {
                 Text("Preserved")
@@ -368,9 +622,9 @@ struct InlinePropertiesPanel: View {
                     Text(currentDue.formatted(date: .abbreviated, time: .omitted))
                         .font(.subheadline)
                         .foregroundStyle(Color(.label))
-                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
                 } else {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 4) {
                         DatePicker(
                             "Due date",
                             selection: Binding(
@@ -380,22 +634,23 @@ struct InlinePropertiesPanel: View {
                             displayedComponents: .date
                         )
                         .labelsHidden()
+                        .controlSize(PropertyPanelMetrics.isMac ? .small : .regular)
                         .accessibilityIdentifier("due-date-picker")
                         Spacer(minLength: 0)
                     }
                 }
             }
         }
-        return propertyRowLayout(key: keyLabel, value: valueControl)
+        return propertyRowLayout(
+            key: keyLabel,
+            value: valueControl,
+            trailing: canDelete ? AnyView(removeRowButton(title: "Due", id: "due") { apply(.setDueDate(nil)) }) : nil
+        )
     }
 
     private func calendarDateRow(_ document: NoteDocument) -> some View {
-        let keyLabel = propertyKeyLabel(
-            title: "Date",
-            canDelete: !isReadOnly && document.canEditCalendarDate
-        ) {
-            apply(.setCalendarDate(nil))
-        }
+        let canDelete = !isReadOnly && document.canEditCalendarDate
+        let keyLabel = propertyKeyLabel(title: "Date")
         let valueControl = Group {
             if !document.canEditCalendarDate {
                 Text("Preserved")
@@ -406,9 +661,9 @@ struct InlinePropertiesPanel: View {
                     Text(currentDate.formatted(date: .abbreviated, time: .omitted))
                         .font(.subheadline)
                         .foregroundStyle(Color(.label))
-                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
                 } else {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 4) {
                         DatePicker(
                             "Date",
                             selection: Binding(
@@ -418,22 +673,23 @@ struct InlinePropertiesPanel: View {
                             displayedComponents: .date
                         )
                         .labelsHidden()
+                        .controlSize(PropertyPanelMetrics.isMac ? .small : .regular)
                         .accessibilityIdentifier("calendar-date-picker")
                         Spacer(minLength: 0)
                     }
                 }
             }
         }
-        return propertyRowLayout(key: keyLabel, value: valueControl)
+        return propertyRowLayout(
+            key: keyLabel,
+            value: valueControl,
+            trailing: canDelete ? AnyView(removeRowButton(title: "Date", id: "date") { apply(.setCalendarDate(nil)) }) : nil
+        )
     }
 
     private func dateRangeRow(_ document: NoteDocument) -> some View {
-        let keyLabel = propertyKeyLabel(
-            title: "Date range",
-            canDelete: !isReadOnly && document.canEditDateRange
-        ) {
-            apply(.setDateRange(nil))
-        }
+        let canDelete = !isReadOnly && document.canEditDateRange
+        let keyLabel = propertyKeyLabel(title: "Date range")
         let valueControl = Group {
             if !document.canEditDateRange {
                 Text("Preserved")
@@ -441,13 +697,13 @@ struct InlinePropertiesPanel: View {
                     .foregroundStyle(HighContrastTint.secondaryText)
             } else if let range = document.dateRange {
                 if isReadOnly {
-                    Text(formattedDateRangeSummary(range))
+                    Text(NotePropertiesView.formattedDateRangeSummary(range))
                         .font(.subheadline)
                         .foregroundStyle(Color(.label))
                         .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
                 } else {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
                         let components: DatePickerComponents = range.hasTime ? [.date, .hourAndMinute] : .date
                         DatePicker(
                             "Start",
@@ -461,6 +717,7 @@ struct InlinePropertiesPanel: View {
                             displayedComponents: components
                         )
                         .font(.subheadline)
+                        .controlSize(PropertyPanelMetrics.isMac ? .small : .regular)
                         .accessibilityIdentifier("date-range-start-picker")
 
                         DatePicker(
@@ -476,6 +733,7 @@ struct InlinePropertiesPanel: View {
                             displayedComponents: components
                         )
                         .font(.subheadline)
+                        .controlSize(PropertyPanelMetrics.isMac ? .small : .regular)
                         .accessibilityIdentifier("date-range-end-picker")
 
                         Toggle(
@@ -503,38 +761,33 @@ struct InlinePropertiesPanel: View {
                             )
                         )
                         .font(.footnote)
+                        .controlSize(PropertyPanelMetrics.isMac ? .small : .regular)
                         .tint(Color.spitiAccent)
                         .accessibilityIdentifier("date-range-time-toggle")
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 2)
                 }
             }
         }
-        return propertyRowLayout(key: keyLabel, value: valueControl)
-    }
-
-    private func formattedDateRangeSummary(_ range: WorkspaceDateRange) -> String {
-        if range.hasTime {
-            return "\(range.start.formatted(date: .abbreviated, time: .shortened)) – \(range.end.formatted(date: .abbreviated, time: .shortened))"
-        }
-        if Calendar.current.isDate(range.start, inSameDayAs: range.end) {
-            return range.start.formatted(date: .abbreviated, time: .omitted)
-        }
-        return "\(range.start.formatted(date: .abbreviated, time: .omitted)) – \(range.end.formatted(date: .abbreviated, time: .omitted))"
+        return propertyRowLayout(
+            key: keyLabel,
+            value: valueControl,
+            trailing: canDelete ? AnyView(removeRowButton(title: "Date range", id: "date-range") { apply(.setDateRange(nil)) }) : nil
+        )
     }
 
     private func personRow(_ field: NoteDocument.PersonField, document: NoteDocument) -> some View {
         let reference = field == .createdBy ? document.createdBy : document.assignedTo
         let editable = !isReadOnly && document.canEditPerson(field)
         let canClear = reference != nil && editable
-        let keyLabel = propertyKeyLabel(
-            title: field.rawValue,
-            canDelete: canClear
-        ) {
-            apply(.setPerson(field: field, reference: nil))
-        }
+        let keyLabel = propertyKeyLabel(title: field.rawValue)
         let valueControl = personPicker(field: field, reference: reference, editable: editable)
-        return propertyRowLayout(key: keyLabel, value: valueControl)
+        let id = field == .createdBy ? "created-by" : "assigned-to"
+        return propertyRowLayout(
+            key: keyLabel,
+            value: valueControl,
+            trailing: canClear ? AnyView(removeRowButton(title: field.rawValue, id: id) { apply(.setPerson(field: field, reference: nil)) }) : nil
+        )
     }
 
     @ViewBuilder
@@ -544,41 +797,26 @@ struct InlinePropertiesPanel: View {
         editable: Bool,
         onSelected: ((String?) -> Void)? = nil
     ) -> some View {
-        let canClear = reference != nil
         let member = reference.flatMap { roster?.member(for: $0) }
-        let label = reference.map(personLabel) ?? "Choose member"
+        let label = reference.map { NotePropertiesView.personLabel($0, roster: roster) } ?? "Choose member"
 
         if isReadOnly {
-            Text(reference.map(personLabel) ?? "Not set")
+            Text(reference.map { NotePropertiesView.personLabel($0, roster: roster) } ?? "Not set")
                 .font(.subheadline)
                 .foregroundStyle(reference == nil ? HighContrastTint.secondaryText : Color(.label))
-                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
         } else if !editable {
             Text("Preserved")
                 .font(.subheadline)
                 .foregroundStyle(HighContrastTint.secondaryText)
-        } else if roster?.choices.isEmpty == false || canClear {
+        } else if roster?.choices.isEmpty == false {
             let selected = if let roster, let member, member.active {
                 Optional(member.reference(in: roster))
             } else {
                 reference
             }
-            let displayTitle = selected.map(personLabel) ?? "Choose member"
+            let displayTitle = selected.map { NotePropertiesView.personLabel($0, roster: roster) } ?? "Choose member"
             Menu {
-                Button {
-                    guard selected != nil else { return }
-                    if let onSelected {
-                        onSelected(nil)
-                    } else {
-                        apply(.setPerson(field: field, reference: nil))
-                    }
-                } label: {
-                    if selected == nil {
-                        Label("Not set", systemImage: "checkmark")
-                    } else {
-                        Text("Not set")
-                    }
-                }
                 if let selected, member?.active != true {
                     Button {
                     } label: {
@@ -615,7 +853,7 @@ struct InlinePropertiesPanel: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(HighContrastTint.secondaryText)
                 }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -630,90 +868,44 @@ struct InlinePropertiesPanel: View {
         }
     }
 
-    private func personLabel(_ reference: String) -> String {
-        if let roster, let member = roster.member(for: reference) {
-            let name = member.choiceLabel(in: roster)
-            return member.active ? name : "\(name) (former member)"
-        }
-        return HouseholdMember.fallbackName(for: reference)
-    }
-
-    private func propertyKeyLabel(
-        title: String,
-        canDelete: Bool,
-        onDelete: @escaping () -> Void
-    ) -> some View {
-        Group {
-            if canDelete {
-                Menu {
-                    Button(role: .destructive, action: onDelete) {
-                        Label("Delete \(title)", systemImage: "trash")
-                    }
-                } label: {
-                    Text(title)
-                        .font(.subheadline)
-                        .foregroundStyle(HighContrastTint.secondaryText)
-                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Options for \(title)")
-            } else {
-                Text(title)
-                    .font(.subheadline)
-                    .foregroundStyle(HighContrastTint.secondaryText)
-                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-            }
-        }
+    private func propertyKeyLabel(title: String) -> some View {
+        Text(title)
+            .font(.subheadline)
+            .foregroundStyle(HighContrastTint.secondaryText)
+            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
     }
 
     @ViewBuilder
-    private func propertyRowLayout<K: View, V: View>(key: K, value: V) -> some View {
+    private func propertyRowLayout<K: View, V: View>(
+        key: K,
+        value: V,
+        trailing: AnyView?
+    ) -> some View {
         if typeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 2) {
-                key
+                HStack(alignment: .center, spacing: 6) {
+                    key
+                    if let trailing {
+                        trailing
+                    }
+                }
                 value
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 4)
+            .padding(.vertical, 2)
         } else {
-            HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
                 key
-                    .frame(width: keyColumnWidth, alignment: .leading)
+                    .frame(width: effectiveKeyColumnWidth, alignment: .leading)
                 value
                     .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-
-    private var addPropertyButton: some View {
-        HStack {
-            Button {
-                draftKey = ""
-                draftValue = ""
-                draftDate = Date()
-                draftRangeStart = Calendar.current.startOfDay(for: Date())
-                draftRangeEnd = draftRangeStart
-                draftRangeHasTime = false
-                isAddingProperty = true
-                DispatchQueue.main.async {
-                    focusedDraftField = .key
+                if let trailing {
+                    trailing
                 }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(HighContrastTint.secondaryText)
-                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Add property")
-            .accessibilityIdentifier("add-property-button")
-            Spacer(minLength: 0)
+            .frame(minHeight: PropertyPanelMetrics.rowMinHeight)
         }
     }
 
@@ -725,10 +917,25 @@ struct InlinePropertiesPanel: View {
         if document.assignedTo != nil { existing.insert("assigned to") }
         if document.createdBy != nil { existing.insert("created by") }
 
-        let base = isContact
+        let builtIn = isContact
             ? ["Role", "Phone", "Email", "Company", "Address", "Website", "Date", "Due", "date-range", "Assigned to", "Created by"]
             : ["Date", "Due", "date-range", "Assigned to", "Created by", "Status", "Role", "Phone", "Email"]
-        return base.filter { !existing.contains($0.lowercased()) }
+
+        var seen = existing
+        var combined: [String] = []
+        for key in workspacePropertyKeys {
+            let norm = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !norm.isEmpty && seen.insert(norm).inserted {
+                combined.append(key)
+            }
+        }
+        for key in builtIn {
+            let norm = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if seen.insert(norm).inserted {
+                combined.append(key)
+            }
+        }
+        return combined.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
     private func filteredSuggestions(for document: NoteDocument) -> [String] {
@@ -738,245 +945,238 @@ struct InlinePropertiesPanel: View {
         return all.filter { $0.localizedCaseInsensitiveContains(query) }
     }
 
-    private func addPropertyDraftRow(document: NoteDocument) -> some View {
-        let matchingSuggestions = filteredSuggestions(for: document)
+    private func addPropertyDraftRow(
+        document: NoteDocument,
+        matchingSuggestions: [String]
+    ) -> some View {
         let kind = PropertyValueKind.classify(key: draftKey, value: draftValue)
         let trimmedKey = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasDraft = !trimmedKey.isEmpty || !draftValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let showsSuggestions = focusedDraftField == .key && !matchingSuggestions.isEmpty
 
-        return VStack(alignment: .leading, spacing: 0) {
-            let keyControl = InlinePropertyTextField(
-                placeholder: "Key",
-                text: $draftKey,
-                isFocused: Binding(
-                    get: { focusedDraftField == .key },
-                    set: { focused in
-                        if focused {
-                            focusedDraftField = .key
-                        } else if focusedDraftField == .key {
-                            focusedDraftField = nil
-                        }
-                    }
-                ),
-                keyboardType: .default,
-                autocapitalizationType: .words,
-                autocorrectionType: .no,
-                returnKeyType: .next,
-                accessibilityLabel: "Property key",
-                accessibilityIdentifier: "property-key",
-                onSubmit: {
-                    if kind == .due {
-                        apply(.setDueDate(NoteDocument.formatISODate(draftDate)))
-                        cancelAddProperty()
-                    } else if kind == .date {
-                        apply(.setCalendarDate(NoteDocument.formatISODate(draftDate)))
-                        cancelAddProperty()
-                    } else if kind == .dateRange {
-                        apply(.setDateRange(WorkspaceDateRange(start: draftRangeStart, end: max(draftRangeEnd, draftRangeStart), hasTime: draftRangeHasTime)))
-                        cancelAddProperty()
-                    } else if !trimmedKey.isEmpty {
-                        focusedDraftField = .value
+        let keyControl = InlinePropertyTextField(
+            placeholder: "Property",
+            text: $draftKey,
+            isFocused: Binding(
+                get: { focusedDraftField == .key },
+                set: { focused in
+                    if focused {
+                        focusedDraftField = .key
+                    } else if focusedDraftField == .key {
+                        focusedDraftField = nil
                     }
                 }
-            )
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            ),
+            keyboardType: .default,
+            autocapitalizationType: .none,
+            autocorrectionType: .no,
+            returnKeyType: .next,
+            accessibilityLabel: "Property name",
+            accessibilityIdentifier: "property-key",
+            handlesArrowNavigation: showsSuggestions,
+            onMoveUp: {
+                guard !matchingSuggestions.isEmpty else { return }
+                highlightedSuggestionIndex = (highlightedSuggestionIndex - 1 + matchingSuggestions.count) % matchingSuggestions.count
+            },
+            onMoveDown: {
+                guard !matchingSuggestions.isEmpty else { return }
+                highlightedSuggestionIndex = (highlightedSuggestionIndex + 1) % matchingSuggestions.count
+            },
+            onEscape: {
+                focusedDraftField = nil
+            },
+            onTab: {
+                if !trimmedKey.isEmpty {
+                    focusedDraftField = .value
+                }
+            },
+            onSubmit: {
+                if showsSuggestions,
+                   highlightedSuggestionIndex >= 0,
+                   highlightedSuggestionIndex < matchingSuggestions.count,
+                   trimmedKey.isEmpty || matchingSuggestions[highlightedSuggestionIndex].localizedCaseInsensitiveContains(trimmedKey) {
+                    let chosen = matchingSuggestions[highlightedSuggestionIndex]
+                    selectSuggestion(chosen)
+                } else if kind == .due {
+                    apply(.setDueDate(NoteDocument.formatISODate(draftDate)))
+                    resetDraft(refocusKey: false)
+                } else if kind == .date {
+                    apply(.setCalendarDate(NoteDocument.formatISODate(draftDate)))
+                    resetDraft(refocusKey: false)
+                } else if kind == .dateRange {
+                    apply(.setDateRange(WorkspaceDateRange(start: draftRangeStart, end: max(draftRangeEnd, draftRangeStart), hasTime: draftRangeHasTime)))
+                    resetDraft(refocusKey: false)
+                } else if !trimmedKey.isEmpty {
+                    focusedDraftField = .value
+                }
+            }
+        )
+        .padding(.horizontal, focusedDraftField == .key ? 6 : 0)
+        .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(focusedDraftField == .key ? Color(.separator) : Color.clear, lineWidth: 1)
+        )
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: KeyFieldRectKey.self,
+                    value: proxy.frame(in: .named("inline-properties-panel"))
+                )
+            }
+        )
 
-            let valueArea = Group {
-                switch kind {
-                case .due:
+        let valueArea = Group {
+            switch kind {
+            case .due:
+                HStack(spacing: 4) {
+                    DatePicker("Due date", selection: $draftDate, displayedComponents: .date)
+                        .labelsHidden()
+                        .controlSize(PropertyPanelMetrics.isMac ? .small : .regular)
+                        .accessibilityIdentifier("draft-due-date-picker")
+                    Spacer(minLength: 4)
+                    Button {
+                        apply(.setDueDate(NoteDocument.formatISODate(draftDate)))
+                        resetDraft(refocusKey: false)
+                    } label: {
+                        Image(systemName: "checkmark")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.spitiAccent)
+                            .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Save due date")
+                    .accessibilityIdentifier("property-save-button")
+                }
+            case .date:
+                HStack(spacing: 4) {
+                    DatePicker("Date", selection: $draftDate, displayedComponents: .date)
+                        .labelsHidden()
+                        .controlSize(PropertyPanelMetrics.isMac ? .small : .regular)
+                        .accessibilityIdentifier("draft-calendar-date-picker")
+                    Spacer(minLength: 4)
+                    Button {
+                        apply(.setCalendarDate(NoteDocument.formatISODate(draftDate)))
+                        resetDraft(refocusKey: false)
+                    } label: {
+                        Image(systemName: "checkmark")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.spitiAccent)
+                            .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Save date")
+                    .accessibilityIdentifier("property-save-button")
+                }
+            case .dateRange:
+                VStack(alignment: .leading, spacing: 4) {
+                    let components: DatePickerComponents = draftRangeHasTime ? [.date, .hourAndMinute] : .date
+                    DatePicker("Start", selection: $draftRangeStart, displayedComponents: components)
+                        .font(.subheadline)
+                        .controlSize(PropertyPanelMetrics.isMac ? .small : .regular)
+                        .onChange(of: draftRangeStart) { _, next in
+                            if draftRangeEnd < next { draftRangeEnd = next }
+                        }
+                    DatePicker("End", selection: $draftRangeEnd, in: draftRangeStart..., displayedComponents: components)
+                        .font(.subheadline)
+                        .controlSize(PropertyPanelMetrics.isMac ? .small : .regular)
                     HStack(spacing: 6) {
-                        DatePicker("Due date", selection: $draftDate, displayedComponents: .date)
-                            .labelsHidden()
-                            .accessibilityIdentifier("draft-due-date-picker")
-                        Spacer(minLength: 4)
+                        Toggle("Include time", isOn: $draftRangeHasTime)
+                            .font(.footnote)
+                            .controlSize(PropertyPanelMetrics.isMac ? .small : .regular)
+                            .tint(Color.spitiAccent)
                         Button {
-                            apply(.setDueDate(NoteDocument.formatISODate(draftDate)))
-                            cancelAddProperty()
+                            apply(.setDateRange(WorkspaceDateRange(start: draftRangeStart, end: max(draftRangeEnd, draftRangeStart), hasTime: draftRangeHasTime)))
+                            resetDraft(refocusKey: false)
                         } label: {
                             Image(systemName: "checkmark")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Color.spitiAccent)
-                                .frame(minWidth: 44, minHeight: 44)
+                                .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Save due date")
+                        .accessibilityLabel("Save date range")
                         .accessibilityIdentifier("property-save-button")
                     }
-                case .date:
-                    HStack(spacing: 6) {
-                        DatePicker("Date", selection: $draftDate, displayedComponents: .date)
-                            .labelsHidden()
-                            .accessibilityIdentifier("draft-calendar-date-picker")
-                        Spacer(minLength: 4)
-                        Button {
-                            apply(.setCalendarDate(NoteDocument.formatISODate(draftDate)))
-                            cancelAddProperty()
-                        } label: {
-                            Image(systemName: "checkmark")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Color.spitiAccent)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Save date")
-                        .accessibilityIdentifier("property-save-button")
-                    }
-                case .dateRange:
-                    VStack(alignment: .leading, spacing: 6) {
-                        let components: DatePickerComponents = draftRangeHasTime ? [.date, .hourAndMinute] : .date
-                        DatePicker("Start", selection: $draftRangeStart, displayedComponents: components)
-                            .font(.subheadline)
-                            .onChange(of: draftRangeStart) { _, next in
-                                if draftRangeEnd < next { draftRangeEnd = next }
-                            }
-                        DatePicker("End", selection: $draftRangeEnd, in: draftRangeStart..., displayedComponents: components)
-                            .font(.subheadline)
-                        HStack(spacing: 8) {
-                            Toggle("Include time", isOn: $draftRangeHasTime)
-                                .font(.footnote)
-                                .tint(Color.spitiAccent)
-                            Button {
-                                apply(.setDateRange(WorkspaceDateRange(start: draftRangeStart, end: max(draftRangeEnd, draftRangeStart), hasTime: draftRangeHasTime)))
-                                cancelAddProperty()
-                            } label: {
-                                Image(systemName: "checkmark")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Color.spitiAccent)
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Save date range")
-                            .accessibilityIdentifier("property-save-button")
+                }
+            case .person(let field):
+                HStack(spacing: 4) {
+                    personPicker(field: field, reference: nil, editable: true) { reference in
+                        if let reference {
+                            apply(.setPerson(field: field, reference: reference))
+                            resetDraft(refocusKey: false)
                         }
                     }
-                case .person(let field):
-                    HStack(spacing: 6) {
-                        personPicker(field: field, reference: nil, editable: true) { reference in
-                            if let reference {
-                                apply(.setPerson(field: field, reference: reference))
-                                cancelAddProperty()
-                            }
-                        }
-                        Spacer(minLength: 0)
-                    }
-                case .phone, .email, .url, .text:
-                    HStack(spacing: 4) {
-                        InlinePropertyTextField(
-                            placeholder: placeholder(for: kind),
-                            text: $draftValue,
-                            isFocused: Binding(
-                                get: { focusedDraftField == .value },
-                                set: { focused in
-                                    if focused {
-                                        focusedDraftField = .value
-                                    } else if focusedDraftField == .value {
-                                        focusedDraftField = nil
-                                    }
+                    Spacer(minLength: 0)
+                }
+            case .phone, .email, .url, .text:
+                HStack(spacing: 4) {
+                    InlinePropertyTextField(
+                        placeholder: placeholder(for: kind),
+                        text: $draftValue,
+                        isFocused: Binding(
+                            get: { focusedDraftField == .value },
+                            set: { focused in
+                                if focused {
+                                    focusedDraftField = .value
+                                } else if focusedDraftField == .value {
+                                    focusedDraftField = nil
                                 }
-                            ),
-                            keyboardType: keyboardType(for: kind),
-                            autocapitalizationType: uiAutocapitalization(for: kind),
-                            autocorrectionType: (kind == .phone || kind == .email || kind == .url) ? .no : .default,
-                            returnKeyType: .done,
-                            accessibilityLabel: "Property value",
-                            accessibilityIdentifier: "property-value",
-                            onSubmit: { commitDraftProperty() }
-                        )
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-
-                        if !trimmedKey.isEmpty {
-                            Button {
-                                commitDraftProperty()
-                            } label: {
-                                Image(systemName: "checkmark")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Color.spitiAccent)
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Save property")
-                            .accessibilityIdentifier("property-save-button")
+                        ),
+                        keyboardType: keyboardType(for: kind),
+                        autocapitalizationType: uiAutocapitalization(for: kind),
+                        autocorrectionType: (kind == .phone || kind == .email || kind == .url) ? .no : .default,
+                        returnKeyType: .done,
+                        accessibilityLabel: "Property value",
+                        accessibilityIdentifier: "property-value",
+                        onSubmit: { commitDraftProperty(refocusKey: true) },
+                        onEndEditing: {
+                            if !draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                && !draftValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                commitDraftProperty(refocusKey: false)
+                            }
                         }
+                    )
+                    .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+
+                    if !trimmedKey.isEmpty {
+                        Button {
+                            commitDraftProperty(refocusKey: false)
+                        } label: {
+                            Image(systemName: "checkmark")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.spitiAccent)
+                                .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Save property")
+                        .accessibilityIdentifier("property-save-button")
                     }
                 }
             }
+        }
 
-            let cancelButton = Button {
-                cancelAddProperty()
+        let clearDraftButton: AnyView? = hasDraft ? AnyView(
+            Button {
+                resetDraft(refocusKey: false)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(HighContrastTint.secondaryText)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(HighContrastTint.secondaryText.opacity(0.8))
+                    .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Cancel adding property")
+            .accessibilityLabel("Clear new property")
             .accessibilityIdentifier("property-cancel-button")
+        ) : nil
 
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        keyControl
-                        cancelButton
-                    }
-                    valueArea
-                }
-            } else {
-                HStack(alignment: .center, spacing: 12) {
-                    keyControl
-                        .frame(width: keyColumnWidth, alignment: .leading)
-                    valueArea
-                    cancelButton
-                }
-            }
-
-            // Inline key picker list shown only while typing/tapping Key — no tag pill walls.
-            if focusedDraftField == .key && !matchingSuggestions.isEmpty {
-                let rowHeight: CGFloat = typeSize.isAccessibilitySize ? 52 : 44
-                let listHeight = min(CGFloat(matchingSuggestions.count) * rowHeight, typeSize.isAccessibilitySize ? 208 : 176)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(matchingSuggestions.enumerated()), id: \.element) { index, suggestion in
-                            if index > 0 {
-                                Divider()
-                                    .opacity(0.5)
-                            }
-                            Button {
-                                selectSuggestion(suggestion)
-                            } label: {
-                                Text(suggestion)
-                                    .font(.subheadline)
-                                    .foregroundStyle(Color(.label))
-                                    .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
-                                    .padding(.horizontal, 12)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("property-suggestion-\(suggestion.lowercased().replacingOccurrences(of: " ", with: "-"))")
-                        }
-                    }
-                }
-                .frame(height: listHeight)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color(.systemBackground))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Color(.separator).opacity(0.5), lineWidth: 0.5)
-                )
-                .padding(.bottom, 6)
-            }
-        }
-        .onAppear {
-            if draftKey.isEmpty {
-                focusedDraftField = .key
-            }
-        }
+        return propertyRowLayout(key: keyControl, value: valueArea, trailing: clearDraftButton)
     }
 
     private func selectSuggestion(_ suggestion: String) {
@@ -984,14 +1184,14 @@ struct InlinePropertiesPanel: View {
         switch kind {
         case .due:
             apply(.setDueDate(NoteDocument.formatISODate(Date())))
-            cancelAddProperty()
+            resetDraft(refocusKey: false)
         case .date:
             apply(.setCalendarDate(NoteDocument.formatISODate(Date())))
-            cancelAddProperty()
+            resetDraft(refocusKey: false)
         case .dateRange:
             let today = Calendar.current.startOfDay(for: Date())
             apply(.setDateRange(WorkspaceDateRange(start: today, end: today, hasTime: false)))
-            cancelAddProperty()
+            resetDraft(refocusKey: false)
         case .person:
             draftKey = suggestion
             draftValue = ""
@@ -1002,20 +1202,20 @@ struct InlinePropertiesPanel: View {
         }
     }
 
-    private func commitDraftProperty() {
+    private func commitDraftProperty(refocusKey: Bool) {
         let key = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return }
         let kind = PropertyValueKind.classify(key: key, value: draftValue)
         switch kind {
         case .due:
             apply(.setDueDate(NoteDocument.formatISODate(draftDate)))
-            cancelAddProperty()
+            resetDraft(refocusKey: refocusKey)
         case .date:
             apply(.setCalendarDate(NoteDocument.formatISODate(draftDate)))
-            cancelAddProperty()
+            resetDraft(refocusKey: refocusKey)
         case .dateRange:
             apply(.setDateRange(WorkspaceDateRange(start: draftRangeStart, end: max(draftRangeEnd, draftRangeStart), hasTime: draftRangeHasTime)))
-            cancelAddProperty()
+            resetDraft(refocusKey: refocusKey)
         case .person:
             break
         case .phone, .email, .url, .text:
@@ -1023,18 +1223,22 @@ struct InlinePropertiesPanel: View {
                 .contains(key.lowercased()) ? key.lowercased() : key
             do {
                 try onChange(.save(key: canonicalKey, value: draftValue.trimmingCharacters(in: .whitespacesAndNewlines), renaming: nil))
-                cancelAddProperty()
+                resetDraft(refocusKey: refocusKey)
             } catch {
                 issue = error.localizedDescription
             }
         }
     }
 
-    private func cancelAddProperty() {
-        isAddingProperty = false
+    private func resetDraft(refocusKey: Bool) {
         draftKey = ""
         draftValue = ""
-        focusedDraftField = nil
+        draftDate = Date()
+        draftRangeStart = Calendar.current.startOfDay(for: Date())
+        draftRangeEnd = draftRangeStart
+        draftRangeHasTime = false
+        highlightedSuggestionIndex = 0
+        focusedDraftField = refocusKey ? .key : nil
     }
 
     private func placeholder(for kind: PropertyValueKind) -> String {
@@ -1107,32 +1311,12 @@ private struct InlineCustomPropertyRow: View {
     }
 
     var body: some View {
-        let keyLabel = Group {
-            if isReadOnly {
-                Text(displayKey)
-                    .font(.subheadline)
-                    .foregroundStyle(HighContrastTint.secondaryText)
-                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-            } else {
-                Menu {
-                    Button(role: .destructive, action: onDelete) {
-                        Label("Delete \(displayKey)", systemImage: "trash")
-                    }
-                } label: {
-                    Text(displayKey)
-                        .font(.subheadline)
-                        .foregroundStyle(HighContrastTint.secondaryText)
-                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Options for \(displayKey)")
-            }
-        }
+        let keyLabel = Text(displayKey)
+            .font(.subheadline)
+            .foregroundStyle(HighContrastTint.secondaryText)
+            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
 
         let valueArea = Group {
             if isReadOnly {
@@ -1142,7 +1326,7 @@ private struct InlineCustomPropertyRow: View {
                     .foregroundStyle(trimmed.isEmpty ? HighContrastTint.secondaryText : Color(.label))
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
                     .accessibilityLabel("\(displayKey), \(trimmed.isEmpty ? "Empty" : trimmed)")
                     .accessibilityIdentifier("property-value-\(property.id)")
             } else {
@@ -1159,7 +1343,7 @@ private struct InlineCustomPropertyRow: View {
                     onSubmit: { commitIfChanged() },
                     onEndEditing: { commitIfChanged() }
                 )
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
             }
         }
         .onChange(of: property.value) { _, external in
@@ -1168,24 +1352,47 @@ private struct InlineCustomPropertyRow: View {
             }
         }
 
+        let removeButton = Button(action: onDelete) {
+            Image(systemName: "xmark")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(HighContrastTint.secondaryText.opacity(0.8))
+                .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Remove \(displayKey)")
+        .accessibilityIdentifier("property-remove-\(property.id)")
+
         let valueWithActions = HStack(alignment: .center, spacing: 2) {
             valueArea
             trailingActionButtons
+            if !isReadOnly {
+                removeButton
+            }
         }
 
         Group {
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 2) {
-                    keyLabel
-                    valueWithActions
+                    HStack(alignment: .center, spacing: 6) {
+                        keyLabel
+                        if !isReadOnly {
+                            removeButton
+                        }
+                    }
+                    HStack(alignment: .center, spacing: 2) {
+                        valueArea
+                        trailingActionButtons
+                    }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 2)
             } else {
-                HStack(alignment: .center, spacing: 12) {
+                HStack(alignment: .center, spacing: 10) {
                     keyLabel
                         .frame(width: keyColumnWidth, alignment: .leading)
                     valueWithActions
                 }
+                .frame(minHeight: PropertyPanelMetrics.rowMinHeight)
             }
         }
     }
@@ -1203,7 +1410,7 @@ private struct InlineCustomPropertyRow: View {
                         Image(systemName: "phone")
                             .font(.subheadline)
                             .foregroundStyle(Color.spitiAccent)
-                            .frame(minWidth: 44, minHeight: 44)
+                            .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1237,7 +1444,7 @@ private struct InlineCustomPropertyRow: View {
                         Image(systemName: "message")
                             .font(.subheadline)
                             .foregroundStyle(Color.spitiAccent)
-                            .frame(minWidth: 44, minHeight: 44)
+                            .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1253,7 +1460,7 @@ private struct InlineCustomPropertyRow: View {
                     Image(systemName: "envelope")
                         .font(.subheadline)
                         .foregroundStyle(Color.spitiAccent)
-                        .frame(minWidth: 44, minHeight: 44)
+                        .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1268,7 +1475,7 @@ private struct InlineCustomPropertyRow: View {
                     Image(systemName: "arrow.up.right.square")
                         .font(.subheadline)
                         .foregroundStyle(Color.spitiAccent)
-                        .frame(minWidth: 44, minHeight: 44)
+                        .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1306,11 +1513,40 @@ private struct InlineCustomPropertyRow: View {
 
 private final class FullHeightPropertyUITextField: UITextField {
     var shouldBecomeFirstResponderOnWindow = false
+    var handlesArrowNavigation = false
+    var onMoveUp: (() -> Void)?
+    var onMoveDown: (() -> Void)?
+    var onEscape: (() -> Void)?
+    var onTab: (() -> Void)?
 
     override var intrinsicContentSize: CGSize {
         let base = super.intrinsicContentSize
-        return CGSize(width: UIView.noIntrinsicMetric, height: max(44, base.height))
+        return CGSize(width: UIView.noIntrinsicMetric, height: max(PropertyPanelMetrics.fieldHeight, base.height))
     }
+
+    override var keyCommands: [UIKeyCommand]? {
+        var commands = super.keyCommands ?? []
+        if handlesArrowNavigation {
+            let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(handleMoveUp))
+            up.wantsPriorityOverSystemBehavior = true
+            let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleMoveDown))
+            down.wantsPriorityOverSystemBehavior = true
+            let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape))
+            esc.wantsPriorityOverSystemBehavior = true
+            commands.append(contentsOf: [up, down, esc])
+        }
+        if onTab != nil {
+            let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleTab))
+            tab.wantsPriorityOverSystemBehavior = true
+            commands.append(tab)
+        }
+        return commands
+    }
+
+    @objc private func handleMoveUp() { onMoveUp?() }
+    @objc private func handleMoveDown() { onMoveDown?() }
+    @objc private func handleEscape() { onEscape?() }
+    @objc private func handleTab() { onTab?() }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -1333,6 +1569,11 @@ private struct InlinePropertyTextField: UIViewRepresentable {
     var returnKeyType: UIReturnKeyType = .done
     var accessibilityLabel: String
     var accessibilityIdentifier: String
+    var handlesArrowNavigation: Bool = false
+    var onMoveUp: (() -> Void)? = nil
+    var onMoveDown: (() -> Void)? = nil
+    var onEscape: (() -> Void)? = nil
+    var onTab: (() -> Void)? = nil
     var onSubmit: () -> Void = {}
     var onEndEditing: () -> Void = {}
 
@@ -1360,6 +1601,11 @@ private struct InlinePropertyTextField: UIViewRepresentable {
     func updateUIView(_ field: FullHeightPropertyUITextField, context: Context) {
         context.coordinator.parent = self
         field.shouldBecomeFirstResponderOnWindow = isFocused
+        field.handlesArrowNavigation = handlesArrowNavigation
+        field.onMoveUp = onMoveUp
+        field.onMoveDown = onMoveDown
+        field.onEscape = onEscape
+        field.onTab = onTab
         if field.text != text && !context.coordinator.isUpdatingFromField {
             field.text = text
         }

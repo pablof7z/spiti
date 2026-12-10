@@ -11,10 +11,22 @@ final class MarkdownTextView: UITextView {
     var outdentCommand: (() -> Void)?
     var isOutlineMode = false
     var interactiveOverlayViews: [UIView] = []
+    var shouldBlockTextViewTapAt: ((CGPoint) -> Bool)?
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        for overlay in interactiveOverlayViews.reversed() where !overlay.isHidden && overlay.alpha > 0.01 && overlay.isDescendant(of: self) {
+            let converted = convert(point, to: overlay)
+            if let hit = overlay.hitTest(converted, with: event) {
+                return hit
+            }
+        }
+        return super.hitTest(point, with: event)
+    }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is UITapGestureRecognizer || gestureRecognizer is UILongPressGestureRecognizer {
-            if hitTest(gestureRecognizer.location(in: self), with: nil) is InlinePhotoButton {
+            let locationInSelf = gestureRecognizer.location(in: self)
+            if hitTest(locationInSelf, with: nil) is InlinePhotoButton {
                 return false
             }
             for overlay in interactiveOverlayViews where !overlay.isHidden && overlay.superview != nil {
@@ -22,6 +34,12 @@ final class MarkdownTextView: UITextView {
                 if overlay.bounds.contains(point) {
                     return false
                 }
+            }
+            if gestureRecognizer is UITapGestureRecognizer,
+               gestureRecognizer.view === self,
+               gestureRecognizer.name != "spiti-mac-link-tap",
+               shouldBlockTextViewTapAt?(locationInSelf) == true {
+                return false
             }
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
@@ -241,7 +259,11 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         case .bullet:
             return max(24, round(bulletPointSize(for: font) * 2.1))
         case .checklist:
+            #if targetEnvironment(macCatalyst)
+            return max(22, ceil(font.pointSize * 1.55))
+            #else
             return max(34, ceil(font.pointSize * 1.85))
+            #endif
         case .ordered:
             return max(26, ceil(font.pointSize * 1.6))
         }
@@ -1041,7 +1063,7 @@ final class MarkdownGutter: UIView {
     private var checkboxButtons: [Int: UIButton] = [:]
     private var imageCardButtons: [Int: UIButton] = [:]
     private var imageCardPaths: [Int: (path: String, alt: String)] = [:]
-    private let trailingCaretButton = UIButton(type: .system)
+    private let trailingCaretButton = UIButton(type: .custom)
     private var activeCaretLineLocation: Int?
     private var bulletMarkers: [(center: CGPoint, isLinked: Bool)] = []
     private(set) var visibleListHits: [ListLineHit] = []
@@ -1241,10 +1263,15 @@ final class MarkdownGutter: UIView {
                     }
 
                 case .checklist(let checked):
+                    #if targetEnvironment(macCatalyst)
+                    let iconVisualWidth = min(gutterWidth - 4, font.pointSize * 1.15)
+                    let hitSize: CGFloat = 28
+                    #else
                     let iconVisualWidth = min(gutterWidth - 6, font.pointSize * 1.15)
+                    let hitSize: CGFloat = 44
+                    #endif
                     let circleCenterX = markerStartX + iconVisualWidth * 0.5
                     let center = textView.convert(CGPoint(x: circleCenterX, y: opticalCenterY + inset.top), to: self)
-                    let hitSize: CGFloat = 44
                     let frame = CGRect(x: center.x - hitSize / 2, y: center.y - hitSize / 2, width: hitSize, height: hitSize)
                     guard frame.intersects(bounds) else { continue }
                     let location = item.marker.location
@@ -1357,13 +1384,13 @@ final class MarkdownGutter: UIView {
         let checkSize = min(32, round(font.pointSize * 1.12))
         if cachedCheckSize != checkSize || cachedCheckedImage == nil || cachedUncheckedImage == nil {
             cachedCheckSize = checkSize
-            cachedUncheckedImage = UIImage(systemName: "circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: checkSize, weight: .regular))
-            cachedCheckedImage = UIImage(systemName: "checkmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: checkSize, weight: .medium))
+            cachedUncheckedImage = UIImage(systemName: "circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: checkSize, weight: .regular))?.withRenderingMode(.alwaysTemplate)
+            cachedCheckedImage = UIImage(systemName: "checkmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: checkSize, weight: .medium))?.withRenderingMode(.alwaysTemplate)
         }
         let caretSize = min(20, max(13, round(font.pointSize * 0.78)))
         if cachedCaretSize != caretSize || cachedCaretImage == nil {
             cachedCaretSize = caretSize
-            cachedCaretImage = UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: caretSize, weight: .semibold))
+            cachedCaretImage = UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: caretSize, weight: .semibold))?.withRenderingMode(.alwaysTemplate)
         }
     }
 
@@ -1372,7 +1399,8 @@ final class MarkdownGutter: UIView {
         if let existing = checkboxButtons[location] {
             button = existing
         } else {
-            button = UIButton(type: .system)
+            button = UIButton(type: .custom)
+            button.backgroundColor = .clear
             button.addAction(UIAction { [weak self] _ in
                 self?.haptic.selectionChanged()
                 self?.onToggleChecklist?(location)

@@ -176,7 +176,17 @@ private struct NoteChangeRow: View {
 
     @ViewBuilder
     private var authorBadge: some View {
-        if change.isFolderSync {
+        if change.isAgentEdit {
+            ZStack {
+                Circle()
+                    .fill(HighContrastTint.linkText.opacity(0.16))
+                    .frame(width: 34, height: 34)
+                Image(systemName: "sparkles")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(HighContrastTint.linkText)
+            }
+            .accessibilityHidden(true)
+        } else if change.isFolderSync {
             Image(systemName: "folder.circle.fill")
                 .font(.system(size: 30))
                 .foregroundStyle(HighContrastTint.secondaryText)
@@ -192,14 +202,14 @@ private struct NoteChangeRow: View {
     private var authorHeader: some View {
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 4) {
-                Text(change.authorName)
+                Text(change.displayAuthorLabel)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.primary)
                 statusBadges
             }
         } else {
             HStack(spacing: 6) {
-                Text(change.authorName)
+                Text(change.displayAuthorLabel)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.primary)
                 statusBadges

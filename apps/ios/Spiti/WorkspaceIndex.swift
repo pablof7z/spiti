@@ -96,6 +96,7 @@ struct WorkspaceIndex {
     let contactTags: [WorkspaceTagSummary]
     let todos: WorkspaceTodoSnapshot
     let calendar: WorkspaceCalendarSnapshot
+    let allPropertyKeys: [String]
     private let entriesByLowerPath: [String: WorkspaceEntrySummary]
 
     init(
@@ -103,13 +104,15 @@ struct WorkspaceIndex {
         allTags: [WorkspaceTagSummary],
         contactTags: [WorkspaceTagSummary],
         todos: WorkspaceTodoSnapshot = .empty,
-        calendar: WorkspaceCalendarSnapshot = .empty
+        calendar: WorkspaceCalendarSnapshot = .empty,
+        allPropertyKeys: [String] = []
     ) {
         self.entries = entries
         self.allTags = allTags
         self.contactTags = contactTags
         self.todos = todos
         self.calendar = calendar
+        self.allPropertyKeys = allPropertyKeys
         self.entriesByLowerPath = Dictionary(
             entries.map { ($0.path.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first }
@@ -142,10 +145,14 @@ struct WorkspaceIndex {
         var todoFallbackNames: [UUID: String] = [:]
         var calendarItems: [WorkspaceCalendarItem] = []
         var calendarFallbackNames: [UUID: String] = [:]
+        var propertyKeysByID: [String: String] = [:]
 
         for path in paths {
             let source = textForPath(path)
             let document = NoteDocument(source)
+            for prop in document.customProperties where propertyKeysByID[prop.id] == nil {
+                propertyKeysByID[prop.id] = prop.key
+            }
             let body = document.body
             let noteSummary = NoteSummary(text: body, pending: false, blocked: false, showsApproval: false)
             let fallbackTitle = WorkspacePath.displayName(for: path)
@@ -222,8 +229,18 @@ struct WorkspaceIndex {
             .sorted { ($0.count, $1.tag) > ($1.count, $0.tag) }
         let todos = WorkspaceTodoExtractor.buildSnapshot(groups: todoGroups, fallbackNames: todoFallbackNames)
         let calendar = WorkspaceCalendarExtractor.buildSnapshot(items: calendarItems, fallbackNames: calendarFallbackNames)
+        let allPropertyKeys = propertyKeysByID.values.sorted {
+            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+        }
 
-        return WorkspaceIndex(entries: summaries, allTags: allTags, contactTags: contactTags, todos: todos, calendar: calendar)
+        return WorkspaceIndex(
+            entries: summaries,
+            allTags: allTags,
+            contactTags: contactTags,
+            todos: todos,
+            calendar: calendar,
+            allPropertyKeys: allPropertyKeys
+        )
     }
 
     func upcomingDueItems(

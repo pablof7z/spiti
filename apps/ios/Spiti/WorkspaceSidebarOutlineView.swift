@@ -158,6 +158,353 @@ private enum SidebarDragItem {
     case pinned(String)
 }
 
+struct SidebarTreeGuideRow: Equatable {
+    let itemIndex: Int
+    let depth: Int
+    let frame: CGRect
+    let isSelected: Bool
+}
+
+struct SidebarTreeGuideSegment: Equatable {
+    let level: Int
+    let minY: CGFloat
+    let maxY: CGFloat
+}
+
+struct SidebarTreeGuideMetrics: Equatable {
+    let baseLeading: CGFloat
+    let firstGuideOffsetFromLeading: CGFloat
+    let indentStep: CGFloat
+    let capInset: CGFloat
+    let selectedCornerRadius: CGFloat
+
+    var firstGuideX: CGFloat {
+        baseLeading + firstGuideOffsetFromLeading
+    }
+}
+
+enum SidebarTreeGuideGeometry {
+    static func computeSegments(
+        visibleRows: [SidebarTreeGuideRow],
+        previousRowDepth: Int,
+        nextRowDepth: Int,
+        viewportMinY: CGFloat,
+        viewportMaxY: CGFloat,
+        capInset: CGFloat
+    ) -> [SidebarTreeGuideSegment] {
+        guard !visibleRows.isEmpty else { return [] }
+        let sorted = visibleRows.sorted { $0.itemIndex < $1.itemIndex }
+        let maxDepth = sorted.reduce(0) { max($0, $1.depth) }
+        guard maxDepth > 0 else { return [] }
+
+        var segments: [SidebarTreeGuideSegment] = []
+
+        for level in 0..<maxDepth {
+            var isOpen = false
+            var runStartY: CGFloat = 0
+            var runEndY: CGFloat = 0
+            var runExtendsAbove = false
+            var runExtendsBelow = false
+            var lastItemIndex = -2
+
+            func flushRun() {
+                guard isOpen else { return }
+                let rawStart = runExtendsAbove ? min(runStartY, viewportMinY) : runStartY
+                let rawEnd = runExtendsBelow ? max(runEndY, viewportMaxY) : runEndY
+                let topInset = runExtendsAbove ? 0 : capInset
+                let bottomInset = runExtendsBelow ? 0 : capInset
+                let insetStart = rawStart + topInset
+                let insetEnd = rawEnd - bottomInset
+                if insetEnd > insetStart {
+                    segments.append(SidebarTreeGuideSegment(level: level, minY: insetStart, maxY: insetEnd))
+                } else if rawEnd > rawStart {
+                    segments.append(SidebarTreeGuideSegment(level: level, minY: rawStart, maxY: rawEnd))
+                }
+                isOpen = false
+            }
+
+            for (idx, row) in sorted.enumerated() {
+                if row.depth > level {
+                    if !isOpen || row.itemIndex != lastItemIndex + 1 {
+                        flushRun()
+                        isOpen = true
+                        runStartY = row.frame.minY
+                        runEndY = row.frame.maxY
+                        runExtendsAbove = (idx == 0 && previousRowDepth > level)
+                        runExtendsBelow = (idx == sorted.count - 1 && nextRowDepth > level)
+                    } else {
+                        runEndY = max(runEndY, row.frame.maxY)
+                        if idx == sorted.count - 1 && nextRowDepth > level {
+                            runExtendsBelow = true
+                        }
+                    }
+                    lastItemIndex = row.itemIndex
+                } else {
+                    flushRun()
+                }
+            }
+            flushRun()
+        }
+
+        return segments
+    }
+}
+
+private final class SidebarTreeGuidesOverlayView: UIView {
+    struct RenderState: Equatable {
+        let segments: [SidebarTreeGuideSegment]
+        let selectedRects: [CGRect]
+        let selectedCornerRadius: CGFloat
+        let referenceCellMinX: CGFloat
+        let referenceCellMaxX: CGFloat
+        let firstGuideX: CGFloat
+        let guideStep: CGFloat
+        let viewportOrigin: CGPoint
+        let viewportSize: CGSize
+        let interfaceStyle: UIUserInterfaceStyle
+        let accessibilityContrast: UIAccessibilityContrast
+
+        static let empty = RenderState(
+            segments: [],
+            selectedRects: [],
+            selectedCornerRadius: 6,
+            referenceCellMinX: 0,
+            referenceCellMaxX: 0,
+            firstGuideX: 0,
+            guideStep: 18,
+            viewportOrigin: .zero,
+            viewportSize: .zero,
+            interfaceStyle: .unspecified,
+            accessibilityContrast: .unspecified
+        )
+    }
+
+    private static let treeGuideColor = UIColor { traitCollection in
+        let highContrast = (traitCollection.accessibilityContrast == .high)
+        if traitCollection.userInterfaceStyle == .dark {
+            return UIColor.white.withAlphaComponent(highContrast ? 0.24 : 0.11)
+        } else {
+            return UIColor.black.withAlphaComponent(highContrast ? 0.22 : 0.09)
+        }
+    }
+
+    private static let selectedTreeGuideColor = UIColor.white.withAlphaComponent(0.28)
+
+    private var renderState: RenderState = .empty
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        contentMode = .redraw
+        layer.zPosition = 1
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func update(state: RenderState) {
+        guard renderState != state else { return }
+        renderState = state
+        isHidden = state.segments.isEmpty
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard !renderState.segments.isEmpty, let ctx = UIGraphicsGetCurrentContext() else { return }
+        let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let scale = max(traitCollection.displayScale, 1)
+        let lineWidth: CGFloat = 1.0
+
+        let lineRects: [CGRect] = renderState.segments.compactMap { segment in
+            let rawXInCollection = isRTL
+                ? (renderState.referenceCellMaxX - renderState.firstGuideX - CGFloat(segment.level) * renderState.guideStep - lineWidth)
+                : (renderState.referenceCellMinX + renderState.firstGuideX + CGFloat(segment.level) * renderState.guideStep)
+            let localRawX = rawXInCollection - renderState.viewportOrigin.x
+            let alignedX = (localRawX * scale).rounded() / scale
+            let localMinY = ((segment.minY - renderState.viewportOrigin.y) * scale).rounded() / scale
+            let localMaxY = ((segment.maxY - renderState.viewportOrigin.y) * scale).rounded() / scale
+            let height = localMaxY - localMinY
+            guard height > 0 else { return nil }
+            return CGRect(x: alignedX, y: localMinY, width: lineWidth, height: height)
+        }
+        guard !lineRects.isEmpty else { return }
+
+        let localSelectedRects = renderState.selectedRects.map {
+            $0.offsetBy(dx: -renderState.viewportOrigin.x, dy: -renderState.viewportOrigin.y)
+        }
+
+        let normalColor = Self.treeGuideColor.resolvedColor(with: traitCollection)
+        ctx.saveGState()
+        if !localSelectedRects.isEmpty {
+            let maskPath = UIBezierPath(rect: bounds)
+            for selRect in localSelectedRects {
+                maskPath.append(UIBezierPath(roundedRect: selRect, cornerRadius: renderState.selectedCornerRadius))
+            }
+            ctx.addPath(maskPath.cgPath)
+            ctx.clip(using: .evenOdd)
+        }
+        ctx.setFillColor(normalColor.cgColor)
+        for lineRect in lineRects {
+            ctx.fill(lineRect)
+        }
+        ctx.restoreGState()
+
+        if !localSelectedRects.isEmpty {
+            ctx.saveGState()
+            let selectedClipPath = UIBezierPath()
+            for selRect in localSelectedRects {
+                selectedClipPath.append(UIBezierPath(roundedRect: selRect, cornerRadius: renderState.selectedCornerRadius))
+            }
+            ctx.addPath(selectedClipPath.cgPath)
+            ctx.clip()
+            ctx.setFillColor(Self.selectedTreeGuideColor.cgColor)
+            for lineRect in lineRects {
+                ctx.fill(lineRect)
+            }
+            ctx.restoreGState()
+        }
+    }
+}
+
+private final class SidebarTreeCollectionView: UICollectionView {
+    var onLayoutDidUpdate: (() -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayoutDidUpdate?()
+    }
+}
+
+private final class SidebarDisclosureButton: UIButton {
+    var intrinsicSizeOverride: CGSize = CGSize(width: 24, height: 24) {
+        didSet {
+            if oldValue != intrinsicSizeOverride {
+                invalidateIntrinsicContentSize()
+            }
+        }
+    }
+
+    override var intrinsicContentSize: CGSize { intrinsicSizeOverride }
+}
+
+final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
+    private let disclosureButton = SidebarDisclosureButton(type: .system)
+    private var onDisclosureTap: (() -> Void)?
+    private var hasDisclosureAccessory = false
+    private var lastDisclosureButtonSize: CGSize = .zero
+
+    private(set) var treeGuideDepth: Int = 0
+    var hasTrailingDisclosureCaret: Bool { hasDisclosureAccessory }
+    var disclosureButtonForTesting: UIButton? { hasDisclosureAccessory ? disclosureButton : nil }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        disclosureButton.contentHorizontalAlignment = .trailing
+        disclosureButton.addTarget(self, action: #selector(handleDisclosureTap), for: .touchUpInside)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func handleDisclosureTap() {
+        onDisclosureTap?()
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        treeGuideDepth = 0
+        onDisclosureTap = nil
+        hasDisclosureAccessory = false
+        lastDisclosureButtonSize = .zero
+        accessories = []
+        accessibilityValue = nil
+        accessibilityCustomActions = nil
+    }
+
+    func setTreeGuideDepth(_ depth: Int) {
+        treeGuideDepth = depth
+    }
+
+    func configureDisclosureCaret(
+        isVisible: Bool,
+        isExpanded: Bool,
+        title: String,
+        notePath: String,
+        isSelected: Bool,
+        isAccessibility: Bool,
+        onTap: @escaping () -> Void
+    ) {
+        guard isVisible else {
+            onDisclosureTap = nil
+            if hasDisclosureAccessory || !accessories.isEmpty {
+                hasDisclosureAccessory = false
+                accessories = []
+            }
+            return
+        }
+
+        onDisclosureTap = onTap
+
+        let pointSize: CGFloat
+        let buttonSize: CGSize
+        let trailingInset: CGFloat
+        #if targetEnvironment(macCatalyst)
+        if isAccessibility {
+            pointSize = 14
+            buttonSize = CGSize(width: 28, height: 28)
+            trailingInset = 2
+        } else {
+            pointSize = 10
+            buttonSize = CGSize(width: 20, height: 22)
+            trailingInset = 2
+        }
+        #else
+        if isAccessibility {
+            pointSize = 16
+            buttonSize = CGSize(width: 44, height: 44)
+            trailingInset = 4
+        } else {
+            pointSize = 12
+            buttonSize = CGSize(width: 44, height: 44)
+            trailingInset = 4
+        }
+        #endif
+
+        disclosureButton.intrinsicSizeOverride = buttonSize
+        if disclosureButton.bounds.size != buttonSize {
+            disclosureButton.bounds = CGRect(origin: .zero, size: buttonSize)
+        }
+        let symbolConfig = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+        let symbolName = isExpanded ? "chevron.down" : "chevron.forward"
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: symbolName, withConfiguration: symbolConfig)
+        config.baseForegroundColor = isSelected ? UIColor.white.withAlphaComponent(0.85) : UIColor.secondaryLabel
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: trailingInset)
+        disclosureButton.configuration = config
+        disclosureButton.accessibilityIdentifier = "sidebar-disclosure-\(notePath)"
+        disclosureButton.accessibilityLabel = isExpanded ? "Collapse \(title)" : "Expand \(title)"
+        disclosureButton.accessibilityValue = isExpanded ? "Expanded" : "Collapsed"
+
+        if !hasDisclosureAccessory || lastDisclosureButtonSize != buttonSize {
+            var customConfig = UICellAccessory.CustomViewConfiguration(
+                customView: disclosureButton,
+                placement: .trailing(displayed: .always)
+            )
+            customConfig.maintainsFixedSize = true
+            customConfig.reservedLayoutWidth = .custom(buttonSize.width)
+            accessories = [.customView(configuration: customConfig)]
+            hasDisclosureAccessory = true
+            lastDisclosureButtonSize = buttonSize
+        }
+    }
+}
+
 final class WorkspaceSidebarOutlineController: UIViewController,
     UICollectionViewDelegate,
     UICollectionViewDragDelegate,
@@ -172,6 +519,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
     private enum RowID: Hashable {
         case home
+        case agent
         case calendar
         case todos
         case contacts
@@ -189,13 +537,23 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var onMoveNode: ((WorkspaceSidebarNode, String, String?) -> Void)?
     var onExpandedChange: ((Set<String>) -> Void)?
 
-    private var collectionView: UICollectionView!
+    private var collectionView: SidebarTreeCollectionView!
+    private let treeGuidesOverlay = SidebarTreeGuidesOverlayView()
     private var dataSource: UICollectionViewDiffableDataSource<Section, RowID>!
     private lazy var modifierTracker: ModifierFlagsTrackingGestureRecognizer = {
         let recognizer = ModifierFlagsTrackingGestureRecognizer(target: nil, action: nil)
         recognizer.delegate = self
         return recognizer
     }()
+    private lazy var reselectTapRecognizer: UITapGestureRecognizer = {
+        let recognizer = UITapGestureRecognizer(target: self, action: #selector(handleSidebarTap(_:)))
+        recognizer.cancelsTouchesInView = false
+        recognizer.delaysTouchesBegan = false
+        recognizer.delaysTouchesEnded = false
+        recognizer.delegate = self
+        return recognizer
+    }()
+    private var alreadySelectedNoteIDAtTouchDown: String?
 
     private var currentTree: [WorkspaceSidebarNode] = []
     private var currentPinnedItems: [WorkspaceEntrySummary] = []
@@ -204,6 +562,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var rootIcon: String?
     private var nodeByID: [String: WorkspaceSidebarNode] = [:]
     private var nodeIDByLowerPath: [String: String] = [:]
+    private var depthByNodeID: [String: Int] = [:]
     private var currentSelection: WorkspaceSidebarSelection?
     private var lastSelectedPinnedPath: String?
     private var multiSelectedNoteIDs: Set<String> = []
@@ -240,11 +599,69 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         onDeleteNotes?(paths)
     }
 
+    private func isTouchInsideControl(_ touch: UITouch) -> Bool {
+        var candidate = touch.view
+        while let current = candidate, current !== collectionView {
+            if current is UIControl {
+                return true
+            }
+            candidate = current.superview
+        }
+        return false
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldReceive touch: UITouch
+    ) -> Bool {
+        if gestureRecognizer === reselectTapRecognizer {
+            if isTouchInsideControl(touch) {
+                alreadySelectedNoteIDAtTouchDown = nil
+                return false
+            }
+            let location = touch.location(in: collectionView)
+            if multiSelectedNoteIDs.count <= 1,
+               let indexPath = collectionView.indexPathForItem(at: location),
+               let itemID = dataSource.itemIdentifier(for: indexPath),
+               case .note(let id) = itemID,
+               rowID(for: currentSelection) == .note(id),
+               let node = nodeByID[id],
+               !(node.children?.isEmpty ?? true) {
+                alreadySelectedNoteIDAtTouchDown = id
+            } else {
+                alreadySelectedNoteIDAtTouchDown = nil
+            }
+        }
+        return true
+    }
+
     func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
         true
+    }
+
+    @objc private func handleSidebarTap(_ recognizer: UITapGestureRecognizer) {
+        guard recognizer.state == .ended else { return }
+        defer { alreadySelectedNoteIDAtTouchDown = nil }
+        guard let targetID = alreadySelectedNoteIDAtTouchDown else { return }
+        let modifiers = modifierTracker.latestModifierFlags
+        guard !modifiers.contains(.command), !modifiers.contains(.shift) else { return }
+        guard multiSelectedNoteIDs.count <= 1 else { return }
+        let location = recognizer.location(in: collectionView)
+        guard let indexPath = collectionView.indexPathForItem(at: location),
+              let itemID = dataSource.itemIdentifier(for: indexPath),
+              case .note(let tappedID) = itemID,
+              tappedID == targetID else {
+            return
+        }
+        toggleExpansion(nodeID: targetID)
+    }
+
+    func handleTapOnAlreadySelectedNoteForTesting(nodeID: String) {
+        guard let node = nodeByID[nodeID], !(node.children?.isEmpty ?? true) else { return }
+        toggleExpansion(nodeID: nodeID)
     }
 
     override func viewDidLoad() {
@@ -254,6 +671,11 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         configureDataSource()
         applySnapshots(treeChanged: true, pinnedChanged: true)
         syncCollectionViewSelection()
+        registerForTraitChanges(
+            [UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self, UITraitPreferredContentSizeCategory.self]
+        ) { (self: Self, _) in
+            self.updateTreeGuidesOverlay()
+        }
     }
 
     func update(
@@ -299,7 +721,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 stillMatchesSelection = pinnedPath.caseInsensitiveCompare(path) == .orderedSame
             case .contacts:
                 stillMatchesSelection = pinnedByPath[pinnedPath]?.isContact == true
-            case .calendar, .todos, .search, .newDraft, .none:
+            case .agent, .calendar, .todos, .search, .newDraft, .none:
                 stillMatchesSelection = false
             }
             if !stillPinned || (selectionChanged && !stillMatchesSelection) {
@@ -319,16 +741,18 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private func rebuildNodeIndex(from nodes: [WorkspaceSidebarNode]) {
         nodeByID.removeAll(keepingCapacity: true)
         nodeIDByLowerPath.removeAll(keepingCapacity: true)
-        func visit(_ list: [WorkspaceSidebarNode]) {
+        depthByNodeID.removeAll(keepingCapacity: true)
+        func visit(_ list: [WorkspaceSidebarNode], depth: Int) {
             for node in list {
                 nodeByID[node.id] = node
                 nodeIDByLowerPath[node.notePath.lowercased()] = node.id
+                depthByNodeID[node.id] = depth
                 if let children = node.children {
-                    visit(children)
+                    visit(children, depth: depth + 1)
                 }
             }
         }
-        visit(nodes)
+        visit(nodes, depth: 0)
     }
 
     private func section(forIndex sectionIndex: Int) -> Section? {
@@ -368,7 +792,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             return section
         }
 
-        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
+        collectionView = SidebarTreeCollectionView(frame: view.bounds, collectionViewLayout: layout)
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collectionView.backgroundColor = .clear
         collectionView.delegate = self
@@ -379,11 +803,154 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         collectionView.allowsMultipleSelection = true
         collectionView.alwaysBounceVertical = true
         collectionView.addGestureRecognizer(modifierTracker)
+        collectionView.addGestureRecognizer(reselectTapRecognizer)
+        collectionView.addSubview(treeGuidesOverlay)
+        collectionView.onLayoutDidUpdate = { [weak self] in
+            self?.updateTreeGuidesOverlay()
+        }
         view.addSubview(collectionView)
     }
 
+    static func treeGuideMetrics(isAccessibility: Bool, fallbackBaseLeading: CGFloat = 10) -> SidebarTreeGuideMetrics {
+        #if targetEnvironment(macCatalyst)
+        if !isAccessibility {
+            return SidebarTreeGuideMetrics(
+                baseLeading: 6,
+                firstGuideOffsetFromLeading: 8.5,
+                indentStep: 18,
+                capInset: 2,
+                selectedCornerRadius: 6
+            )
+        } else {
+            return SidebarTreeGuideMetrics(
+                baseLeading: fallbackBaseLeading,
+                firstGuideOffsetFromLeading: 11.5,
+                indentStep: 22,
+                capInset: 3,
+                selectedCornerRadius: 6
+            )
+        }
+        #else
+        if !isAccessibility {
+            return SidebarTreeGuideMetrics(
+                baseLeading: 16,
+                firstGuideOffsetFromLeading: 10.5,
+                indentStep: 20,
+                capInset: 4,
+                selectedCornerRadius: 10
+            )
+        } else {
+            return SidebarTreeGuideMetrics(
+                baseLeading: 16,
+                firstGuideOffsetFromLeading: 10.5,
+                indentStep: 22,
+                capInset: 4,
+                selectedCornerRadius: 10
+            )
+        }
+        #endif
+    }
+
+    private func updateTreeGuidesOverlay() {
+        guard isViewLoaded, let dataSource else { return }
+        treeGuidesOverlay.frame = collectionView.bounds
+
+        let snapshot = dataSource.snapshot()
+        guard let notesSectionIndex = snapshot.indexOfSection(.notes) else {
+            treeGuidesOverlay.update(state: .empty)
+            return
+        }
+
+        let visibleNotesIndexPaths = collectionView.indexPathsForVisibleItems
+            .filter { $0.section == notesSectionIndex }
+            .sorted { $0.item < $1.item }
+
+        guard !visibleNotesIndexPaths.isEmpty else {
+            treeGuidesOverlay.update(state: .empty)
+            return
+        }
+
+        let isAccessibility = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let defaultLeading = UIListContentConfiguration.sidebarCell().directionalLayoutMargins.leading
+        let metrics = Self.treeGuideMetrics(isAccessibility: isAccessibility, fallbackBaseLeading: defaultLeading)
+
+        var rows: [SidebarTreeGuideRow] = []
+        var selectedRects: [CGRect] = []
+        var referenceCellFrame: CGRect?
+
+        for indexPath in visibleNotesIndexPaths {
+            guard let itemID = dataSource.itemIdentifier(for: indexPath),
+                  case .note(let nodeID) = itemID,
+                  let cell = collectionView.cellForItem(at: indexPath) else {
+                continue
+            }
+            let frame = cell.frame
+            if referenceCellFrame == nil {
+                referenceCellFrame = frame
+            }
+            let depth = depthByNodeID[nodeID] ?? 0
+            let isDropTarget = (highlightedDropRowID == itemID)
+            let isSelected = cell.isSelected && !isDropTarget
+            rows.append(SidebarTreeGuideRow(itemIndex: indexPath.item, depth: depth, frame: frame, isSelected: isSelected))
+            if isSelected {
+                selectedRects.append(frame)
+            }
+        }
+
+        guard let refFrame = referenceCellFrame, !rows.isEmpty else {
+            treeGuidesOverlay.update(state: .empty)
+            return
+        }
+
+        let totalNotesCount = collectionView.numberOfItems(inSection: notesSectionIndex)
+        let firstItem = rows.first!.itemIndex
+        let lastItem = rows.last!.itemIndex
+
+        let previousDepth: Int = {
+            guard firstItem > 0,
+                  let prevItem = dataSource.itemIdentifier(for: IndexPath(item: firstItem - 1, section: notesSectionIndex)),
+                  case .note(let prevID) = prevItem else {
+                return 0
+            }
+            return depthByNodeID[prevID] ?? 0
+        }()
+
+        let nextDepth: Int = {
+            guard lastItem + 1 < totalNotesCount,
+                  let nextItem = dataSource.itemIdentifier(for: IndexPath(item: lastItem + 1, section: notesSectionIndex)),
+                  case .note(let nextID) = nextItem else {
+                return 0
+            }
+            return depthByNodeID[nextID] ?? 0
+        }()
+
+        let segments = SidebarTreeGuideGeometry.computeSegments(
+            visibleRows: rows,
+            previousRowDepth: previousDepth,
+            nextRowDepth: nextDepth,
+            viewportMinY: collectionView.bounds.minY,
+            viewportMaxY: collectionView.bounds.maxY,
+            capInset: metrics.capInset
+        )
+
+        let state = SidebarTreeGuidesOverlayView.RenderState(
+            segments: segments,
+            selectedRects: selectedRects,
+            selectedCornerRadius: metrics.selectedCornerRadius,
+            referenceCellMinX: refFrame.minX,
+            referenceCellMaxX: refFrame.maxX,
+            firstGuideX: metrics.firstGuideX,
+            guideStep: metrics.indentStep,
+            viewportOrigin: collectionView.bounds.origin,
+            viewportSize: collectionView.bounds.size,
+            interfaceStyle: traitCollection.userInterfaceStyle,
+            accessibilityContrast: traitCollection.accessibilityContrast
+        )
+        treeGuidesOverlay.update(state: state)
+    }
+
     private func configureDataSource() {
-        let cellRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, RowID> { [weak self] cell, _, itemID in
+        let cellRegistration = UICollectionView.CellRegistration<WorkspaceSidebarTreeCell, RowID> { [weak self] cell, _, itemID in
             self?.configureCell(cell, for: itemID)
         }
 
@@ -477,12 +1044,14 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         }
     }
 
-    private func configureCell(_ cell: UICollectionViewListCell, for itemID: RowID) {
+    private func configureCell(_ cell: WorkspaceSidebarTreeCell, for itemID: RowID) {
         let title: String
-        let systemImage: String
+        let systemImage: String?
         let icon: String?
         let accessibilityID: String
         let hasChildren: Bool
+        let childCount: Int
+        let depth: Int
 
         switch itemID {
         case .home:
@@ -491,30 +1060,48 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             icon = rootIcon
             accessibilityID = "sidebar-home"
             hasChildren = false
+            childCount = 0
+            depth = 0
+        case .agent:
+            title = "Agent"
+            systemImage = "sparkles"
+            icon = nil
+            accessibilityID = "sidebar-agent"
+            hasChildren = false
+            childCount = 0
+            depth = 0
         case .calendar:
             title = "Calendar"
             systemImage = "calendar"
             icon = nil
             accessibilityID = "sidebar-calendar"
             hasChildren = false
+            childCount = 0
+            depth = 0
         case .todos:
             title = "Todos"
             systemImage = "checklist"
             icon = nil
             accessibilityID = "sidebar-todos"
             hasChildren = false
+            childCount = 0
+            depth = 0
         case .contacts:
             title = "Contacts"
             systemImage = "person.crop.circle"
             icon = nil
             accessibilityID = "sidebar-contacts"
             hasChildren = false
+            childCount = 0
+            depth = 0
         case .search:
             title = "Search"
             systemImage = "magnifyingglass"
             icon = nil
             accessibilityID = "sidebar-search"
             hasChildren = false
+            childCount = 0
+            depth = 0
         case .pinned(let path):
             let entry = pinnedByPath[path]
             title = entry?.title ?? WorkspacePath.displayName(for: path)
@@ -530,30 +1117,37 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }
             accessibilityID = "sidebar-pinned-\(path)"
             hasChildren = false
+            childCount = 0
+            depth = 0
         case .pinnedDropPlaceholder:
             title = "Drop to pin"
             systemImage = "pin"
             icon = nil
             accessibilityID = "sidebar-pinned-drop-zone"
             hasChildren = false
+            childCount = 0
+            depth = 0
         case .note(let id):
             let node = nodeByID[id]
             title = node?.title ?? ""
-            systemImage = node?.systemImage ?? "doc.text"
+            systemImage = node?.sidebarSystemImage
             icon = node?.icon
             accessibilityID = "sidebar-note-\(node?.notePath ?? id)"
-            hasChildren = !(node?.children?.isEmpty ?? true)
+            childCount = node?.children?.count ?? 0
+            hasChildren = childCount > 0
+            depth = depthByNodeID[id] ?? 0
         }
 
         cell.accessibilityIdentifier = accessibilityID
-        #if targetEnvironment(macCatalyst)
-        cell.indentationWidth = 14
-        #else
-        cell.indentationWidth = 16
-        #endif
+        let isAccessibilityInitial = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let initialDefaultLeading = UIListContentConfiguration.sidebarCell().directionalLayoutMargins.leading
+        cell.indentationWidth = Self.treeGuideMetrics(
+            isAccessibility: isAccessibilityInitial,
+            fallbackBaseLeading: initialDefaultLeading
+        ).indentStep
 
         cell.configurationUpdateHandler = { [weak self] cell, state in
-            guard let self, let listCell = cell as? UICollectionViewListCell else { return }
+            guard let self, let listCell = cell as? WorkspaceSidebarTreeCell else { return }
             let isAccessibility = self.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
             let isPlaceholder = (itemID == .pinnedDropPlaceholder)
             let isPinnedRow = {
@@ -566,29 +1160,51 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             let isSelected = state.isSelected && !isPlaceholder
 
             var content = UIListContentConfiguration.sidebarCell()
+            let metrics = Self.treeGuideMetrics(
+                isAccessibility: isAccessibility,
+                fallbackBaseLeading: content.directionalLayoutMargins.leading
+            )
+            listCell.indentationWidth = metrics.indentStep
+
             content.text = title
-            let effectiveSystemImage = (isPlaceholder && self.isPinnedSectionDropTargeted) ? "pin.fill" : systemImage
-            content.image = icon.map { Self.emojiImage($0, pointSize: isAccessibility ? 20 : 15) }
-                ?? UIImage(systemName: effectiveSystemImage)
+            let effectiveSystemImage: String? = (isPlaceholder && self.isPinnedSectionDropTargeted) ? "pin.fill" : systemImage
+            if let icon {
+                content.image = Self.emojiImage(icon, pointSize: isAccessibility ? 20 : 15)
+            } else if let effectiveSystemImage {
+                content.image = UIImage(systemName: effectiveSystemImage)
+            } else {
+                content.image = nil
+            }
+            let hasImage = (content.image != nil)
             content.textProperties.numberOfLines = isAccessibility ? 3 : 1
             content.textProperties.lineBreakMode = .byTruncatingTail
 
             #if targetEnvironment(macCatalyst)
             if !isAccessibility {
-                content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 3, leading: 6, bottom: 3, trailing: 8)
-                content.imageToTextPadding = 6
+                content.axesPreservingSuperviewLayoutMargins = []
+                content.directionalLayoutMargins = NSDirectionalEdgeInsets(
+                    top: 3,
+                    leading: metrics.baseLeading,
+                    bottom: 3,
+                    trailing: hasChildren ? 4 : 8
+                )
+                content.imageToTextPadding = hasImage ? 6 : 0
                 let isEmphasized = isSelected || (isPlaceholder && self.isPinnedSectionDropTargeted)
                 content.textProperties.font = .systemFont(ofSize: 13, weight: isEmphasized ? .medium : .regular)
                 content.imageProperties.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
                     pointSize: 13,
                     weight: isEmphasized ? .medium : .regular
                 )
-                content.imageProperties.reservedLayoutSize = CGSize(width: 18, height: 18)
+                content.imageProperties.reservedLayoutSize = hasImage ? CGSize(width: 18, height: 18) : .zero
             } else {
-                content.imageProperties.reservedLayoutSize = CGSize(width: 24, height: 24)
+                content.imageToTextPadding = hasImage ? content.imageToTextPadding : 0
+                content.imageProperties.reservedLayoutSize = hasImage ? CGSize(width: 24, height: 24) : .zero
             }
             #else
-            content.imageProperties.reservedLayoutSize = CGSize(width: 22, height: 22)
+            content.directionalLayoutMargins.leading = metrics.baseLeading
+            content.directionalLayoutMargins.trailing = hasChildren ? 4 : (isAccessibility ? 12 : 10)
+            content.imageToTextPadding = hasImage ? content.imageToTextPadding : 0
+            content.imageProperties.reservedLayoutSize = hasImage ? CGSize(width: 22, height: 22) : .zero
             #endif
 
             let accent = UIColor.spitiAccent
@@ -605,11 +1221,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             listCell.contentConfiguration = content
 
             var bg = UIBackgroundConfiguration.listSidebarCell().updated(for: state)
-            #if targetEnvironment(macCatalyst)
-            bg.cornerRadius = 6
-            #else
-            bg.cornerRadius = 10
-            #endif
+            bg.cornerRadius = metrics.selectedCornerRadius
 
             if isDropTarget {
                 bg.backgroundColor = accent.withAlphaComponent(0.18)
@@ -633,29 +1245,48 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 bg.strokeWidth = 0
             }
             listCell.backgroundConfiguration = bg
+            listCell.setTreeGuideDepth(depth)
 
-            if hasChildren, case .note(let nodeID) = itemID {
-                var options = UICellAccessory.OutlineDisclosureOptions(style: .cell)
-                options.isHidden = false
-                options.reservedLayoutWidth = .custom(14)
-                options.tintColor = (isSelected && !isDropTarget) ? .white : .secondaryLabel
-                let disclosure = UICellAccessory.outlineDisclosure(options: options) { [weak self] in
+            if case .note(let nodeID) = itemID {
+                let notePath = self.nodeByID[nodeID]?.notePath ?? nodeID
+                let isExpanded = self.expandedNodeIDs.contains(nodeID)
+                listCell.configureDisclosureCaret(
+                    isVisible: hasChildren,
+                    isExpanded: isExpanded,
+                    title: title,
+                    notePath: notePath,
+                    isSelected: isSelected && !isDropTarget,
+                    isAccessibility: isAccessibility
+                ) { [weak self] in
                     self?.toggleExpansion(nodeID: nodeID)
                 }
-                listCell.accessories = [disclosure]
-            } else {
-                #if targetEnvironment(macCatalyst)
-                if case .note = itemID {
-                    var options = UICellAccessory.OutlineDisclosureOptions(style: .cell)
-                    options.isHidden = true
-                    options.reservedLayoutWidth = .custom(14)
-                    listCell.accessories = [UICellAccessory.outlineDisclosure(options: options)]
+
+                if hasChildren {
+                    let stateText = isExpanded ? "Expanded" : "Collapsed"
+                    let countText = childCount == 1 ? "1 item" : "\(childCount) items"
+                    listCell.accessibilityValue = "Level \(depth + 1), \(stateText), \(countText)"
+                    listCell.accessibilityCustomActions = [
+                        UIAccessibilityCustomAction(name: isExpanded ? "Collapse" : "Expand") { [weak self] _ in
+                            self?.toggleExpansion(nodeID: nodeID)
+                            return true
+                        },
+                    ]
                 } else {
-                    listCell.accessories = []
+                    listCell.accessibilityValue = depth > 0 ? "Level \(depth + 1)" : nil
+                    listCell.accessibilityCustomActions = nil
                 }
-                #else
-                listCell.accessories = []
-                #endif
+            } else {
+                listCell.configureDisclosureCaret(
+                    isVisible: false,
+                    isExpanded: false,
+                    title: title,
+                    notePath: "",
+                    isSelected: false,
+                    isAccessibility: isAccessibility,
+                    onTap: {}
+                )
+                listCell.accessibilityValue = nil
+                listCell.accessibilityCustomActions = nil
             }
         }
         cell.setNeedsUpdateConfiguration()
@@ -678,8 +1309,15 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             expandedNodeIDs.insert(nodeID)
         }
         onExpandedChange?(expandedNodeIDs)
+        isApplyingProgrammaticState = true
         applyNotesSectionSnapshot()
+        isApplyingProgrammaticState = false
         syncCollectionViewSelection()
+        if let indexPath = dataSource.indexPath(for: .note(nodeID)),
+           let cell = collectionView.cellForItem(at: indexPath) {
+            cell.setNeedsUpdateConfiguration()
+        }
+        updateTreeGuidesOverlay()
     }
 
     private var shouldShowPinnedSection: Bool {
@@ -758,7 +1396,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         }
 
         var topSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
-        topSnapshot.append([.home, .calendar, .todos, .contacts, .search])
+        topSnapshot.append([.home, .agent, .calendar, .todos, .contacts, .search])
         dataSource.apply(topSnapshot, to: .top, animatingDifferences: false)
 
         if showPinned {
@@ -809,6 +1447,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             appendNodes(currentTree, to: nil)
         }
         dataSource.apply(notesSnapshot, to: .notes, animatingDifferences: false)
+        updateTreeGuidesOverlay()
     }
 
     private func rowID(for selection: WorkspaceSidebarSelection?) -> RowID? {
@@ -820,6 +1459,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 return .pinned(pinnedPath)
             }
             return .home
+        case .agent:
+            return .agent
         case .calendar:
             return .calendar
         case .todos:
@@ -869,6 +1510,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         for target in targetIndexPaths where !selectedIndexPaths.contains(target) {
             collectionView.selectItem(at: target, animated: false, scrollPosition: [])
         }
+        updateTreeGuidesOverlay()
     }
 
     private func orderedSelectedNodes() -> [WorkspaceSidebarNode] {
@@ -905,6 +1547,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         if noteIDs.count > 1 {
             becomeFirstResponder()
         }
+        updateTreeGuidesOverlay()
     }
 
     private func selectSingleRow(at indexPath: IndexPath, itemID: RowID) {
@@ -915,12 +1558,17 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         }
         collectionView.selectItem(at: indexPath, animated: false, scrollPosition: [])
         isApplyingProgrammaticState = false
+        updateTreeGuidesOverlay()
 
         switch itemID {
         case .home:
             lastSelectedPinnedPath = nil
             selectionAnchorNoteID = nil
             onSelect?(.home)
+        case .agent:
+            lastSelectedPinnedPath = nil
+            selectionAnchorNoteID = nil
+            onSelect?(.agent)
         case .calendar:
             lastSelectedPinnedPath = nil
             selectionAnchorNoteID = nil
@@ -946,9 +1594,22 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         case .pinnedDropPlaceholder:
             break
         case .note(let id):
+            let wasAlreadySelected = (rowID(for: currentSelection) == .note(id))
             lastSelectedPinnedPath = nil
             selectionAnchorNoteID = id
             if let node = nodeByID[id] {
+                if !wasAlreadySelected, !(node.children?.isEmpty ?? true), !expandedNodeIDs.contains(id) {
+                    expandedNodeIDs.insert(id)
+                    onExpandedChange?(expandedNodeIDs)
+                    isApplyingProgrammaticState = true
+                    applyNotesSectionSnapshot()
+                    isApplyingProgrammaticState = false
+                    syncCollectionViewSelection()
+                    if let updatedPath = dataSource.indexPath(for: .note(id)),
+                       let cell = collectionView.cellForItem(at: updatedPath) {
+                        cell.setNeedsUpdateConfiguration()
+                    }
+                }
                 onSelect?(.note(path: node.notePath))
             }
         }
@@ -964,6 +1625,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 cell.setNeedsUpdateConfiguration()
             }
         }
+        updateTreeGuidesOverlay()
     }
 
     private func refreshSectionHeader(_ section: Section) {
@@ -1118,7 +1780,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     ) -> UIContextMenuConfiguration? {
         guard let itemID = dataSource.itemIdentifier(for: indexPath) else { return nil }
         switch itemID {
-        case .calendar, .todos, .contacts, .search, .pinnedDropPlaceholder:
+        case .agent, .calendar, .todos, .contacts, .search, .pinnedDropPlaceholder:
             return nil
         case .pinned(let path):
             guard let entry = pinnedByPath[path] else { return nil }
@@ -1160,12 +1822,26 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }
 
             let isPinned = isPathPinned(node.notePath)
+            let hasChildren = !(node.children?.isEmpty ?? true)
+            let isExpanded = expandedNodeIDs.contains(node.id)
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 var actions: [UIAction] = [
                     UIAction(title: "Open", image: UIImage(systemName: node.systemImage)) { _ in
                         self?.lastSelectedPinnedPath = nil
                         self?.onSelect?(.note(path: node.notePath))
                     },
+                ]
+                if hasChildren {
+                    actions.append(
+                        UIAction(
+                            title: isExpanded ? "Collapse" : "Expand",
+                            image: UIImage(systemName: isExpanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
+                        ) { _ in
+                            self?.toggleExpansion(nodeID: node.id)
+                        }
+                    )
+                }
+                actions.append(contentsOf: [
                     UIAction(
                         title: isPinned ? "Unpin" : "Pin",
                         image: UIImage(systemName: isPinned ? "pin.slash" : "pin")
@@ -1175,7 +1851,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     UIAction(title: "New note in \(node.title)", image: UIImage(systemName: "plus")) { _ in
                         self?.onCreateNote?(node.childDirectory)
                     },
-                ]
+                ])
                 if WorkspaceSidebarTree.canMove(node: node, toDirectory: "") {
                     actions.append(
                         UIAction(
@@ -1237,7 +1913,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             dragItem.localObject = SidebarDragItem.pinned(path)
             return [dragItem]
 
-        case .home, .calendar, .todos, .contacts, .search, .pinnedDropPlaceholder:
+        case .home, .agent, .calendar, .todos, .contacts, .search, .pinnedDropPlaceholder:
             return []
         }
     }
@@ -1347,7 +2023,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }
             if let itemID = dataSource.itemIdentifier(for: indexPath) {
                 switch itemID {
-                case .calendar, .todos, .contacts, .search:
+                case .agent, .calendar, .todos, .contacts, .search:
                     return .topNonHome
                 case .home:
                     return .home

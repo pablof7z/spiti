@@ -2,6 +2,7 @@ import SwiftUI
 
 enum WorkspaceSidebarSelection: Hashable {
     case home
+    case agent
     case calendar
     case todos
     case contacts
@@ -15,7 +16,7 @@ enum WorkspaceSidebarSelection: Hashable {
             return WorkspacePath.rootReadme
         case .note(let path):
             return path
-        case .calendar, .todos, .contacts, .search, .newDraft:
+        case .agent, .calendar, .todos, .contacts, .search, .newDraft:
             return nil
         }
     }
@@ -24,6 +25,7 @@ enum WorkspaceSidebarSelection: Hashable {
 struct WorkspaceSplitView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    @ObservedObject var agentStore: AgentStore
     @Binding var selection: WorkspaceSidebarSelection?
     @Binding var detailNavPath: [WorkspaceDestination]
     @Binding var contactsNavPath: [WorkspaceDestination]
@@ -162,6 +164,25 @@ struct WorkspaceSplitView: View {
                     onOpenTagSearch: { tag in onShowSearch(tag, false) }
                 )
                 .id(WorkspacePath.rootReadme)
+                .modifier(DetailHistoryToolbarModifier(
+                    canGoBack: canGoBack,
+                    canGoForward: canGoForward,
+                    onGoBack: onGoBack,
+                    onGoForward: onGoForward
+                ))
+                .navigationDestination(for: WorkspaceDestination.self) { destination in
+                    detailDestinationRouter(for: destination)
+                }
+            }
+
+        case .agent:
+            NavigationStack(path: $detailNavPath) {
+                AgentSessionsView(
+                    agentStore: agentStore,
+                    groupName: store.groupName,
+                    onOpenNote: onOpenEntry,
+                    onShowSettings: nil
+                )
                 .modifier(DetailHistoryToolbarModifier(
                     canGoBack: canGoBack,
                     canGoForward: canGoForward,

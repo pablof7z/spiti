@@ -229,7 +229,9 @@ final class CollaboratorMarkerOverlay: UIView {
             .foregroundColor: UIColor.label.withAlphaComponent(alpha),
             .paragraphStyle: style,
         ]
-        let name = marker.name as NSString
+        let isAgentMarker = marker.name == "Agent" || marker.name.hasPrefix("Agent · ")
+        let displayLabel = isAgentMarker ? "✦ \(marker.name)" : marker.name
+        let name = displayLabel as NSString
         let width = min(viewport.width * 0.6, name.size(withAttributes: attributes).width + 12)
         let height = font.lineHeight + 5
         guard width > 12 else { return }

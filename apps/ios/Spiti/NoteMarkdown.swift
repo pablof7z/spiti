@@ -118,6 +118,17 @@ struct NoteMarkdown {
         }
         return nil
     }
+
+    var leadingTitleAnchorLocation: Int? {
+        if let titleLine { return titleLine.location }
+        if let firstHeading = headings.first {
+            let prefix = source.substring(to: firstHeading.line.location)
+            if prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return firstHeading.content.location
+            }
+        }
+        return nil
+    }
     let boldSpans: [NSTextCheckingResult]
     let italicSpans: [NSTextCheckingResult]
     let codeSpans: [NSTextCheckingResult]

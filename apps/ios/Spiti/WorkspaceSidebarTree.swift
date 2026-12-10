@@ -52,10 +52,39 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
     let isDirectory: Bool
     let iconKind: WorkspaceSidebarIconKind
     let icon: String?
+    let isInsideChecklist: Bool
     let children: [WorkspaceSidebarNode]?
+
+    init(
+        id: String,
+        title: String,
+        notePath: String,
+        childDirectory: String,
+        isDirectory: Bool,
+        iconKind: WorkspaceSidebarIconKind,
+        icon: String?,
+        isInsideChecklist: Bool = false,
+        children: [WorkspaceSidebarNode]?
+    ) {
+        self.id = id
+        self.title = title
+        self.notePath = notePath
+        self.childDirectory = childDirectory
+        self.isDirectory = isDirectory
+        self.iconKind = iconKind
+        self.icon = icon
+        self.isInsideChecklist = isInsideChecklist
+        self.children = children
+    }
 
     var systemImage: String {
         iconKind.systemImage
+    }
+
+    /// Sidebar tree system icon when no explicit page `icon` is set.
+    /// Items inside a checklist omit default icons so checklist children stay uncluttered.
+    var sidebarSystemImage: String? {
+        isInsideChecklist ? nil : iconKind.systemImage
     }
 }
 
@@ -324,14 +353,6 @@ enum WorkspaceSidebarTree {
             }
         }
 
-        let root = index.entries.first { $0.path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame }
-        let rootItem = WorkspaceHierarchyItem(
-            target: .note(path: WorkspacePath.rootReadme),
-            title: root?.title ?? "Notes",
-            systemImage: "doc.text",
-            icon: root?.icon,
-            isCurrent: false
-        )
         let tree = build(from: index.entries, textForPath: textForPath)
 
         func makeItem(_ node: WorkspaceSidebarNode, currentPath: String?) -> WorkspaceHierarchyItem {
@@ -346,7 +367,7 @@ enum WorkspaceSidebarTree {
 
         if let activePath,
            let match = findNoteLocation(forNotePath: activePath, in: tree, ancestors: []) {
-            let parents = [rootItem] + match.ancestors.map { makeItem($0, currentPath: nil) }
+            let parents = match.ancestors.map { makeItem($0, currentPath: nil) }
             let siblings = match.siblings.map { makeItem($0, currentPath: activePath) }
             return WorkspaceNavigationHierarchy(parents: parents, siblings: siblings)
         }
@@ -366,11 +387,11 @@ enum WorkspaceSidebarTree {
         let normalizedDir = fallbackDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if normalizedDir.isEmpty {
             let siblings = tree.map { makeItem($0, currentPath: activePath) }
-            return WorkspaceNavigationHierarchy(parents: [rootItem], siblings: siblings)
+            return WorkspaceNavigationHierarchy(parents: [], siblings: siblings)
         }
 
         if let match = findDirectoryLocation(forChildDirectory: normalizedDir, in: tree, ancestors: []) {
-            let parents = [rootItem] + match.ancestorsIncludingNode.map { makeItem($0, currentPath: nil) }
+            let parents = match.ancestorsIncludingNode.map { makeItem($0, currentPath: nil) }
             let siblings = match.children.map { makeItem($0, currentPath: activePath) }
             return WorkspaceNavigationHierarchy(parents: parents, siblings: siblings)
         }
@@ -384,7 +405,7 @@ enum WorkspaceSidebarTree {
                 deepestParents = match.ancestorsIncludingNode
             }
         }
-        let parents = [rootItem] + deepestParents.map { makeItem($0, currentPath: nil) }
+        let parents = deepestParents.map { makeItem($0, currentPath: nil) }
         return WorkspaceNavigationHierarchy(parents: parents, siblings: [])
     }
 
@@ -443,16 +464,29 @@ enum WorkspaceSidebarTree {
     private static func buildNodes(
         in bucket: FolderBucket,
         textForPath: ((String) -> String)?,
-        contactPaths: Set<String>
+        contactPaths: Set<String>,
+        insideChecklist: Bool = false
     ) -> [WorkspaceSidebarNode] {
         var nodes: [WorkspaceSidebarNode] = []
         var absorbedSubfolders: Set<String> = []
 
         for leaf in bucket.leafFiles {
             let stemKey = WorkspacePath.fileStem(for: leaf.path).lowercased()
+            let companion = bucket.subfolders[stemKey]
+            let hasChildren = companion.map {
+                $0.readmeEntry != nil || !$0.leafFiles.isEmpty || !$0.subfolders.isEmpty
+            } ?? false
+            let icon = classifyIcon(
+                forPath: leaf.path,
+                markdown: textForPath?(leaf.path),
+                isDirectory: false,
+                hasChildren: hasChildren,
+                contactPaths: contactPaths
+            )
+            let childInsideChecklist = insideChecklist || (icon == .checklist)
             var childNodes: [WorkspaceSidebarNode] = []
 
-            if let companion = bucket.subfolders[stemKey] {
+            if let companion {
                 absorbedSubfolders.insert(stemKey)
                 if let extraReadme = companion.readmeEntry {
                     let extraIcon = classifyIcon(
@@ -471,21 +505,21 @@ enum WorkspaceSidebarTree {
                             isDirectory: false,
                             iconKind: extraIcon,
                             icon: extraReadme.icon,
+                            isInsideChecklist: childInsideChecklist,
                             children: nil
                         )
                     )
                 }
-                childNodes.append(contentsOf: buildNodes(in: companion, textForPath: textForPath, contactPaths: contactPaths))
+                childNodes.append(
+                    contentsOf: buildNodes(
+                        in: companion,
+                        textForPath: textForPath,
+                        contactPaths: contactPaths,
+                        insideChecklist: childInsideChecklist
+                    )
+                )
                 childNodes.sort(by: sortNodes)
             }
-
-            let icon = classifyIcon(
-                forPath: leaf.path,
-                markdown: textForPath?(leaf.path),
-                isDirectory: false,
-                hasChildren: !childNodes.isEmpty,
-                contactPaths: contactPaths
-            )
             nodes.append(
                 WorkspaceSidebarNode(
                     id: leaf.path,
@@ -495,24 +529,32 @@ enum WorkspaceSidebarTree {
                     isDirectory: false,
                     iconKind: icon,
                     icon: leaf.icon,
+                    isInsideChecklist: insideChecklist,
                     children: childNodes.isEmpty ? nil : childNodes
                 )
             )
         }
 
         for (key, subfolder) in bucket.subfolders where !absorbedSubfolders.contains(key) {
-            let subChildren = buildNodes(in: subfolder, textForPath: textForPath, contactPaths: contactPaths)
             let fallbackReadmePath = "\(subfolder.fullDirPath)/README.md"
             let notePath = subfolder.readmeEntry?.path ?? fallbackReadmePath
             let title = subfolder.readmeEntry?.title ?? WorkspacePath.displayName(for: fallbackReadmePath)
             let nodeID = subfolder.readmeEntry?.path ?? "dir:\(subfolder.fullDirPath)"
             let readmeMarkdown = subfolder.readmeEntry.flatMap { textForPath?($0.path) }
+            let hasChildren = !subfolder.leafFiles.isEmpty || !subfolder.subfolders.isEmpty
             let icon = classifyIcon(
                 forPath: notePath,
                 markdown: readmeMarkdown,
                 isDirectory: true,
-                hasChildren: !subChildren.isEmpty,
+                hasChildren: hasChildren,
                 contactPaths: contactPaths
+            )
+            let childInsideChecklist = insideChecklist || (icon == .checklist)
+            let subChildren = buildNodes(
+                in: subfolder,
+                textForPath: textForPath,
+                contactPaths: contactPaths,
+                insideChecklist: childInsideChecklist
             )
 
             nodes.append(
@@ -524,6 +566,7 @@ enum WorkspaceSidebarTree {
                     isDirectory: true,
                     iconKind: icon,
                     icon: subfolder.readmeEntry?.icon,
+                    isInsideChecklist: insideChecklist,
                     children: subChildren.isEmpty ? nil : subChildren
                 )
             )

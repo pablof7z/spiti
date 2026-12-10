@@ -22,6 +22,7 @@ struct PendingSubNote: Hashable {
 
 enum WorkspaceTab: Hashable, CaseIterable {
     case home
+    case agent
     case calendar
     case todos
     case contacts
@@ -30,6 +31,7 @@ enum WorkspaceTab: Hashable, CaseIterable {
     var title: String {
         switch self {
         case .home: return "Home"
+        case .agent: return "Agent"
         case .calendar: return "Calendar"
         case .todos: return "Todos"
         case .contacts: return "Contacts"
@@ -40,6 +42,7 @@ enum WorkspaceTab: Hashable, CaseIterable {
     var systemImage: String {
         switch self {
         case .home: return "house"
+        case .agent: return "sparkles"
         case .calendar: return "calendar"
         case .todos: return "checklist"
         case .contacts: return "person.crop.circle"
@@ -51,6 +54,8 @@ enum WorkspaceTab: Hashable, CaseIterable {
         switch sidebarSelection {
         case .home, .note, .newDraft:
             return .home
+        case .agent:
+            return .agent
         case .calendar:
             return .calendar
         case .todos:
@@ -65,6 +70,7 @@ enum WorkspaceTab: Hashable, CaseIterable {
     var defaultSidebarSelection: WorkspaceSidebarSelection {
         switch self {
         case .home: return .home
+        case .agent: return .agent
         case .calendar: return .calendar
         case .todos: return .todos
         case .contacts: return .contacts
@@ -76,6 +82,7 @@ enum WorkspaceTab: Hashable, CaseIterable {
 struct WorkspaceRootView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    @ObservedObject var agentStore: AgentStore
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation?
     let fallbackGroupName: String?
@@ -127,7 +134,7 @@ struct WorkspaceRootView: View {
                 return WorkspacePath.companionDirectory(for: path)
             case .newDraft(let directory):
                 return directory
-            case .home, .calendar, .todos, .contacts, .search:
+            case .home, .agent, .calendar, .todos, .contacts, .search:
                 return ""
             }
         }
@@ -136,7 +143,7 @@ struct WorkspaceRootView: View {
         case .home: activeCompactPath = homeNavPath
         case .calendar: activeCompactPath = calendarNavPath
         case .todos: activeCompactPath = todosNavPath
-        case .contacts, .search: activeCompactPath = []
+        case .agent, .contacts, .search: activeCompactPath = []
         }
         if let last = activeCompactPath.last {
             switch last {
@@ -160,6 +167,7 @@ struct WorkspaceRootView: View {
                 WorkspaceSplitView(
                     store: store,
                     sync: sync,
+                    agentStore: agentStore,
                     selection: $sidebarSelection,
                     detailNavPath: $splitDetailNavPath,
                     contactsNavPath: $contactsNavPath,
@@ -199,6 +207,14 @@ struct WorkspaceRootView: View {
                 } else {
                     homeNavPath = []
                     selectedTab = .home
+                }
+            },
+            showAgent: {
+                if usesSidebarNavigation {
+                    splitDetailNavPath = []
+                    navigateSidebar(to: .agent)
+                } else {
+                    selectedTab = .agent
                 }
             },
             showCalendar: {
@@ -242,6 +258,7 @@ struct WorkspaceRootView: View {
             SettingsView(
                 store: store,
                 sync: sync,
+                agentStore: agentStore,
                 joinedGroups: joinedGroups,
                 activeGroupLocation: activeGroupLocation,
                 fallbackGroupName: fallbackGroupName,
@@ -260,6 +277,9 @@ struct WorkspaceRootView: View {
             TabView(selection: $selectedTab) {
                 Tab(WorkspaceTab.home.title, systemImage: WorkspaceTab.home.systemImage, value: WorkspaceTab.home) {
                     compactHomeTab
+                }
+                Tab(WorkspaceTab.agent.title, systemImage: WorkspaceTab.agent.systemImage, value: WorkspaceTab.agent) {
+                    compactAgentTab
                 }
                 Tab(WorkspaceTab.calendar.title, systemImage: WorkspaceTab.calendar.systemImage, value: WorkspaceTab.calendar) {
                     compactCalendarTab
@@ -281,6 +301,12 @@ struct WorkspaceRootView: View {
                         Label(WorkspaceTab.home.title, systemImage: WorkspaceTab.home.systemImage)
                     }
                     .tag(WorkspaceTab.home)
+
+                compactAgentTab
+                    .tabItem {
+                        Label(WorkspaceTab.agent.title, systemImage: WorkspaceTab.agent.systemImage)
+                    }
+                    .tag(WorkspaceTab.agent)
 
                 compactCalendarTab
                     .tabItem {
@@ -306,6 +332,17 @@ struct WorkspaceRootView: View {
                     }
                     .tag(WorkspaceTab.search)
             }
+        }
+    }
+
+    private var compactAgentTab: some View {
+        NavigationStack {
+            AgentSessionsView(
+                agentStore: agentStore,
+                groupName: store.groupName,
+                onOpenNote: openEntry,
+                onShowSettings: { showingSettings = true }
+            )
         }
     }
 
@@ -587,7 +624,7 @@ struct WorkspaceRootView: View {
             calendarNavPath = []
         case .todos:
             todosNavPath = []
-        case .contacts, .search:
+        case .agent, .contacts, .search:
             break
         case .note(let path):
             let trail = WorkspacePath.navigationTrail(to: path, existingPaths: Set(store.paths))
@@ -599,6 +636,8 @@ struct WorkspaceRootView: View {
 
     private func syncSidebarStateFromCompact() {
         switch selectedTab {
+        case .agent:
+            sidebarSelection = .agent
         case .calendar:
             sidebarSelection = .calendar
             splitDetailNavPath = calendarNavPath
@@ -951,10 +990,14 @@ struct WorkspaceDocumentScreen: View {
             showsProperties: !isDraft && showsProperties && (!isLocked || isContact),
             canShowProperties: !isDraft,
             propertiesSource: currentSource,
+            workspacePropertyKeys: store.index.allPropertyKeys,
             roster: store.roster,
             isContact: isContact,
             onTapIcon: {
                 if !isLocked { showsIconEditor = true }
+            },
+            onShowProperties: {
+                if !isLocked { showsProperties = true }
             },
             onHideProperties: {
                 showsProperties = false
@@ -1346,7 +1389,7 @@ struct WorkspaceDocumentScreen: View {
             else if !newValue && oldValue { saveRecoveredTrigger += 1 }
         }
         .onChange(of: hasSavedDocument) { hadDocument, hasDocument in
-            if !hadDocument && hasDocument, let activePath, pendingSubNote != nil {
+            if !hadDocument && hasDocument, let activePath, pendingSubNote != nil, !isLocked {
                 sync.showNote(activePath, editing: isEditorFocused)
             }
             if hadDocument && !hasDocument {
@@ -1527,9 +1570,6 @@ struct WorkspaceDocumentScreen: View {
                 let promotedDoc = NoteDocument(promoted.source)
                 sync.recordLocalBodyEdit(from: doc.body, to: promotedDoc.body, for: activePath)
                 store.edit(activePath, text: promoted.source)
-                if !showsProperties {
-                    showsProperties = true
-                }
                 return
             }
             sync.recordLocalBodyEdit(from: doc.body, to: newBody, for: activePath)
@@ -1559,6 +1599,17 @@ struct WorkspaceDocumentScreen: View {
         guard !title.isEmpty else { return }
         if !force && title.count < 2 && !draftBody.contains("\n") { return }
         let created = store.createNote(inDirectory: currentDirectory, title: title, body: draftBody)
+        var current = store.text(for: created)
+        let createdDoc = NoteDocument(current)
+        if let promoted = createdDoc.promotingLeadingInlineProperty(
+            in: createdDoc.body,
+            previousBody: "",
+            isContact: false,
+            roster: store.roster
+        ) {
+            current = promoted.source
+            store.edit(created, text: current)
+        }
         activePath = created
         sync.showNote(created, editing: isEditorFocused)
         onDraftCommitted?(created)

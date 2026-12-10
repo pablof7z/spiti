@@ -277,14 +277,28 @@ struct EmbeddedWidgetCardView: View {
         showPageSubtitle: Bool,
         showAssignee: Bool
     ) -> some View {
-        HStack(alignment: .top, spacing: 4) {
+        #if targetEnvironment(macCatalyst)
+        let checkboxSize: CGFloat = 26
+        let textVerticalPadding: CGFloat = 5
+        let rowMinHeight: CGFloat = 28
+        let checkboxFont: Font = .body
+        let leadingPad: CGFloat = 8
+        #else
+        let checkboxSize: CGFloat = 44
+        let textVerticalPadding: CGFloat = 10
+        let rowMinHeight: CGFloat = 44
+        let checkboxFont: Font = .title3
+        let leadingPad: CGFloat = 4
+        #endif
+
+        return HStack(alignment: .top, spacing: 4) {
             Button {
                 onToggleTodo?(row)
             } label: {
                 Image(systemName: "circle")
-                    .font(.title3)
+                    .font(checkboxFont)
                     .foregroundStyle(HighContrastTint.secondaryText)
-                    .frame(width: 44, height: 44)
+                    .frame(width: checkboxSize, height: checkboxSize)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -313,15 +327,15 @@ struct EmbeddedWidgetCardView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(.vertical, 10)
+                .padding(.vertical, textVerticalPadding)
                 .padding(.trailing, 14)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: rowMinHeight, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("widget-todo-row-\(row.id)")
         }
-        .padding(.leading, 4)
+        .padding(.leading, leadingPad)
     }
 
     private var headerView: some View {
@@ -479,7 +493,6 @@ struct RecentWidgetConfigSheet: View {
                         Picker("Person", selection: $person) {
                             Text("Anyone").tag("")
                             Text("Mine").tag("me")
-                            Text("Unassigned").tag("unassigned")
                             if let roster {
                                 ForEach(roster.choices) { member in
                                     Text(member.choiceLabel(in: roster)).tag(member.name)

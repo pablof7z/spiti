@@ -136,11 +136,11 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
         XCTAssertEqual(
             hierarchy.parents.map { ($0.target, $0.title) }.map(\.1),
-            ["Household Home", "House construction"]
+            ["House construction"]
         )
         XCTAssertEqual(
             hierarchy.parents.map(\.target),
-            [.note(path: "README.md"), .note(path: "house-construction.md")]
+            [.note(path: "house-construction.md")]
         )
         XCTAssertEqual(
             hierarchy.siblings.map(\.title),
@@ -173,17 +173,17 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         )
         XCTAssertTrue(rootHierarchy.isEmpty)
 
-        // Top-level note has root as parent and other top-level notes as siblings
+        // Top-level note omits the group root from parents and lists other top-level notes as siblings
         let topHierarchy = WorkspaceSidebarTree.navigationHierarchy(
             forPath: "3.md",
             draftDirectory: nil,
             in: index
         )
-        XCTAssertEqual(topHierarchy.parents.map(\.target), [.note(path: "README.md")])
+        XCTAssertTrue(topHierarchy.parents.isEmpty)
         XCTAssertEqual(topHierarchy.siblings.map(\.title), ["House construction", "Kitchen renovation"])
         XCTAssertEqual(topHierarchy.siblings.filter(\.isCurrent).map(\.target), [.note(path: "3.md")])
 
-        // Only child suppresses siblings section while keeping parents
+        // Only child suppresses siblings section while keeping non-root parents
         let onlyChildHierarchy = WorkspaceSidebarTree.navigationHierarchy(
             forPath: "house-construction/excavation-calls.md",
             draftDirectory: nil,
@@ -191,12 +191,12 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         )
         XCTAssertEqual(
             onlyChildHierarchy.parents.map(\.target),
-            [.note(path: "README.md"), .note(path: "house-construction.md")]
+            [.note(path: "house-construction.md")]
         )
         XCTAssertFalse(onlyChildHierarchy.showsSiblings)
         XCTAssertFalse(onlyChildHierarchy.isEmpty)
 
-        // Draft in companion directory lists parents and existing siblings
+        // Draft in companion directory lists non-root parents and existing siblings
         let draftHierarchy = WorkspaceSidebarTree.navigationHierarchy(
             forPath: nil,
             draftDirectory: "house-construction",
@@ -204,7 +204,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         )
         XCTAssertEqual(
             draftHierarchy.parents.map(\.target),
-            [.note(path: "README.md"), .note(path: "house-construction.md")]
+            [.note(path: "house-construction.md")]
         )
         XCTAssertEqual(draftHierarchy.siblings.map(\.title), ["Excavation calls"])
         XCTAssertTrue(draftHierarchy.showsSiblings)
@@ -530,6 +530,253 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         controller.view.layoutIfNeeded()
         XCTAssertEqual(collectionView.numberOfSections, 2)
         XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 2)
+    }
+
+    func testChecklistChildrenOmitDefaultSidebarIconsUnlessExplicitIconIsSet() throws {
+        let fixtures: [String: String] = [
+            "projects/README.md": """
+            ---
+            icon: 🏠
+            ---
+            # Projects
+            - [Spiti+](spiti/README.md)
+            """,
+            "projects/spiti/README.md": """
+            # Spiti+
+            - [Work items](work-items/README.md)
+            """,
+            "projects/spiti/work-items/README.md": """
+            # Work items
+            - [Property editor](property-editor.md)
+            """,
+            "projects/spiti/work-items/property-editor.md": """
+            # Property editor
+            - [ ] This is a test
+            - [ ] Explicit icon task
+            """,
+            "projects/spiti/work-items/property-editor/this-is-a-test.md": """
+            # This is a test
+            Notes about the task.
+            """,
+            "projects/spiti/work-items/property-editor/this-is-a-test/detail.md": """
+            # Detail
+            Nested under a checklist item.
+            """,
+            "projects/spiti/work-items/property-editor/explicit-icon.md": """
+            ---
+            icon: 🎨
+            ---
+            # Explicit icon task
+            Has its own icon.
+            """,
+            "projects/spiti/notes.md": """
+            # Notes
+            Regular sibling outside the checklist.
+            """,
+        ]
+
+        let index = WorkspaceIndex.build(
+            paths: Array(fixtures.keys),
+            textForPath: { fixtures[$0] ?? "" },
+            modifiedAtForPath: { _ in .distantPast }
+        )
+        let tree = WorkspaceSidebarTree.build(from: index.entries, textForPath: { fixtures[$0] ?? "" })
+
+        let propertyEditor = try XCTUnwrap(
+            WorkspaceSidebarTree.node(forNotePath: "projects/spiti/work-items/property-editor.md", in: tree)
+        )
+        XCTAssertEqual(propertyEditor.iconKind, .checklist)
+        XCTAssertFalse(propertyEditor.isInsideChecklist)
+        XCTAssertEqual(propertyEditor.sidebarSystemImage, "checkmark.circle")
+
+        let checklistChild = try XCTUnwrap(
+            WorkspaceSidebarTree.node(forNotePath: "projects/spiti/work-items/property-editor/this-is-a-test.md", in: tree)
+        )
+        XCTAssertEqual(checklistChild.iconKind, .document)
+        XCTAssertTrue(checklistChild.isInsideChecklist)
+        XCTAssertNil(checklistChild.icon)
+        XCTAssertNil(checklistChild.sidebarSystemImage)
+
+        let nestedUnderChecklist = try XCTUnwrap(
+            WorkspaceSidebarTree.node(forNotePath: "projects/spiti/work-items/property-editor/this-is-a-test/detail.md", in: tree)
+        )
+        XCTAssertTrue(nestedUnderChecklist.isInsideChecklist)
+        XCTAssertNil(nestedUnderChecklist.sidebarSystemImage)
+
+        let explicitIconChild = try XCTUnwrap(
+            WorkspaceSidebarTree.node(forNotePath: "projects/spiti/work-items/property-editor/explicit-icon.md", in: tree)
+        )
+        XCTAssertTrue(explicitIconChild.isInsideChecklist)
+        XCTAssertEqual(explicitIconChild.icon, "🎨")
+        XCTAssertNil(explicitIconChild.sidebarSystemImage)
+
+        let regularNote = try XCTUnwrap(
+            WorkspaceSidebarTree.node(forNotePath: "projects/spiti/notes.md", in: tree)
+        )
+        XCTAssertFalse(regularNote.isInsideChecklist)
+        XCTAssertEqual(regularNote.sidebarSystemImage, "doc.text")
+    }
+
+    @MainActor
+    func testSidebarOutlineUsesContinuousVerticalGuidesTrailingCaretsAndHidesChecklistChildDefaultIcons() throws {
+        let fixtures: [String: String] = [
+            "projects/README.md": "# Projects\n- [Checklist](checklist.md)\n",
+            "projects/checklist.md": "# Checklist\n- [ ] Plain child\n- [ ] Icon child\n",
+            "projects/checklist/plain-child.md": "# Plain child\nDetails.\n",
+            "projects/checklist/icon-child.md": "---\nicon: 🎨\n---\n# Icon child\nDetails.\n",
+        ]
+        let index = WorkspaceIndex.build(
+            paths: Array(fixtures.keys),
+            textForPath: { fixtures[$0] ?? "" },
+            modifiedAtForPath: { _ in .distantPast }
+        )
+        let tree = WorkspaceSidebarTree.build(from: index.entries, textForPath: { fixtures[$0] ?? "" })
+
+        let controller = WorkspaceSidebarOutlineController()
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 260, height: 700)
+        var expanded: Set<String> = ["projects/README.md", "projects/checklist.md"]
+        controller.onExpandedChange = { expanded = $0 }
+        controller.update(tree: tree, pinnedItems: [], rootIcon: nil, selection: .home, expandedNodeIDs: expanded)
+        controller.view.layoutIfNeeded()
+
+        let collectionView = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UICollectionView }.first)
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 4)
+
+        let projectsCell = try XCTUnwrap(
+            collectionView.cellForItem(at: IndexPath(item: 0, section: 1)) as? WorkspaceSidebarTreeCell
+        )
+        let checklistCell = try XCTUnwrap(
+            collectionView.cellForItem(at: IndexPath(item: 1, section: 1)) as? WorkspaceSidebarTreeCell
+        )
+        let iconChildCell = try XCTUnwrap(
+            collectionView.cellForItem(at: IndexPath(item: 2, section: 1)) as? WorkspaceSidebarTreeCell
+        )
+        let plainChildCell = try XCTUnwrap(
+            collectionView.cellForItem(at: IndexPath(item: 3, section: 1)) as? WorkspaceSidebarTreeCell
+        )
+
+        // Trailing carets appear only on items that have children
+        XCTAssertTrue(projectsCell.hasTrailingDisclosureCaret)
+        XCTAssertEqual(projectsCell.accessories.count, 1)
+        XCTAssertTrue(checklistCell.hasTrailingDisclosureCaret)
+        XCTAssertEqual(checklistCell.accessories.count, 1)
+        XCTAssertFalse(iconChildCell.hasTrailingDisclosureCaret)
+        XCTAssertTrue(iconChildCell.accessories.isEmpty)
+        XCTAssertFalse(plainChildCell.hasTrailingDisclosureCaret)
+        XCTAssertTrue(plainChildCell.accessories.isEmpty)
+
+        // Tapping the trailing caret toggles expand/collapse directly
+        let checklistCaret = try XCTUnwrap(checklistCell.disclosureButtonForTesting)
+        XCTAssertEqual(checklistCaret.accessibilityIdentifier, "sidebar-disclosure-projects/checklist.md")
+        checklistCaret.sendActions(for: .touchUpInside)
+        controller.view.layoutIfNeeded()
+        XCTAssertFalse(expanded.contains("projects/checklist.md"))
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 2)
+
+        checklistCaret.sendActions(for: .touchUpInside)
+        controller.view.layoutIfNeeded()
+        XCTAssertTrue(expanded.contains("projects/checklist.md"))
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 4)
+
+        // Re-fetch cells after collapse/re-expand (UICollectionView may recycle cells in any order)
+        let refreshedProjectsCell = try XCTUnwrap(
+            collectionView.cellForItem(at: IndexPath(item: 0, section: 1)) as? WorkspaceSidebarTreeCell
+        )
+        let refreshedChecklistCell = try XCTUnwrap(
+            collectionView.cellForItem(at: IndexPath(item: 1, section: 1)) as? WorkspaceSidebarTreeCell
+        )
+        let refreshedIconChildCell = try XCTUnwrap(
+            collectionView.cellForItem(at: IndexPath(item: 2, section: 1)) as? WorkspaceSidebarTreeCell
+        )
+        let refreshedPlainChildCell = try XCTUnwrap(
+            collectionView.cellForItem(at: IndexPath(item: 3, section: 1)) as? WorkspaceSidebarTreeCell
+        )
+
+        // Vertical guide depth matches tree depth
+        XCTAssertEqual(refreshedProjectsCell.treeGuideDepth, 0)
+        XCTAssertEqual(refreshedChecklistCell.treeGuideDepth, 1)
+        XCTAssertEqual(refreshedIconChildCell.treeGuideDepth, 2)
+        XCTAssertEqual(refreshedPlainChildCell.treeGuideDepth, 2)
+
+        // Checklist child without explicit icon renders no image; explicit icon still renders
+        let checklistConfig = try XCTUnwrap(refreshedChecklistCell.contentConfiguration as? UIListContentConfiguration)
+        let iconChildConfig = try XCTUnwrap(refreshedIconChildCell.contentConfiguration as? UIListContentConfiguration)
+        let plainChildConfig = try XCTUnwrap(refreshedPlainChildCell.contentConfiguration as? UIListContentConfiguration)
+        XCTAssertNotNil(checklistConfig.image)
+        XCTAssertNotNil(iconChildConfig.image)
+        XCTAssertNil(plainChildConfig.image)
+
+        // Tapping a collapsed parent expands it; tapping an already-selected parent collapses it
+        controller.update(tree: tree, pinnedItems: [], rootIcon: nil, selection: .home, expandedNodeIDs: [])
+        controller.view.layoutIfNeeded()
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 1)
+
+        controller.collectionView(collectionView, didSelectItemAt: IndexPath(item: 0, section: 1))
+        controller.view.layoutIfNeeded()
+        XCTAssertTrue(expanded.contains("projects/README.md"))
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 2)
+
+        let shouldDeselect = controller.collectionView(collectionView, shouldDeselectItemAt: IndexPath(item: 0, section: 1))
+        XCTAssertFalse(shouldDeselect)
+        controller.handleTapOnAlreadySelectedNoteForTesting(nodeID: "projects/README.md")
+        controller.view.layoutIfNeeded()
+        XCTAssertFalse(expanded.contains("projects/README.md"))
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 1)
+    }
+
+    func testSidebarTreeGuideGeometryMergesConsecutiveChildrenIntoContinuousBars() {
+        // Matches Projects -> [Digdig -> [Research thing 1], Highlighter, Mosaico, Spiti+]
+        // with 1pt interGroupSpacing between rows
+        let rows: [SidebarTreeGuideRow] = [
+            SidebarTreeGuideRow(itemIndex: 0, depth: 0, frame: CGRect(x: 8, y: 10, width: 200, height: 24), isSelected: false),
+            SidebarTreeGuideRow(itemIndex: 1, depth: 1, frame: CGRect(x: 8, y: 35, width: 200, height: 24), isSelected: false),
+            SidebarTreeGuideRow(itemIndex: 2, depth: 2, frame: CGRect(x: 8, y: 60, width: 200, height: 24), isSelected: false),
+            SidebarTreeGuideRow(itemIndex: 3, depth: 1, frame: CGRect(x: 8, y: 85, width: 200, height: 24), isSelected: false),
+            SidebarTreeGuideRow(itemIndex: 4, depth: 1, frame: CGRect(x: 8, y: 110, width: 200, height: 24), isSelected: false),
+            SidebarTreeGuideRow(itemIndex: 5, depth: 1, frame: CGRect(x: 8, y: 135, width: 200, height: 24), isSelected: false),
+        ]
+
+        let segments = SidebarTreeGuideGeometry.computeSegments(
+            visibleRows: rows,
+            previousRowDepth: 0,
+            nextRowDepth: 0,
+            viewportMinY: 0,
+            viewportMaxY: 300,
+            capInset: 2
+        )
+
+        // Level 0 is ONE continuous segment bridging all 1pt row gaps from Digdig through Spiti+
+        // Level 1 is ONE segment covering Research thing 1
+        XCTAssertEqual(
+            segments,
+            [
+                SidebarTreeGuideSegment(level: 0, minY: 37, maxY: 157),
+                SidebarTreeGuideSegment(level: 1, minY: 62, maxY: 82),
+            ]
+        )
+
+        // When scrolled mid-subtree, guides extend cleanly to viewport edges without cap insets
+        let scrolledSegments = SidebarTreeGuideGeometry.computeSegments(
+            visibleRows: Array(rows[2...4]),
+            previousRowDepth: 1,
+            nextRowDepth: 1,
+            viewportMinY: 50,
+            viewportMaxY: 140,
+            capInset: 2
+        )
+        XCTAssertEqual(
+            scrolledSegments,
+            [
+                SidebarTreeGuideSegment(level: 0, minY: 50, maxY: 140),
+                SidebarTreeGuideSegment(level: 1, minY: 62, maxY: 82),
+            ]
+        )
+
+        // Verify comfortable horizontal breathing room between guide line and child item
+        let standardMetrics = WorkspaceSidebarOutlineController.treeGuideMetrics(isAccessibility: false)
+        let gapToChild = standardMetrics.indentStep - standardMetrics.firstGuideOffsetFromLeading - 1.0
+        XCTAssertGreaterThanOrEqual(gapToChild, 7.5)
     }
 
     func testWorkspaceTabMatchesMacSidebarOrderAndMapping() {

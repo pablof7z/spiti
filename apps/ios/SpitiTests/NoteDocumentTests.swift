@@ -246,4 +246,20 @@ final class NoteDocumentTests: XCTestCase {
         XCTAssertTrue(setRange.contains("date-range: 2026-12-20 to 2026-12-24"))
         XCTAssertEqual(NoteDocument(setRange).dateRange?.hasTime, false)
     }
+
+    func testFrontmatterAbsorbsTrailingBlankLinesAndRoundTripsLosslessly() throws {
+        let source = "---\nicon: 🗂️\n---\n\n# Questions\n\n- Inbox\n"
+        let document = NoteDocument(source)
+
+        XCTAssertEqual(document.icon, "🗂️")
+        XCTAssertEqual(document.body, "# Questions\n\n- Inbox\n")
+        XCTAssertEqual(document.bodyOffset, ("---\nicon: 🗂️\n---\n\n" as NSString).length)
+        XCTAssertEqual(document.replacingBody(with: "# Answers\n"), "---\nicon: 🗂️\n---\n\n# Answers\n")
+
+        let pinned = try document.settingPinned(true)
+        XCTAssertEqual(pinned, "---\nicon: 🗂️\npinned: true\n---\n\n# Questions\n\n- Inbox\n")
+
+        let clearedIcon = try document.settingIcon(nil)
+        XCTAssertEqual(clearedIcon, "# Questions\n\n- Inbox\n")
+    }
 }

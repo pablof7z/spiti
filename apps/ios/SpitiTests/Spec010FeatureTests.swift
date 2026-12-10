@@ -282,5 +282,29 @@ final class Spec010FeatureTests: XCTestCase {
         let promotedDue = noteDoc.promotingLeadingInlineProperty(in: dueBody, previousBody: noteDoc.body, isContact: false)
         XCTAssertEqual(NoteDocument(promotedDue?.source ?? "").dueDateString, "2026-12-20")
         XCTAssertEqual(NoteDocument(promotedDue?.source ?? "").body, "# Kitchen\n")
+
+        // Plain-title new notes (without `# `) promote arbitrary `key: value` lines sequentially on newline.
+        let plainDoc = NoteDocument("Property editor UI looks weird\n")
+        let typedType = "Property editor UI looks weird\ntype: bug\n"
+        let promotedType = plainDoc.promotingLeadingInlineProperty(
+            in: typedType,
+            previousBody: "Property editor UI looks weird\ntype: bug",
+            isContact: false
+        )
+        XCTAssertNotNil(promotedType)
+        let afterType = NoteDocument(promotedType?.source ?? "")
+        XCTAssertEqual(afterType.propertyValue(forKey: "type"), "bug")
+        XCTAssertEqual(afterType.body, "Property editor UI looks weird\n")
+
+        // DD/MM/YYYY due dates right under a plain title also promote into ISO frontmatter.
+        let typedDue = "Property editor UI looks weird\nDue: 15/07/2027\n"
+        let promotedSlashDue = afterType.promotingLeadingInlineProperty(
+            in: typedDue,
+            previousBody: "Property editor UI looks weird\nDue: 15/07/2027",
+            isContact: false
+        )
+        XCTAssertEqual(NoteDocument(promotedSlashDue?.source ?? "").dueDateString, "2027-07-15")
+        XCTAssertEqual(NoteDocument(promotedSlashDue?.source ?? "").propertyValue(forKey: "type"), "bug")
+        XCTAssertEqual(NoteDocument(promotedSlashDue?.source ?? "").body, "Property editor UI looks weird\n")
     }
 }
