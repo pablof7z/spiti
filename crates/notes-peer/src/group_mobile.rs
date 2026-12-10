@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
     sync::{Arc, Mutex, RwLock},
     time::Duration,
@@ -11,18 +11,18 @@ use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, endpoint::Connection};
 use loro::ExportMode;
 use loro_protocol::{CrdtType, JoinErrorCode, Permission};
 use tokio::{
-    sync::Semaphore,
+    sync::{Semaphore, watch},
     task::{JoinHandle, JoinSet},
     time::{sleep, timeout},
 };
 use uuid::Uuid;
 
 use crate::{
-    checkpoint::{CheckpointStore, RoomCheckpoint, RoomStore},
-    ffi::WorkspaceError,
+    checkpoint::{CheckpointStore, RoomCheckpoint, RoomDelta, RoomStore},
+    ffi::{PeerNoteDownload, WorkspaceError},
     group::{self, Group, GroupInvite, PEOPLE_ROOM, People},
     presence::{self, Presence},
-    session::{RoomDeclined, accept_join, exchange, receive_document},
+    session::{RoomDeclined, accept_join, accept_next_join, exchange, receive_document},
     transport::{ALPN, PeerNetwork},
     workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog},
 };
@@ -30,12 +30,228 @@ use crate::{
 const ENDPOINT_KEY: &str = "endpoint_key";
 const LOCAL_FIXTURE: &str = "local-fixture";
 const LOCAL_ROUTE: &str = "local-invite-route";
+const INITIAL_SYNC_BACKOFF: Duration = Duration::from_secs(1);
+const MAX_SYNC_BACKOFF: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PeerSyncPhase {
+    Synced,
+    Syncing,
+    Waiting,
+    ApprovalRequired,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PeerSyncSnapshot {
+    pub revision: u64,
+    pub data_revision: u64,
+    pub phase: PeerSyncPhase,
+    pub connected_peers: u32,
+    pub download: Option<PeerNoteDownload>,
+    pub is_downloading_missing: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeerLinkState {
+    Connecting,
+    CatchingUp,
+    Idle,
+    BackingOff,
+    ApprovalRequired,
+}
+
+pub(crate) struct SyncHub {
+    peers: Mutex<BTreeMap<EndpointId, PeerLinkState>>,
+    nudge: watch::Sender<u64>,
+    state: watch::Sender<PeerSyncSnapshot>,
+    interrupt: watch::Sender<u64>,
+}
+
+impl Default for SyncHub {
+    fn default() -> Self {
+        Self {
+            peers: Mutex::default(),
+            nudge: watch::Sender::new(0),
+            state: watch::Sender::new(PeerSyncSnapshot {
+                revision: 0,
+                data_revision: 0,
+                phase: PeerSyncPhase::Waiting,
+                connected_peers: 0,
+                download: None,
+                is_downloading_missing: false,
+            }),
+            interrupt: watch::Sender::new(0),
+        }
+    }
+}
+
+impl SyncHub {
+    pub fn snapshot(&self) -> PeerSyncSnapshot {
+        self.state.borrow().clone()
+    }
+
+    pub async fn changed(&self, after: u64) -> u64 {
+        let mut state_rx = self.state.subscribe();
+        let mut interrupt_rx = self.interrupt.subscribe();
+        let current = state_rx.borrow().revision;
+        if current > after {
+            return current;
+        }
+        loop {
+            tokio::select! {
+                result = state_rx.changed() => {
+                    if result.is_err() {
+                        return state_rx.borrow().revision;
+                    }
+                    let rev = state_rx.borrow().revision;
+                    if rev > after {
+                        return rev;
+                    }
+                }
+                result = interrupt_rx.changed() => {
+                    let _ = result;
+                    return state_rx.borrow().revision;
+                }
+            }
+        }
+    }
+
+    pub fn interrupt_wait(&self) {
+        self.interrupt.send_modify(|v| *v = v.wrapping_add(1));
+    }
+
+    pub fn nudge(&self) {
+        self.nudge.send_modify(|v| *v = v.wrapping_add(1));
+    }
+
+    fn subscribe_nudge(&self) -> watch::Receiver<u64> {
+        self.nudge.subscribe()
+    }
+
+    fn set_peer_roster(&self, ids: &BTreeSet<EndpointId>, store: &Mutex<CheckpointStore>) {
+        if let Ok(mut peers) = self.peers.lock() {
+            peers.retain(|id, _| ids.contains(id));
+            for id in ids {
+                peers.entry(*id).or_insert(PeerLinkState::Connecting);
+            }
+        }
+        self.recompute(store, false);
+    }
+
+    fn set_peer_state(
+        &self,
+        id: EndpointId,
+        next: PeerLinkState,
+        store: &Mutex<CheckpointStore>,
+    ) {
+        if let Ok(mut peers) = self.peers.lock() {
+            peers.insert(id, next);
+        }
+        self.recompute(store, false);
+    }
+
+    fn note_remote_data(&self, store: &Mutex<CheckpointStore>) {
+        self.recompute(store, true);
+    }
+
+    fn peer_inbound_connected(&self, id: EndpointId) {
+        let should_nudge = self
+            .peers
+            .lock()
+            .ok()
+            .and_then(|peers| peers.get(&id).copied())
+            .is_some_and(|state| matches!(state, PeerLinkState::BackingOff));
+        if should_nudge {
+            self.nudge();
+        }
+    }
+
+    fn reset(&self) {
+        if let Ok(mut peers) = self.peers.lock() {
+            peers.clear();
+        }
+        self.state.send_modify(|snapshot| {
+            snapshot.revision = snapshot.revision.wrapping_add(1);
+            snapshot.phase = PeerSyncPhase::Waiting;
+            snapshot.connected_peers = 0;
+            snapshot.is_downloading_missing = false;
+        });
+        self.interrupt_wait();
+    }
+
+    fn recompute(&self, store: &Mutex<CheckpointStore>, bump_data_revision: bool) {
+        let download = read_note_download(store).ok().flatten();
+        let (total_peers, connected_peers, any_catching_up, any_approval_required) =
+            match self.peers.lock() {
+                Ok(peers) => {
+                    let total = peers.len();
+                    let connected = peers
+                        .values()
+                        .filter(|s| matches!(s, PeerLinkState::CatchingUp | PeerLinkState::Idle))
+                        .count() as u32;
+                    let catching_up = peers
+                        .values()
+                        .any(|s| matches!(s, PeerLinkState::CatchingUp));
+                    let approval = peers
+                        .values()
+                        .any(|s| matches!(s, PeerLinkState::ApprovalRequired));
+                    (total, connected, catching_up, approval)
+                }
+                Err(_) => (0, 0, false, false),
+            };
+        let missing_notes = download.as_ref().map(|d| d.received < d.total).unwrap_or(true);
+        let is_downloading_missing =
+            missing_notes && (any_catching_up || connected_peers > 0);
+        let phase = if any_approval_required && connected_peers == 0 {
+            PeerSyncPhase::ApprovalRequired
+        } else if any_catching_up {
+            PeerSyncPhase::Syncing
+        } else if connected_peers > 0 || total_peers == 0 {
+            PeerSyncPhase::Synced
+        } else {
+            PeerSyncPhase::Waiting
+        };
+
+        self.state.send_if_modified(|snapshot| {
+            let changed = bump_data_revision
+                || snapshot.phase != phase
+                || snapshot.connected_peers != connected_peers
+                || snapshot.download != download
+                || snapshot.is_downloading_missing != is_downloading_missing;
+            if !changed {
+                return false;
+            }
+            snapshot.revision = snapshot.revision.wrapping_add(1);
+            if bump_data_revision {
+                snapshot.data_revision = snapshot.data_revision.wrapping_add(1);
+            }
+            snapshot.phase = phase;
+            snapshot.connected_peers = connected_peers;
+            snapshot.download = download;
+            snapshot.is_downloading_missing = is_downloading_missing;
+            true
+        });
+    }
+}
+
+fn read_note_download(store: &Mutex<CheckpointStore>) -> Result<Option<PeerNoteDownload>> {
+    let storage = lock(store)?;
+    if !storage.contains(CATALOG_ROOM)? {
+        return Ok(None);
+    }
+    let rooms = Catalog::load(&storage.load(CATALOG_ROOM)?.document)?.note_rooms(&storage)?;
+    Ok(Some(PeerNoteDownload {
+        received: rooms.iter().filter(|(available, _)| *available).count() as u64,
+        total: rooms.len() as u64,
+    }))
+}
 
 pub(crate) struct GroupMobile {
     key: RwLock<SecretKey>,
     operation: tokio::sync::Mutex<()>,
     active: tokio::sync::Mutex<Activation>,
     pub presence: Arc<Presence>,
+    pub sync: Arc<SyncHub>,
 }
 
 #[derive(Default)]
@@ -48,10 +264,14 @@ struct ActivePeer {
     endpoint: Endpoint,
     listener: JoinHandle<()>,
     presence_worker: Option<JoinHandle<()>>,
+    sync_worker: Option<JoinHandle<()>>,
 }
 
 impl Drop for ActivePeer {
     fn drop(&mut self) {
+        if let Some(worker) = &self.sync_worker {
+            worker.abort();
+        }
         if let Some(worker) = &self.presence_worker {
             worker.abort();
         }
@@ -72,6 +292,7 @@ impl GroupMobile {
             operation: tokio::sync::Mutex::new(()),
             active: tokio::sync::Mutex::default(),
             presence: Arc::new(Presence::default()),
+            sync: Arc::new(SyncHub::default()),
         })
     }
 
@@ -198,11 +419,11 @@ impl GroupMobile {
             let (group, network, addresses) = self.routes(&store)?;
             let group_id = group.id;
             let endpoint = self
-                .endpoint(&network, store.clone(), group_id, generation, false)
+                .endpoint(&network, store.clone(), group_id, generation, false, false)
                 .await?;
             let mut rounds = addresses
                 .into_iter()
-                .map(|address| synchronize_with(&endpoint, address, &store, group_id))
+                .map(|address| synchronize_with(&endpoint, address, &store, group_id, Some(self.sync.clone())))
                 .collect::<FuturesUnordered<_>>();
             let mut last_error = None;
             let mut connected = false;
@@ -227,17 +448,39 @@ impl GroupMobile {
     ) -> Result<(), WorkspaceError> {
         let generation = self.active.lock().await.generation;
         let (group, network, _) = self.routes(&store).map_err(peer_error)?;
-        self.endpoint(&network, store, group.id, generation, true)
+        self.endpoint(&network, store, group.id, generation, true, false)
             .await
             .map_err(peer_error)?;
         Ok(())
+    }
+
+    pub async fn start_sync(
+        &self,
+        store: Arc<Mutex<CheckpointStore>>,
+    ) -> Result<(), WorkspaceError> {
+        let generation = self.active.lock().await.generation;
+        {
+            let mut storage = lock(&store).map_err(peer_error)?;
+            let _ = group::register_peer_author(&mut storage, self.endpoint_id());
+        }
+        let (group, network, _) = self.routes(&store).map_err(peer_error)?;
+        self.endpoint(&network, store, group.id, generation, false, true)
+            .await
+            .map_err(peer_error)?;
+        Ok(())
+    }
+
+    pub fn nudge_sync(&self) {
+        self.sync.nudge();
     }
 
     pub async fn wait_for_relay(&self, store: Arc<Mutex<CheckpointStore>>) -> Result<()> {
         let generation = self.active.lock().await.generation;
         let (group, network, _) = self.routes(&store)?;
         ensure!(matches!(network, PeerNetwork::Public), "group uses a local fixture");
-        let endpoint = self.endpoint(&network, store, group.id, generation, false).await?;
+        let endpoint = self
+            .endpoint(&network, store, group.id, generation, false, false)
+            .await?;
         endpoint.online().await;
         Ok(())
     }
@@ -257,6 +500,7 @@ impl GroupMobile {
         group_id: Uuid,
         generation: u64,
         start_presence: bool,
+        start_sync: bool,
     ) -> Result<Endpoint> {
         let mut active = self.active.lock().await;
         ensure!(active.generation == generation, "workspace peer paused");
@@ -267,21 +511,31 @@ impl GroupMobile {
                 store.clone(),
                 group_id,
                 self.presence.clone(),
+                self.sync.clone(),
                 matches!(network, PeerNetwork::Loopback),
             ));
             active.peer = Some(ActivePeer {
                 endpoint,
                 listener,
                 presence_worker: None,
+                sync_worker: None,
             });
         }
         let active = active.peer.as_mut().expect("activated endpoint");
         if start_presence && active.presence_worker.is_none() {
             active.presence_worker = Some(tokio::spawn(publish_presence(
                 active.endpoint.clone(),
-                store,
+                store.clone(),
                 group_id,
                 self.presence.clone(),
+            )));
+        }
+        if start_sync && active.sync_worker.is_none() {
+            active.sync_worker = Some(tokio::spawn(maintain_sync(
+                active.endpoint.clone(),
+                store,
+                group_id,
+                self.sync.clone(),
             )));
         }
         Ok(active.endpoint.clone())
@@ -292,6 +546,7 @@ impl GroupMobile {
             let mut active = self.active.lock().await;
             active.generation = active.generation.wrapping_add(1);
             self.presence.edit(None, "", false, None, None);
+            self.sync.reset();
             active.peer.take()
         };
         if let Some(peer) = peer {
@@ -317,6 +572,8 @@ async fn join_with(
                 store,
                 group_id: invite.group.id,
                 joining: Some((invite, connection.remote_id())),
+                remote_peer: Some(connection.remote_id()),
+                sync: None,
             };
             exchange(
                 &connection,
@@ -341,40 +598,53 @@ async fn synchronize_with(
     address: EndpointAddr,
     store: &Mutex<CheckpointStore>,
     group_id: Uuid,
+    sync: Option<Arc<SyncHub>>,
 ) -> Result<()> {
     let conn = dial(endpoint, address).await?;
+    catch_up(&conn, endpoint.id(), store, group_id, sync).await
+}
+
+async fn catch_up(
+    conn: &Connection,
+    own: EndpointId,
+    store: &Mutex<CheckpointStore>,
+    group_id: Uuid,
+    sync: Option<Arc<SyncHub>>,
+) -> Result<()> {
+    let remote = conn.remote_id();
     let mut rooms = SharedRooms {
         store,
         group_id,
         joining: None,
+        remote_peer: Some(remote),
+        sync,
     };
     let auth = group_id.as_bytes();
-    exchange(&conn, PEOPLE_ROOM, auth, false, &mut rooms).await?;
+    exchange(conn, PEOPLE_ROOM, auth, false, &mut rooms).await?;
     {
         let storage = lock(store)?;
         let people = GroupMobile::people(&storage)?.context("missing people file")?;
         ensure!(
-            people.peers.contains_key(&endpoint.id())
-                && people.peers.contains_key(&conn.remote_id()),
+            people.peers.contains_key(&own) && people.peers.contains_key(&remote),
             "peer was removed from the group"
         );
     }
-    exchange(&conn, CATALOG_ROOM, auth, true, &mut rooms).await?;
+    exchange(conn, CATALOG_ROOM, auth, true, &mut rooms).await?;
     let note_rooms = {
         let store = lock(store)?;
         Catalog::load(&store.load(CATALOG_ROOM)?.document)?.note_rooms(&store)?
     };
     for (_, room) in note_rooms {
-        exchange(&conn, &room, auth, true, &mut rooms).await?;
+        exchange(conn, &room, auth, true, &mut rooms).await?;
     }
-    if exchange(&conn, ASSETS_ROOM, auth, true, &mut rooms)
+    if exchange(conn, ASSETS_ROOM, auth, true, &mut rooms)
         .await
         .is_ok()
     {
         let assets = AssetsCatalog::load(&rooms.load_room(ASSETS_ROOM)?.document)?;
         for asset in assets.entries() {
             let _ = exchange(
-                &conn,
+                conn,
                 &format!("asset/{}", asset.document),
                 auth,
                 true,
@@ -384,6 +654,226 @@ async fn synchronize_with(
         }
     }
     Ok(())
+}
+
+async fn push_rooms(
+    conn: &Connection,
+    own: EndpointId,
+    store: &Mutex<CheckpointStore>,
+    group_id: Uuid,
+    sync: Option<Arc<SyncHub>>,
+    dirty_rooms: &[String],
+) -> Result<()> {
+    let remote = conn.remote_id();
+    let mut rooms = SharedRooms {
+        store,
+        group_id,
+        joining: None,
+        remote_peer: Some(remote),
+        sync,
+    };
+    let auth = group_id.as_bytes();
+    for room in dirty_rooms {
+        let confirm = room != PEOPLE_ROOM;
+        exchange(conn, room, auth, confirm, &mut rooms).await?;
+        if room == PEOPLE_ROOM {
+            let storage = lock(store)?;
+            let people = GroupMobile::people(&storage)?.context("missing people file")?;
+            ensure!(
+                people.peers.contains_key(&own) && people.peers.contains_key(&remote),
+                "peer was removed from the group"
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn maintain_sync(
+    endpoint: Endpoint,
+    store: Arc<Mutex<CheckpointStore>>,
+    group_id: Uuid,
+    sync: Arc<SyncHub>,
+) {
+    let own = endpoint.id();
+    let Ok(mut changed) = lock(&store).map(|store| store.access_changes()) else {
+        return;
+    };
+    let mut connections = JoinSet::new();
+    let mut active = BTreeMap::<EndpointId, (EndpointAddr, tokio::task::AbortHandle)>::new();
+    loop {
+        let routes = lock(&store).and_then(|store| routes(&store, own));
+        let addresses: BTreeMap<_, _> = match routes {
+            Ok((current, _, addresses)) if current.id == group_id => addresses
+                .into_iter()
+                .map(|address| (address.id, address))
+                .collect(),
+            _ => BTreeMap::new(),
+        };
+        let peer_ids: BTreeSet<EndpointId> = addresses.keys().copied().collect();
+        sync.set_peer_roster(&peer_ids, &store);
+        active.retain(|id, (address, job)| {
+            let keep = !job.is_finished() && addresses.get(id) == Some(address);
+            if !keep {
+                job.abort();
+            }
+            keep
+        });
+        for (id, address) in addresses {
+            active.entry(id).or_insert_with(|| {
+                let job = connections.spawn(sync_with_peer(
+                    endpoint.clone(),
+                    address.clone(),
+                    store.clone(),
+                    group_id,
+                    sync.clone(),
+                ));
+                (address, job)
+            });
+        }
+        tokio::select! {
+            result = changed.changed() => { if result.is_err() { break; } }
+            _ = connections.join_next(), if !connections.is_empty() => {}
+        }
+    }
+}
+
+async fn sync_with_peer(
+    endpoint: Endpoint,
+    address: EndpointAddr,
+    store: Arc<Mutex<CheckpointStore>>,
+    group_id: Uuid,
+    sync: Arc<SyncHub>,
+) {
+    let own = endpoint.id();
+    let remote = address.id;
+    let Ok((change_log, mut access_rx)) =
+        lock(&store).map(|s| (s.change_log(), s.access_changes()))
+    else {
+        return;
+    };
+    let mut changes_rx = change_log.subscribe();
+    let mut nudge_rx = sync.subscribe_nudge();
+    let mut backoff = INITIAL_SYNC_BACKOFF;
+
+    loop {
+        sync.set_peer_state(remote, PeerLinkState::Connecting, &store);
+        let conn = match dial(&endpoint, address.clone()).await {
+            Ok(conn) => conn,
+            Err(_) => {
+                sync.set_peer_state(remote, PeerLinkState::BackingOff, &store);
+                tokio::select! {
+                    _ = sleep(backoff) => {
+                        backoff = (backoff * 2).min(MAX_SYNC_BACKOFF);
+                    }
+                    result = changes_rx.changed() => {
+                        if result.is_err() { return; }
+                        backoff = INITIAL_SYNC_BACKOFF;
+                    }
+                    result = nudge_rx.changed() => {
+                        if result.is_err() { return; }
+                        backoff = INITIAL_SYNC_BACKOFF;
+                    }
+                    result = access_rx.changed() => {
+                        if result.is_err() { return; }
+                        backoff = INITIAL_SYNC_BACKOFF;
+                    }
+                }
+                continue;
+            }
+        };
+
+        backoff = INITIAL_SYNC_BACKOFF;
+        sync.set_peer_state(remote, PeerLinkState::CatchingUp, &store);
+        let mut last_seq = change_log.current_seq();
+        if let Err(err) = catch_up(&conn, own, &store, group_id, Some(sync.clone())).await {
+            if is_approval_required(&err) {
+                sync.set_peer_state(remote, PeerLinkState::ApprovalRequired, &store);
+                return;
+            }
+            sync.set_peer_state(remote, PeerLinkState::BackingOff, &store);
+            sleep(backoff).await;
+            backoff = (backoff * 2).min(MAX_SYNC_BACKOFF);
+            continue;
+        }
+        sync.set_peer_state(remote, PeerLinkState::Idle, &store);
+
+        // Event-driven push loop over the persistent QUIC connection.
+        let mut approval_required = false;
+        loop {
+            match change_log.since(last_seq, Some(remote)) {
+                RoomDelta::Rooms { next_seq, rooms } if !rooms.is_empty() => {
+                    last_seq = next_seq;
+                    if let Err(err) =
+                        push_rooms(&conn, own, &store, group_id, Some(sync.clone()), &rooms).await
+                    {
+                        approval_required = is_approval_required(&err);
+                        break;
+                    }
+                    continue;
+                }
+                RoomDelta::FullSync { next_seq } => {
+                    last_seq = next_seq;
+                    sync.set_peer_state(remote, PeerLinkState::CatchingUp, &store);
+                    if let Err(err) =
+                        catch_up(&conn, own, &store, group_id, Some(sync.clone())).await
+                    {
+                        approval_required = is_approval_required(&err);
+                        break;
+                    }
+                    sync.set_peer_state(remote, PeerLinkState::Idle, &store);
+                    continue;
+                }
+                RoomDelta::Rooms { next_seq, .. } => {
+                    last_seq = next_seq;
+                }
+            }
+
+            tokio::select! {
+                result = changes_rx.changed() => {
+                    if result.is_err() { return; }
+                }
+                _ = conn.closed() => {
+                    break;
+                }
+                result = nudge_rx.changed() => {
+                    if result.is_err() { return; }
+                    let seq_before = change_log.current_seq();
+                    if let Err(err) =
+                        catch_up(&conn, own, &store, group_id, Some(sync.clone())).await
+                    {
+                        approval_required = is_approval_required(&err);
+                        break;
+                    }
+                    last_seq = seq_before;
+                }
+            }
+        }
+
+        if approval_required {
+            sync.set_peer_state(remote, PeerLinkState::ApprovalRequired, &store);
+            return;
+        }
+        sync.set_peer_state(remote, PeerLinkState::BackingOff, &store);
+        tokio::select! {
+            _ = sleep(backoff) => {
+                backoff = (backoff * 2).min(MAX_SYNC_BACKOFF);
+            }
+            result = changes_rx.changed() => {
+                if result.is_err() { return; }
+                backoff = INITIAL_SYNC_BACKOFF;
+            }
+            result = nudge_rx.changed() => {
+                if result.is_err() { return; }
+                backoff = INITIAL_SYNC_BACKOFF;
+            }
+        }
+    }
+}
+
+fn is_approval_required(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<RoomDeclined>()
+        .is_some_and(|denial| denial.0 == JoinErrorCode::AuthFailed)
 }
 
 fn routes(
@@ -534,6 +1024,7 @@ async fn accept_peers(
     store: Arc<Mutex<CheckpointStore>>,
     group_id: Uuid,
     presence: Arc<Presence>,
+    sync: Arc<SyncHub>,
     loopback: bool,
 ) {
     let handshakes = Arc::new(Semaphore::new(8));
@@ -547,6 +1038,7 @@ async fn accept_peers(
                 let Ok(handshake) = handshakes.clone().try_acquire_owned() else { continue };
                 let storage = store.clone();
                 let presence = presence.clone();
+                let sync = sync.clone();
                 let own = endpoint.id();
                 let documents = documents.clone();
                 let live = live.clone();
@@ -562,7 +1054,8 @@ async fn accept_peers(
                         return serve_presence(connection, join, own, &storage, group_id, &presence, loopback).await;
                     }
                     let _permit = documents.try_acquire_owned()?;
-                    serve_documents(connection, join, own, &storage, group_id).await
+                    sync.peer_inbound_connected(connection.remote_id());
+                    serve_documents(connection, join, own, &storage, group_id, sync).await
                 });
             }
             _ = connections.join_next(), if !connections.is_empty() => {}
@@ -660,12 +1153,15 @@ async fn serve_documents(
     own: EndpointId,
     store: &Mutex<CheckpointStore>,
     group_id: Uuid,
+    sync: Arc<SyncHub>,
 ) -> Result<()> {
     let remote = connection.remote_id();
     let mut rooms = SharedRooms {
         store,
         group_id,
         joining: None,
+        remote_peer: Some(remote),
+        sync: Some(sync),
     };
     loop {
         receive_document(join, &mut rooms, |rooms, room, auth| {
@@ -676,7 +1172,7 @@ async fn serve_documents(
             }
         })
         .await?;
-        join = accept_join(&connection).await?;
+        join = accept_next_join(&connection).await?;
     }
 }
 
@@ -713,6 +1209,8 @@ struct SharedRooms<'a> {
     store: &'a Mutex<CheckpointStore>,
     group_id: Uuid,
     joining: Option<(&'a GroupInvite, EndpointId)>,
+    remote_peer: Option<EndpointId>,
+    sync: Option<Arc<SyncHub>>,
 }
 
 impl RoomStore for SharedRooms<'_> {
@@ -776,12 +1274,20 @@ impl RoomStore for SharedRooms<'_> {
                 .get_or_insert_with(Default::default)
                 .merge(confirmed);
         }
-        if version != current.document.oplog_vv()
-            || coverage != current.confirmed_coverage
-            || pending.is_some()
-            || !store.contains(room)?
-        {
-            store.save(room, &current)?;
+        let content_changed = version != current.document.oplog_vv() || pending.is_some();
+        let coverage_changed = coverage != current.confirmed_coverage;
+        if content_changed || coverage_changed || !store.contains(room)? {
+            if let Some(remote) = self.remote_peer {
+                store.save_from_peer(room, &current, remote, content_changed)?;
+            } else {
+                store.save(room, &current)?;
+            }
+            drop(store);
+            if (content_changed || coverage_changed)
+                && let Some(sync) = &self.sync
+            {
+                sync.note_remote_data(self.store);
+            }
         }
         Ok(())
     }
@@ -925,6 +1431,8 @@ mod tests {
             store: &bad,
             group_id: invite.group.id,
             joining: None,
+            remote_peer: None,
+            sync: None,
         };
         let rejected = exchange(
             &connection,
@@ -1199,6 +1707,7 @@ mod tests {
             Arc::new(Mutex::new(b_store)),
             invite.group.id,
             receiver.clone(),
+            Arc::new(SyncHub::default()),
             false,
         ));
         let b_id = b.id();
@@ -1312,6 +1821,122 @@ mod tests {
         phone.save_note("README.md".into(), "Accepted by an ordinary peer".into())?;
         phone.synchronize().await?;
         assert_eq!(folder.notes()?[0].markdown, "Accepted by an ordinary peer");
+        Ok(())
+    }
+
+    async fn wait_until_sync(
+        peer: &LocalNotes,
+        predicate: impl Fn(&PeerSyncSnapshot) -> bool,
+    ) -> Result<PeerSyncSnapshot> {
+        timeout(Duration::from_secs(10), async {
+            let mut snapshot = peer.sync_snapshot();
+            while !predicate(&snapshot) {
+                let rev = peer.wait_for_sync_change(snapshot.revision).await;
+                snapshot = peer.sync_snapshot();
+                assert!(snapshot.revision >= rev);
+            }
+            Ok(snapshot)
+        })
+        .await?
+    }
+
+    #[tokio::test]
+    async fn persistent_sync_pushes_edits_without_polling_and_stays_idle() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let founder = LocalNotes::open(directory.path().join("founder.sqlite").to_str().unwrap().into())?;
+        let guest = LocalNotes::open(directory.path().join("guest.sqlite").to_str().unwrap().into())?;
+        founder.create_group("Persistent sync".into(), "Alex".into(), true)?;
+        founder.save_note("README.md".into(), "Initial home".into())?;
+        founder.start_sync().await?;
+        guest.enroll(founder.issue_invite("Casey".into())?, true).await?;
+        guest.start_sync().await?;
+
+        // Guest catches up automatically on connect without calling synchronize().
+        let guest_synced = wait_until_sync(&guest, |s| {
+            s.phase == PeerSyncPhase::Synced
+                && s.connected_peers == 1
+                && !s.is_downloading_missing
+                && s.download == Some(PeerNoteDownload { received: 1, total: 1 })
+        })
+        .await?;
+        assert_eq!(guest.notes()?[0].markdown, "Initial home");
+
+        // Idle period: no spurious sync revisions or reloads when nothing changes.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let after_idle = guest.sync_snapshot();
+        assert_eq!(after_idle.revision, guest_synced.revision);
+        assert_eq!(after_idle.data_revision, guest_synced.data_revision);
+
+        // Guest edits a note -> pushed immediately over the warm connection without polling.
+        let founder_before = founder.sync_snapshot();
+        guest.save_note("README.md".into(), "Edited by Casey over persistent link".into())?;
+        guest.save_note("NewNote.md".into(), "Brand new note".into())?;
+
+        let founder_after = wait_until_sync(&founder, |s| {
+            s.data_revision > founder_before.data_revision
+                && founder
+                    .notes()
+                    .ok()
+                    .is_some_and(|notes| notes.iter().any(|n| n.path == "NewNote.md"))
+        })
+        .await?;
+        assert!(!founder_after.is_downloading_missing);
+        let founder_notes: BTreeMap<_, _> = founder
+            .notes()?
+            .into_iter()
+            .map(|n| (n.path, n.markdown))
+            .collect();
+        assert_eq!(
+            founder_notes.get("README.md").map(String::as_str),
+            Some("Edited by Casey over persistent link")
+        );
+        assert_eq!(
+            founder_notes.get("NewNote.md").map(String::as_str),
+            Some("Brand new note")
+        );
+
+        // Routine edits on already-downloaded workspace never flag is_downloading_missing.
+        assert!(!guest.sync_snapshot().is_downloading_missing);
+
+        guest.pause().await;
+        founder.pause().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn persistent_sync_catches_up_after_pause_and_resume() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let founder = LocalNotes::open(directory.path().join("founder.sqlite").to_str().unwrap().into())?;
+        let guest = LocalNotes::open(directory.path().join("guest.sqlite").to_str().unwrap().into())?;
+        founder.create_group("Reconnect sync".into(), "Alex".into(), true)?;
+        founder.save_note("README.md".into(), "Before pause".into())?;
+        founder.start_sync().await?;
+        guest.enroll(founder.issue_invite("Casey".into())?, true).await?;
+        guest.start_sync().await?;
+
+        wait_until_sync(&guest, |s| {
+            s.phase == PeerSyncPhase::Synced && s.connected_peers == 1
+        })
+        .await?;
+
+        // Pause guest, make an edit while guest is offline, then resume guest.
+        guest.pause().await;
+        founder.save_note("README.md".into(), "Updated while Casey paused".into())?;
+
+        guest.start_sync().await?;
+        wait_until_sync(&guest, |s| {
+            s.phase == PeerSyncPhase::Synced
+                && guest
+                    .notes()
+                    .ok()
+                    .is_some_and(|notes| {
+                        notes.iter().any(|n| n.markdown == "Updated while Casey paused")
+                    })
+        })
+        .await?;
+
+        guest.pause().await;
+        founder.pause().await;
         Ok(())
     }
 

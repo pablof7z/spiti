@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     checkpoint::CheckpointStore,
     group::{self, GroupInvite, PEOPLE_ROOM, People, PeopleFile},
-    group_mobile::GroupMobile,
+    group_mobile::{GroupMobile, PeerSyncSnapshot},
     history::{self, RESTORE_COMMIT_MESSAGE},
     presence::PeerPresence,
     workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog},
@@ -51,7 +51,7 @@ pub struct PeerNoteWrite {
     pub markdown: String,
 }
 
-#[derive(uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct PeerNoteDownload {
     pub received: u64,
     pub total: u64,
@@ -259,6 +259,26 @@ impl LocalNotes {
 
     pub async fn synchronize(&self) -> Result<(), WorkspaceError> {
         self.peer.synchronize(self.store.clone()).await
+    }
+
+    pub async fn start_sync(&self) -> Result<(), WorkspaceError> {
+        self.peer.start_sync(self.store.clone()).await
+    }
+
+    pub fn sync_snapshot(&self) -> PeerSyncSnapshot {
+        self.peer.sync.snapshot()
+    }
+
+    pub async fn wait_for_sync_change(&self, after: u64) -> u64 {
+        self.peer.sync.changed(after).await
+    }
+
+    pub fn interrupt_sync_wait(&self) {
+        self.peer.sync.interrupt_wait();
+    }
+
+    pub fn nudge_sync(&self) {
+        self.peer.nudge_sync();
     }
 
     pub fn note_download(&self) -> Result<Option<PeerNoteDownload>, WorkspaceError> {

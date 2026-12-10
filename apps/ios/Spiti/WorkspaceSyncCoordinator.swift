@@ -42,7 +42,6 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     private var running: Task<Void, Never>?
     private var pausing: Task<Void, Never>?
     private var presenceUpdates: Task<Void, Never>?
-    private var wakeup: AsyncStream<Void>.Continuation?
     private var openPath: String?
     private var editing = false
     private var selectionRange: Range<Int>?
@@ -55,7 +54,6 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         self.store = store
         self.sharingEnabled = sharingEnabled
         self.status = sharingEnabled ? .waiting : .localOnly
-        store.didSave = { [weak self] in self?.wakeup?.yield(()) }
         store.didReloadFromRemote = { [weak self] previous, updated in
             self?.handleRemoteReload(previous: previous, updated: updated)
         }
@@ -108,7 +106,6 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         guard let notes = store.notes else { throw WorkspaceError.ApprovalRequired }
         let invite = try NotesInvite(token: notes.issueInvite(name: name))
         try store.reload()
-        wakeup?.yield(())
         return invite.link
     }
 
@@ -131,7 +128,6 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         try store.setProfile(displayName: trimmed, avatarData: avatarData)
         if isLinked {
             try store.reload()
-            wakeup?.yield(())
         }
         refreshActivity()
         didUpdateProfile?(UserProfile(displayName: store.displayName, avatarData: store.avatarData))
@@ -147,7 +143,6 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         }
         try notes.renameGroup(name: trimmed)
         try store.reload()
-        wakeup?.yield(())
     }
 
     func setActive(_ active: Bool) {
@@ -304,7 +299,6 @@ final class WorkspaceSyncCoordinator: ObservableObject {
 
     private func restart() {
         running?.cancel()
-        wakeup?.finish()
         presenceUpdates?.cancel()
         download.clear()
         refreshActivity()
@@ -340,94 +334,87 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 }
             }
         }
-        let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        wakeup = continuation
         running = Task { [weak self] in
             await previousPause?.value
             guard !Task.isCancelled else { return }
-            let timer = Task {
-                while !Task.isCancelled {
-                    let interval: Duration = (self?.editing == true || !(self?.collaborators.isEmpty ?? true))
-                        ? .seconds(1)
-                        : .seconds(2)
-                    try await Task.sleep(for: interval)
-                    continuation.yield(())
-                }
-            }
-            defer { timer.cancel() }
-            continuation.yield(())
-            for await _ in events {
-                guard let self, !Task.isCancelled else { break }
-                self.refreshActivity()
+            var lastDataRevision = notes.syncSnapshot().dataRevision
+            while !Task.isCancelled {
                 do {
-                    try await self.synchronize(notes)
-                    try Task.checkCancellation()
-                    try self.store.reload()
-                    #if DEBUG && targetEnvironment(simulator)
-                    IdleRenderReview.record("sync-completed")
-                    #endif
-                    self.refreshActivity()
-                    let remaining = try? notes.noteDownload()
-                    if let remaining, remaining.received < remaining.total {
-                        self.download.update(receiving: false, notes: remaining)
-                        self.updateStatus(.waiting)
-                    } else {
-                        self.download.clear()
-                        self.updateStatus(self.store.hasPendingChanges ? .waiting : .synced)
-                    }
-                } catch WorkspaceError.ApprovalRequired {
-                    if Task.isCancelled { break }
-                    self.download.clear()
-                    self.updateStatus(.approvalRequired)
-                    self.presenceUpdates?.cancel()
-                    self.collaborators = []
-                    self.liveMarkers = []
-                    self.lastPeerSelection.removeAll()
+                    try await notes.startSync()
                     break
+                } catch WorkspaceError.ApprovalRequired {
+                    if Task.isCancelled { return }
+                    self?.handleApprovalRequired()
+                    return
                 } catch {
-                    if Task.isCancelled { break }
+                    if Task.isCancelled { return }
+                    self?.updateStatus(.waiting)
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
+            }
+            var revision: UInt64 = 0
+            while !Task.isCancelled {
+                guard let self else { break }
+                let snapshot = notes.syncSnapshot()
+                if snapshot.dataRevision != lastDataRevision {
+                    lastDataRevision = snapshot.dataRevision
                     try? self.store.reload()
-                    let remaining = try? notes.noteDownload()
-                    if remaining.map({ $0.received < $0.total }) ?? self.store.paths.isEmpty {
-                        self.download.update(receiving: false, notes: remaining)
-                    } else {
-                        self.download.clear()
-                    }
-                    self.updateStatus(.waiting)
+                    self.refreshActivity()
+                }
+                if self.applySyncSnapshot(snapshot) {
+                    break
+                }
+                revision = max(revision, snapshot.revision)
+                revision = await withTaskCancellationHandler {
+                    await notes.waitForSyncChange(after: revision)
+                } onCancel: {
+                    notes.interruptSyncWait()
                 }
             }
         }
     }
 
-    private func synchronize(_ notes: LocalNotes) async throws {
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { try await notes.synchronize() }
-            group.addTask { await self.observeDownload(notes) }
-            defer { group.cancelAll() }
-            _ = try await group.next()
+    private func handleApprovalRequired() {
+        download.clear()
+        updateStatus(.approvalRequired)
+        presenceUpdates?.cancel()
+        collaborators = []
+        liveMarkers = []
+        lastPeerSelection.removeAll()
+    }
+
+    /// Returns true if the sync loop should terminate (e.g. approval required).
+    private func applySyncSnapshot(_ snapshot: PeerSyncSnapshot) -> Bool {
+        switch snapshot.phase {
+        case .approvalRequired:
+            handleApprovalRequired()
+            return true
+        case .synced:
+            #if DEBUG && targetEnvironment(simulator)
+            IdleRenderReview.record("sync-completed")
+            #endif
+            updateDownload(from: snapshot)
+            updateStatus(store.hasPendingChanges ? .waiting : .synced)
+            return false
+        case .syncing, .waiting:
+            updateDownload(from: snapshot)
+            updateStatus(.waiting)
+            return false
         }
     }
 
-    private func observeDownload(_ notes: LocalNotes) async {
-        let started = clock.now
-        var publishedCount = UInt64(store.paths.count)
-        var sawMissingNotes = false
-        while !Task.isCancelled {
-            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-            guard !Task.isCancelled else { return }
-            let snapshot = try? notes.noteDownload()
-            if let snapshot, snapshot.received != publishedCount {
-                do {
-                    try store.reload()
-                    publishedCount = snapshot.received
-                } catch {
-                    continue
-                }
-            }
-            sawMissingNotes = sawMissingNotes || (snapshot.map { $0.received < $0.total } ?? store.paths.isEmpty)
-            if started.duration(to: clock.now) >= .seconds(1), sawMissingNotes || store.hasPendingChanges {
-                download.update(receiving: true, notes: snapshot.flatMap { $0.total > 0 ? $0 : nil })
-            }
+    private func updateDownload(from snapshot: PeerSyncSnapshot) {
+        if snapshot.isDownloadingMissing {
+            download.update(
+                receiving: true,
+                notes: snapshot.download.flatMap { $0.total > 0 ? $0 : nil }
+            )
+        } else if let remaining = snapshot.download, remaining.received < remaining.total {
+            download.update(receiving: false, notes: remaining)
+        } else if snapshot.download == nil, store.paths.isEmpty, snapshot.phase != .synced {
+            download.update(receiving: false, notes: nil)
+        } else {
+            download.clear()
         }
     }
 

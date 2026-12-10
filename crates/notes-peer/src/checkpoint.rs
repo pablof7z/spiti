@@ -1,16 +1,127 @@
-use std::path::Path;
+use std::{
+    collections::{BTreeSet, VecDeque},
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::{Context, Result, ensure};
+use iroh::EndpointId;
 use loro::{ExportMode, LoroDoc, VersionVector};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::watch;
 
 use crate::{group::PEOPLE_ROOM, workspace::CATALOG_ROOM};
 
+const MAX_CHANGE_LOG: usize = 256;
+
+#[derive(Clone, Debug)]
+struct RoomChange {
+    seq: u64,
+    rooms: Vec<String>,
+    source: Option<EndpointId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RoomDelta {
+    Rooms { next_seq: u64, rooms: Vec<String> },
+    FullSync { next_seq: u64 },
+}
+
+pub(crate) struct RoomChangeLog {
+    state: Mutex<ChangeBuffer>,
+    notify: watch::Sender<u64>,
+}
+
+#[derive(Default)]
+struct ChangeBuffer {
+    seq: u64,
+    entries: VecDeque<RoomChange>,
+}
+
+impl Default for RoomChangeLog {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            notify: watch::Sender::new(0),
+        }
+    }
+}
+
+impl RoomChangeLog {
+    pub(crate) fn current_seq(&self) -> u64 {
+        self.state.lock().map(|state| state.seq).unwrap_or(0)
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.notify.subscribe()
+    }
+
+    pub(crate) fn record(&self, rooms: Vec<String>, source: Option<EndpointId>) {
+        if rooms.is_empty() {
+            return;
+        }
+        let next_seq = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state.seq = state.seq.wrapping_add(1);
+            let seq = state.seq;
+            if state.entries.len() == MAX_CHANGE_LOG {
+                state.entries.pop_front();
+            }
+            state.entries.push_back(RoomChange { seq, rooms, source });
+            seq
+        };
+        self.notify.send_replace(next_seq);
+    }
+
+    pub(crate) fn since(&self, after_seq: u64, exclude_source: Option<EndpointId>) -> RoomDelta {
+        let Ok(state) = self.state.lock() else {
+            return RoomDelta::FullSync { next_seq: after_seq };
+        };
+        let next_seq = state.seq;
+        if next_seq == after_seq {
+            return RoomDelta::Rooms {
+                next_seq,
+                rooms: Vec::new(),
+            };
+        }
+        let oldest = state.entries.front().map(|entry| entry.seq);
+        if let Some(oldest) = oldest
+            && after_seq + 1 < oldest
+        {
+            return RoomDelta::FullSync { next_seq };
+        }
+        let mut unique = BTreeSet::new();
+        for entry in state.entries.iter().filter(|entry| entry.seq > after_seq) {
+            if exclude_source.is_some() && entry.source == exclude_source {
+                continue;
+            }
+            for room in &entry.rooms {
+                unique.insert(room.clone());
+            }
+        }
+        let mut rooms: Vec<String> = unique.into_iter().collect();
+        rooms.sort_by_key(|room| (room_sync_order(room), room.clone()));
+        RoomDelta::Rooms { next_seq, rooms }
+    }
+}
+
+fn room_sync_order(room: &str) -> u8 {
+    match room {
+        PEOPLE_ROOM => 0,
+        CATALOG_ROOM => 1,
+        crate::workspace::ASSETS_ROOM => 2,
+        r if r.starts_with("note/") => 3,
+        _ => 4,
+    }
+}
+
 pub struct CheckpointStore {
     db: Connection,
     author: u64,
     access: watch::Sender<()>,
+    changes: Arc<RoomChangeLog>,
 }
 
 pub struct RoomCheckpoint {
@@ -89,6 +200,7 @@ impl CheckpointStore {
             db,
             author,
             access: watch::Sender::new(()),
+            changes: Arc::new(RoomChangeLog::default()),
         })
     }
 
@@ -98,6 +210,10 @@ impl CheckpointStore {
 
     pub(crate) fn access_changes(&self) -> watch::Receiver<()> {
         self.access.subscribe()
+    }
+
+    pub(crate) fn change_log(&self) -> Arc<RoomChangeLog> {
+        self.changes.clone()
     }
 
     pub fn contains(&self, room: &str) -> Result<bool> {
@@ -192,6 +308,22 @@ impl CheckpointStore {
         self.save_all(&[(room, checkpoint)])
     }
 
+    pub(crate) fn save_from_peer(
+        &mut self,
+        room: &str,
+        checkpoint: &RoomCheckpoint,
+        source: EndpointId,
+        broadcast_change: bool,
+    ) -> Result<()> {
+        self.commit_with_source(
+            &[(room, checkpoint)],
+            None,
+            &[],
+            Some(source),
+            broadcast_change,
+        )
+    }
+
     pub fn save_all(&mut self, checkpoints: &[(&str, &RoomCheckpoint)]) -> Result<()> {
         self.save_with_projection(checkpoints, None)
     }
@@ -244,6 +376,17 @@ impl CheckpointStore {
         checkpoints: &[(&str, &RoomCheckpoint)],
         projection: Option<&FileProjection>,
         settings: &[(&str, &[u8])],
+    ) -> Result<()> {
+        self.commit_with_source(checkpoints, projection, settings, None, true)
+    }
+
+    fn commit_with_source(
+        &mut self,
+        checkpoints: &[(&str, &RoomCheckpoint)],
+        projection: Option<&FileProjection>,
+        settings: &[(&str, &[u8])],
+        source: Option<EndpointId>,
+        broadcast_change: bool,
     ) -> Result<()> {
         let transaction = self.db.transaction()?;
         for (name, value) in settings {
@@ -302,6 +445,12 @@ impl CheckpointStore {
             )?;
         }
         transaction.commit()?;
+        if broadcast_change && !checkpoints.is_empty() {
+            self.changes.record(
+                checkpoints.iter().map(|(room, _)| (*room).to_owned()).collect(),
+                source,
+            );
+        }
         if checkpoints
             .iter()
             .any(|(room, _)| matches!(*room, PEOPLE_ROOM | CATALOG_ROOM))

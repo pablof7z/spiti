@@ -131,6 +131,18 @@ pub(crate) struct IncomingRoom {
 
 pub(crate) async fn accept_join(connection: &Connection) -> Result<IncomingRoom> {
     let (send, recv) = timeout(FRAME_WINDOW, connection.accept_bi()).await??;
+    read_join(send, recv).await
+}
+
+pub(crate) async fn accept_next_join(connection: &Connection) -> Result<IncomingRoom> {
+    let (send, recv) = connection.accept_bi().await?;
+    read_join(send, recv).await
+}
+
+async fn read_join(
+    send: iroh::endpoint::SendStream,
+    recv: iroh::endpoint::RecvStream,
+) -> Result<IncomingRoom> {
     let mut stream = PeerStream::new(send, recv);
     let ProtocolMessage::JoinRequest {
         crdt,

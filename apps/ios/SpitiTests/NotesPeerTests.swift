@@ -29,7 +29,7 @@ final class NotesPeerTests: XCTestCase {
     }
 
     @MainActor
-    func testCoordinatorPublishesOnlySyncStatusChangesAcrossPolls() async throws {
+    func testCoordinatorStaysIdleWithoutPollingWhenNothingChanges() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -39,18 +39,77 @@ final class NotesPeerTests: XCTestCase {
         try store.reload()
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: true)
 
-        let reloaded = expectation(description: "Initial sync and two recurring polls reload the workspace")
-        reloaded.expectedFulfillmentCount = 3
-        store.didUpdateGroupMetadata = { _, _, _ in reloaded.fulfill() }
+        var reloadCount = 0
+        store.didUpdateGroupMetadata = { _, _, _ in reloadCount += 1 }
         var statuses: [WorkspaceSyncCoordinator.Status] = []
-        let subscription = sync.$status.sink { statuses.append($0) }
+        let synced = expectation(description: "Coordinator reaches synced state")
+        let subscription = sync.$status.sink { next in
+            statuses.append(next)
+            if next == .synced { synced.fulfill() }
+        }
         defer { subscription.cancel() }
 
         sync.setActive(true)
-        await fulfillment(of: [reloaded], timeout: 12)
+        await fulfillment(of: [synced], timeout: 5)
+        let reloadsAtSync = reloadCount
+        try await Task.sleep(for: .milliseconds(600))
         await sync.stopSharing()
 
         XCTAssertEqual(statuses, [.waiting, .synced])
+        XCTAssertEqual(reloadCount, reloadsAtSync, "Idle sync must not poll or reload the workspace")
+        XCTAssertNil(sync.download.status)
+    }
+
+    @MainActor
+    func testCoordinatorPushesEditsOverPersistentSyncWithoutDownloadBanner() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let a = try WorkspaceStore(rootDirectory: directory.appendingPathComponent("a"))
+        let b = try WorkspaceStore(rootDirectory: directory.appendingPathComponent("b"))
+        let aNotes = try XCTUnwrap(a.notes)
+        let bNotes = try XCTUnwrap(b.notes)
+        let aSync = WorkspaceSyncCoordinator(store: a, sharingEnabled: true)
+        let bSync = WorkspaceSyncCoordinator(store: b, sharingEnabled: true)
+
+        try aNotes.createGroup(name: "Persistent edits", displayName: "Alex", localFixture: true)
+        try aNotes.saveNote(path: "README.md", markdown: "Initial")
+        try await aNotes.startSync()
+        try await bNotes.enroll(token: aNotes.issueInvite(name: "Casey"), localFixture: true)
+        try a.reload()
+        try b.reload()
+        aSync.setActive(true)
+        bSync.setActive(true)
+        defer {
+            aSync.setActive(false)
+            bSync.setActive(false)
+        }
+
+        let bSynced = expectation(description: "Casey catches up over persistent sync")
+        let bSub = bSync.$status.first(where: { $0 == .synced }).sink { _ in bSynced.fulfill() }
+        await fulfillment(of: [bSynced], timeout: 8)
+        bSub.cancel()
+        XCTAssertEqual(try bNotes.notes().first(where: { $0.path == "README.md" })?.markdown, "Initial")
+
+        // Watch for any spurious download banner during a routine edit.
+        var sawDownloadBanner = false
+        let dlSub = bSync.download.$status.dropFirst().sink { status in
+            if status != nil { sawDownloadBanner = true }
+        }
+        defer { dlSub.cancel() }
+
+        let receivedEdit = expectation(description: "Alex receives Casey's edit without polling")
+        a.didReloadFromRemote = { _, updated in
+            if updated["README.md"] == "Pushed live" {
+                receivedEdit.fulfill()
+            }
+        }
+        try bNotes.saveNote(path: "README.md", markdown: "Pushed live")
+        await fulfillment(of: [receivedEdit], timeout: 5)
+
+        XCTAssertFalse(sawDownloadBanner, "Routine edits must never flash Syncing group")
+        await aSync.stopSharing()
+        await bSync.stopSharing()
     }
 
     @MainActor
