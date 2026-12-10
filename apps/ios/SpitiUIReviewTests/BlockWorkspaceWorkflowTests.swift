@@ -2423,7 +2423,22 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
                     || (issue.element == nil && issue.compactDescription == "Text clipped"))
             let isModalBackdropOCR = issue.element == nil
                 && issue.compactDescription == "Potentially inaccessible text"
-            return isSystemToolbarDone || isSystemNavBarSubtitle || isSystemNavBarScopeTitle || isSystemNavBarTitleMenu || isBehindFloatingTabBar || isSystemSearchField || isModalBackdropOCR
+            let isColorEmojiContrast: Bool = {
+                guard issue.auditType == .contrast,
+                      issue.element?.elementType == .staticText,
+                      let label = issue.element?.label,
+                      !label.isEmpty
+                else { return false }
+                let scalars = label.unicodeScalars
+                return scalars.contains { $0.properties.isEmojiPresentation }
+                    && scalars.allSatisfy {
+                        $0.properties.isEmojiPresentation
+                            || $0.properties.isEmoji
+                            || $0.value == 0xFE0F
+                            || $0.value == 0x200D
+                    }
+            }()
+            return isSystemToolbarDone || isSystemNavBarSubtitle || isSystemNavBarScopeTitle || isSystemNavBarTitleMenu || isBehindFloatingTabBar || isSystemSearchField || isModalBackdropOCR || isColorEmojiContrast
         }
     }
 
