@@ -54,12 +54,41 @@ pub fn issue(
     issuer: EndpointId,
     name: Option<&str>,
 ) -> Result<GroupInvite> {
+    issue_with_receipt(store, issuer, name, None)
+}
+
+pub(crate) fn issue_named_once(
+    store: &mut CheckpointStore,
+    issuer: EndpointId,
+    name: &str,
+) -> Result<GroupInvite> {
+    let name = label(name)?;
+    let receipt = format!("cli-invite:{name}");
+    issue_with_receipt(store, issuer, Some(name), Some(&receipt))
+}
+
+fn issue_with_receipt(
+    store: &mut CheckpointStore,
+    issuer: EndpointId,
+    name: Option<&str>,
+    receipt: Option<&str>,
+) -> Result<GroupInvite> {
     let checkpoint = store.load(PEOPLE_ROOM)?;
     let roster = People::load(&checkpoint.document)?;
     let inviting_peer = roster
         .peers
         .get(&issuer)
         .context("only a group member can invite")?;
+    if let Some(receipt) = receipt
+        && let Some(token) = store.setting(receipt)?
+    {
+        let invite = GroupInvite::decode(std::str::from_utf8(&token)?)?;
+        ensure!(
+            roster.peers.contains_key(&invite.secret().public()),
+            "this invitation was revoked; use a different recipient label for a new invitation"
+        );
+        return Ok(invite);
+    }
     let person = name
         .map(|value| {
             label(value).map(|name| GroupPerson {
@@ -91,8 +120,15 @@ pub fn issue(
             .collect(),
         loopback: None,
     };
-    invite.encode()?;
-    store.save(PEOPLE_ROOM, &checkpoint)?;
+    let token = invite.encode()?;
+    if let Some(receipt) = receipt {
+        store.save_with_settings(
+            &[(PEOPLE_ROOM, &checkpoint)],
+            &[(receipt, token.as_bytes())],
+        )?;
+    } else {
+        store.save(PEOPLE_ROOM, &checkpoint)?;
+    }
     Ok(invite)
 }
 

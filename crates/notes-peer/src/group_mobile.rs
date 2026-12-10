@@ -229,6 +229,15 @@ impl GroupMobile {
         Ok(())
     }
 
+    pub async fn wait_for_relay(&self, store: Arc<Mutex<CheckpointStore>>) -> Result<()> {
+        let generation = self.active.lock().await.generation;
+        let (group, network, _) = self.routes(&store)?;
+        ensure!(matches!(network, PeerNetwork::Public), "group uses a local fixture");
+        let endpoint = self.endpoint(&network, store, group.id, generation, false).await?;
+        endpoint.online().await;
+        Ok(())
+    }
+
     fn routes(
         &self,
         store: &Mutex<CheckpointStore>,

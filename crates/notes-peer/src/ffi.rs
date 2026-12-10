@@ -346,6 +346,17 @@ impl LocalNotes {
 }
 
 impl LocalNotes {
+    /// Return the original invitation for a recipient label on retry.
+    pub fn issue_named_invite_once(&self, name: &str) -> Result<String> {
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        group::issue_named_once(&mut store, self.peer.endpoint_id(), name)?.encode()
+    }
+
+    /// Start accepting peer connections and wait for the public relay.
+    pub async fn wait_for_relay(&self) -> Result<()> {
+        self.peer.wait_for_relay(self.store.clone()).await
+    }
+
     pub fn from_store(store: Arc<Mutex<CheckpointStore>>) -> Result<Self> {
         let peer = {
             let mut checkpoint = store
