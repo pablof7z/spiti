@@ -1,5 +1,10 @@
 # Spiti+
 
+## Git delivery
+
+- Fetch `origin/master` before starting work. Use a separate worktree when the shared checkout has overlapping edits.
+- Commit and push your own verified changes promptly. Land ready PRs on `master` so the M1 can test them. Use the same Git remote for fixes developed on the M1.
+
 ## Spiti+ for iOS
 
 - Read the [feature spec](specs/002-collaborative-ios-notes/spec.md) and [native UI guide](apps/ios/DESIGN.md) before changing screens or flows. Identify the household member's task, the entry point, what they need to know or do next, and any affected failure or offline states.
