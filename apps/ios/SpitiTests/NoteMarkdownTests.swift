@@ -35,6 +35,35 @@ final class NoteMarkdownTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testEmptyNestedListItemKeepsItsOwnMarkerAndCaretLine() throws {
+        for prefix in ["\t- ", "\t- [ ] "] {
+            let editor = MarkdownTextView(frame: CGRect(x: 0, y: 0, width: 250, height: 300))
+            editor.textContainer.lineFragmentPadding = 0
+            editor.text = "- Parent\n" + prefix
+            let presentation = MarkdownPresentation()
+            let layout = editor.layoutManager
+            layout.delegate = presentation
+            let item = try XCTUnwrap(NoteMarkdown(editor.text).listItems.last)
+            editor.selectedRange = NSRange(location: editor.textStorage.length, length: 0)
+            presentation.update(editor, sourcePath: "packing.md", focusedListLine: item.line.location)
+            layout.ensureLayout(for: editor.textContainer)
+
+            let marker = layout.glyphIndexForCharacter(at: item.prefix.location)
+            let line = layout.lineFragmentUsedRect(forGlyphAt: marker, effectiveRange: nil)
+            let parent = layout.lineFragmentUsedRect(forGlyphAt: 0, effectiveRange: nil)
+            let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: editor.traitCollection)
+            let caret = editor.caretRect(for: editor.endOfDocument)
+            let textColumn = editor.textContainerInset.left + MarkdownPresentation.indentWidth(for: item.indentLevel)
+                + MarkdownPresentation.gutterWidth(for: item.kind, font: font)
+
+            XCTAssertGreaterThan(line.minY, parent.minY, editor.text)
+            XCTAssertGreaterThan(line.height, 0, editor.text)
+            XCTAssertEqual(caret.minY, line.minY + editor.textContainerInset.top, accuracy: 1, editor.text)
+            XCTAssertEqual(caret.minX, textColumn, accuracy: 1, editor.text)
+        }
+    }
+
     func testBoldPreservesUTF16PositionsAndCanBeRemoved() throws {
         let start = "🥭 ".utf16.count
         let text = "🥭 bring rope"
