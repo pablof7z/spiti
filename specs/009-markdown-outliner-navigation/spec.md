@@ -26,6 +26,7 @@ A household member opens a note containing headings, paragraphs, nested bullets,
 2. **Given** a member types nested bullets (`* parent` followed by indented `* child`), **When** the note saves, **Then** both lines remain ordinary nested Markdown inside the same `.md` file without creating extra files.
 3. **Given** an unlinked checklist item (`- [ ] Shampoo`), **When** the member taps its checkbox, **Then** completion toggles immediately with clear visual feedback and saves `- [x] Shampoo` to the file.
 4. **Given** a note with bold formatting, `@mentions`, frontmatter properties, or active collaborators, **When** edited in the updated document surface, **Then** formatting, mentions, Properties access, and collaborator awareness remain intact without corrupting unknown Markdown syntax.
+5. **Given** a nested bullet or checklist item indented with spaces or tabs, **When** a member views or edits it, **Then** its marker sits beside the first line with space before the label, and wrapped lines align with the start of the label. An empty item still shows its marker beside the caret.
 
 ---
 

@@ -28,10 +28,12 @@ The script reports recurring evaluations in `report.json` and saves the trace an
 
 ## Nightly run on the M1 laptop
 
-The `app.pfer.spiti.idle-render` LaunchAgent runs at 03:37 local time in Pablo's macOS login session. It skips a run after recent keyboard or pointer activity. It fetches `origin/master` into a dedicated checkout at `~/Library/Application Support/SpitiIdleRender/checkout` and uses an iPhone 18 Pro simulator on iOS 27.0.
+The `app.pfer.spiti.idle-render.sync` LaunchAgent pulls `origin/master` every 15 minutes. The test job pulls again at 03:37 local time and runs only from a clean checkout at the fetched revision. Both jobs use `~/Library/Application Support/SpitiIdleRender/checkout` and share a lock. Push verified work promptly and land ready PRs on `master` for the M1 to pick up.
 
-On the laptop, start a run with `launchctl kickstart "gui/$(id -u)/app.pfer.spiti.idle-render"`. Check `~/Library/Logs/SpitiIdleRender/launchd.log` for the run directory. Each run keeps its source revision, build log, and results under `~/Library/Logs/SpitiIdleRender/runs` for about one week.
+The `app.pfer.spiti.idle-render` LaunchAgent runs on an iPhone 18 Pro simulator on iOS 27.0 in Pablo's macOS login session. It skips tests after recent keyboard or pointer activity. Start a run with `launchctl kickstart "gui/$(id -u)/app.pfer.spiti.idle-render"`. The agent log at `~/Library/Logs/SpitiIdleRender/launchd.log` records the run directory.
 
-The agent invokes a copy of `apps/ios/scripts/run-nightly-idle-render.sh` in `~/Library/Application Support/SpitiIdleRender`. Refresh that copy when changing the launcher. Change the runtime and device arguments in the agent plist when updating the simulator.
+After the build and test commands exit, a fresh Codex session reviews the run in a separate checkout at the tested revision. It reviews both failed tests and recurring signatures in successful reports. It can validate a fix on the M1, open a PR, and merge it after GitHub checks and reviews pass. The local review summary is `review.md`, the session transcript is `review.jsonl`, and the build and review exit codes are recorded separately. Run directories under `~/Library/Logs/SpitiIdleRender/runs` are retained for about a week.
+
+Both agents invoke a copy of `apps/ios/scripts/launch-idle-render.sh` in `~/Library/Application Support/SpitiIdleRender`. Refresh that copy when changing the launcher. Each test uses the freshly pulled test and review scripts. Change the runtime and device arguments in the test agent plist when updating the simulator.
 
 The [GitHub Actions workflow](../../.github/workflows/ios-idle-render.yml) can also be started manually.
