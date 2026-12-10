@@ -864,6 +864,301 @@ final class NoteMarkdownTests: XCTestCase {
         XCTAssertNotEqual(firstColor, secondColor)
     }
 
+    // MARK: - Smart URL Paste
+
+    func testSmartURLPasteWrapsSelectionAndHandlesEdgeCases() throws {
+        // Basic selection wrap
+        let text = "Say hello world"
+        let helloRange = (text as NSString).range(of: "hello")
+        let decision = SmartURLPaste.decidePaste(
+            in: NoteMarkdown(text),
+            selection: helloRange,
+            pastedText: "https://example.com"
+        )
+        guard case .wrapSelection(let edit) = decision else {
+            return XCTFail("Expected .wrapSelection, got \(decision)")
+        }
+        XCTAssertEqual(applying(edit, to: text), "Say [hello](https://example.com) world")
+        XCTAssertEqual(edit.selection, NSRange(location: "Say [hello](https://example.com)".utf16.count, length: 0))
+
+        // Preserves leading and trailing whitespace outside brackets; caret sits right after `)`
+        let spaced = "Say  hello  world"
+        let spacedRange = (spaced as NSString).range(of: "  hello  ")
+        let spacedDecision = SmartURLPaste.decidePaste(
+            in: NoteMarkdown(spaced),
+            selection: spacedRange,
+            pastedText: "  https://example.com/docs  \n"
+        )
+        guard case .wrapSelection(let spacedEdit) = spacedDecision else {
+            return XCTFail("Expected .wrapSelection, got \(spacedDecision)")
+        }
+        XCTAssertEqual(applying(spacedEdit, to: spaced), "Say  [hello](https://example.com/docs)  world")
+        XCTAssertEqual(spacedEdit.selection, NSRange(location: "Say  [hello](https://example.com/docs)".utf16.count, length: 0))
+
+        // Escapes `[` and `]` in label
+        let bracketed = "Check [draft] notes"
+        let bracketRange = (bracketed as NSString).range(of: "[draft]")
+        let bracketDecision = SmartURLPaste.decidePaste(
+            in: NoteMarkdown(bracketed),
+            selection: bracketRange,
+            pastedText: "https://example.com"
+        )
+        guard case .wrapSelection(let bracketEdit) = bracketDecision else {
+            return XCTFail("Expected .wrapSelection, got \(bracketDecision)")
+        }
+        XCTAssertEqual(applying(bracketEdit, to: bracketed), #"Check [\[draft\]](https://example.com) notes"#)
+
+        // Keeps balanced parentheses readable, encodes unbalanced parens and angle brackets
+        XCTAssertEqual(
+            SmartURLPaste.formatMarkdownLink(
+                label: "Swift",
+                url: "https://en.wikipedia.org/wiki/Swift_(programming_language)"
+            ),
+            "[Swift](https://en.wikipedia.org/wiki/Swift_(programming_language))"
+        )
+        XCTAssertEqual(
+            SmartURLPaste.formatMarkdownLink(
+                label: "Weird",
+                url: "https://example.com/foo)bar(baz<1>"
+            ),
+            "[Weird](https://example.com/foo%29bar%28baz%3C1%3E)"
+        )
+    }
+
+    func testSmartURLPasteFallbacksPassThrough() {
+        let plain = "Hello world"
+        let helloRange = (plain as NSString).range(of: "Hello")
+
+        // Non-URL pasted text
+        XCTAssertEqual(
+            SmartURLPaste.decidePaste(in: NoteMarkdown(plain), selection: helloRange, pastedText: "not a url"),
+            .passthrough
+        )
+        XCTAssertEqual(
+            SmartURLPaste.decidePaste(in: NoteMarkdown(plain), selection: helloRange, pastedText: "mailto:hi@example.com"),
+            .passthrough
+        )
+        XCTAssertEqual(
+            SmartURLPaste.decidePaste(in: NoteMarkdown(plain), selection: helloRange, pastedText: "https://example.com/a b"),
+            .passthrough
+        )
+        XCTAssertEqual(
+            SmartURLPaste.decidePaste(in: NoteMarkdown(plain), selection: helloRange, pastedText: "https://example.com\nhttps://other.com"),
+            .passthrough
+        )
+
+        // Multiline selection
+        let multiline = "Line one\nLine two"
+        XCTAssertEqual(
+            SmartURLPaste.decidePaste(
+                in: NoteMarkdown(multiline),
+                selection: NSRange(location: 0, length: multiline.utf16.count),
+                pastedText: "https://example.com"
+            ),
+            .passthrough
+        )
+
+        // Selected text is already an HTTP/HTTPS URL
+        let existingURL = "Visit https://old.example.com now"
+        let existingRange = (existingURL as NSString).range(of: "https://old.example.com")
+        XCTAssertEqual(
+            SmartURLPaste.decidePaste(in: NoteMarkdown(existingURL), selection: existingRange, pastedText: "https://new.example.com"),
+            .passthrough
+        )
+
+        // Inside inline code
+        let inlineCode = "Run `echo hi` now"
+        let insideInline = (inlineCode as NSString).range(of: "echo")
+        XCTAssertEqual(
+            SmartURLPaste.decidePaste(in: NoteMarkdown(inlineCode), selection: insideInline, pastedText: "https://example.com"),
+            .passthrough
+        )
+        XCTAssertEqual(
+            SmartURLPaste.decidePaste(
+                in: NoteMarkdown(inlineCode),
+                selection: NSRange(location: insideInline.location, length: 0),
+                pastedText: "https://example.com"
+            ),
+            .passthrough
+        )
+
+        // Inside fenced code block
+        let fenced = "```swift\nlet x = 1\n```"
+        let insideFence = (fenced as NSString).range(of: "let")
+        XCTAssertEqual(
+            SmartURLPaste.decidePaste(in: NoteMarkdown(fenced), selection: insideFence, pastedText: "https://example.com"),
+            .passthrough
+        )
+        XCTAssertEqual(
+            SmartURLPaste.decidePaste(
+                in: NoteMarkdown(fenced),
+                selection: NSRange(location: insideFence.location, length: 0),
+                pastedText: "https://example.com"
+            ),
+            .passthrough
+        )
+
+        // Inside existing Markdown link `[label](|)` and `[label](https://a.com)`
+        let emptyLink = "See [label]() here"
+        let caretInEmptyDest = "See [label](".utf16.count
+        XCTAssertEqual(
+            SmartURLPaste.decidePaste(
+                in: NoteMarkdown(emptyLink),
+                selection: NSRange(location: caretInEmptyDest, length: 0),
+                pastedText: "https://example.com"
+            ),
+            .passthrough
+        )
+
+        let fullLink = "See [label](https://old.com) here"
+        let insideLabel = (fullLink as NSString).range(of: "label")
+        XCTAssertEqual(
+            SmartURLPaste.decidePaste(in: NoteMarkdown(fullLink), selection: insideLabel, pastedText: "https://example.com"),
+            .passthrough
+        )
+    }
+
+    func testSmartURLPasteBareURLInsert() throws {
+        let text = "Check "
+        let caret = NSRange(location: text.utf16.count, length: 0)
+        let decision = SmartURLPaste.decidePaste(
+            in: NoteMarkdown(text),
+            selection: caret,
+            pastedText: "  https://example.com/guide  "
+        )
+        guard case .insertBareURL(let edit, let urlRange, let url) = decision else {
+            return XCTFail("Expected .insertBareURL, got \(decision)")
+        }
+        XCTAssertEqual(url.absoluteString, "https://example.com/guide")
+        XCTAssertEqual(applying(edit, to: text), "Check https://example.com/guide")
+        XCTAssertEqual(urlRange, NSRange(location: "Check ".utf16.count, length: "https://example.com/guide".utf16.count))
+        XCTAssertEqual(edit.selection, NSRange(location: "Check https://example.com/guide".utf16.count, length: 0))
+    }
+
+    func testSmartURLPastePublicFetchableURLGuard() throws {
+        XCTAssertTrue(SmartURLPaste.isPublicFetchableURL(try XCTUnwrap(URL(string: "https://example.com/page"))))
+        XCTAssertTrue(SmartURLPaste.isPublicFetchableURL(try XCTUnwrap(URL(string: "http://1.1.1.1"))))
+
+        let blocked = [
+            "http://localhost",
+            "http://localhost:8080/api",
+            "http://sub.localhost/test",
+            "http://127.0.0.1",
+            "http://127.0.0.1:3000",
+            "http://10.0.0.1",
+            "http://192.168.1.5",
+            "http://172.16.0.1",
+            "http://172.31.255.254",
+            "http://169.254.1.1",
+            "http://100.64.0.1",
+            "http://[::1]/",
+            "http://[fe80::1]/",
+            "http://[fc00::1]/",
+            "http://[fd12:3456::1]/",
+            "http://myhost.local/notes",
+            "http://2130706433",
+            "ftp://example.com",
+        ]
+        for raw in blocked {
+            let url = try XCTUnwrap(URL(string: raw), "Invalid test URL: \(raw)")
+            XCTAssertFalse(SmartURLPaste.isPublicFetchableURL(url), "Should block \(raw)")
+        }
+    }
+
+    func testSmartURLPasteExtractsHTMLTitlesAndDecodesEntities() {
+        let standard = """
+        <html><head>
+        <title>
+          Swift &amp;   Apple&#39;s   Guide
+        </title>
+        </head></html>
+        """
+        XCTAssertEqual(SmartURLPaste.extractHTMLTitle(from: standard), "Swift & Apple's Guide")
+
+        let ogFallback = """
+        <html><head>
+        <title>   </title>
+        <meta property="og:title" content="OpenGraph &quot;Title&quot; &#x27;Test&#x27;&nbsp;Here">
+        </head></html>
+        """
+        XCTAssertEqual(SmartURLPaste.extractHTMLTitle(from: ogFallback), #"OpenGraph "Title" 'Test' Here"#)
+
+        let twitterFallback = """
+        <html><head>
+        <meta content="Twitter Card &lt;Title&gt;" name="twitter:title" />
+        </head></html>
+        """
+        XCTAssertEqual(SmartURLPaste.extractHTMLTitle(from: twitterFallback), "Twitter Card <Title>")
+
+        XCTAssertNil(SmartURLPaste.extractHTMLTitle(from: "<html><body>No title here</body></html>"))
+    }
+
+    func testSmartURLPasteUpgradesBareURLAndPreservesCaret() throws {
+        let url = "https://example.com/guide"
+        let pastedLine = "Read \(url)\n"
+        let preferredRange = NSRange(location: "Read ".utf16.count, length: url.utf16.count)
+
+        // User kept typing on a second line after the pasted URL: caret shifts by delta and stays at end.
+        let afterTyping = pastedLine + "Notes about this"
+        let caretAtEnd = NSRange(location: afterTyping.utf16.count, length: 0)
+        let upgrade = try XCTUnwrap(
+            SmartURLPaste.upgradeBareURLEdit(
+                in: afterTyping,
+                originalURL: url,
+                preferredRange: preferredRange,
+                title: "Example Guide",
+                currentSelection: caretAtEnd
+            )
+        )
+        let upgraded = applying(upgrade, to: afterTyping)
+        XCTAssertEqual(upgraded, "Read [Example Guide](\(url))\nNotes about this")
+        XCTAssertEqual(upgrade.selection, NSRange(location: upgraded.utf16.count, length: 0))
+
+        // User moved caret before the URL and typed a prefix: fallback search finds shifted URL and keeps caret unchanged.
+        let prefixed = "Prefix\nRead \(url)\nDone"
+        let caretAtPrefix = NSRange(location: 3, length: 0)
+        let shiftedUpgrade = try XCTUnwrap(
+            SmartURLPaste.upgradeBareURLEdit(
+                in: prefixed,
+                originalURL: url,
+                preferredRange: preferredRange,
+                title: "Example Guide",
+                currentSelection: caretAtPrefix
+            )
+        )
+        XCTAssertEqual(applying(shiftedUpgrade, to: prefixed), "Prefix\nRead [Example Guide](\(url))\nDone")
+        XCTAssertEqual(shiftedUpgrade.selection, caretAtPrefix)
+
+        // Returns nil if the bare URL was edited, deleted, or already linked.
+        XCTAssertNil(
+            SmartURLPaste.upgradeBareURLEdit(
+                in: "Read \(url)/extra",
+                originalURL: url,
+                preferredRange: preferredRange,
+                title: "Example Guide",
+                currentSelection: NSRange(location: 0, length: 0)
+            )
+        )
+        XCTAssertNil(
+            SmartURLPaste.upgradeBareURLEdit(
+                in: "Read something else",
+                originalURL: url,
+                preferredRange: preferredRange,
+                title: "Example Guide",
+                currentSelection: NSRange(location: 0, length: 0)
+            )
+        )
+        XCTAssertNil(
+            SmartURLPaste.upgradeBareURLEdit(
+                in: "Read [Already](\(url))",
+                originalURL: url,
+                preferredRange: NSRange(location: "Read [Already](".utf16.count, length: url.utf16.count),
+                title: "Example Guide",
+                currentSelection: NSRange(location: 0, length: 0)
+            )
+        )
+    }
+
     private func applying(_ edit: MarkdownEdit, to text: String) -> String {
         (text as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
     }

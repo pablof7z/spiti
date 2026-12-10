@@ -136,7 +136,8 @@ struct NoteMarkdown {
     let imageSpans: [ImageSpan]
     let linkSpans: [LinkSpan]
 
-    private let literalRanges: [NSRange]
+    internal let literalRanges: [NSRange]
+    internal let viewLinkRanges: [NSRange]
 
     private static let unorderedList = try! NSRegularExpression(
         pattern: #"(?m)^([ \t]*)([-+*])([ \t]+)(?:\[([ xX])\]([ \t]+|$))?"#
@@ -225,6 +226,7 @@ struct NoteMarkdown {
         let mentionRanges = mentionSpans.map(\.range)
         let todoRanges = TodoLinkParser.spans(in: text, excluding: literalRanges + mentionRanges).map(\.fullRange)
             + CalendarLinkParser.spans(in: text, excluding: literalRanges + mentionRanges).map(\.fullRange)
+        self.viewLinkRanges = todoRanges
         func overlapsMentionOrTodo(_ range: NSRange) -> Bool {
             mentionRanges.contains { NSIntersectionRange($0, range).length > 0 }
                 || todoRanges.contains { NSIntersectionRange($0, range).length > 0 }
@@ -1550,8 +1552,97 @@ struct NoteMarkdown {
         return nil
     }
 
-    private func contains(_ range: NSRange) -> Bool {
+    internal func contains(_ range: NSRange) -> Bool {
         range.location != NSNotFound && range.location <= source.length && range.length <= source.length - range.location
+    }
+
+    internal func isProtectedForSmartURLPaste(_ range: NSRange) -> Bool {
+        guard contains(range) else { return true }
+
+        let inlineCodeRanges = codeSpans.map(\.range)
+        for literal in literalRanges {
+            if range.length == 0 {
+                let isInline = inlineCodeRanges.contains(literal)
+                if isInline {
+                    if range.location > literal.location && range.location < NSMaxRange(literal) {
+                        return true
+                    }
+                } else {
+                    // Fenced code block: protect everything inside the fence, including EOF of an unclosed fence.
+                    if range.location >= literal.location && range.location < NSMaxRange(literal) {
+                        return true
+                    }
+                    if range.location == NSMaxRange(literal) && NSMaxRange(literal) == source.length && range.location > literal.location {
+                        let text = source.substring(with: literal)
+                        if !text.hasSuffix("\n") && !text.hasSuffix("\r") {
+                            return true
+                        }
+                        // Unclosed fence ending with a newline (last non-empty line is not a closing fence).
+                        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+                        let lastNonEmpty = lines.last(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? ""
+                        let lastLineNS = String(lastNonEmpty) as NSString
+                        let isClosingFence = lines.count > 1 && Self.fence.firstMatch(
+                            in: String(lastNonEmpty),
+                            range: NSRange(location: 0, length: lastLineNS.length)
+                        ) != nil
+                        if !isClosingFence {
+                            return true
+                        }
+                    }
+                }
+            } else if NSIntersectionRange(literal, range).length > 0 {
+                return true
+            }
+        }
+
+        let protectedSpans = linkSpans.map(\.fullRange)
+            + imageSpans.map(\.fullRange)
+            + mentionSpans.map(\.range)
+            + viewLinkRanges
+        for span in protectedSpans {
+            if range.length == 0 {
+                if range.location > span.location && range.location < NSMaxRange(span) {
+                    return true
+                }
+            } else if NSIntersectionRange(span, range).length > 0 {
+                return true
+            }
+        }
+
+        // Also guard inside an empty or in-progress Markdown link destination such as `[label](|)` or `[label](|`.
+        let line = source.lineRange(for: NSRange(location: min(range.location, source.length), length: 0))
+        let beforeLen = range.location - line.location
+        if beforeLen >= 2 {
+            let before = source.substring(with: NSRange(location: line.location, length: beforeLen))
+            if Self.isInsideMarkdownLinkDestination(before) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    private static func isInsideMarkdownLinkDestination(_ prefixOnLine: String) -> Bool {
+        guard let destOpen = prefixOnLine.range(of: "](", options: .backwards) else {
+            return false
+        }
+        // Require a matching `[` earlier on the line.
+        guard prefixOnLine[..<destOpen.lowerBound].contains("[") else {
+            return false
+        }
+        // Track nested parentheses after `](`: if depth drops below 0, the link destination is already closed.
+        var depth = 0
+        for ch in prefixOnLine[destOpen.upperBound...] {
+            if ch == "(" {
+                depth += 1
+            } else if ch == ")" {
+                depth -= 1
+                if depth < 0 {
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     private func isLiteral(_ range: NSRange) -> Bool {
@@ -1592,5 +1683,430 @@ struct NoteMarkdown {
             ranges.append(NSRange(location: opening.start, length: source.length - opening.start))
         }
         return (ranges, inlineMatches)
+    }
+}
+
+// MARK: - Smart URL Paste
+
+enum SmartURLPaste {
+    enum PasteDecision: Equatable {
+        case wrapSelection(MarkdownEdit)
+        case insertBareURL(edit: MarkdownEdit, urlRange: NSRange, url: URL)
+        case passthrough
+    }
+
+    private static let titleRegex = try! NSRegularExpression(
+        pattern: #"<title\b[^>]*>(.*?)</title>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let metaTagRegex = try! NSRegularExpression(
+        pattern: #"<meta\b[^>]*>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let metaAttrRegex = try! NSRegularExpression(
+        pattern: #"([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#,
+        options: [.dotMatchesLineSeparators]
+    )
+    private static let htmlEntityRegex = try! NSRegularExpression(
+        pattern: #"&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);"#
+    )
+    private static let whitespaceRunRegex = try! NSRegularExpression(pattern: #"\s+"#)
+
+    static func normalizedHTTPURL(from raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host,
+              !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+
+    static func isPublicFetchableURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              var host = url.host?.lowercased(),
+              !host.isEmpty else {
+            return false
+        }
+
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+        guard !host.isEmpty else { return false }
+
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        guard !host.isEmpty, !host.contains("%") else { return false }
+
+        if host == "localhost" || host.hasSuffix(".localhost") || host == "local" || host.hasSuffix(".local") {
+            return false
+        }
+
+        var addr4 = in_addr()
+        if inet_pton(AF_INET, host, &addr4) == 1 {
+            let ip = UInt32(bigEndian: addr4.s_addr)
+            return isPublicIPv4(
+                UInt8((ip >> 24) & 0xFF),
+                UInt8((ip >> 16) & 0xFF),
+                UInt8((ip >> 8) & 0xFF),
+                UInt8(ip & 0xFF)
+            )
+        }
+
+        var addr6 = in6_addr()
+        if inet_pton(AF_INET6, host, &addr6) == 1 {
+            let bytes = withUnsafeBytes(of: &addr6) { Array($0) }
+            return isPublicIPv6(bytes)
+        }
+
+        // Reject single-label hostnames (e.g. `intranet`, `2130706433`, `0x7f000001`) and numeric-TLD shorthand IPs (`127.1`, `0177.0.0.1`).
+        guard host.contains(".") else { return false }
+        if let tld = host.split(separator: ".").last, tld.allSatisfy(\.isNumber) {
+            return false
+        }
+
+        return true
+    }
+
+    private static func isPublicIPv4(_ a: UInt8, _ b: UInt8, _ c: UInt8, _ d: UInt8) -> Bool {
+        if a == 0 { return false }                          // 0.0.0.0/8
+        if a == 10 { return false }                         // 10.0.0.0/8 (RFC1918)
+        if a == 100 && (64...127).contains(b) { return false } // 100.64.0.0/10 (CGNAT)
+        if a == 127 { return false }                        // 127.0.0.0/8 (loopback)
+        if a == 169 && b == 254 { return false }            // 169.254.0.0/16 (link-local)
+        if a == 172 && (16...31).contains(b) { return false } // 172.16.0.0/12 (RFC1918)
+        if a == 192 && b == 168 { return false }            // 192.168.0.0/16 (RFC1918)
+        if a >= 224 { return false }                        // multicast / reserved
+        _ = (c, d)
+        return true
+    }
+
+    private static func isPublicIPv6(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count == 16 else { return false }
+        // Unspecified `::`
+        if bytes.allSatisfy({ $0 == 0 }) { return false }
+        // Loopback `::1`
+        if bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1 { return false }
+        // ULA `fc00::/7` (`fc00::` / `fd00::`)
+        if (bytes[0] & 0xFE) == 0xFC { return false }
+        // Link-local `fe80::/10`
+        if bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 { return false }
+        // Multicast `ff00::/8`
+        if bytes[0] == 0xFF { return false }
+        // IPv4-mapped `::ffff:0:0/96`
+        if bytes[0..<10].allSatisfy({ $0 == 0 }) && bytes[10] == 0xFF && bytes[11] == 0xFF {
+            return isPublicIPv4(bytes[12], bytes[13], bytes[14], bytes[15])
+        }
+        return true
+    }
+
+    static func formatMarkdownLink(label: String, url: String) -> String {
+        let collapsed = collapseWhitespace(label)
+        let escapedLabel = collapsed
+            .replacingOccurrences(of: "[", with: "\\[")
+            .replacingOccurrences(of: "]", with: "\\]")
+        let encodedURL = encodeMarkdownDestinationURL(url)
+        return "[\(escapedLabel)](\(encodedURL))"
+    }
+
+    static func decidePaste(in document: NoteMarkdown, selection: NSRange, pastedText: String) -> PasteDecision {
+        guard document.contains(selection) else { return .passthrough }
+        guard let url = normalizedHTTPURL(from: pastedText) else { return .passthrough }
+        guard !document.isProtectedForSmartURLPaste(selection) else { return .passthrough }
+
+        let urlString = url.absoluteString
+
+        if selection.length > 0 {
+            let selected = document.source.substring(with: selection)
+            guard !selected.contains("\n"), !selected.contains("\r") else { return .passthrough }
+
+            let leadingWS = String(selected.prefix { $0 == " " || $0 == "\t" })
+            let withoutLeading = String(selected.dropFirst(leadingWS.count))
+            let trailingWS = String(withoutLeading.reversed().prefix { $0 == " " || $0 == "\t" }.reversed())
+            let core = String(withoutLeading.dropLast(trailingWS.count))
+
+            guard !core.isEmpty else { return .passthrough }
+            guard normalizedHTTPURL(from: core) == nil else { return .passthrough }
+
+            let link = formatMarkdownLink(label: core, url: urlString)
+            let replacement = leadingWS + link + trailingWS
+            let caretLocation = selection.location + (leadingWS as NSString).length + (link as NSString).length
+            let edit = MarkdownEdit(
+                range: selection,
+                replacement: replacement,
+                selection: NSRange(location: caretLocation, length: 0)
+            )
+            return .wrapSelection(edit)
+        }
+
+        let insertedLength = (urlString as NSString).length
+        let urlRange = NSRange(location: selection.location, length: insertedLength)
+        let edit = MarkdownEdit(
+            range: selection,
+            replacement: urlString,
+            selection: NSRange(location: selection.location + insertedLength, length: 0)
+        )
+        return .insertBareURL(edit: edit, urlRange: urlRange, url: url)
+    }
+
+    static func extractHTMLTitle(from html: String) -> String? {
+        let ns = html as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+
+        if let match = titleRegex.firstMatch(in: html, range: fullRange),
+           match.range(at: 1).location != NSNotFound {
+            let raw = ns.substring(with: match.range(at: 1))
+            let cleaned = collapseWhitespace(decodeHTMLEntities(raw))
+            if !cleaned.isEmpty {
+                return cleaned
+            }
+        }
+
+        if let og = extractMetaContent(in: html, keys: ["og:title"]) {
+            return og
+        }
+        if let twitter = extractMetaContent(in: html, keys: ["twitter:title"]) {
+            return twitter
+        }
+
+        return nil
+    }
+
+    static func upgradeBareURLEdit(
+        in currentText: String,
+        originalURL: String,
+        preferredRange: NSRange,
+        title: String,
+        currentSelection: NSRange
+    ) -> MarkdownEdit? {
+        let cleanedTitle = collapseWhitespace(title)
+        guard !cleanedTitle.isEmpty, !originalURL.isEmpty else { return nil }
+
+        let ns = currentText as NSString
+        let document = NoteMarkdown(currentText)
+
+        func isUnmodifiedBareURL(at range: NSRange) -> Bool {
+            guard range.location != NSNotFound,
+                  range.location >= 0,
+                  NSMaxRange(range) <= ns.length,
+                  ns.substring(with: range) == originalURL else {
+                return false
+            }
+            if range.location >= 2 && ns.substring(with: NSRange(location: range.location - 2, length: 2)) == "](" {
+                return false
+            }
+            if document.isProtectedForSmartURLPaste(range) {
+                return false
+            }
+            // If the user appended URL-continuing characters immediately before or after, the URL was edited.
+            if range.location > 0 {
+                let prev = ns.character(at: range.location - 1)
+                if isURLContinuationChar(prev) {
+                    return false
+                }
+            }
+            if NSMaxRange(range) < ns.length {
+                let next = ns.character(at: NSMaxRange(range))
+                if isURLContinuationChar(next) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        var foundRange: NSRange?
+        if isUnmodifiedBareURL(at: preferredRange) {
+            foundRange = preferredRange
+        } else {
+            var searchStart = 0
+            while searchStart < ns.length {
+                let candidate = ns.range(
+                    of: originalURL,
+                    options: [],
+                    range: NSRange(location: searchStart, length: ns.length - searchStart)
+                )
+                if candidate.location == NSNotFound { break }
+                if isUnmodifiedBareURL(at: candidate) {
+                    foundRange = candidate
+                    break
+                }
+                searchStart = NSMaxRange(candidate)
+            }
+        }
+
+        guard let targetRange = foundRange else { return nil }
+        let replacement = formatMarkdownLink(label: cleanedTitle, url: originalURL)
+        let replacementLength = (replacement as NSString).length
+        let delta = replacementLength - targetRange.length
+        let targetEnd = NSMaxRange(targetRange)
+
+        let updatedSelection: NSRange
+        if currentSelection.location == NSNotFound {
+            updatedSelection = NSRange(location: targetRange.location + replacementLength, length: 0)
+        } else if currentSelection.location >= targetEnd {
+            updatedSelection = NSRange(location: currentSelection.location + delta, length: currentSelection.length)
+        } else if NSMaxRange(currentSelection) <= targetRange.location {
+            updatedSelection = currentSelection
+        } else {
+            updatedSelection = NSRange(location: targetRange.location + replacementLength, length: 0)
+        }
+
+        return MarkdownEdit(range: targetRange, replacement: replacement, selection: updatedSelection)
+    }
+
+    private static func isURLContinuationChar(_ unit: unichar) -> Bool {
+        guard let scalar = UnicodeScalar(unit) else { return false }
+        let ch = Character(scalar)
+        if ch.isLetter || ch.isNumber { return true }
+        switch ch {
+        case "/", "?", "#", "&", "=", "%", "-", "_", "~", "+":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func encodeMarkdownDestinationURL(_ url: String) -> String {
+        let chars = Array(url)
+        var openStack: [Int] = []
+        var unbalanced = Set<Int>()
+
+        for (index, ch) in chars.enumerated() {
+            if ch == "(" {
+                openStack.append(index)
+            } else if ch == ")" {
+                if openStack.isEmpty {
+                    unbalanced.insert(index)
+                } else {
+                    openStack.removeLast()
+                }
+            }
+        }
+        for index in openStack {
+            unbalanced.insert(index)
+        }
+
+        var output = String()
+        output.reserveCapacity(url.count + unbalanced.count * 2)
+        for (index, ch) in chars.enumerated() {
+            if ch == "(" && unbalanced.contains(index) {
+                output.append("%28")
+            } else if ch == ")" && unbalanced.contains(index) {
+                output.append("%29")
+            } else if ch == "<" {
+                output.append("%3C")
+            } else if ch == ">" {
+                output.append("%3E")
+            } else {
+                output.append(ch)
+            }
+        }
+        return output
+    }
+
+    private static func extractMetaContent(in html: String, keys: Set<String>) -> String? {
+        let ns = html as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+        for tagMatch in metaTagRegex.matches(in: html, range: fullRange) {
+            let tag = ns.substring(with: tagMatch.range)
+            let tagNS = tag as NSString
+            var attrs: [String: String] = [:]
+            for attrMatch in metaAttrRegex.matches(in: tag, range: NSRange(location: 0, length: tagNS.length)) {
+                let key = tagNS.substring(with: attrMatch.range(at: 1)).lowercased()
+                let valueRange: NSRange
+                if attrMatch.range(at: 2).location != NSNotFound {
+                    valueRange = attrMatch.range(at: 2)
+                } else if attrMatch.range(at: 3).location != NSNotFound {
+                    valueRange = attrMatch.range(at: 3)
+                } else if attrMatch.range(at: 4).location != NSNotFound {
+                    valueRange = attrMatch.range(at: 4)
+                } else {
+                    continue
+                }
+                attrs[key] = tagNS.substring(with: valueRange)
+            }
+            let identifier = (attrs["property"] ?? attrs["name"])?.lowercased()
+            if let identifier, keys.contains(identifier), let content = attrs["content"] {
+                let cleaned = collapseWhitespace(decodeHTMLEntities(content))
+                if !cleaned.isEmpty {
+                    return cleaned
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func decodeHTMLEntities(_ raw: String) -> String {
+        let ns = raw as NSString
+        let matches = htmlEntityRegex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return raw }
+
+        var result = ""
+        var cursor = 0
+        for match in matches {
+            if match.range.location > cursor {
+                result.append(ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor)))
+            }
+            let token = ns.substring(with: match.range(at: 1))
+            if let decoded = decodeSingleHTMLEntity(token) {
+                result.append(decoded)
+            } else {
+                result.append(ns.substring(with: match.range))
+            }
+            cursor = NSMaxRange(match.range)
+        }
+        if cursor < ns.length {
+            result.append(ns.substring(from: cursor))
+        }
+        return result
+    }
+
+    private static func decodeSingleHTMLEntity(_ token: String) -> String? {
+        if token.hasPrefix("#x") || token.hasPrefix("#X") {
+            let hex = String(token.dropFirst(2))
+            if let value = UInt32(hex, radix: 16), let scalar = UnicodeScalar(value) {
+                return String(scalar)
+            }
+            return nil
+        }
+        if token.hasPrefix("#") {
+            let dec = String(token.dropFirst())
+            if let value = UInt32(dec, radix: 10), let scalar = UnicodeScalar(value) {
+                return String(scalar)
+            }
+            return nil
+        }
+        switch token.lowercased() {
+        case "amp": return "&"
+        case "lt": return "<"
+        case "gt": return ">"
+        case "quot": return "\""
+        case "apos": return "'"
+        case "nbsp": return " "
+        case "mdash": return "—"
+        case "ndash": return "–"
+        case "hellip": return "…"
+        case "rsquo": return "’"
+        case "lsquo": return "‘"
+        case "rdquo": return "”"
+        case "ldquo": return "“"
+        default: return nil
+        }
+    }
+
+    private static func collapseWhitespace(_ text: String) -> String {
+        let ns = text as NSString
+        let collapsed = whitespaceRunRegex.stringByReplacingMatches(
+            in: text,
+            range: NSRange(location: 0, length: ns.length),
+            withTemplate: " "
+        )
+        return collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

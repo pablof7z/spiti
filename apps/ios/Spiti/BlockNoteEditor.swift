@@ -164,6 +164,13 @@ final class BlockNoteEditorController: UIViewController,
     private var liveHighlights: [AuthoredRange] = []
     private var isProgrammaticUpdate = false
     private var isUpdatingFromLocalEdit = false
+    private var pendingURLTitleTasks: [UUID: Task<Void, Never>] = [:]
+
+    deinit {
+        for task in pendingURLTitleTasks.values {
+            task.cancel()
+        }
+    }
 
     private var imageProvider: ((String) -> UIImage?)?
     private var widgetContentProvider: ((EmbeddedWidgetBlock, Bool) -> EmbeddedWidgetContent)?
@@ -862,6 +869,7 @@ final class BlockNoteEditorController: UIViewController,
         if pathChanged {
             self.didAutoFocus = false
             self.userDidScroll = false
+            cancelPendingURLTitleTasks()
         }
 
         if isViewLoaded {
@@ -1392,6 +1400,9 @@ final class BlockNoteEditorController: UIViewController,
         textView.checklistCommand = { [weak self] in self?.toggleListKind(.checklist(false)) }
         textView.indentCommand = { [weak self] in self?.applyIndent(outdent: false) }
         textView.outdentCommand = { [weak self] in self?.applyIndent(outdent: true) }
+        textView.onSmartPaste = { [weak self] pastedText in
+            self?.handleSmartPaste(pastedText) ?? false
+        }
 
         keyboard.onBold = { [weak self] in self?.applyBold() }
         keyboard.onBullet = { [weak self] in self?.toggleListKind(.bullet) }
@@ -1435,6 +1446,66 @@ final class BlockNoteEditorController: UIViewController,
         onEdit?(updated)
         isUpdatingFromLocalEdit = false
         syncTextIfNeeded(force: true, desiredSelection: edit.selection)
+    }
+
+    private func cancelPendingURLTitleTasks() {
+        for task in pendingURLTitleTasks.values {
+            task.cancel()
+        }
+        pendingURLTitleTasks.removeAll()
+    }
+
+    private func handleSmartPaste(_ pastedText: String) -> Bool {
+        guard !isReadOnly, textView.markedTextRange == nil else { return false }
+        let currentText = textView.text ?? ""
+        let doc = presentation.isSynchronized(with: currentText)
+            ? presentation.document
+            : NoteMarkdown(currentText)
+
+        switch SmartURLPaste.decidePaste(in: doc, selection: textView.selectedRange, pastedText: pastedText) {
+        case .wrapSelection(let edit):
+            applyMarkdownEdit(edit)
+            return true
+
+        case .insertBareURL(let edit, let urlRange, let url):
+            applyMarkdownEdit(edit)
+            if SmartURLPaste.isPublicFetchableURL(url) {
+                let expectedPath = path
+                let taskID = UUID()
+                let originalURL = url.absoluteString
+                let task = Task { [weak self] in
+                    let title = await URLTitleFetcher.fetchTitle(for: url)
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        self.pendingURLTitleTasks.removeValue(forKey: taskID)
+                        guard !Task.isCancelled,
+                              !self.isReadOnly,
+                              self.path == expectedPath,
+                              self.textView.markedTextRange == nil,
+                              let title,
+                              !title.isEmpty else {
+                            return
+                        }
+                        let body = self.textView.text ?? self.latestBody
+                        guard let upgrade = SmartURLPaste.upgradeBareURLEdit(
+                            in: body,
+                            originalURL: originalURL,
+                            preferredRange: urlRange,
+                            title: title,
+                            currentSelection: self.textView.selectedRange
+                        ) else {
+                            return
+                        }
+                        self.applyMarkdownEdit(upgrade)
+                    }
+                }
+                pendingURLTitleTasks[taskID] = task
+            }
+            return true
+
+        case .passthrough:
+            return false
+        }
     }
 
     private func applyBold() {
