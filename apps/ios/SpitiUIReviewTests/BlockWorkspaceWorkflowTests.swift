@@ -1265,6 +1265,99 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testTodoHierarchyDragSwipeAndLinkedPreview() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "todo-hierarchy"
+        app.launch()
+
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let todos = app.descendants(matching: .any)["sidebar-todos"].firstMatch
+            XCTAssertTrue(todos.waitForExistence(timeout: 10))
+            todos.tap()
+        } else {
+            openTodosTab(app)
+        }
+
+        let accessibilitySize = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_LARGE_TYPE"] == "1"
+        let header = app.buttons["todos-page-header-README.md"]
+        XCTAssertTrue(header.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["todos-page-header-research.md"].exists)
+        let parent = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "todo-row-README.md-", "Research")).firstMatch
+        let sibling = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "todo-row-README.md-", "Another task")).firstMatch
+        let child = app.buttons["todo-row-research.md-0"]
+        let summary = app.staticTexts["todos-summary-footer"]
+        XCTAssertTrue(summary.label.contains("1 completed"))
+
+        XCTAssertTrue(scrollToFind(parent, in: app))
+        let parentX = parent.frame.minX
+        XCTAssertTrue(parent.label.contains("Compare three options first."))
+        capture("Todos hierarchy with linked preview", in: app)
+        XCTAssertTrue(scrollToFind(child, in: app))
+        XCTAssertGreaterThan(child.frame.minX, parentX)
+        XCTAssertEqual(child.value as? String, "Child of Research")
+
+        // At accessibility sizes there may be room for only part of the list.
+        if !accessibilitySize {
+            let reorder = app.buttons["todos-reorder"]
+            reorder.tap()
+            let reorderHandle = app.buttons["Reorder Complete Research"]
+            let siblingHandle = app.buttons["Reorder Complete Another task"]
+            XCTAssertTrue(reorderHandle.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(siblingHandle.exists)
+            let siblingTarget = siblingHandle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
+            reorderHandle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.6, thenDragTo: siblingTarget)
+            let moved = NSPredicate { _, _ in sibling.frame.minY < parent.frame.minY }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: moved, object: nil)], timeout: 5), .completed, app.debugDescription)
+            reorder.tap()
+
+            sibling.swipeLeft()
+            let remove = app.buttons["Remove"].firstMatch
+            XCTAssertTrue(remove.waitForExistence(timeout: 5), app.debugDescription)
+            remove.tap()
+            XCTAssertFalse(sibling.exists)
+            let undo = app.buttons["todos-undo-button"]
+            XCTAssertTrue(undo.waitForExistence(timeout: 5), app.debugDescription)
+            undo.tap()
+            XCTAssertTrue(sibling.waitForExistence(timeout: 5))
+        }
+
+        let parentCheck = app.buttons["Complete Research"]
+        func scrollToTap(_ element: XCUIElement) {
+            for _ in 0..<8 where !element.isHittable {
+                let below = !element.exists || element.frame.midY > app.frame.midY
+                let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.42))
+                let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.64))
+                (below ? lower : upper).press(forDuration: 0.05, thenDragTo: below ? upper : lower)
+            }
+        }
+        scrollToTap(parentCheck)
+        XCTAssertTrue(parentCheck.isHittable)
+        parentCheck.tap()
+        XCTAssertTrue(app.buttons["Reopen Research"].waitForExistence(timeout: 5))
+        XCTAssertTrue(scrollToFind(child, in: app))
+        for _ in 0..<4 where !summary.isHittable { app.swipeDown() }
+        XCTAssertTrue(summary.label.contains("2 completed"))
+
+        if accessibilitySize {
+            for _ in 0..<4 where !header.isHittable { app.swipeUp() }
+        }
+        header.tap()
+        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
+        if !accessibilitySize {
+            let text = try XCTUnwrap(app.textViews["Note text"].value as? String)
+            let first = try XCTUnwrap(text.range(of: "Another task"))
+            let second = try XCTUnwrap(text.range(of: "Research"))
+            XCTAssertLessThan(first.lowerBound, second.lowerBound)
+        }
+        let editorPreview = app.staticTexts["checklist-linked-preview"].firstMatch
+        XCTAssertTrue(scrollToFind(editorPreview, in: app))
+        XCTAssertTrue(editorPreview.label.contains("Compare three options first."))
+        capture("Linked checklist preview in the note editor", in: app)
+    }
+
+    @MainActor
     func testTodosViewGroupingFiltersSortingAndToggle() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

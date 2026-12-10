@@ -18,6 +18,7 @@ private enum UIReviewScenario: String {
     case onboarding = "onboarding"
     case linkedSettings = "linked-settings"
     case todosShowcase = "todos-showcase"
+    case todoHierarchy = "todo-hierarchy"
     case fileCardsShowcase = "file-cards-showcase"
     case unifiedHomeShowcase = "unified-home-showcase"
     case changesShowcase = "changes-showcase"
@@ -384,6 +385,7 @@ struct SpitiApp: App {
                 || scenario == .saveFailure
                 || scenario == .linkedSettings
                 || scenario == .todosShowcase
+                || scenario == .todoHierarchy
                 || scenario == .fileCardsShowcase
                 || scenario == .unifiedHomeShowcase
                 || scenario == .changesShowcase
@@ -418,6 +420,19 @@ struct SpitiApp: App {
                 - [x] Pack shirts
                 - [ ] Pack socks
                   - [ ] Find wool socks
+                """)
+            }
+            if reviewScenario == .todoHierarchy, store.paths.isEmpty {
+                store.edit("README.md", text: """
+                # Projects
+                - [ ] [Research](research.md)
+                - [ ] Another task
+                - [x] Already done
+                """)
+                store.edit("research.md", text: """
+                # Research
+                Compare **three** options first.
+                - [ ] Thing 1.2
                 """)
             }
             if reviewScenario == .todosShowcase, store.paths.isEmpty {

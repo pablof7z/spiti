@@ -13,6 +13,10 @@ struct WorkspaceTodoItem: Equatable, Identifiable, Hashable {
     let mentionedMemberIDs: [UUID]
     let effectiveMemberIDs: Set<UUID>
     let mentionedFallbackNames: [String]
+    var isChecked = false
+    var parentID: String?
+    var siblingGroup = ""
+    var linkTarget: String?
 }
 
 struct WorkspaceTodoPageGroup: Equatable, Identifiable, Hashable {
@@ -29,6 +33,10 @@ struct WorkspaceTodoPageGroup: Equatable, Identifiable, Hashable {
     let assignedToFallbackName: String?
     let frontmatterProperties: [String: String]
     let items: [WorkspaceTodoItem]
+    var completedItems: [WorkspaceTodoItem] = []
+    var allItems: [WorkspaceTodoItem] {
+        (items + completedItems).sorted { $0.lineLocation < $1.lineLocation }
+    }
 
     var id: String { pagePath }
 
@@ -99,7 +107,8 @@ struct WorkspaceTodoSnapshot: Equatable {
         facets: .empty
     )
 
-    let groups: [WorkspaceTodoPageGroup]
+    let sourceGroups: [WorkspaceTodoPageGroup]
+    var groups: [WorkspaceTodoPageGroup] { sourceGroups.filter { !$0.items.isEmpty } }
     let totalOpenCount: Int
     let facets: WorkspaceFilterFacets
 
@@ -114,7 +123,7 @@ struct WorkspaceTodoSnapshot: Equatable {
         totalOpenCount: Int,
         facets: WorkspaceFilterFacets
     ) {
-        self.groups = groups
+        self.sourceGroups = groups
         self.totalOpenCount = totalOpenCount
         self.facets = facets
     }
@@ -144,6 +153,7 @@ struct WorkspaceTodoSnapshot: Equatable {
     func filteredAndSorted(
         filter: WorkspaceFilterState,
         sort: TodoSortOption,
+        includeCompleted: Bool = false,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> [WorkspaceTodoPageGroup] {
@@ -152,7 +162,7 @@ struct WorkspaceTodoSnapshot: Equatable {
         var matchedGroups: [WorkspaceTodoPageGroup] = []
         matchedGroups.reserveCapacity(groups.count)
 
-        for group in groups {
+        for group in includeCompleted ? sourceGroups : groups {
             guard WorkspaceFilterMatcher.matchesScope(
                 isContact: group.isContact,
                 topLevelFolder: group.topLevelFolder,
@@ -191,7 +201,7 @@ struct WorkspaceTodoSnapshot: Equatable {
                     typoFields: pageTypoFields
                 )
 
-            let filteredItems = group.items.filter { item in
+            let filteredItems = (includeCompleted ? group.allItems : group.items).filter { item in
                 guard WorkspaceFilterMatcher.matchesTags(effectiveTags: item.effectiveTags, prepared: prepared) else {
                     return false
                 }
@@ -235,7 +245,7 @@ struct WorkspaceTodoSnapshot: Equatable {
         return sortGroups(matchedGroups, by: sort)
     }
 
-    private func sortGroups(_ groups: [WorkspaceTodoPageGroup], by option: TodoSortOption) -> [WorkspaceTodoPageGroup] {
+    func sortGroups(_ groups: [WorkspaceTodoPageGroup], by option: TodoSortOption, openCounts: [String: Int] = [:]) -> [WorkspaceTodoPageGroup] {
         groups.sorted { lhs, rhs in
             switch option {
             case .mostRecent:
@@ -259,7 +269,9 @@ struct WorkspaceTodoSnapshot: Equatable {
             case .pageName:
                 return compareTitleThenPath(lhs, rhs)
             case .mostTodos:
-                if lhs.items.count != rhs.items.count { return lhs.items.count > rhs.items.count }
+                let lhsOpen = openCounts[lhs.pagePath] ?? lhs.items.count { !$0.isChecked }
+                let rhsOpen = openCounts[rhs.pagePath] ?? rhs.items.count { !$0.isChecked }
+                if lhsOpen != rhsOpen { return lhsOpen > rhsOpen }
                 if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
                 return compareTitleThenPath(lhs, rhs)
             }
@@ -284,10 +296,12 @@ enum WorkspaceTodoExtractor {
         let metadata = pageMetadata ?? WorkspacePageFilterMetadata.extract(summary: summary, document: document)
         var fallbackNames = metadata.fallbackNames
         var items: [WorkspaceTodoItem] = []
-        var occurrence = 0
+        var completedItems: [WorkspaceTodoItem] = []
+        let structure = MarkdownBlocks.ListStructure(blocks: metadata.blocks)
+        var knownChecklists: [Int: String] = [:]
 
-        for block in metadata.blocks {
-            guard case .checklist(let checked, let indentLevel) = block.kind, !checked else {
+        for (index, block) in metadata.blocks.enumerated() {
+            guard case .checklist(let checked, let indentLevel) = block.kind else {
                 continue
             }
 
@@ -323,11 +337,17 @@ enum WorkspaceTodoExtractor {
                 effectiveMemberIDs.insert(assignedID)
             }
 
-            items.append(WorkspaceTodoItem(
-                id: "\(summary.path)#\(block.rawRange.location)",
+            let id = "\(summary.path)#\(block.rawRange.location)"
+            var parent = structure.parents[index]
+            while let ancestor = parent, knownChecklists[ancestor] == nil {
+                parent = structure.parents[ancestor]
+            }
+            knownChecklists[index] = id
+            let item = WorkspaceTodoItem(
+                id: id,
                 pagePath: summary.path,
                 lineLocation: block.rawRange.location,
-                occurrenceIndex: occurrence,
+                occurrenceIndex: checked ? completedItems.count : items.count,
                 indentLevel: indentLevel,
                 rawLineText: block.rawText,
                 displayText: display,
@@ -335,12 +355,16 @@ enum WorkspaceTodoExtractor {
                 effectiveTags: effectiveTags,
                 mentionedMemberIDs: mentionedIDs,
                 effectiveMemberIDs: effectiveMemberIDs,
-                mentionedFallbackNames: mentionedNames
-            ))
-            occurrence += 1
+                mentionedFallbackNames: mentionedNames,
+                isChecked: checked,
+                parentID: parent.flatMap { knownChecklists[$0] },
+                siblingGroup: structure.siblingGroup(at: index),
+                linkTarget: block.linkTarget
+            )
+            if checked { completedItems.append(item) } else { items.append(item) }
         }
 
-        guard !items.isEmpty else { return nil }
+        guard !items.isEmpty || !completedItems.isEmpty else { return nil }
 
         let group = WorkspaceTodoPageGroup(
             pagePath: summary.path,
@@ -355,7 +379,8 @@ enum WorkspaceTodoExtractor {
             assignedToMemberID: metadata.assignedToMemberID,
             assignedToFallbackName: metadata.assignedToFallbackName,
             frontmatterProperties: metadata.frontmatterProperties,
-            items: items
+            items: items,
+            completedItems: completedItems
         )
         return (group, fallbackNames)
     }
@@ -375,12 +400,12 @@ enum WorkspaceTodoExtractor {
             pageOptions.append(WorkspaceFilterPageOption(
                 path: group.pagePath,
                 title: group.title,
-                count: group.items.count
+                count: group.allItems.count
             ))
             if !group.isContact, let folder = group.topLevelFolder {
                 folderSet.insert(folder)
             }
-            for item in group.items {
+            for item in group.allItems {
                 for tag in item.effectiveTags {
                     tagCounts[tag, default: 0] += 1
                 }
@@ -414,5 +439,129 @@ enum WorkspaceTodoExtractor {
 
     static func cleanDisplayText(from rawContent: String) -> String {
         NoteSummary.plainLine(from: Substring(rawContent))
+    }
+}
+
+struct WorkspaceTodoOutline {
+    struct Row: Identifiable {
+        let item: WorkspaceTodoItem
+        let depth: Int
+        let parentTitle: String?
+        let parentID: String?
+        let linkedNote: WorkspaceEntrySummary?
+
+        var id: String { item.id }
+    }
+
+    struct Section: Identifiable {
+        let page: WorkspaceTodoPageGroup
+        let rows: [Row]
+        let openCount: Int
+        let completedCount: Int
+
+        var id: String { page.pagePath }
+    }
+
+    let sections: [Section]
+    let openCount: Int
+    let completedCount: Int
+}
+
+extension WorkspaceIndex {
+    func checklistLinkedNote(_ target: String?, from path: String) -> WorkspaceEntrySummary? {
+        guard let target, let resolved = WorkspacePath.resolveLink(target, from: path),
+              let note = entry(forPath: resolved), note.path != path else { return nil }
+        return note
+    }
+
+    static func checklistPreview(for note: WorkspaceEntrySummary?, itemTitle: String) -> String? {
+        guard let note, let preview = note.checklistPreview else { return nil }
+        let lines = preview.split(separator: "\n")
+        if lines.first.map(String.init) == itemTitle {
+            let remainder = lines.dropFirst().joined(separator: "\n")
+            return remainder.isEmpty ? nil : remainder
+        }
+        return preview
+    }
+
+    func todoOutline(filter: WorkspaceFilterState, sort: TodoSortOption) -> WorkspaceTodoOutline {
+        let pages = todos.sourceGroups
+        let items = pages.flatMap(\.allItems)
+        let itemsByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        let pagesByPath = Dictionary(uniqueKeysWithValues: pages.map { ($0.pagePath, $0) })
+        let linkedNotes = items.reduce(into: [String: WorkspaceEntrySummary]()) { links, item in
+            links[item.id] = checklistLinkedNote(item.linkTarget, from: item.pagePath)
+        }
+        let rootsByFile = Dictionary(grouping: items.filter { $0.parentID == nil }, by: \.pagePath)
+        var parentByID = items.reduce(into: [String: String]()) { $0[$1.id] = $1.parentID }
+
+        // A linked file has one display parent. Prefer the link in its owning companion tree.
+        let candidates = items.filter { linkedNotes[$0.id] != nil }.sorted { lhs, rhs in
+            func companionDepth(_ item: WorkspaceTodoItem) -> Int {
+                let directory = WorkspacePath.companionDirectory(for: item.pagePath)
+                let target = linkedNotes[item.id]?.path.lowercased() ?? ""
+                if directory.isEmpty { return 0 }
+                return target.hasPrefix(directory.lowercased() + "/") ? directory.count : -1
+            }
+            let lhsDepth = companionDepth(lhs)
+            let rhsDepth = companionDepth(rhs)
+            if lhsDepth != rhsDepth { return lhsDepth > rhsDepth }
+            if lhs.pagePath != rhs.pagePath { return lhs.pagePath < rhs.pagePath }
+            return lhs.lineLocation < rhs.lineLocation
+        }
+        var assignedFiles = Set<String>()
+        for item in candidates {
+            guard let target = linkedNotes[item.id]?.path,
+                  !assignedFiles.contains(target), let roots = rootsByFile[target] else { continue }
+            var node: WorkspaceTodoItem? = item
+            while let current = node, current.pagePath != target {
+                node = parentByID[current.id].flatMap { itemsByID[$0] }
+            }
+            guard node == nil else { continue }
+            assignedFiles.insert(target)
+            for root in roots { parentByID[root.id] = item.id }
+        }
+
+        let matches = todos.filteredAndSorted(filter: filter, sort: sort, includeCompleted: true)
+            .flatMap(\.items)
+        let open = matches.filter { !$0.isChecked }
+        var visible = Set<String>()
+        var openByFile: [String: Int] = [:]
+        var completedByFile: [String: Int] = [:]
+        for item in matches {
+            var root = item
+            if !item.isChecked { visible.insert(root.id) }
+            while let parent = parentByID[root.id].flatMap({ itemsByID[$0] }) {
+                root = parent
+                if !item.isChecked { visible.insert(root.id) }
+            }
+            if item.isChecked {
+                completedByFile[root.pagePath, default: 0] += 1
+            } else {
+                openByFile[root.pagePath, default: 0] += 1
+            }
+        }
+
+        let shown = items.filter { visible.contains($0.id) }
+        let children = Dictionary(grouping: shown.filter { parentByID[$0.id] != nil }) {
+            parentByID[$0.id]
+        }
+        let roots = Dictionary(grouping: shown.filter { parentByID[$0.id] == nil }, by: \.pagePath)
+        let orderedPages = todos.sortGroups(openByFile.keys.compactMap { pagesByPath[$0] }, by: sort, openCounts: openByFile)
+        let sections = orderedPages.map { page -> WorkspaceTodoOutline.Section in
+            let path = page.pagePath
+            var rows: [WorkspaceTodoOutline.Row] = []
+            func append(_ item: WorkspaceTodoItem, depth: Int, parentTitle: String?) {
+                rows.append(.init(item: item, depth: depth, parentTitle: parentTitle,
+                                  parentID: parentByID[item.id], linkedNote: linkedNotes[item.id]))
+                for child in children[item.id] ?? [] {
+                    append(child, depth: depth + 1, parentTitle: item.displayText)
+                }
+            }
+            for item in roots[path] ?? [] { append(item, depth: 0, parentTitle: nil) }
+            return .init(page: page, rows: rows, openCount: openByFile[path, default: 0],
+                         completedCount: completedByFile[path, default: 0])
+        }
+        return .init(sections: sections, openCount: open.count, completedCount: matches.count - open.count)
     }
 }

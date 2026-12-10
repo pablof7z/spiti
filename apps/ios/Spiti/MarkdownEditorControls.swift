@@ -183,6 +183,16 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         let isBare: Bool
     }
 
+    struct ChecklistPreview: Equatable {
+        let line: NSRange
+        let text: String
+        let inset: CGFloat
+        let height: CGFloat
+    }
+
+    private(set) var checklistPreviews: [ChecklistPreview] = []
+    private var lastChecklistPreviewText: [Int: String] = [:]
+
     private(set) var document = NoteMarkdown("")
     private(set) var linkSpans: [LinkSpan] = []
     private(set) var todoLinkSpans: [TodoLinkSpan] = []
@@ -309,6 +319,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         sourcePath: String,
         focusedListLine: Int?,
         iconsByPath: [String: String] = [:],
+        checklistPreviewText: [Int: String] = [:],
         assetTick: Int = 0,
         imageProvider: ((String) -> UIImage?)? = nil,
         isOutlineMode: Bool = false,
@@ -354,12 +365,16 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         let widgetHeightsChanged = lastWidgetHeights != widgetHeights
         let titleLayoutChanged = abs(lastTitleLeadingIndent - titleLeadingIndent) > 0.5
             || abs(lastTitleBottomSpacing - titleBottomSpacing) > 0.5
-        guard changed || fontChanged || lastFocusedListLine != focusedListLine || lastSourcePath != sourcePath || lastAssetTick != assetTick || lastIconsByPath != iconsByPath || lastIsOutlineMode != isOutlineMode || lastEditingWidgetLocation != editingWidgetLocation || lastEditingTodoLinkLocation != editingTodoLinkLocation || widgetHeightsChanged || titleLayoutChanged || needsImageLayout(in: textView) else {
+        let previewsChanged = lastChecklistPreviewText != checklistPreviewText
+            || (!checklistPreviewText.isEmpty && lastLayoutWidth != availableWidth)
+        guard changed || fontChanged || previewsChanged || lastFocusedListLine != focusedListLine || lastSourcePath != sourcePath || lastAssetTick != assetTick || lastIconsByPath != iconsByPath || lastIsOutlineMode != isOutlineMode || lastEditingWidgetLocation != editingWidgetLocation || lastEditingTodoLinkLocation != editingTodoLinkLocation || widgetHeightsChanged || titleLayoutChanged || needsImageLayout(in: textView) else {
             updateTypingAttributes(in: textView, bodyFont: font, titleFont: titleFont)
             return
         }
         if changed { document = NoteMarkdown(text) }
         lastFont = font
+        lastChecklistPreviewText = checklistPreviewText
+        checklistPreviews = []
         lastFocusedListLine = focusedListLine
         lastSourcePath = sourcePath
         lastAssetTick = assetTick
@@ -641,6 +656,18 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
                 case .bullet, .checklist:
                     let gutter = Self.gutterWidth(for: item.kind, font: font)
                     paragraph.headIndent = indent + gutter
+                    if let preview = checklistPreviewText[item.line.location] {
+                        let previewFont = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: textView.traitCollection)
+                        let width = max(1, availableWidth - paragraph.headIndent)
+                        let measured = (preview as NSString).boundingRect(
+                            with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                            options: [.usesLineFragmentOrigin, .usesFontLeading],
+                            attributes: [.font: previewFont], context: nil
+                        )
+                        let height = ceil(min(previewFont.lineHeight * 2, max(previewFont.lineHeight, measured.height)))
+                        paragraph.paragraphSpacing += height + 4
+                        checklistPreviews.append(.init(line: item.content, text: preview, inset: paragraph.headIndent, height: height))
+                    }
                     storage.addAttribute(.paragraphStyle, value: paragraph, range: item.line)
                     let fullPrefixRange = NSRange(location: item.line.location, length: NSMaxRange(item.prefix) - item.line.location)
                     storage.addAttribute(.foregroundColor, value: UIColor.clear, range: fullPrefixRange)

@@ -886,6 +886,58 @@ final class WorkspaceStore: ObservableObject {
         return "\(prefix)\(candidateStem).md"
     }
 
+    struct TodoBranchEdit {
+        let path: String
+        let previous: String
+        let updated: String
+    }
+
+    enum TodoBranchAction {
+        case remove
+        case move(to: WorkspaceTodoItem)
+        case toggle
+    }
+
+    func editTodoBranch(
+        _ item: WorkspaceTodoItem,
+        action: TodoBranchAction = .remove,
+        expectedSource: String
+    ) -> TodoBranchEdit? {
+        let path = item.pagePath
+        guard exists(path), !folderUnavailable, !didFailSave(path),
+              text(for: path).utf16.elementsEqual(expectedSource.utf16) else { return nil }
+        let doc = NoteDocument(expectedSource)
+        guard !doc.isLocked else { return nil }
+        let blocks = MarkdownBlocks.parse(doc.body)
+        func locate(_ item: WorkspaceTodoItem) -> Int? {
+            guard item.pagePath == path else { return nil }
+            return blocks.firstIndex { $0.isChecklist && $0.rawRange.location == item.lineLocation && $0.rawText == item.rawLineText }
+        }
+        guard let from = locate(item) else { return nil }
+
+        let body: String?
+        switch action {
+        case .toggle:
+            body = MarkdownBlocks.toggleChecklist(in: doc.body, block: blocks[from])
+        case .remove:
+            body = MarkdownBlocks.editChecklistBranch(in: doc.body, blocks: blocks, from: from, to: nil)
+        case .move(let target):
+            guard let to = locate(target) else { return nil }
+            body = MarkdownBlocks.editChecklistBranch(in: doc.body, blocks: blocks, from: from, to: to)
+        }
+        guard let body, body != doc.body else { return nil }
+        let updated = doc.replacingBody(with: body)
+        edit(path, text: updated)
+        return TodoBranchEdit(path: path, previous: expectedSource, updated: updated)
+    }
+
+    func undoTodoBranch(_ branch: TodoBranchEdit) -> Bool {
+        guard exists(branch.path), !folderUnavailable, !didFailSave(branch.path),
+              text(for: branch.path).utf16.elementsEqual(branch.updated.utf16) else { return false }
+        edit(branch.path, text: branch.previous)
+        return true
+    }
+
     @discardableResult
     func setTodoChecked(
         pagePath rawPath: String,

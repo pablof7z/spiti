@@ -898,6 +898,7 @@ struct WorkspaceDocumentScreen: View {
             localCollaboratorColor: CollaboratorColor.forName(store.displayName.isEmpty ? "Me" : store.displayName),
             directoryCards: directoryCards,
             linkIcons: store.index.iconsByPath,
+            linkedChecklistNote: { store.index.checklistLinkedNote($0, from: effectivePath) },
             workspaceRevisionTick: store.revisionTick,
             pageIcon: document.icon,
             showsProperties: !isDraft && showsProperties && (!isLocked || isContact),

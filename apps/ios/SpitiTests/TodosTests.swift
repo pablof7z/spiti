@@ -266,6 +266,70 @@ final class TodosTests: XCTestCase {
         XCTAssertEqual(index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar).count, 3)
     }
 
+    func testHierarchyKeepsCheckedLinkedParentAndCountsOnce() throws {
+        let files = [
+            "projects.md": "# Projects\n- [x] [Research](projects/research.md)\n- [ ] Other",
+            "projects/research.md": "# Research\n**Compare options** first.\n- [ ] Thing 1.2\n  - [ ] Detail",
+            "other.md": "# Other\n- [x] Done here",
+        ]
+        let index = WorkspaceIndex.build(
+            paths: files.keys.sorted(),
+            textForPath: { files[$0] ?? "" },
+            modifiedAtForPath: { _ in .distantPast }
+        )
+        let outline = index.todoOutline(filter: .init(), sort: .pageName)
+        XCTAssertEqual(outline.completedCount, 2)
+        XCTAssertEqual(outline.sections.map(\.page.pagePath), ["projects.md"])
+        XCTAssertEqual(outline.sections.first?.completedCount, 1)
+        let rows = try XCTUnwrap(outline.sections.first?.rows)
+        XCTAssertEqual(rows.map(\.item.displayText), ["Research", "Thing 1.2", "Detail", "Other"])
+        XCTAssertEqual(rows.map(\.depth), [0, 1, 2, 0])
+        XCTAssertTrue(rows[0].item.isChecked)
+        XCTAssertEqual(rows[1].parentTitle, "Research")
+        let linked = index.checklistLinkedNote("projects/research.md", from: "projects.md")
+        XCTAssertEqual(WorkspaceIndex.checklistPreview(for: linked, itemTitle: "Research"), "Compare options first.")
+
+        let filtered = index.todoOutline(filter: .init(searchQuery: "Thing 1.2"), sort: .pageName)
+        XCTAssertEqual(filtered.completedCount, 0)
+        XCTAssertEqual(filtered.openCount, 1)
+        XCTAssertEqual(filtered.sections.first?.rows.map(\.item.displayText), ["Research", "Thing 1.2"])
+    }
+
+    @MainActor
+    func testStructuralEditPreservesBranchAndUndoRejectsNewerSource() throws {
+        let store = try makeTempStore()
+        let path = "list.md"
+        let source = "# List\n- [ ] First\n  Additional prose\n  - [ ] Child\n- [ ] Second"
+        store.edit(path, text: source)
+        let items = try XCTUnwrap(store.index.todos.groups.first?.items)
+        XCTAssertNil(store.editTodoBranch(items[0], action: .move(to: items[1]), expectedSource: source))
+        let moved = try XCTUnwrap(store.editTodoBranch(items[0], action: .move(to: items[2]), expectedSource: source))
+        XCTAssertEqual(store.text(for: path), "# List\n- [ ] Second\n- [ ] First\n  Additional prose\n  - [ ] Child")
+        XCTAssertTrue(store.undoTodoBranch(moved))
+        XCTAssertEqual(store.text(for: path), source)
+        let removed = try XCTUnwrap(store.editTodoBranch(items[0], expectedSource: source))
+        XCTAssertEqual(store.text(for: path), "# List\n- [ ] Second")
+        store.edit(path, text: "# List\n- [ ] Changed")
+        XCTAssertFalse(store.undoTodoBranch(removed))
+        XCTAssertEqual(store.text(for: path), "# List\n- [ ] Changed")
+        XCTAssertNil(store.editTodoBranch(items[0], expectedSource: source))
+    }
+
+    @MainActor
+    func testLockedTodoBranchAndSwipeRemovalLeaveLinkedNoteIntact() throws {
+        let store = try makeTempStore()
+        let locked = "---\nlock: true\n---\n# List\n- [ ] [Child](child.md)"
+        let unlocked = "# List\n- [ ] [Child](child.md)"
+        store.edit("child.md", text: "# Child\nKeep this text.")
+        store.edit("list.md", text: locked)
+        let lockedItem = try XCTUnwrap(store.index.todos.groups.first?.items.first)
+        XCTAssertNil(store.editTodoBranch(lockedItem, expectedSource: locked))
+        store.edit("list.md", text: unlocked)
+        let item = try XCTUnwrap(store.index.todos.groups.first?.items.first)
+        XCTAssertNotNil(store.editTodoBranch(item, expectedSource: unlocked))
+        XCTAssertEqual(store.text(for: "child.md"), "# Child\nKeep this text.")
+    }
+
     @MainActor
     func testDirectToggleDuplicateLineSafetyRelocationAndUndoPreserveFrontmatter() throws {
         let store = try makeTempStore()

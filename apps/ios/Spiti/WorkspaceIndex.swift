@@ -23,6 +23,7 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     let directoryLabel: String?
     let icon: String?
     let isPinned: Bool
+    var checklistPreview: String?
 
     var id: String { path }
 
@@ -161,7 +162,7 @@ struct WorkspaceIndex {
                 }
             }
 
-            let summary = WorkspaceEntrySummary(
+            var summary = WorkspaceEntrySummary(
                 path: path,
                 title: title,
                 preview: preview,
@@ -177,9 +178,17 @@ struct WorkspaceIndex {
                 icon: document.icon,
                 isPinned: document.isPinned
             )
-            summaries.append(summary)
-
             let pageMetadata = WorkspacePageFilterMetadata.extract(summary: summary, document: document)
+            let previewBody = pageMetadata.blocks.filter { !$0.isChecklist }.map(\.rawText).joined(separator: "\n")
+            let explicitTitle: String?
+            if let first = pageMetadata.blocks.first(where: { !$0.rawText.trimmingCharacters(in: .whitespaces).isEmpty }),
+               case .heading(_, let isImplicit) = first.kind, !isImplicit {
+                explicitTitle = noteSummary.title
+            } else {
+                explicitTitle = nil
+            }
+            summary.checklistPreview = Self.twoLinePreview(from: previewBody, omittingTitle: explicitTitle)
+            summaries.append(summary)
 
             if let extracted = WorkspaceTodoExtractor.extractPageGroup(
                 summary: summary,

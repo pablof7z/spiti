@@ -659,3 +659,75 @@ enum MarkdownBlocks {
         return cols / 2
     }
 }
+
+extension MarkdownBlocks {
+    /// Structural ranges use source columns so mixed indentation and continuation text
+    /// stay with the same list item through a move or removal.
+    struct ListStructure {
+        private(set) var parents: [Int: Int] = [:]
+        private var runs: [Int: Int] = [:]
+        private var ends: [Int: Int] = [:]
+        private var columns: [Int: Int] = [:]
+
+        init(blocks: [MarkdownBlock]) {
+            var stack: [Int] = []
+            var run = 0
+            for (index, block) in blocks.enumerated() {
+                let indent = block.rawText.prefix { $0 == " " || $0 == "\t" }
+                let column = indent.reduce(0) { $0 + ($1 == "\t" ? 2 : 1) }
+                if indent.count == block.rawText.count { continue }
+
+                while let last = stack.last, column <= columns[last, default: 0] {
+                    stack.removeLast()
+                }
+                if !block.isListItem && stack.isEmpty { run += 1 }
+                for ancestor in stack { ends[ancestor] = index }
+                if block.isListItem {
+                    parents[index] = stack.last
+                    runs[index] = run
+                    columns[index] = column
+                    ends[index] = index
+                    stack.append(index)
+                }
+            }
+        }
+
+        func areSiblings(_ lhs: Int, _ rhs: Int) -> Bool {
+            lhs != rhs && parents[lhs] == parents[rhs] && runs[lhs] == runs[rhs]
+                && columns[lhs] == columns[rhs]
+        }
+
+        func siblingGroup(at index: Int) -> String {
+            "\(runs[index, default: 0]):\(parents[index] ?? -1):\(columns[index, default: 0])"
+        }
+
+        func end(of index: Int) -> Int { ends[index] ?? index }
+    }
+
+    static func editChecklistBranch(
+        in body: String, blocks: [MarkdownBlock], from: Int, to destination: Int?
+    ) -> String? {
+        let structure = ListStructure(blocks: blocks)
+        let text = body as NSString
+        let start = blocks[from].rawRange.location
+        let end = NSMaxRange(blocks[structure.end(of: from)].rawRange)
+        let after = NSMaxRange(blocks[structure.end(of: from)].lineRange)
+        if let to = destination {
+            guard structure.areSiblings(from, to) else { return nil }
+            let branch = text.substring(with: NSRange(location: start, length: end - start))
+            if from < to {
+                let separator = text.substring(with: NSRange(location: end, length: after - end))
+                let targetEnd = NSMaxRange(blocks[structure.end(of: to)].rawRange)
+                let crossedText = text.substring(with: NSRange(location: after, length: targetEnd - after))
+                return text.replacingCharacters(in: NSRange(location: start, length: targetEnd - start), with: crossedText + separator + branch)
+            }
+            let targetStart = blocks[to].rawRange.location
+            // The preceding block owns the line ending that separates it from this branch.
+            let previousEnd = NSMaxRange(blocks[from - 1].rawRange)
+            let separator = text.substring(with: NSRange(location: previousEnd, length: start - previousEnd))
+            let crossedText = text.substring(with: NSRange(location: targetStart, length: previousEnd - targetStart))
+            return text.replacingCharacters(in: NSRange(location: targetStart, length: end - targetStart), with: branch + separator + crossedText)
+        }
+        return text.replacingCharacters(in: NSRange(location: start, length: after - start), with: "")
+    }
+}
