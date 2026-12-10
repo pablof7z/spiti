@@ -5,8 +5,12 @@ struct TodosView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let launch: TodoViewLaunch
+    let activeScope: WorkspaceScope
     let onOpenPage: (String) -> Void
+    let onOpenSubNote: ((PendingSubNote) -> Void)?
     let onJumpToNotes: () -> Void
+    let onOpenTreeSheet: (() -> Void)?
+    let scopeHeaderTitle: (title: String, isFilenameFallback: Bool)?
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -30,19 +34,32 @@ struct TodosView: View {
     @State private var staleAction = false
     @State private var editMode: EditMode = .inactive
     @State private var undoDismissTask: Task<Void, Never>?
+    @State private var sessionCompletedIDs: Set<String> = []
+    @State private var showingHiddenCompleted = false
+    @State private var quickAddPagePath: String?
+    @State private var quickAddText = ""
+    @FocusState private var quickAddFocusedPath: String?
 
     init(
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
         launch: TodoViewLaunch = .unfiltered,
+        activeScope: WorkspaceScope = .home,
         onOpenPage: @escaping (String) -> Void,
-        onJumpToNotes: @escaping () -> Void
+        onOpenSubNote: ((PendingSubNote) -> Void)? = nil,
+        onJumpToNotes: @escaping () -> Void,
+        onOpenTreeSheet: (() -> Void)? = nil,
+        scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil
     ) {
         self.store = store
         self.sync = sync
         self.launch = launch
+        self.activeScope = activeScope
         self.onOpenPage = onOpenPage
+        self.onOpenSubNote = onOpenSubNote
         self.onJumpToNotes = onJumpToNotes
+        self.onOpenTreeSheet = onOpenTreeSheet
+        self.scopeHeaderTitle = scopeHeaderTitle
         _filter = State(initialValue: launch.initialFilter)
         _sortOption = State(initialValue: launch.initialSort ?? Self.loadInitialSortOption())
     }
@@ -72,13 +89,26 @@ struct TodosView: View {
     var body: some View {
         let _ = store.revisionTick
         let snapshot = store.index.todos
-        let outline = store.index.todoOutline(filter: filter, sort: sortOption)
+        let outline = store.index.todoOutline(
+            filter: filter,
+            sort: sortOption,
+            scope: activeScope,
+            sessionCompletedIDs: sessionCompletedIDs,
+            includeHiddenCompleted: showingHiddenCompleted
+        )
+        let scopedTotalOpenCount = filter.hasAnyFilter
+            ? store.index.todoOutline(filter: .init(), sort: sortOption, scope: activeScope).openCount
+            : outline.openCount
         let currentMember = store.roster?.currentMember
         let personChoices = WorkspaceFilterHelpers.availablePersonChoices(
             roster: store.roster,
             facets: snapshot.facets
         )
         let showsPersonFilter = store.roster != nil || !snapshot.facets.mentionedMemberIDs.isEmpty
+        let resolvedScopeHeader = scopeHeaderTitle ?? activeScope.headerTitle(
+            in: store.index,
+            textForPath: { store.text(for: $0) }
+        )
 
         List {
             if store.folderUnavailable || sync.status == .approvalRequired {
@@ -123,6 +153,7 @@ struct TodosView: View {
             activeFiltersSection(
                 snapshot: snapshot,
                 outline: outline,
+                scopedTotalOpenCount: scopedTotalOpenCount,
                 personChoices: personChoices
             )
 
@@ -134,7 +165,7 @@ struct TodosView: View {
                         } description: {
                             Text("Unchecked checkboxes from your notes and contacts will appear here.")
                         } actions: {
-                            Button("Open Home", action: onJumpToNotes)
+                            Button("Open Notes", action: onJumpToNotes)
                                 .buttonStyle(.borderedProminent)
                                 .accessibilityIdentifier("todos-empty-open-notes")
                         }
@@ -152,21 +183,69 @@ struct TodosView: View {
                 }
             } else {
                 ForEach(outline.sections) { section in
-                    let sources = Set(section.rows.map(\.item.pagePath)).reduce(into: [String: String]()) {
-                        $0[$1] = store.text(for: $1)
-                    }
+                    let sources = Set((section.rows + section.recentlyCompletedRows).map(\.item.pagePath))
+                        .reduce(into: [String: String]()) {
+                            $0[$1] = store.text(for: $1)
+                        }
+                    let sectionEditable = !store.folderUnavailable
+                        && !NoteDocument(store.text(for: section.page.pagePath)).isLocked
+                        && !store.didFailSave(section.page.pagePath)
                     Section {
                         if typeSize.isAccessibilitySize { pageSectionHeader(section) }
                         ForEach(section.rows) { row in
                             todoRow(row, in: section)
                         }
                         .onMove { moveRows(in: section, from: $0, to: $1, sources: sources) }
+                        ForEach(section.recentlyCompletedRows) { row in
+                            todoRow(row, in: section, isRecentlyCompleted: true)
+                        }
+                        if sectionEditable {
+                            quickAddRow(for: section)
+                        }
                     } header: {
                         if !typeSize.isAccessibilitySize { pageSectionHeader(section) }
                     }
                 }
             }
+
+            if outline.hiddenCompletedCount > 0 {
+                Section {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                            showingHiddenCompleted.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: showingHiddenCompleted ? "chevron.down" : "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Color(.secondaryLabel))
+                                .accessibilityHidden(true)
+                            Text(
+                                showingHiddenCompleted
+                                    ? "Hide completed"
+                                    : "Show \(outline.hiddenCompletedCount) completed"
+                            )
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Color(.secondaryLabel))
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .deleteDisabled(true)
+                    .moveDisabled(true)
+                    .accessibilityIdentifier("todos-toggle-completed-button")
+
+                    if showingHiddenCompleted {
+                        ForEach(outline.hiddenCompletedRows) { row in
+                            hiddenCompletedRow(row)
+                        }
+                    }
+                }
+            }
         }
+        .id(activeScope.rootPath)
         .listStyle(.plain)
         .environment(\.editMode, $editMode)
         .alert("Checklist changed", isPresented: $staleAction) {
@@ -174,8 +253,8 @@ struct TodosView: View {
         } message: {
             Text("Review the current checklist and try again.")
         }
-        .navigationTitle(launch.resolvedTitle)
-        .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .large)
+        .navigationTitle(onOpenTreeSheet != nil ? "" : launch.resolvedTitle)
+        .navigationBarTitleDisplayMode((horizontalSizeClass == .regular || onOpenTreeSheet != nil) ? .inline : .large)
         .onAppear {
             if !didResolveLaunchPerson {
                 didResolveLaunchPerson = true
@@ -187,12 +266,34 @@ struct TodosView: View {
                 )
             }
         }
+        .onChange(of: activeScope) { _, _ in
+            sessionCompletedIDs.removeAll()
+            showingHiddenCompleted = false
+            quickAddPagePath = nil
+            quickAddText = ""
+            quickAddFocusedPath = nil
+        }
+        .onChange(of: quickAddFocusedPath) { _, focused in
+            if let active = quickAddPagePath, focused != active {
+                quickAddPagePath = nil
+                quickAddText = ""
+            }
+        }
         .searchable(
             text: $filter.searchQuery,
             placement: horizontalSizeClass == .regular ? .toolbar : .automatic,
             prompt: "Search todos"
         )
         .toolbar {
+            if let onOpenTreeSheet {
+                ToolbarItem(placement: .principal) {
+                    WorkspaceScopeTitleButton(
+                        title: resolvedScopeHeader.title,
+                        isFilenameFallback: resolvedScopeHeader.isFilenameFallback,
+                        action: onOpenTreeSheet
+                    )
+                }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 WorkspaceFilterMenu(
                     filter: $filter,
@@ -237,10 +338,11 @@ struct TodosView: View {
     private func activeFiltersSection(
         snapshot: WorkspaceTodoSnapshot,
         outline: WorkspaceTodoOutline,
+        scopedTotalOpenCount: Int,
         personChoices: [(id: UUID, label: String)]
     ) -> some View {
         Section {
-            Text(summaryFooterText(outline: outline, totalCount: snapshot.totalOpenCount))
+            Text(summaryFooterText(outline: outline, totalCount: scopedTotalOpenCount))
                 .font(.footnote)
                 .foregroundStyle(HighContrastTint.secondaryText)
                 .accessibilityIdentifier("todos-summary-footer")
@@ -290,10 +392,20 @@ struct TodosView: View {
     private func pageSectionHeader(_ section: WorkspaceTodoOutline.Section) -> some View {
         let group = section.page
         let count = section.openCount
+        let breadcrumb = activeScope.relativeBreadcrumb(for: group.pagePath, in: store.index)
         return Button {
             onOpenPage(group.pagePath)
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
+                if let breadcrumb {
+                    Text(breadcrumb)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color(.secondaryLabel))
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                        .accessibilityIdentifier("todos-page-breadcrumb-\(group.pagePath)")
+                }
+
                 HStack(spacing: 8) {
                     if !typeSize.isAccessibilitySize {
                         if let emoji = group.icon {
@@ -331,7 +443,9 @@ struct TodosView: View {
                 }
 
                 let completed = "\(section.completedCount) completed"
-                let meta = typeSize.isAccessibilitySize ? [completed] : pageMetadataParts(for: group) + [completed]
+                let meta = typeSize.isAccessibilitySize
+                    ? [completed]
+                    : pageMetadataParts(for: group, omittingDirectory: breadcrumb != nil) + [completed]
                 if !meta.isEmpty || group.dueLabel() != nil {
                     let dueLabel = group.dueLabel()
                     let metaLayout = typeSize.isAccessibilitySize
@@ -343,12 +457,15 @@ struct TodosView: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .padding(.vertical, 4)
+            .padding(.vertical, 6)
+            .padding(.horizontal, 16)
+            .background(Color(.systemBackground))
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
         }
         .buttonStyle(.plain)
         .textCase(nil)
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
         .accessibilityAddTraits(.isHeader)
         .accessibilityValue("\(count) open, \(section.completedCount) completed")
         .accessibilityHint("Opens page")
@@ -382,11 +499,11 @@ struct TodosView: View {
         }
     }
 
-    private func pageMetadataParts(for group: WorkspaceTodoPageGroup) -> [String] {
+    private func pageMetadataParts(for group: WorkspaceTodoPageGroup, omittingDirectory: Bool = false) -> [String] {
         var parts: [String] = []
         if group.isContact {
             parts.append("Contact")
-        } else if let dir = group.directoryLabel {
+        } else if !omittingDirectory, let dir = group.directoryLabel {
             parts.append(dir)
         }
         if group.updatedAt > .distantPast {
@@ -395,12 +512,151 @@ struct TodosView: View {
         return parts
     }
 
-    private func todoRow(_ row: WorkspaceTodoOutline.Row, in section: WorkspaceTodoOutline.Section) -> some View {
+    private func openTodoRow(_ row: WorkspaceTodoOutline.Row) {
+        if let linked = row.linkedNote {
+            onOpenPage(linked.path)
+        } else if let onOpenSubNote, let draft = store.pendingSubNote(for: row.item) {
+            onOpenSubNote(draft)
+        } else {
+            onOpenPage(row.item.pagePath)
+        }
+    }
+
+    @ViewBuilder
+    private func quickAddRow(for section: WorkspaceTodoOutline.Section) -> some View {
+        let pagePath = section.page.pagePath
+        if quickAddPagePath == pagePath {
+            HStack(alignment: .center, spacing: 6) {
+                Image(systemName: "circle")
+                    .font(.title3)
+                    .foregroundStyle(Color(.tertiaryLabel))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityHidden(true)
+
+                TextField("", text: $quickAddText)
+                    .font(.body)
+                    .focused($quickAddFocusedPath, equals: pagePath)
+                    .submitLabel(.done)
+                    .onSubmit {
+                        let trimmed = quickAddText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty {
+                            quickAddPagePath = nil
+                            quickAddText = ""
+                            quickAddFocusedPath = nil
+                        } else if store.appendChecklistItem(toPage: pagePath, text: trimmed) {
+                            quickAddText = ""
+                            quickAddFocusedPath = pagePath
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .accessibilityLabel("New todo for \(section.page.title)")
+                    .accessibilityIdentifier("todos-quick-add-field-\(pagePath)")
+            }
+            .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 10))
+            .deleteDisabled(true)
+            .moveDisabled(true)
+        } else {
+            Button {
+                quickAddText = ""
+                quickAddPagePath = pagePath
+                quickAddFocusedPath = pagePath
+            } label: {
+                HStack(spacing: 0) {
+                    Image(systemName: "plus")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color.spitiAccent)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 10))
+            .deleteDisabled(true)
+            .moveDisabled(true)
+            .accessibilityLabel("Add todo")
+            .accessibilityIdentifier("todos-quick-add-\(pagePath)")
+        }
+    }
+
+    private func hiddenCompletedRow(_ row: WorkspaceTodoOutline.Row) -> some View {
+        let item = row.item
+        let source = store.text(for: item.pagePath)
+        let editable = !store.folderUnavailable && !NoteDocument(source).isLocked && !store.didFailSave(item.pagePath)
+        let sourceTitle = store.index.entry(forPath: item.pagePath)?.title ?? WorkspacePath.displayName(for: item.pagePath)
+        let rowID = "completed-\(item.occurrenceIndex)"
+
+        return HStack(alignment: .top, spacing: 6) {
+            Button {
+                editBranch(item, action: .toggle, source: source)
+            } label: {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(HighContrastTint.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!editable)
+            .accessibilityLabel("Reopen \(item.displayText)")
+            .accessibilityIdentifier("todo-checkbox-\(item.pagePath)-\(rowID)")
+
+            Button {
+                openTodoRow(row)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    todoItemText(for: item)
+                        .font(.body)
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                        .strikethrough(true)
+                    Text(sourceTitle)
+                        .font(.caption)
+                        .foregroundStyle(Color(.secondaryLabel))
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens \(row.linkedNote?.title ?? sourceTitle)")
+            .accessibilityIdentifier("todo-row-\(item.pagePath)-\(rowID)")
+        }
+        .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 10))
+        .deleteDisabled(true)
+        .moveDisabled(true)
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            Button {
+                openTodoRow(row)
+            } label: {
+                Label("Open", systemImage: "doc.text")
+            }
+            .tint(Color.spitiAccent)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if editable {
+                Button(role: .destructive) {
+                    editBranch(item, source: source)
+                } label: {
+                    Label("Remove", systemImage: "trash")
+                }
+            }
+        }
+    }
+
+    private func todoRow(
+        _ row: WorkspaceTodoOutline.Row,
+        in section: WorkspaceTodoOutline.Section,
+        isRecentlyCompleted: Bool = false
+    ) -> some View {
         let item = row.item
         let cappedIndent = CGFloat(min(row.depth, 4)) * (typeSize.isAccessibilitySize ? 9 : 18)
         let source = store.text(for: item.pagePath)
         let editable = !store.folderUnavailable && !NoteDocument(source).isLocked && !store.didFailSave(item.pagePath)
-        let siblings = section.rows.map(\.item).filter {
+        let siblings = isRecentlyCompleted ? [] : section.rows.map(\.item).filter {
             $0.pagePath == item.pagePath && $0.siblingGroup == item.siblingGroup
         }
         let position = siblings.firstIndex { $0.id == item.id }
@@ -408,7 +664,6 @@ struct TodosView: View {
         let down = position.flatMap { $0 + 1 < siblings.count ? siblings[$0 + 1] : nil }
         let preview = WorkspaceIndex.checklistPreview(for: row.linkedNote, itemTitle: item.displayText)
         let rowID = item.isChecked ? "completed-\(item.occurrenceIndex)" : "\(item.occurrenceIndex)"
-        let destination = row.linkedNote?.path ?? item.pagePath
         let sourceTitle = store.index.entry(forPath: item.pagePath)?.title ?? section.page.title
 
         #if targetEnvironment(macCatalyst)
@@ -424,7 +679,7 @@ struct TodosView: View {
         let textVerticalPadding: CGFloat = 12
         let rowMinHeight: CGFloat = 44
         let checkboxFont: Font = .title3
-        let rowInsets = EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 16)
+        let rowInsets = EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 10)
         #endif
 
         return HStack(alignment: .top, spacing: rowSpacing) {
@@ -443,7 +698,7 @@ struct TodosView: View {
             .accessibilityIdentifier("todo-checkbox-\(item.pagePath)-\(rowID)")
 
             Button {
-                onOpenPage(destination)
+                openTodoRow(row)
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     todoItemText(for: item)
@@ -471,7 +726,16 @@ struct TodosView: View {
         }
         .padding(.leading, cappedIndent)
         .listRowInsets(rowInsets)
-        .moveDisabled(!editable || siblings.count < 2)
+        .deleteDisabled(true)
+        .moveDisabled(isRecentlyCompleted || !editable || siblings.count < 2)
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            Button {
+                openTodoRow(row)
+            } label: {
+                Label("Open", systemImage: "doc.text")
+            }
+            .tint(Color.spitiAccent)
+        }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if editable {
                 Button(role: .destructive) {
@@ -516,18 +780,37 @@ struct TodosView: View {
             staleAction = store.text(for: item.pagePath) != source
             return
         }
-        let verb = switch action {
-        case .remove: "Removed"
-        case .move: "Moved"
-        case .toggle: item.isChecked ? "Reopened" : "Completed"
-        }
-        let receipt = Undo(edit: edit, message: "\(verb) “\(item.displayText)”")
-        if store.didFailSave(edit.path) {
-            undoDismissTask?.cancel()
-            undo = nil
-            failedSaves[edit.path] = FailedSave(edit: edit, undoAfterSave: receipt)
-        } else {
-            showUndoBanner(receipt)
+        switch action {
+        case .toggle:
+            if store.didFailSave(edit.path) {
+                undoDismissTask?.cancel()
+                undo = nil
+                failedSaves[edit.path] = FailedSave(edit: edit, undoAfterSave: nil)
+            } else {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    if item.isChecked {
+                        sessionCompletedIDs.remove(item.id)
+                    } else {
+                        sessionCompletedIDs.insert(item.id)
+                    }
+                }
+            }
+        case .remove:
+            let receipt = Undo(edit: edit, message: "Removed “\(item.displayText)”")
+            if store.didFailSave(edit.path) {
+                undoDismissTask?.cancel()
+                undo = nil
+                failedSaves[edit.path] = FailedSave(edit: edit, undoAfterSave: receipt)
+            } else {
+                sessionCompletedIDs.remove(item.id)
+                showUndoBanner(receipt)
+            }
+        case .move:
+            if store.didFailSave(edit.path) {
+                undoDismissTask?.cancel()
+                undo = nil
+                failedSaves[edit.path] = FailedSave(edit: edit, undoAfterSave: nil)
+            }
         }
     }
 

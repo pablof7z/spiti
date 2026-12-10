@@ -5,8 +5,11 @@ struct CalendarView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let launch: CalendarViewLaunch
+    let activeScope: WorkspaceScope
     let onOpenPage: (String) -> Void
     let onJumpToHome: () -> Void
+    let onOpenTreeSheet: (() -> Void)?
+    let scopeHeaderTitle: (title: String, isFilenameFallback: Bool)?
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -23,14 +26,20 @@ struct CalendarView: View {
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
         launch: CalendarViewLaunch = .unfiltered,
+        activeScope: WorkspaceScope = .home,
         onOpenPage: @escaping (String) -> Void,
-        onJumpToHome: @escaping () -> Void
+        onJumpToHome: @escaping () -> Void,
+        onOpenTreeSheet: (() -> Void)? = nil,
+        scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil
     ) {
         self.store = store
         self.sync = sync
         self.launch = launch
+        self.activeScope = activeScope
         self.onOpenPage = onOpenPage
         self.onJumpToHome = onJumpToHome
+        self.onOpenTreeSheet = onOpenTreeSheet
+        self.scopeHeaderTitle = scopeHeaderTitle
         let today = Calendar.current.startOfDay(for: Date())
         _filter = State(initialValue: launch.initialFilter)
         _viewMode = State(initialValue: launch.initialViewMode ?? Self.loadInitialViewMode())
@@ -73,7 +82,14 @@ struct CalendarView: View {
         let calendar = Calendar.current
         let now = Date()
         let snapshot = store.index.calendar
-        let filteredItems = snapshot.filtered(by: filter, now: now, calendar: calendar)
+        let filteredItems = snapshot.filtered(by: filter, scope: activeScope, now: now, calendar: calendar)
+        let scopedTotalItemCount = activeScope.isHome
+            ? snapshot.totalItemCount
+            : snapshot.items.filter { activeScope.contains(path: $0.pagePath) }.count
+        let resolvedScopeHeader = scopeHeaderTitle ?? activeScope.headerTitle(
+            in: store.index,
+            textForPath: { store.text(for: $0) }
+        )
         let currentMember = store.roster?.currentMember
         let personChoices = WorkspaceFilterHelpers.availablePersonChoices(
             roster: store.roster,
@@ -82,13 +98,17 @@ struct CalendarView: View {
         let showsPersonFilter = store.roster != nil || !snapshot.facets.mentionedMemberIDs.isEmpty
 
         Group {
-            if snapshot.totalItemCount == 0 {
+            if scopedTotalItemCount == 0 {
                 ContentUnavailableView {
                     Label("No Scheduled Items", systemImage: "calendar")
                 } description: {
-                    Text("Notes with a date, due, or date-range property will appear here.")
+                    Text(
+                        activeScope.isHome
+                            ? "Notes with a date, due, or date-range property will appear here."
+                            : "Notes with a date, due, or date-range property in this section will appear here."
+                    )
                 } actions: {
-                    Button("Open Home", action: onJumpToHome)
+                    Button("Open Notes", action: onJumpToHome)
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("calendar-empty-open-home")
                 }
@@ -172,8 +192,8 @@ struct CalendarView: View {
                 )
             }
         }
-        .navigationTitle(launch.resolvedTitle)
-        .navigationBarTitleDisplayMode(usesRegularGrid ? .inline : .large)
+        .navigationTitle((!usesRegularGrid && onOpenTreeSheet != nil) ? "" : launch.resolvedTitle)
+        .navigationBarTitleDisplayMode((usesRegularGrid || onOpenTreeSheet != nil) ? .inline : .large)
         .onAppear {
             if !didResolveLaunchPerson {
                 didResolveLaunchPerson = true
@@ -230,6 +250,15 @@ struct CalendarView: View {
                     .accessibilityIdentifier("calendar-day-inspector-toggle")
                 }
             } else {
+                if let onOpenTreeSheet {
+                    ToolbarItem(placement: .principal) {
+                        WorkspaceScopeTitleButton(
+                            title: resolvedScopeHeader.title,
+                            isFilenameFallback: resolvedScopeHeader.isFilenameFallback,
+                            action: onOpenTreeSheet
+                        )
+                    }
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         jumpToDate(Date(), calendar: calendar)

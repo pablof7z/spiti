@@ -6,7 +6,10 @@ struct WorkspaceSearchView: View {
     @Binding var selectedTags: Set<String>
     @Binding var pendingFocus: Bool
     var usesBottomSearchTabPlacement: Bool = false
+    let activeScope: WorkspaceScope
     let onSelectPath: (String) -> Void
+    let onOpenTreeSheet: (() -> Void)?
+    let scopeHeaderTitle: (title: String, isFilenameFallback: Bool)?
 
     @State private var isSearchFieldPresented = false
     @State private var showingTagFilter = false
@@ -17,24 +20,40 @@ struct WorkspaceSearchView: View {
         selectedTags: Binding<Set<String>>,
         pendingFocus: Binding<Bool> = .constant(false),
         usesBottomSearchTabPlacement: Bool = false,
-        onSelectPath: @escaping (String) -> Void
+        activeScope: WorkspaceScope = .home,
+        onSelectPath: @escaping (String) -> Void,
+        onOpenTreeSheet: (() -> Void)? = nil,
+        scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil
     ) {
         self.store = store
         self._query = query
         self._selectedTags = selectedTags
         self._pendingFocus = pendingFocus
         self.usesBottomSearchTabPlacement = usesBottomSearchTabPlacement
+        self.activeScope = activeScope
         self.onSelectPath = onSelectPath
+        self.onOpenTreeSheet = onOpenTreeSheet
+        self.scopeHeaderTitle = scopeHeaderTitle
     }
 
     var body: some View {
         let _ = store.revisionTick
         let index = store.index
-        let results = index.search(query: query, selectedTags: selectedTags, contactsOnly: false) {
+        let scopedTags = index.tags(in: activeScope)
+        let results = index.search(
+            query: query,
+            selectedTags: selectedTags,
+            contactsOnly: false,
+            scope: activeScope
+        ) {
             store.text(for: $0)
         }
         let hasActiveFilter = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !selectedTags.isEmpty
         let sortedSelectedTags = selectedTags.sorted()
+        let resolvedScopeHeader = scopeHeaderTitle ?? activeScope.headerTitle(
+            in: index,
+            textForPath: { store.text(for: $0) }
+        )
 
         List {
             if !sortedSelectedTags.isEmpty {
@@ -95,7 +114,7 @@ struct WorkspaceSearchView: View {
                 }
             } else {
                 Section {
-                    ForEach(index.recentItems(limit: 12)) { entry in
+                    ForEach(index.recentItems(limit: 12, scope: activeScope)) { entry in
                         Button {
                             onSelectPath(entry.path)
                         } label: {
@@ -109,15 +128,26 @@ struct WorkspaceSearchView: View {
                 }
             }
         }
+        .id(activeScope.rootPath)
         .listStyle(.insetGrouped)
-        .navigationTitle("Search")
+        .navigationTitle(onOpenTreeSheet != nil ? "" : "Search")
+        .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .inline : .automatic)
         .modifier(SearchTitleAndFieldModifier(
             query: $query,
             isSearchFieldPresented: $isSearchFieldPresented,
             usesBottomSearchTabPlacement: usesBottomSearchTabPlacement
         ))
         .toolbar {
-            if !index.allTags.isEmpty || !selectedTags.isEmpty {
+            if let onOpenTreeSheet {
+                ToolbarItem(placement: .principal) {
+                    WorkspaceScopeTitleButton(
+                        title: resolvedScopeHeader.title,
+                        isFilenameFallback: resolvedScopeHeader.isFilenameFallback,
+                        action: onOpenTreeSheet
+                    )
+                }
+            }
+            if !scopedTags.isEmpty || !selectedTags.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showingTagFilter = true
@@ -138,7 +168,7 @@ struct WorkspaceSearchView: View {
         .sheet(isPresented: $showingTagFilter) {
             TagFilterSheet(
                 title: "Filter by Tags",
-                tags: index.allTags,
+                tags: scopedTags,
                 selectedTags: $selectedTags,
                 tagAccessibilityIDPrefix: "search-tag-",
                 clearAccessibilityID: "search-filter-clear"

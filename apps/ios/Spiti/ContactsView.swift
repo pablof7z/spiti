@@ -4,7 +4,10 @@ struct ContactsTabView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @Binding var navPath: [WorkspaceDestination]
+    let activeScope: WorkspaceScope
     let onOpenTagSearch: (String) -> Void
+    let onOpenTreeSheet: (() -> Void)?
+    let scopeHeaderTitle: (title: String, isFilenameFallback: Bool)?
 
     @State private var searchQuery = ""
     @State private var selectedTags: Set<String> = []
@@ -13,20 +16,50 @@ struct ContactsTabView: View {
     @State private var showingContactPicker = false
     @State private var pendingContactPickerAfterDismiss = false
 
+    init(
+        store: WorkspaceStore,
+        sync: WorkspaceSyncCoordinator,
+        navPath: Binding<[WorkspaceDestination]>,
+        activeScope: WorkspaceScope = .home,
+        onOpenTagSearch: @escaping (String) -> Void,
+        onOpenTreeSheet: (() -> Void)? = nil,
+        scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil
+    ) {
+        self.store = store
+        self.sync = sync
+        self._navPath = navPath
+        self.activeScope = activeScope
+        self.onOpenTagSearch = onOpenTagSearch
+        self.onOpenTreeSheet = onOpenTreeSheet
+        self.scopeHeaderTitle = scopeHeaderTitle
+    }
+
     var body: some View {
         #if DEBUG && targetEnvironment(simulator)
         let _ = IdleRenderReview.record("contacts")
         #endif
         let _ = store.revisionTick
         let index = store.index
-        let contacts = index.search(query: searchQuery, selectedTags: selectedTags, contactsOnly: true) {
+        let scopedContacts = index.contacts(in: activeScope)
+        let scopedContactTags = index.contactTags(in: activeScope)
+        let contacts = index.search(
+            query: searchQuery,
+            selectedTags: selectedTags,
+            contactsOnly: true,
+            scope: activeScope
+        ) {
             store.text(for: $0)
         }
         let sortedSelectedTags = selectedTags.sorted()
+        let resolvedScopeHeader = scopeHeaderTitle ?? activeScope.headerTitle(
+            in: index,
+            textForPath: { store.text(for: $0) }
+        )
+        let newContactDirectory = activeScope.isHome ? "contacts" : activeScope.companionDirectory
 
         NavigationStack(path: $navPath) {
             Group {
-                if index.contacts.isEmpty {
+                if scopedContacts.isEmpty {
                     ContentUnavailableView {
                         Label("No Contacts", systemImage: "person.crop.circle")
                     } description: {
@@ -101,14 +134,25 @@ struct ContactsTabView: View {
                             }
                         }
                     }
+                    .id(activeScope.rootPath)
                     .listStyle(.insetGrouped)
                 }
             }
-            .navigationTitle("Contacts")
+            .navigationTitle(onOpenTreeSheet != nil ? "" : "Contacts")
+            .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .inline : .automatic)
             .searchable(text: $searchQuery, prompt: "Name, phone, role, or #tag")
             .toolbar {
+                if let onOpenTreeSheet {
+                    ToolbarItem(placement: .principal) {
+                        WorkspaceScopeTitleButton(
+                            title: resolvedScopeHeader.title,
+                            isFilenameFallback: resolvedScopeHeader.isFilenameFallback,
+                            action: onOpenTreeSheet
+                        )
+                    }
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !index.contactTags.isEmpty || !selectedTags.isEmpty {
+                    if !scopedContactTags.isEmpty || !selectedTags.isEmpty {
                         Button {
                             showingTagFilter = true
                         } label: {
@@ -146,7 +190,7 @@ struct ContactsTabView: View {
             .sheet(isPresented: $showingTagFilter) {
                 TagFilterSheet(
                     title: "Filter Contacts",
-                    tags: index.contactTags,
+                    tags: scopedContactTags,
                     selectedTags: $selectedTags,
                     tagAccessibilityIDPrefix: "crm-tag-",
                     clearAccessibilityID: "contacts-filter-clear"
@@ -199,7 +243,8 @@ struct ContactsTabView: View {
                             phone: phone,
                             email: email,
                             role: role,
-                            notes: notes
+                            notes: notes,
+                            inDirectory: newContactDirectory
                         )
                         navPath.append(.file(path: createdPath, autoFocus: false))
                     }
@@ -213,7 +258,8 @@ struct ContactsTabView: View {
                         email: imported.email,
                         role: imported.role,
                         address: imported.address,
-                        notes: imported.notes
+                        notes: imported.notes,
+                        inDirectory: newContactDirectory
                     )
                     navPath.append(.file(path: createdPath, autoFocus: false))
                 }
