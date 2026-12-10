@@ -663,6 +663,62 @@ final class WorkspaceStore: ObservableObject {
         )
     }
 
+    func pendingSubNote(for item: WorkspaceTodoItem) -> PendingSubNote? {
+        guard let path = notePath(item.pagePath), exists(path) else { return nil }
+        let doc = NoteDocument(text(for: path))
+        guard !doc.isLocked else { return nil }
+        let blocks = MarkdownBlocks.parse(doc.body)
+        let matched = blocks.first(where: {
+            $0.isChecklist && $0.rawRange.location == item.lineLocation && $0.rawText == item.rawLineText
+        }) ?? blocks.first(where: {
+            $0.isChecklist && $0.rawText == item.rawLineText
+        })
+        guard let block = matched, block.linkTarget == nil else { return nil }
+        let draft = PendingSubNote(parentPath: path, block: block)
+        return draft.title.isEmpty ? nil : draft
+    }
+
+    @discardableResult
+    func appendChecklistItem(toPage rawPath: String, text rawText: String) -> Bool {
+        let trimmed = rawText
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let path = notePath(rawPath),
+              exists(path),
+              !folderUnavailable,
+              !didFailSave(path) else {
+            return false
+        }
+        let source = self.text(for: path)
+        let doc = NoteDocument(source)
+        guard !doc.isLocked else { return false }
+
+        let blocks = MarkdownBlocks.parse(doc.body)
+        let newLine = "- [ ] \(trimmed)"
+        let updatedBody: String
+        if let lastChecklistIndex = blocks.lastIndex(where: \.isChecklist) {
+            let structure = MarkdownBlocks.ListStructure(blocks: blocks)
+            let endBlock = blocks[structure.end(of: lastChecklistIndex)]
+            let insertionPoint = NSMaxRange(endBlock.rawRange)
+            updatedBody = (doc.body as NSString).replacingCharacters(
+                in: NSRange(location: insertionPoint, length: 0),
+                with: "\n\(newLine)"
+            )
+        } else if doc.body.isEmpty {
+            updatedBody = newLine
+        } else if doc.body.hasSuffix("\n") {
+            updatedBody = doc.body + newLine + "\n"
+        } else {
+            updatedBody = doc.body + "\n" + newLine
+        }
+
+        let updated = doc.replacingBody(with: updatedBody)
+        edit(path, text: updated)
+        return !didFailSave(path)
+    }
+
     func promotePendingSubNote(
         parentPath rawParent: String,
         block: MarkdownBlock,

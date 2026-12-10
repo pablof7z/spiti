@@ -312,10 +312,12 @@ struct WorkspaceIndex {
     func recentItems(
         limit: Int = 30,
         excludingPinned: Bool = false,
-        excludingContacts: Bool = false
+        excludingContacts: Bool = false,
+        scope: WorkspaceScope = .home
     ) -> [WorkspaceEntrySummary] {
         entries
             .filter { entry in
+                if !scope.contains(path: entry.path) { return false }
                 if excludingPinned && entry.isPinned { return false }
                 if excludingContacts && entry.isContact { return false }
                 return true
@@ -329,9 +331,39 @@ struct WorkspaceIndex {
     }
 
     var contacts: [WorkspaceEntrySummary] {
+        contacts(in: .home)
+    }
+
+    func contacts(in scope: WorkspaceScope) -> [WorkspaceEntrySummary] {
         entries
-            .filter(\.isContact)
+            .filter { $0.isContact && scope.contains(path: $0.path) }
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+
+    func tags(in scope: WorkspaceScope) -> [WorkspaceTagSummary] {
+        if scope.isHome { return allTags }
+        var counts: [String: Int] = [:]
+        for entry in entries where scope.contains(path: entry.path) {
+            for tag in entry.tags {
+                counts[tag, default: 0] += 1
+            }
+        }
+        return counts
+            .map { WorkspaceTagSummary(tag: $0.key, count: $0.value) }
+            .sorted { ($0.count, $1.tag) > ($1.count, $0.tag) }
+    }
+
+    func contactTags(in scope: WorkspaceScope) -> [WorkspaceTagSummary] {
+        if scope.isHome { return contactTags }
+        var counts: [String: Int] = [:]
+        for entry in entries where entry.isContact && scope.contains(path: entry.path) {
+            for tag in entry.tags {
+                counts[tag, default: 0] += 1
+            }
+        }
+        return counts
+            .map { WorkspaceTagSummary(tag: $0.key, count: $0.value) }
+            .sorted { ($0.count, $1.tag) > ($1.count, $0.tag) }
     }
 
     /// Direct child files in the companion directory of a note (sorted by most recent activity),
@@ -385,6 +417,7 @@ struct WorkspaceIndex {
         query: String,
         selectedTag: String? = nil,
         contactsOnly: Bool = false,
+        scope: WorkspaceScope = .home,
         textForPath: (String) -> String
     ) -> [WorkspaceEntrySummary] {
         let tags: Set<String> = selectedTag.map { [$0] } ?? []
@@ -392,6 +425,7 @@ struct WorkspaceIndex {
             query: query,
             selectedTags: tags,
             contactsOnly: contactsOnly,
+            scope: scope,
             textForPath: textForPath
         )
     }
@@ -400,6 +434,7 @@ struct WorkspaceIndex {
         query: String,
         selectedTags: Set<String>,
         contactsOnly: Bool = false,
+        scope: WorkspaceScope = .home,
         textForPath: (String) -> String
     ) -> [WorkspaceEntrySummary] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -413,6 +448,7 @@ struct WorkspaceIndex {
 
         return entries
             .compactMap { entry -> (entry: WorkspaceEntrySummary, literal: Bool)? in
+                if !scope.contains(path: entry.path) { return nil }
                 if contactsOnly && !entry.isContact { return nil }
                 if !normalizedTags.isEmpty && normalizedTags.isDisjoint(with: entry.tags) {
                     return nil

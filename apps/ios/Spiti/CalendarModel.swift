@@ -328,12 +328,15 @@ struct WorkspaceCalendarSnapshot: Equatable {
 
     func filtered(
         by filter: WorkspaceFilterState,
+        scope: WorkspaceScope = .home,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> [WorkspaceCalendarItem] {
         let prepared = WorkspaceFilterMatcher.PreparedQuery(filter: filter, now: now, calendar: calendar)
 
         return items.filter { item in
+            guard scope.contains(path: item.pagePath) else { return false }
+
             guard WorkspaceFilterMatcher.matchesScope(
                 isContact: item.isContact,
                 topLevelFolder: item.topLevelFolder,

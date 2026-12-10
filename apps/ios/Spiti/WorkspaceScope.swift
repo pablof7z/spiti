@@ -1,0 +1,96 @@
+import Foundation
+
+struct WorkspaceScope: Equatable, Hashable {
+    static let home = WorkspaceScope(rootPath: WorkspacePath.rootReadme)
+
+    let rootPath: String
+
+    init(rootPath: String) {
+        let trimmed = rootPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            self.rootPath = WorkspacePath.rootReadme
+        } else if let normalized = WorkspacePath.normalize(trimmed) {
+            self.rootPath = normalized.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                ? WorkspacePath.rootReadme
+                : normalized
+        } else {
+            self.rootPath = WorkspacePath.rootReadme
+        }
+    }
+
+    var isHome: Bool {
+        rootPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+    }
+
+    var companionDirectory: String {
+        WorkspacePath.companionDirectory(for: rootPath)
+    }
+
+    func contains(path: String) -> Bool {
+        if isHome { return true }
+        let candidate = WorkspacePath.normalize(path) ?? path
+        if candidate.caseInsensitiveCompare(rootPath) == .orderedSame {
+            return true
+        }
+        let dir = companionDirectory
+        guard !dir.isEmpty else { return true }
+        return candidate.lowercased().hasPrefix(dir.lowercased() + "/")
+    }
+
+    func headerTitle(
+        in index: WorkspaceIndex,
+        textForPath: (String) -> String
+    ) -> (title: String, isFilenameFallback: Bool) {
+        let body = NoteDocument(textForPath(rootPath)).body
+        let summary = NoteSummary(text: body, pending: false, blocked: false, showsApproval: false)
+        if isHome {
+            return (summary.isUntitled ? "Home" : summary.title, false)
+        }
+        if !summary.isUntitled {
+            return (summary.title, false)
+        }
+        return (WorkspacePath.fileName(for: rootPath), true)
+    }
+
+    func relativeBreadcrumb(for path: String, in index: WorkspaceIndex) -> String? {
+        let candidate = WorkspacePath.normalize(path) ?? path
+        if candidate.caseInsensitiveCompare(rootPath) == .orderedSame
+            || candidate.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+            return nil
+        }
+
+        let parts = candidate.split(separator: "/").map(String.init)
+        let ancestorSegments: [String] = WorkspacePath.isReadme(candidate)
+            ? Array(parts.dropLast(2))
+            : Array(parts.dropLast(1))
+        guard !ancestorSegments.isEmpty else { return nil }
+
+        let scopeSegments: [String] = isHome
+            ? []
+            : companionDirectory.split(separator: "/").map(String.init)
+
+        var prefixLength = 0
+        if !scopeSegments.isEmpty, ancestorSegments.count >= scopeSegments.count {
+            let matchesPrefix = zip(ancestorSegments, scopeSegments).allSatisfy {
+                $0.caseInsensitiveCompare($1) == .orderedSame
+            }
+            if matchesPrefix {
+                prefixLength = scopeSegments.count
+            }
+        }
+
+        guard prefixLength < ancestorSegments.count else { return nil }
+
+        var titles: [String] = []
+        var runningPath = ""
+        for (idx, segment) in ancestorSegments.enumerated() {
+            runningPath = runningPath.isEmpty ? segment : "\(runningPath)/\(segment)"
+            guard idx >= prefixLength else { continue }
+            let title = index.entry(forPath: "\(runningPath).md")?.title
+                ?? index.entry(forPath: "\(runningPath)/README.md")?.title
+                ?? WorkspacePath.displayName(for: "\(runningPath).md")
+            titles.append(title)
+        }
+        return titles.isEmpty ? nil : titles.joined(separator: " › ")
+    }
+}

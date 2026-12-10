@@ -456,6 +456,7 @@ struct WorkspaceTodoOutline {
     struct Section: Identifiable {
         let page: WorkspaceTodoPageGroup
         let rows: [Row]
+        let recentlyCompletedRows: [Row]
         let openCount: Int
         let completedCount: Int
 
@@ -465,6 +466,8 @@ struct WorkspaceTodoOutline {
     let sections: [Section]
     let openCount: Int
     let completedCount: Int
+    let hiddenCompletedCount: Int
+    let hiddenCompletedRows: [Row]
 }
 
 extension WorkspaceIndex {
@@ -484,7 +487,13 @@ extension WorkspaceIndex {
         return preview
     }
 
-    func todoOutline(filter: WorkspaceFilterState, sort: TodoSortOption) -> WorkspaceTodoOutline {
+    func todoOutline(
+        filter: WorkspaceFilterState,
+        sort: TodoSortOption,
+        scope: WorkspaceScope = .home,
+        sessionCompletedIDs: Set<String> = [],
+        includeHiddenCompleted: Bool = false
+    ) -> WorkspaceTodoOutline {
         let pages = todos.sourceGroups
         let items = pages.flatMap(\.allItems)
         let itemsByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
@@ -495,20 +504,22 @@ extension WorkspaceIndex {
         let rootsByFile = Dictionary(grouping: items.filter { $0.parentID == nil }, by: \.pagePath)
         var parentByID = items.reduce(into: [String: String]()) { $0[$1.id] = $1.parentID }
 
-        // A linked file has one display parent. Prefer the link in its owning companion tree.
-        let candidates = items.filter { linkedNotes[$0.id] != nil }.sorted { lhs, rhs in
-            func companionDepth(_ item: WorkspaceTodoItem) -> Int {
-                let directory = WorkspacePath.companionDirectory(for: item.pagePath)
-                let target = linkedNotes[item.id]?.path.lowercased() ?? ""
-                if directory.isEmpty { return 0 }
-                return target.hasPrefix(directory.lowercased() + "/") ? directory.count : -1
+        // A linked file has one display parent inside the active scope. Prefer the link in its owning companion tree.
+        let candidates = items
+            .filter { linkedNotes[$0.id] != nil && scope.contains(path: $0.pagePath) }
+            .sorted { lhs, rhs in
+                func companionDepth(_ item: WorkspaceTodoItem) -> Int {
+                    let directory = WorkspacePath.companionDirectory(for: item.pagePath)
+                    let target = linkedNotes[item.id]?.path.lowercased() ?? ""
+                    if directory.isEmpty { return 0 }
+                    return target.hasPrefix(directory.lowercased() + "/") ? directory.count : -1
+                }
+                let lhsDepth = companionDepth(lhs)
+                let rhsDepth = companionDepth(rhs)
+                if lhsDepth != rhsDepth { return lhsDepth > rhsDepth }
+                if lhs.pagePath != rhs.pagePath { return lhs.pagePath < rhs.pagePath }
+                return lhs.lineLocation < rhs.lineLocation
             }
-            let lhsDepth = companionDepth(lhs)
-            let rhsDepth = companionDepth(rhs)
-            if lhsDepth != rhsDepth { return lhsDepth > rhsDepth }
-            if lhs.pagePath != rhs.pagePath { return lhs.pagePath < rhs.pagePath }
-            return lhs.lineLocation < rhs.lineLocation
-        }
         var assignedFiles = Set<String>()
         for item in candidates {
             guard let target = linkedNotes[item.id]?.path,
@@ -522,12 +533,25 @@ extension WorkspaceIndex {
             for root in roots { parentByID[root.id] = item.id }
         }
 
-        let matches = todos.filteredAndSorted(filter: filter, sort: sort, includeCompleted: true)
+        func rootItem(for item: WorkspaceTodoItem) -> WorkspaceTodoItem {
+            var root = item
+            while let parent = parentByID[root.id].flatMap({ itemsByID[$0] }) {
+                root = parent
+            }
+            return root
+        }
+
+        let allMatches = todos.filteredAndSorted(filter: filter, sort: sort, includeCompleted: true)
             .flatMap(\.items)
+        let matches = allMatches.filter { item in
+            scope.contains(path: item.pagePath) || scope.contains(path: rootItem(for: item).pagePath)
+        }
         let open = matches.filter { !$0.isChecked }
         var visible = Set<String>()
         var openByFile: [String: Int] = [:]
         var completedByFile: [String: Int] = [:]
+        var rootPathByItemID: [String: String] = [:]
+
         for item in matches {
             var root = item
             if !item.isChecked { visible.insert(root.id) }
@@ -535,10 +559,36 @@ extension WorkspaceIndex {
                 root = parent
                 if !item.isChecked { visible.insert(root.id) }
             }
+            rootPathByItemID[item.id] = root.pagePath
             if item.isChecked {
                 completedByFile[root.pagePath, default: 0] += 1
             } else {
                 openByFile[root.pagePath, default: 0] += 1
+            }
+        }
+
+        var recentlyCompletedByFile: [String: [WorkspaceTodoOutline.Row]] = [:]
+        var hiddenCompletedByFile: [String: [WorkspaceTodoOutline.Row]] = [:]
+        var hiddenCompletedCount = 0
+
+        for item in matches where item.isChecked && !visible.contains(item.id) {
+            let sectionPath = rootPathByItemID[item.id] ?? item.pagePath
+            let parentID = parentByID[item.id]
+            let parentTitle = parentID.flatMap { itemsByID[$0]?.displayText }
+            let row = WorkspaceTodoOutline.Row(
+                item: item,
+                depth: 0,
+                parentTitle: parentTitle,
+                parentID: parentID,
+                linkedNote: linkedNotes[item.id]
+            )
+            if sessionCompletedIDs.contains(item.id) {
+                recentlyCompletedByFile[sectionPath, default: []].append(row)
+            } else {
+                hiddenCompletedCount += 1
+                if includeHiddenCompleted {
+                    hiddenCompletedByFile[sectionPath, default: []].append(row)
+                }
             }
         }
 
@@ -547,7 +597,12 @@ extension WorkspaceIndex {
             parentByID[$0.id]
         }
         let roots = Dictionary(grouping: shown.filter { parentByID[$0.id] == nil }, by: \.pagePath)
-        let orderedPages = todos.sortGroups(openByFile.keys.compactMap { pagesByPath[$0] }, by: sort, openCounts: openByFile)
+        let activePagePaths = Set(openByFile.keys).union(recentlyCompletedByFile.keys)
+        let orderedPages = todos.sortGroups(
+            activePagePaths.compactMap { pagesByPath[$0] },
+            by: sort,
+            openCounts: openByFile
+        )
         let sections = orderedPages.map { page -> WorkspaceTodoOutline.Section in
             let path = page.pagePath
             var rows: [WorkspaceTodoOutline.Row] = []
@@ -559,9 +614,46 @@ extension WorkspaceIndex {
                 }
             }
             for item in roots[path] ?? [] { append(item, depth: 0, parentTitle: nil) }
-            return .init(page: page, rows: rows, openCount: openByFile[path, default: 0],
-                         completedCount: completedByFile[path, default: 0])
+            let recentRows = (recentlyCompletedByFile[path] ?? []).sorted {
+                if $0.item.pagePath != $1.item.pagePath {
+                    return $0.item.pagePath < $1.item.pagePath
+                }
+                return $0.item.lineLocation < $1.item.lineLocation
+            }
+            return .init(
+                page: page,
+                rows: rows,
+                recentlyCompletedRows: recentRows,
+                openCount: openByFile[path, default: 0],
+                completedCount: completedByFile[path, default: 0]
+            )
         }
-        return .init(sections: sections, openCount: open.count, completedCount: matches.count - open.count)
+
+        let hiddenRows: [WorkspaceTodoOutline.Row]
+        if includeHiddenCompleted && !hiddenCompletedByFile.isEmpty {
+            let hiddenPages = todos.sortGroups(
+                hiddenCompletedByFile.keys.compactMap { pagesByPath[$0] },
+                by: sort,
+                openCounts: openByFile
+            )
+            hiddenRows = hiddenPages.flatMap { page in
+                (hiddenCompletedByFile[page.pagePath] ?? []).sorted {
+                    if $0.item.pagePath != $1.item.pagePath {
+                        return $0.item.pagePath < $1.item.pagePath
+                    }
+                    return $0.item.lineLocation < $1.item.lineLocation
+                }
+            }
+        } else {
+            hiddenRows = []
+        }
+
+        return .init(
+            sections: sections,
+            openCount: open.count,
+            completedCount: matches.count - open.count,
+            hiddenCompletedCount: hiddenCompletedCount,
+            hiddenCompletedRows: hiddenRows
+        )
     }
 }

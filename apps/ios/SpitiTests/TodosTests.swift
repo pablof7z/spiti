@@ -412,4 +412,94 @@ final class TodosTests: XCTestCase {
         XCTAssertTrue(store.text(for: "list.md").contains("- [x] Buy stamps"))
         XCTAssertEqual(store.index.todos.totalOpenCount, 2)
     }
+
+    func testScopedOutlineSessionCompletedAndHiddenCompleted() throws {
+        let files: [String: String] = [
+            "projects.md": """
+            # Projects
+            - [x] [Research](projects/research.md)
+            - [ ] Order tiles
+            - [x] Pick paint
+            """,
+            "projects/research.md": """
+            # Research
+            - [ ] Compare roofs
+            - [x] Check permit
+            """,
+            "other.md": """
+            # Other
+            - [x] Old done task
+            """,
+        ]
+        let index = WorkspaceIndex.build(
+            paths: files.keys.sorted(),
+            textForPath: { files[$0] ?? "" },
+            modifiedAtForPath: { _ in .distantPast }
+        )
+
+        let pickPaintID = try XCTUnwrap(
+            index.todos.sourceGroups
+                .first(where: { $0.pagePath == "projects.md" })?
+                .completedItems.first(where: { $0.displayText == "Pick paint" })?.id
+        )
+        let oldDoneID = try XCTUnwrap(
+            index.todos.sourceGroups
+                .first(where: { $0.pagePath == "other.md" })?
+                .completedItems.first(where: { $0.displayText == "Old done task" })?.id
+        )
+
+        // Under Home with pickPaint completed this session:
+        // - Research stays in rows as checked ancestor of Compare roofs
+        // - Pick paint moves into projects.md recentlyCompletedRows
+        // - Check permit and Old done task are hiddenCompleted (2)
+        let homeOutline = index.todoOutline(
+            filter: .init(),
+            sort: .pageName,
+            scope: .home,
+            sessionCompletedIDs: [pickPaintID],
+            includeHiddenCompleted: false
+        )
+        XCTAssertEqual(homeOutline.sections.map(\.page.pagePath), ["projects.md"])
+        let projectsSection = try XCTUnwrap(homeOutline.sections.first)
+        XCTAssertEqual(projectsSection.rows.map(\.item.displayText), ["Research", "Compare roofs", "Order tiles"])
+        XCTAssertEqual(projectsSection.recentlyCompletedRows.map(\.item.displayText), ["Pick paint"])
+        XCTAssertEqual(homeOutline.hiddenCompletedCount, 2)
+        XCTAssertTrue(homeOutline.hiddenCompletedRows.isEmpty)
+
+        // Including hidden completed materializes the 2 older completed rows
+        let expandedOutline = index.todoOutline(
+            filter: .init(),
+            sort: .pageName,
+            scope: .home,
+            sessionCompletedIDs: [pickPaintID],
+            includeHiddenCompleted: true
+        )
+        XCTAssertEqual(expandedOutline.hiddenCompletedCount, 2)
+        XCTAssertEqual(Set(expandedOutline.hiddenCompletedRows.map(\.item.displayText)), Set(["Check permit", "Old done task"]))
+
+        // Section with 0 open items stays visible if one of its items is in sessionCompletedIDs
+        let recentOnlySectionOutline = index.todoOutline(
+            filter: .init(),
+            sort: .pageName,
+            scope: .home,
+            sessionCompletedIDs: [oldDoneID]
+        )
+        XCTAssertEqual(recentOnlySectionOutline.sections.map(\.page.pagePath), ["other.md", "projects.md"])
+        let otherSection = try XCTUnwrap(recentOnlySectionOutline.sections.first(where: { $0.page.pagePath == "other.md" }))
+        XCTAssertTrue(otherSection.rows.isEmpty)
+        XCTAssertEqual(otherSection.recentlyCompletedRows.map(\.item.displayText), ["Old done task"])
+
+        // Scoping directly to the linked child file shows it as its own section
+        let childScope = WorkspaceScope(rootPath: "projects/research.md")
+        let childOutline = index.todoOutline(
+            filter: .init(),
+            sort: .pageName,
+            scope: childScope,
+            includeHiddenCompleted: true
+        )
+        XCTAssertEqual(childOutline.sections.map(\.page.pagePath), ["projects/research.md"])
+        XCTAssertEqual(childOutline.sections.first?.rows.map(\.item.displayText), ["Compare roofs"])
+        XCTAssertEqual(childOutline.hiddenCompletedCount, 1)
+        XCTAssertEqual(childOutline.hiddenCompletedRows.map(\.item.displayText), ["Check permit"])
+    }
 }

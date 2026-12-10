@@ -215,6 +215,13 @@ enum WorkspacePath {
         return last.lowercased().hasSuffix(".md") ? String(last.dropLast(3)) : last
     }
 
+    /// Basename including extension (e.g. `projects/untitled.md` -> `untitled.md`).
+    static func fileName(for path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty else { return rootReadme }
+        return trimmed.split(separator: "/").last.map(String.init) ?? trimmed
+    }
+
     /// Immediate parent directory name for the back button (e.g. `path1/a/b/c/file.md` -> `"c"`,
     /// `item1/item-1-a.md` -> `"item1"`, `item1.md` -> `nil` meaning root).
     static func parentDirectoryName(for path: String) -> String? {
