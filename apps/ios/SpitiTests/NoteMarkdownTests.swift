@@ -4,6 +4,37 @@ import XCTest
 @testable import Spiti
 
 final class NoteMarkdownTests: XCTestCase {
+    @MainActor
+    func testListMarkerGutterKeepsFirstAndWrappedLinesAligned() throws {
+        for prefix in ["- ", "  - ", "\t- ", "    - [ ] ", "    - [x] "] {
+            let editor = MarkdownTextView(frame: CGRect(x: 0, y: 0, width: 250, height: 300))
+            editor.textContainer.lineFragmentPadding = 0
+            editor.text = prefix + "Pack a warm jacket, some dry socks, and a flashlight for the evening walk."
+            let presentation = MarkdownPresentation()
+            let layout = editor.layoutManager
+            layout.delegate = presentation
+            presentation.update(editor, sourcePath: "packing.md", focusedListLine: 0)
+            layout.ensureLayout(for: editor.textContainer)
+
+            let item = try XCTUnwrap(presentation.document.listItems.first)
+            let first = layout.glyphIndexForCharacter(at: item.content.location)
+            var firstLine = NSRange()
+            let firstFragment = layout.lineFragmentRect(forGlyphAt: first, effectiveRange: &firstLine)
+            let next = NSMaxRange(firstLine)
+            XCTAssertLessThan(next, layout.numberOfGlyphs, editor.text)
+            guard next < layout.numberOfGlyphs else { continue }
+            let wrappedFragment = layout.lineFragmentRect(forGlyphAt: next, effectiveRange: nil)
+
+            let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: editor.traitCollection)
+            let textColumn = MarkdownPresentation.indentWidth(for: item.indentLevel)
+                + MarkdownPresentation.gutterWidth(for: item.kind, font: font)
+            let firstX = firstFragment.minX + layout.location(forGlyphAt: first).x
+            let wrappedX = wrappedFragment.minX + layout.location(forGlyphAt: next).x
+            XCTAssertEqual(firstX, textColumn, accuracy: 0.5, editor.text)
+            XCTAssertEqual(wrappedX, firstX, accuracy: 0.5, editor.text)
+        }
+    }
+
     func testBoldPreservesUTF16PositionsAndCanBeRemoved() throws {
         let start = "🥭 ".utf16.count
         let text = "🥭 bring rope"
