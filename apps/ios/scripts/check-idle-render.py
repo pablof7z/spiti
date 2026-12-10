@@ -228,13 +228,15 @@ def main():
     parser.add_argument("output", type=Path, help="new directory for the trace, XCTest results, and JSON report")
     parser.add_argument("--runtime", default="com.apple.CoreSimulator.SimRuntime.iOS-26-5",
                         help="installed iOS simulator runtime identifier")
+    parser.add_argument("--device-type", default="com.apple.CoreSimulator.SimDeviceType.iPhone-17",
+                        help="simulator device type compatible with the runtime")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True)
     fixture_executable = fixture_binary()
     derived = output / "derived"
     simulator = run("xcrun", "simctl", "create", "Spiti Idle Render Review",
-                    "com.apple.CoreSimulator.SimDeviceType.iPhone-17", args.runtime, capture=True).strip()
+                    args.device_type, args.runtime, capture=True).strip()
     try:
         run("xcrun", "simctl", "boot", simulator)
         run("xcodebuild", "build-for-testing", "-project", PROJECT, "-scheme", "SpitiUIReview",
