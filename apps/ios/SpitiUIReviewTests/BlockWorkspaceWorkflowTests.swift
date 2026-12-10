@@ -18,7 +18,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let editor = app.textViews["Note text"]
         XCTAssertTrue(addItem.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(addItem.label, "Add checklist item")
-        if addItem.frame.maxY > app.tabBars.firstMatch.frame.minY {
+        let tabBar = app.tabBars.firstMatch
+        if !addItem.isHittable || (tabBar.exists && addItem.frame.maxY > tabBar.frame.minY) {
             editor.swipeUp()
         }
         XCTAssertTrue(addItem.isHittable)
@@ -32,7 +33,12 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("New checklist item being edited inline", in: app)
 
         app.buttons["Dismiss keyboard"].tap()
-        app.buttons["nav-back-button"].tap()
+        let back = app.buttons["nav-back-button"]
+        if back.exists {
+            back.tap()
+        } else {
+            app.descendants(matching: .any)["sidebar-home"].firstMatch.tap()
+        }
         XCTAssertTrue(packingList.waitForExistence(timeout: 5))
         packingList.tap()
         XCTAssertTrue(addItem.waitForExistence(timeout: 5))
