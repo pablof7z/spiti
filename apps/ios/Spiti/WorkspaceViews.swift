@@ -153,6 +153,9 @@ struct WorkspaceRootView: View {
 
     var body: some View {
         Group {
+            #if DEBUG && targetEnvironment(simulator)
+            let _ = IdleRenderReview.record("workspace")
+            #endif
             if usesSidebarNavigation {
                 WorkspaceSplitView(
                     store: store,
@@ -905,6 +908,9 @@ struct WorkspaceDocumentScreen: View {
     }
 
     var body: some View {
+        #if DEBUG && targetEnvironment(simulator)
+        let _ = IdleRenderReview.record(isRoot ? "home" : "note")
+        #endif
         let _ = store.revisionTick
         let assetTick = store.assetRevisionTick
         let document = NoteDocument(currentSource)
@@ -1114,6 +1120,9 @@ struct WorkspaceDocumentScreen: View {
                     }
                     if let path = activePath {
                         Menu {
+                            #if DEBUG && targetEnvironment(simulator)
+                            let _ = IdleRenderReview.record("note-actions")
+                            #endif
                             Button {
                                 performNoteAction {
                                     try saveMetadata(NoteDocument(currentSource).settingPinned(!document.isPinned), at: path)

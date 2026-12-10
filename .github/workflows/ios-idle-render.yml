@@ -1,0 +1,37 @@
+name: Spiti idle rendering
+
+on:
+  schedule:
+    - cron: "37 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spiti-idle-render
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - run: apps/ios/scripts/build-notes-peer.sh
+      - run: python3 apps/ios/scripts/check-idle-render.py build/idle-render
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spiti-idle-render
+          path: |
+            build/idle-render/report.json
+            build/idle-render/xctrace.log
+            build/idle-render/fixture.log
+            build/idle-render/idle.trace/
+            build/idle-render/ui.xcresult/
+          if-no-files-found: warn
+          retention-days: 7

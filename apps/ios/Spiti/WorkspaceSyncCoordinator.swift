@@ -363,6 +363,9 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                     try await self.synchronize(notes)
                     try Task.checkCancellation()
                     try self.store.reload()
+                    #if DEBUG && targetEnvironment(simulator)
+                    IdleRenderReview.record("sync-completed")
+                    #endif
                     self.refreshActivity()
                     let remaining = try? notes.noteDownload()
                     if let remaining, remaining.received < remaining.total {

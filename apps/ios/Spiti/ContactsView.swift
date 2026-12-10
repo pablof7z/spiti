@@ -14,6 +14,9 @@ struct ContactsTabView: View {
     @State private var pendingContactPickerAfterDismiss = false
 
     var body: some View {
+        #if DEBUG && targetEnvironment(simulator)
+        let _ = IdleRenderReview.record("contacts")
+        #endif
         let _ = store.revisionTick
         let index = store.index
         let contacts = index.search(query: searchQuery, selectedTags: selectedTags, contactsOnly: true) {
