@@ -1,8 +1,6 @@
 name: Spiti idle rendering
 
 on:
-  schedule:
-    - cron: "37 1 * * *"
   workflow_dispatch:
 
 permissions:
