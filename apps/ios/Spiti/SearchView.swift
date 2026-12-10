@@ -64,7 +64,8 @@ struct WorkspaceSearchView: View {
                         ForEach(sortedSelectedTags, id: \.self) { tag in
                             ActiveFilterChip(
                                 title: "#\(tag)",
-                                accessibilityID: "search-active-tag-\(tag)"
+                                accessibilityID: "search-active-tag-\(tag)",
+                                tint: HashtagColor.solidColor(for: tag)
                             ) {
                                 selectedTags.remove(tag)
                             }
@@ -206,7 +207,7 @@ struct TagCheckboxRow: View {
                             checkboxImage
                             Text(tagSummary.display)
                                 .font(.body.weight(isSelected ? .semibold : .regular))
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(HashtagColor.color(for: tagSummary.tag))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Text("\(tagSummary.count) \(tagSummary.count == 1 ? "item" : "items")")
@@ -219,7 +220,7 @@ struct TagCheckboxRow: View {
                         checkboxImage
                         Text(tagSummary.display)
                             .font(.body.weight(isSelected ? .semibold : .regular))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(HashtagColor.color(for: tagSummary.tag))
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         Text("\(tagSummary.count)")
@@ -317,6 +318,7 @@ struct TagFilterSheet: View {
 struct ActiveFilterChip: View {
     let title: String
     let accessibilityID: String
+    var tint: Color? = nil
     let onRemove: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -335,7 +337,7 @@ struct ActiveFilterChip: View {
             .font(.footnote.weight(.semibold))
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Capsule().fill(HighContrastTint.accent))
+            .background(Capsule().fill(tint ?? HighContrastTint.accent))
             .foregroundStyle(Color.white)
         }
         .buttonStyle(.borderless)
@@ -442,9 +444,8 @@ struct WorkspaceEntryRow: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if !entry.tags.isEmpty {
-                        Text(entry.tags.prefix(3).map { "#\($0)" }.joined(separator: " "))
+                        Text(HashtagColor.attributedList(Array(entry.tags.prefix(3))))
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(Color(MarkdownPresentation.hashtagColor))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }

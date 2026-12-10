@@ -827,11 +827,11 @@ struct TodosView: View {
 
     private func styledTodoText(for item: WorkspaceTodoItem, spans: [(NSRange, String)]) -> AttributedString {
         var attributed = AttributedString(item.displayText)
-        for (nsRange, _) in spans {
+        for (nsRange, tag) in spans {
             if let range = Range(nsRange, in: item.displayText),
                let lower = AttributedString.Index(range.lowerBound, within: attributed),
                let upper = AttributedString.Index(range.upperBound, within: attributed) {
-                attributed[lower..<upper].foregroundColor = Color(MarkdownPresentation.hashtagColor)
+                attributed[lower..<upper].foregroundColor = HashtagColor.color(for: tag)
             }
         }
         return attributed

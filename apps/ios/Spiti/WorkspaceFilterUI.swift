@@ -350,7 +350,8 @@ struct WorkspaceActiveFilterChips: View {
             ForEach(filter.sortedSelectedTags, id: \.self) { tag in
                 ActiveFilterChip(
                     title: "#\(tag)",
-                    accessibilityID: "\(accessibilityIDPrefix)-active-tag-\(tag)"
+                    accessibilityID: "\(accessibilityIDPrefix)-active-tag-\(tag)",
+                    tint: HashtagColor.solidColor(for: tag)
                 ) {
                     filter.selectedTags.remove(tag)
                 }

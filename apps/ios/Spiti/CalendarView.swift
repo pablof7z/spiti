@@ -635,7 +635,7 @@ struct CalendarView: View {
                             ForEach(item.effectiveTags.sorted().prefix(3), id: \.self) { tag in
                                 Text("#\(tag)")
                                     .font(.caption2.weight(.medium))
-                                    .foregroundStyle(Color(MarkdownPresentation.hashtagColor))
+                                    .foregroundStyle(HashtagColor.color(for: tag))
                             }
                         }
                     }
@@ -1936,9 +1936,8 @@ struct CalendarView: View {
                     }
 
                     if !item.effectiveTags.isEmpty {
-                        Text(item.effectiveTags.sorted().prefix(4).map { "#\($0)" }.joined(separator: " "))
+                        Text(HashtagColor.attributedList(Array(item.effectiveTags.sorted().prefix(4))))
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(Color(MarkdownPresentation.hashtagColor))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }

@@ -89,7 +89,8 @@ struct ContactsTabView: View {
                                     ForEach(sortedSelectedTags, id: \.self) { tag in
                                         ActiveFilterChip(
                                             title: "#\(tag)",
-                                            accessibilityID: "crm-active-tag-\(tag)"
+                                            accessibilityID: "crm-active-tag-\(tag)",
+                                            tint: HashtagColor.solidColor(for: tag)
                                         ) {
                                             selectedTags.remove(tag)
                                         }
@@ -291,9 +292,8 @@ private struct ContactListRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if !contact.tags.isEmpty {
-                    Text(contact.tags.prefix(4).map { "#\($0)" }.joined(separator: " "))
+                    Text(HashtagColor.attributedList(Array(contact.tags.prefix(4))))
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(Color(MarkdownPresentation.hashtagColor))
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

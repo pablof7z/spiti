@@ -1955,9 +1955,8 @@ private struct DirectoryCardsFooterView: View {
                                         .fixedSize(horizontal: false, vertical: true)
                                     }
                                     if !card.tags.isEmpty {
-                                        Text(card.tags.prefix(3).map { "#\($0)" }.joined(separator: " "))
+                                        Text(HashtagColor.attributedList(Array(card.tags.prefix(3))))
                                             .font(.caption.weight(.medium))
-                                            .foregroundStyle(Color(MarkdownPresentation.hashtagColor))
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
                                 }

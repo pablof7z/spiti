@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import UIKit
 import XCTest
 @testable import Spiti
@@ -756,6 +757,111 @@ final class NoteMarkdownTests: XCTestCase {
         let (eofTextView, eofIconButton) = try makeEditor(body: "\n# ")
         let eofCaret = eofTextView.caretRect(for: eofTextView.endOfDocument)
         XCTAssertEqual(eofIconButton.frame.midY, eofCaret.midY, accuracy: 2.0)
+    }
+
+    func testHashtagColorNormalizationAndOpensidianSlotParity() {
+        XCTAssertEqual(HashtagColor.paletteSize, 18)
+        XCTAssertEqual(HashtagColor.normalize("#hashtag1"), "hashtag1")
+        XCTAssertEqual(HashtagColor.normalize("  #HASHTAG1  "), "hashtag1")
+        XCTAssertEqual(HashtagColor.normalize(""), "")
+        XCTAssertEqual(HashtagColor.normalize("#"), "")
+        XCTAssertEqual(HashtagColor.slot(for: ""), 0)
+        XCTAssertEqual(HashtagColor.slot(for: "#"), 0)
+
+        XCTAssertEqual(HashtagColor.slot(for: "#hashtag1"), HashtagColor.slot(for: "hashtag1"))
+        XCTAssertEqual(HashtagColor.slot(for: "#hashtag1"), HashtagColor.slot(for: "HASHTAG1"))
+
+        // Adjacent / near-collision tags from Opensidian's colored-hashtags.test.cjs.
+        XCTAssertNotEqual(HashtagColor.slot(for: "#hashtag1"), HashtagColor.slot(for: "#hashtag2"))
+        XCTAssertNotEqual(HashtagColor.slot(for: "#test12"), HashtagColor.slot(for: "#tet123"))
+
+        // Exact hash & slot parity with plugins-opensidian/colored-hashtags/main.js.
+        XCTAssertEqual(HashtagColor.hash("hashtag1"), 4_044_245_620)
+        XCTAssertEqual(HashtagColor.hash("hashtag2"), 1_723_602_704)
+        XCTAssertEqual(HashtagColor.slot(for: "#hashtag1"), 4)
+        XCTAssertEqual(HashtagColor.slot(for: "#hashtag2"), 14)
+        XCTAssertEqual(HashtagColor.slot(for: "#test12"), 0)
+        XCTAssertEqual(HashtagColor.slot(for: "#tet123"), 3)
+        XCTAssertEqual(HashtagColor.slot(for: "work"), 2)
+        XCTAssertEqual(HashtagColor.slot(for: "idea"), 5)
+        XCTAssertEqual(HashtagColor.slot(for: "todo"), 9)
+        XCTAssertEqual(HashtagColor.slot(for: "groceries"), 9)
+        XCTAssertEqual(HashtagColor.slot(for: "urgent"), 6)
+        XCTAssertEqual(HashtagColor.slot(for: "project/a"), 12)
+        XCTAssertEqual(HashtagColor.slot(for: "project/b"), 11)
+    }
+
+    func testHashtagColorPaletteMeetsWCAGAAContrast() {
+        func relativeLuminance(_ color: UIColor) -> Double {
+            var r: CGFloat = 0
+            var g: CGFloat = 0
+            var b: CGFloat = 0
+            var a: CGFloat = 0
+            XCTAssertTrue(color.getRed(&r, green: &g, blue: &b, alpha: &a))
+            func linearize(_ v: CGFloat) -> Double {
+                let c = Double(v)
+                return c <= 0.03928 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+        }
+
+        func contrastRatio(_ c1: UIColor, _ c2: UIColor) -> Double {
+            let l1 = relativeLuminance(c1)
+            let l2 = relativeLuminance(c2)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
+        let lightTraits = UITraitCollection(userInterfaceStyle: .light)
+        let darkTraits = UITraitCollection(userInterfaceStyle: .dark)
+        let white = UIColor(red: 1, green: 1, blue: 1, alpha: 1)
+        let black = UIColor(red: 0, green: 0, blue: 0, alpha: 1)
+        let darkElevated = UIColor(red: 0x1C / 255.0, green: 0x1C / 255.0, blue: 0x1E / 255.0, alpha: 1)
+
+        for slot in 0..<HashtagColor.paletteSize {
+            let dynamicFg = HashtagColor.foreground(forSlot: slot)
+            let lightFg = dynamicFg.resolvedColor(with: lightTraits)
+            let darkFg = dynamicFg.resolvedColor(with: darkTraits)
+            let solidBg = HashtagColor.solidUIColor(forSlot: slot)
+
+            XCTAssertGreaterThanOrEqual(
+                contrastRatio(lightFg, white), 4.5,
+                "Light fg contrast failed for slot \(slot)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrastRatio(darkFg, black), 4.5,
+                "Dark fg on black contrast failed for slot \(slot)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrastRatio(darkFg, darkElevated), 4.5,
+                "Dark fg on #1C1C1E contrast failed for slot \(slot)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrastRatio(white, solidBg), 4.5,
+                "White text on solid chip contrast failed for slot \(slot)"
+            )
+        }
+    }
+
+    func testHashtagColorAttributedListStylesEachTagIndependently() throws {
+        let attributed = HashtagColor.attributedList(["groceries", "urgent"])
+        XCTAssertEqual(String(attributed.characters), "#groceries #urgent")
+
+        let runs = Array(attributed.runs)
+        XCTAssertEqual(runs.count, 3)
+
+        let firstText = String(attributed[runs[0].range].characters)
+        let separatorText = String(attributed[runs[1].range].characters)
+        let secondText = String(attributed[runs[2].range].characters)
+        XCTAssertEqual(firstText, "#groceries")
+        XCTAssertEqual(separatorText, " ")
+        XCTAssertEqual(secondText, "#urgent")
+
+        let firstColor = try XCTUnwrap(runs[0].foregroundColor)
+        XCTAssertNil(runs[1].foregroundColor)
+        let secondColor = try XCTUnwrap(runs[2].foregroundColor)
+        XCTAssertEqual(firstColor, HashtagColor.color(for: "groceries"))
+        XCTAssertEqual(secondColor, HashtagColor.color(for: "urgent"))
+        XCTAssertNotEqual(firstColor, secondColor)
     }
 
     private func applying(_ edit: MarkdownEdit, to text: String) -> String {
