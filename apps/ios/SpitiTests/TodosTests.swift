@@ -16,11 +16,11 @@ final class TodosTests: XCTestCase {
     }
 
     @MainActor
-    private func makeTempStore() throws -> WorkspaceStore {
+    private func makeTempStore(beforeSave: ((String) throws -> Void)? = nil) throws -> WorkspaceStore {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("SpitiTodosTests-\(UUID().uuidString)", isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-        return try WorkspaceStore(rootDirectory: dir)
+        return try WorkspaceStore(rootDirectory: dir, beforeSave: beforeSave)
     }
 
     func testExtractionHandlesUncheckedCheckedCodeFencesBlankAndFormatting() {
@@ -328,6 +328,29 @@ final class TodosTests: XCTestCase {
         let item = try XCTUnwrap(store.index.todos.groups.first?.items.first)
         XCTAssertNotNil(store.editTodoBranch(item, expectedSource: unlocked))
         XCTAssertEqual(store.text(for: "child.md"), "# Child\nKeep this text.")
+    }
+
+    @MainActor
+    func testFailedTodoRetryRejectsNewerSavedMarkdown() throws {
+        var shouldFail = false
+        let store = try makeTempStore { _ in
+            if shouldFail { throw CocoaError(.fileWriteOutOfSpace) }
+        }
+        let path = "todo.md"
+        let initial = "# List\n- [ ] First\n- [ ] Second"
+        store.edit(path, text: initial)
+        let item = try XCTUnwrap(store.index.todos.groups.first?.items.first)
+        shouldFail = true
+        let edit = try XCTUnwrap(store.editTodoBranch(item, expectedSource: initial))
+        XCTAssertTrue(store.didFailSave(path))
+
+        let notes = try XCTUnwrap(store.notes)
+        let newer = initial + "\n- [ ] Peer update"
+        try notes.saveNote(path: path, markdown: newer)
+        try store.reload()
+        shouldFail = false
+        XCTAssertFalse(store.retryTodoBranch(edit))
+        XCTAssertEqual(try notes.notes().first?.markdown, newer)
     }
 
     @MainActor

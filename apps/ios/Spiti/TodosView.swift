@@ -21,11 +21,15 @@ struct TodosView: View {
     }
 
     @State private var undo: Undo?
-    @State private var pendingSaveUndo: Undo?
+    private struct FailedSave {
+        let edit: WorkspaceStore.TodoBranchEdit
+        let undoAfterSave: Undo?
+    }
+
+    @State private var failedSaves: [String: FailedSave] = [:]
     @State private var staleAction = false
     @State private var editMode: EditMode = .inactive
     @State private var undoDismissTask: Task<Void, Never>?
-    @State private var saveErrorPath: String?
 
     init(
         store: WorkspaceStore,
@@ -91,7 +95,8 @@ struct TodosView: View {
                 }
             }
 
-            if let failedPath = saveErrorPath, store.didFailSave(failedPath) {
+            if let path = failedSaves.keys.sorted().first(where: store.didFailSave),
+               let failedSave = failedSaves[path] {
                 Section {
                     HStack(spacing: 12) {
                         Label("Couldn’t save checklist change.", systemImage: "exclamationmark.triangle.fill")
@@ -99,13 +104,13 @@ struct TodosView: View {
                             .foregroundStyle(HighContrastTint.overdueText)
                         Spacer(minLength: 8)
                         Button("Retry") {
-                            store.retrySave(failedPath)
-                            if !store.didFailSave(failedPath) {
-                                saveErrorPath = nil
-                                if let pendingSaveUndo {
-                                    showUndoBanner(pendingSaveUndo)
-                                    self.pendingSaveUndo = nil
-                                }
+                            guard store.retryTodoBranch(failedSave.edit) else {
+                                staleAction = true
+                                return
+                            }
+                            if !store.didFailSave(failedSave.edit.path) {
+                                failedSaves.removeValue(forKey: path)
+                                if let receipt = failedSave.undoAfterSave { showUndoBanner(receipt) }
                             }
                         }
                         .buttonStyle(.borderedProminent)
@@ -503,8 +508,7 @@ struct TodosView: View {
         if store.didFailSave(edit.path) {
             undoDismissTask?.cancel()
             undo = nil
-            pendingSaveUndo = receipt
-            saveErrorPath = edit.path
+            failedSaves[edit.path] = FailedSave(edit: edit, undoAfterSave: receipt)
         } else {
             showUndoBanner(receipt)
         }
@@ -552,7 +556,10 @@ struct TodosView: View {
         undoDismissTask?.cancel()
         self.undo = nil
         staleAction = !store.undoTodoBranch(undo.edit)
-        if store.didFailSave(undo.edit.path) { saveErrorPath = undo.edit.path }
+        if !staleAction, store.didFailSave(undo.edit.path) {
+            let inverse = WorkspaceStore.TodoBranchEdit(path: undo.edit.path, previous: undo.edit.updated, updated: undo.edit.previous)
+            failedSaves[inverse.path] = FailedSave(edit: inverse, undoAfterSave: nil)
+        }
     }
 
     private func undoBanner(for undo: Undo) -> some View {

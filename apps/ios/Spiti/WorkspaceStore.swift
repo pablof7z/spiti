@@ -931,6 +931,14 @@ final class WorkspaceStore: ObservableObject {
         return TodoBranchEdit(path: path, previous: expectedSource, updated: updated)
     }
 
+    func retryTodoBranch(_ branch: TodoBranchEdit) -> Bool {
+        guard !folderUnavailable,
+              let original = markdown[branch.path], original.utf16.elementsEqual(branch.previous.utf16),
+              let draft = failedDrafts[branch.path], draft.utf16.elementsEqual(branch.updated.utf16) else { return false }
+        edit(branch.path, text: draft)
+        return true
+    }
+
     func undoTodoBranch(_ branch: TodoBranchEdit) -> Bool {
         guard exists(branch.path), !folderUnavailable, !didFailSave(branch.path),
               text(for: branch.path).utf16.elementsEqual(branch.updated.utf16) else { return false }
