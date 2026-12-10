@@ -13,6 +13,7 @@ private enum UIReviewScenario: String {
     case shareInvite = "share-invite"
     case saveFailure = "save-failure"
     case sampleWorkspace = "sample-workspace"
+    case checklistQuickAdd = "checklist-quick-add"
     case sidebarShowcase = "sidebar-showcase"
     case onboarding = "onboarding"
     case linkedSettings = "linked-settings"
@@ -378,6 +379,7 @@ struct SpitiApp: App {
             }
             if let scenario = reviewScenario,
                scenario == .sampleWorkspace
+                || scenario == .checklistQuickAdd
                 || scenario == .sidebarShowcase
                 || scenario == .saveFailure
                 || scenario == .linkedSettings
@@ -403,6 +405,20 @@ struct SpitiApp: App {
             }
             if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_ROSTER"] == "1" {
                 store.setReviewRoster(Self.reviewRoster)
+            }
+            if reviewScenario == .checklistQuickAdd, store.paths.isEmpty {
+                store.edit("README.md", text: """
+                # Household Home
+                [Packing list](packing.md)
+                - [ ] Check the weather
+                """)
+                store.edit("packing.md", text: """
+                # Packing list
+
+                - [x] Pack shirts
+                - [ ] Pack socks
+                  - [ ] Find wool socks
+                """)
             }
             if reviewScenario == .todosShowcase, store.paths.isEmpty {
                 let calendar = Calendar.current

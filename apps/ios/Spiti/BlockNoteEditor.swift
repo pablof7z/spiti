@@ -75,6 +75,7 @@ final class BlockNoteEditorController: UIViewController,
     private lazy var markerOverlay = CollaboratorMarkerOverlay(textView: textView)
     private let gutter = MarkdownGutter()
     private let keyboard = MarkdownKeyboard()
+    private let addChecklistItemButton = UIButton(type: .system)
     private let placeholderLabel = UILabel()
     private var placeholderLeadingConstraint: NSLayoutConstraint?
     private let impactHaptic = UIImpactFeedbackGenerator(style: .medium)
@@ -159,6 +160,14 @@ final class BlockNoteEditorController: UIViewController,
         textView.inputAccessoryView = isReadOnly ? nil : keyboard
         textView.accessibilityLabel = "Note text"
         textView.accessibilityIdentifier = "Note text"
+
+        addChecklistItemButton.tintColor = .secondaryLabel
+        addChecklistItemButton.setImage(UIImage(systemName: "plus"), for: .normal)
+        addChecklistItemButton.accessibilityLabel = "Add checklist item"
+        addChecklistItemButton.accessibilityIdentifier = "add-checklist-item"
+        addChecklistItemButton.addAction(UIAction { [weak self] _ in
+            self?.addChecklistItem()
+        }, for: .touchUpInside)
 
         markerOverlay.translatesAutoresizingMaskIntoConstraints = false
 
@@ -283,7 +292,7 @@ final class BlockNoteEditorController: UIViewController,
     }
 
     private func refreshInteractiveOverlayViews() {
-        var overlays: [UIView] = [titleIconButton]
+        var overlays: [UIView] = [titleIconButton, addChecklistItemButton]
         if let propsView = propertiesHostingController?.view {
             overlays.append(propsView)
         }
@@ -863,6 +872,26 @@ final class BlockNoteEditorController: UIViewController,
             textBottomY = max(textBottomY, lineRect.minY + textView.textContainerInset.top + 8 + span.displayHeight)
         }
 
+        if let checklist = lastChecklistItem {
+            let glyph = textView.layoutManager.glyphIndexForCharacter(at: NSMaxRange(checklist.rawRange) - 1)
+            let line = textView.layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: textView.traitCollection)
+            let side: CGFloat = max(44, ceil(font.lineHeight))
+            let inset = textView.textContainerInset
+            let markerCenterX = inset.left + font.pointSize * 0.575
+            addChecklistItemButton.setPreferredSymbolConfiguration(
+                UIImage.SymbolConfiguration(font: font), forImageIn: .normal
+            )
+            addChecklistItemButton.frame = CGRect(x: max(0, markerCenterX - side / 2),
+                                                   y: line.maxY + inset.top + 4, width: side, height: side)
+            if addChecklistItemButton.superview == nil {
+                textView.addSubview(addChecklistItemButton)
+            }
+            textBottomY = max(textBottomY, addChecklistItemButton.frame.maxY)
+        } else {
+            addChecklistItemButton.removeFromSuperview()
+        }
+
         let extraTail = max(0, textBottomY - usedBottomY)
 
         guard let hosting = footerHostingController, !directoryCards.isEmpty else {
@@ -888,6 +917,40 @@ final class BlockNoteEditorController: UIViewController,
         if abs(textView.textContainerInset.bottom - desiredBottomInset) > 1 {
             textView.textContainerInset.bottom = desiredBottomInset
         }
+    }
+
+    private var lastChecklistItem: MarkdownBlock? {
+        guard !isReadOnly, !isOutlineMode else { return nil }
+        let titleLocation = presentation.document.leadingTitleRange?.location
+        var lastItem: MarkdownBlock?
+        for block in blocks where block.rawRange.location != titleLocation {
+            if block.isChecklist {
+                lastItem = block
+            } else if !block.rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return nil
+            }
+        }
+        return lastItem
+    }
+
+    private func addChecklistItem() {
+        guard let lastItem = lastChecklistItem, textView.markedTextRange == nil else { return }
+        let end = NSMaxRange(lastItem.rawRange)
+        let selection: NSRange
+        if !lastItem.isChecked, lastItem.indentLevel == 0, lastItem.contentRange.length == 0,
+           lastItem.rawText.last?.isWhitespace == true {
+            selection = NSRange(location: end, length: 0)
+            textView.selectedRange = selection
+        } else {
+            let source = (textView.text ?? "") as NSString
+            let ending = source.substring(with: NSRange(location: end, length: NSMaxRange(lastItem.lineRange) - end))
+            let replacement = (ending.isEmpty ? "\n" : ending) + NoteMarkdown.ListKind.checklist(false).prefix
+            selection = NSRange(location: end + replacement.utf16.count, length: 0)
+            applyMarkdownEdit(MarkdownEdit(range: NSRange(location: end, length: 0),
+                                           replacement: replacement, selection: selection))
+        }
+        textView.becomeFirstResponder()
+        textView.scrollRangeToVisible(selection)
     }
 
     // MARK: - Sync & Presentation

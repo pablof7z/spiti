@@ -3,6 +3,47 @@ import XCTest
 
 final class BlockWorkspaceWorkflowTests: XCTestCase {
     @MainActor
+    func testChecklistQuickAddInNote() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "checklist-quick-add"
+        app.launch()
+
+        let addItem = app.buttons["add-checklist-item"]
+        let packingList = app.links["Packing list"].firstMatch
+        XCTAssertTrue(packingList.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(addItem.exists)
+        packingList.tap()
+        let editor = app.textViews["Note text"]
+        XCTAssertTrue(addItem.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(addItem.label, "Add checklist item")
+        if addItem.frame.maxY > app.tabBars.firstMatch.frame.minY {
+            editor.swipeUp()
+        }
+        XCTAssertTrue(addItem.isHittable)
+        capture("Checklist with add button", in: app)
+
+        addItem.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        editor.typeText("Pack a raincoat")
+        XCTAssertTrue((editor.value as? String)?.contains("\n- [ ] Pack a raincoat") == true, app.debugDescription)
+        XCTAssertTrue(addItem.exists)
+        capture("New checklist item being edited inline", in: app)
+
+        app.buttons["Dismiss keyboard"].tap()
+        app.buttons["nav-back-button"].tap()
+        XCTAssertTrue(packingList.waitForExistence(timeout: 5))
+        packingList.tap()
+        XCTAssertTrue(addItem.waitForExistence(timeout: 5))
+        XCTAssertTrue((editor.value as? String)?.contains("\n- [ ] Pack a raincoat") == true)
+
+        app.buttons["note-actions"].tap()
+        app.buttons["Lock"].firstMatch.tap()
+        XCTAssertFalse(addItem.exists)
+    }
+
+    @MainActor
     private func openNotesTab(_ app: XCUIApplication) {
         openHomeTab(app)
     }
