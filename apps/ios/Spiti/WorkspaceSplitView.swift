@@ -51,7 +51,7 @@ struct WorkspaceSplitView: View {
 
     var body: some View {
         let _ = store.revisionTick
-        let tree = WorkspaceSidebarTree.build(from: store.index.entries, textForPath: { store.text(for: $0) })
+        let tree = store.sidebarTree
 
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebar(tree: tree)

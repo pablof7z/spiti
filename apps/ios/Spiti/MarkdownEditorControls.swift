@@ -348,7 +348,9 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         focusedSelection: NSRange? = nil,
         widgetHeights: [Int: CGFloat] = [:],
         titleLeadingIndent: CGFloat = 0,
-        titleBottomSpacing: CGFloat = 10
+        titleBottomSpacing: CGFloat = 10,
+        blocks: [MarkdownBlock]? = nil,
+        widgets: [EmbeddedWidgetBlock]? = nil
     ) {
         guard textView.markedTextRange == nil else { return }
         let text = textView.text ?? ""
@@ -357,7 +359,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         let availableWidth = Self.imageLayoutWidth(in: textView)
         let changed = !document.source.utf16Equals(text)
 
-        let allWidgets = isOutlineMode ? [] : EmbeddedWidgetParser.parse(text)
+        let allWidgets = isOutlineMode ? [] : (widgets ?? EmbeddedWidgetParser.parse(text))
         let editingWidgetLocation: Int? = {
             guard let sel = focusedSelection else { return nil }
             return allWidgets.first(where: {
@@ -365,12 +367,14 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             })?.fullRange.location
         }()
 
-        let fencedCodeRanges = MarkdownBlocks.parse(text)
+        let fencedCodeRanges = (blocks ?? MarkdownBlocks.parse(text))
             .filter { $0.kind == .codeBlock }
             .map(\.rawRange)
-        let previewExcludedTodoRanges = document.codeSpans.map(\.range) + fencedCodeRanges
-        let rawTodoLinks = isOutlineMode ? [] : TodoLinkParser.spans(in: text, excluding: previewExcludedTodoRanges)
-        let rawCalendarLinks = isOutlineMode ? [] : CalendarLinkParser.spans(in: text, excluding: previewExcludedTodoRanges)
+        if changed { document = NoteMarkdown(text) }
+        let excludedForLinks = document.mentionSpans.map(\.range) + document.codeSpans.map(\.range)
+            + fencedCodeRanges + allWidgets.map(\.fullRange)
+        let rawTodoLinks = isOutlineMode ? [] : TodoLinkParser.spans(in: text, excluding: excludedForLinks)
+        let rawCalendarLinks = isOutlineMode ? [] : CalendarLinkParser.spans(in: text, excluding: excludedForLinks)
         let editingTodoLinkLocation: Int? = {
             guard let sel = focusedSelection else { return nil }
             if let loc = rawTodoLinks.first(where: {
@@ -393,7 +397,6 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             updateTypingAttributes(in: textView, bodyFont: font, titleFont: titleFont)
             return
         }
-        if changed { document = NoteMarkdown(text) }
         lastFont = font
         lastChecklistPreviewText = checklistPreviewText
         checklistPreviews = []
@@ -410,10 +413,6 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         lastTitleBottomSpacing = titleBottomSpacing
 
         let nsText = text as NSString
-        let mentionRanges = document.mentionSpans.map(\.range)
-        let codeRanges = document.codeSpans.map(\.range)
-        let widgetRanges = allWidgets.map(\.fullRange)
-
         var renderedWidgets: [WidgetSpan] = []
         var editingWidgets: [EmbeddedWidgetBlock] = []
         for block in allWidgets {
@@ -426,10 +425,9 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         }
         widgetSpans = renderedWidgets
 
-        let excludedForLinks = mentionRanges + codeRanges + fencedCodeRanges + widgetRanges
-        let detectedTodoLinks = isOutlineMode ? [] : TodoLinkParser.spans(in: text, excluding: excludedForLinks)
+        let detectedTodoLinks = rawTodoLinks
         todoLinkSpans = detectedTodoLinks
-        let detectedCalendarLinks = isOutlineMode ? [] : CalendarLinkParser.spans(in: text, excluding: excludedForLinks)
+        let detectedCalendarLinks = rawCalendarLinks
         calendarLinkSpans = detectedCalendarLinks
 
         let detectedImages: [ImageSpan] = document.imageSpans.map { img in

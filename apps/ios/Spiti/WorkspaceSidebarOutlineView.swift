@@ -690,18 +690,23 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let expandedChanged = (expandedNodeIDs != self.expandedNodeIDs)
         let selectionChanged = (selection != currentSelection)
 
-        currentTree = tree
-        currentPinnedItems = pinnedItems
-        pinnedByPath = Dictionary(uniqueKeysWithValues: pinnedItems.map { ($0.path, $0) })
-        pinnedPathsLower = Set(pinnedItems.map { $0.path.lowercased() })
-        if !pinnedItems.isEmpty {
-            isShowingPinnedDropZone = false
+        guard treeChanged || pinnedChanged || expandedChanged || selectionChanged else { return }
+        if treeChanged {
+            currentTree = tree
+            rebuildNodeIndex(from: tree)
+            multiSelectedNoteIDs = multiSelectedNoteIDs.filter { nodeByID[$0] != nil }
+        }
+        if pinnedChanged {
+            currentPinnedItems = pinnedItems
+            pinnedByPath = Dictionary(uniqueKeysWithValues: pinnedItems.map { ($0.path, $0) })
+            pinnedPathsLower = Set(pinnedItems.map { $0.path.lowercased() })
+            if !pinnedItems.isEmpty {
+                isShowingPinnedDropZone = false
+            }
         }
         self.rootIcon = rootIcon
         currentSelection = selection
         self.expandedNodeIDs = expandedNodeIDs
-        rebuildNodeIndex(from: tree)
-        multiSelectedNoteIDs = multiSelectedNoteIDs.filter { nodeByID[$0] != nil }
         if selectionChanged {
             multiSelectedNoteIDs.removeAll()
             if case .note(let path) = selection {
@@ -733,9 +738,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         if treeChanged || pinnedChanged || expandedChanged {
             applySnapshots(treeChanged: treeChanged, pinnedChanged: pinnedChanged)
         }
-        if selectionChanged || treeChanged || pinnedChanged || expandedChanged {
-            syncCollectionViewSelection()
-        }
+        syncCollectionViewSelection()
     }
 
     private func rebuildNodeIndex(from nodes: [WorkspaceSidebarNode]) {

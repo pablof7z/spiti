@@ -181,7 +181,6 @@ final class WorkspaceSyncCoordinator: ObservableObject {
             applyReviewOverrideIfNeeded()
         }
         refreshActivity()
-        wakeup?.yield(())
     }
 
     func updateLocalSelection(_ selection: Range<Int>?, for path: String) {
@@ -194,9 +193,10 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     func recordLocalBodyEdit(from oldBody: String, to newBody: String, for path: String) {
-        guard openPath == path, let splice = TextSplice.diff(from: oldBody, to: newBody) else { return }
+        guard openPath == path, !highlightsState.ranges.isEmpty,
+              let splice = TextSplice.diff(from: oldBody, to: newBody) else { return }
         highlightsState.apply(splice: splice, author: nil)
-        if reviewOverridePath != path {
+        if reviewOverridePath != path, liveHighlights != highlightsState.ranges {
             liveHighlights = highlightsState.ranges
         }
     }

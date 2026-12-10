@@ -326,7 +326,8 @@ enum WorkspaceSidebarTree {
         forPath activePath: String?,
         draftDirectory: String?,
         in index: WorkspaceIndex,
-        textForPath: ((String) -> String)? = nil
+        textForPath: ((String) -> String)? = nil,
+        sidebarTree: @autoclosure () -> [WorkspaceSidebarNode]? = nil
     ) -> WorkspaceNavigationHierarchy {
         if let activePath {
             if activePath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
@@ -353,7 +354,7 @@ enum WorkspaceSidebarTree {
             }
         }
 
-        let tree = build(from: index.entries, textForPath: textForPath)
+        let tree = sidebarTree() ?? build(from: index.entries, textForPath: textForPath)
 
         func makeItem(_ node: WorkspaceSidebarNode, currentPath: String?) -> WorkspaceHierarchyItem {
             WorkspaceHierarchyItem(

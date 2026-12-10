@@ -355,6 +355,14 @@ struct NoteDocument {
         header = .opaque
     }
 
+    var propertiesSource: String {
+        switch header {
+        case .absent: return ""
+        case .editable(let frontmatter): return frontmatter.prefix
+        case .opaque: return body
+        }
+    }
+
     var bodyOffset: Int {
         guard case .editable(let frontmatter) = header else { return 0 }
         return frontmatter.prefix.utf16.count

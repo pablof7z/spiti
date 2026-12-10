@@ -807,7 +807,10 @@ final class BlockNoteEditorController: UIViewController,
         let assetChanged = self.assetRevisionTick != parent.assetRevisionTick
         let cardsChanged = self.directoryCards != parent.directoryCards
         let linksChanged = self.linkIcons != parent.linkIcons
-        let workspaceChanged = self.workspaceRevisionTick != parent.workspaceRevisionTick
+        let workspacePresentationChanged = self.workspaceRevisionTick != parent.workspaceRevisionTick
+            && (!widgetHostingControllers.isEmpty || blocks.contains {
+                $0.isChecklist && !$0.isExternalLink && $0.linkTarget != nil
+            })
         let headerChanged = self.pageIcon != parent.pageIcon
             || self.showsProperties != parent.showsProperties
             || self.canShowProperties != parent.canShowProperties
@@ -876,14 +879,14 @@ final class BlockNoteEditorController: UIViewController,
             if modeChanged || (readOnlyChanged && isReadOnly) {
                 view.endEditing(true)
             }
-            if headerChanged || pathChanged || modeChanged {
+            if headerChanged || pathChanged || modeChanged || readOnlyChanged {
                 updatePropertiesHeader()
             }
             if (pathChanged || modeChanged || bodyChanged) && !isSeamlessDraftPromotion {
                 if !isUpdatingFromLocalEdit || modeChanged {
                     syncTextIfNeeded(force: pathChanged || modeChanged)
                 }
-            } else if assetChanged || linksChanged || workspaceChanged || headerChanged || readOnlyChanged || isSeamlessDraftPromotion {
+            } else if assetChanged || linksChanged || workspacePresentationChanged || headerChanged || readOnlyChanged || isSeamlessDraftPromotion {
                 refreshPresentationAndGutter()
             }
 
@@ -938,14 +941,8 @@ final class BlockNoteEditorController: UIViewController,
         layoutDirectoryCardsFooter()
     }
 
-    private func updateEmbeddedWidgetControllers() -> [Int: CGFloat] {
+    private func updateEmbeddedWidgetControllers(_ allWidgets: [EmbeddedWidgetBlock]) -> [Int: CGFloat] {
         guard isViewLoaded else { return [:] }
-        if isOutlineMode {
-            removeAllEmbeddedWidgets()
-            return [:]
-        }
-        let text = textView.text ?? ""
-        let allWidgets = EmbeddedWidgetParser.parse(text)
         guard !allWidgets.isEmpty else {
             removeAllEmbeddedWidgets()
             return [:]
@@ -1281,7 +1278,8 @@ final class BlockNoteEditorController: UIViewController,
         placeholderLabel.font = UIFont(descriptor: desc, size: titleFont.pointSize)
         placeholderLabel.isHidden = isReadOnly || !(textView.text ?? "").isEmpty
 
-        measuredWidgetHeights = updateEmbeddedWidgetControllers()
+        let widgets = isOutlineMode ? [] : EmbeddedWidgetParser.parse(textView.text ?? "")
+        measuredWidgetHeights = updateEmbeddedWidgetControllers(widgets)
         let focusedSel = (isOutlineMode || isReadOnly) ? nil : currentFocusedSelection()
         let focusedLine = (isOutlineMode || isReadOnly) ? nil : currentFocusedListLine()
         let titleIndent = computedTitleLeadingIndent()
@@ -1308,7 +1306,9 @@ final class BlockNoteEditorController: UIViewController,
             focusedSelection: focusedSel,
             widgetHeights: measuredWidgetHeights,
             titleLeadingIndent: titleIndent,
-            titleBottomSpacing: titleSpacing
+            titleBottomSpacing: titleSpacing,
+            blocks: blocks,
+            widgets: widgets
         )
         let verifiedFocusedLine = (isOutlineMode || isReadOnly) ? nil : currentFocusedListLine()
         if verifiedFocusedLine != focusedLine {
@@ -1324,7 +1324,9 @@ final class BlockNoteEditorController: UIViewController,
                 focusedSelection: focusedSel,
                 widgetHeights: measuredWidgetHeights,
                 titleLeadingIndent: titleIndent,
-                titleBottomSpacing: titleSpacing
+                titleBottomSpacing: titleSpacing,
+                blocks: blocks,
+                widgets: widgets
             )
         }
         gutter.update(

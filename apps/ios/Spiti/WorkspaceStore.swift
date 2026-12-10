@@ -47,8 +47,11 @@ final class WorkspaceStore: ObservableObject {
     private var failedDrafts: [String: String] = [:]
     private var fileConflicts: Set<String> = []
     private var failedLinkSaves: [String: (String) -> Void] = [:]
+    private var indexPages = WorkspaceIndex.PageCache()
     private var cachedIndexTick = -1
     private var cachedIndex = WorkspaceIndex(entries: [], allTags: [], contactTags: [])
+    private var cachedSidebarTick = -1
+    private var cachedSidebarTree: [WorkspaceSidebarNode] = []
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     private var reviewRoster: HouseholdRoster?
     private var reviewModifiedAtOverrides: [String: Date] = [:]
@@ -204,21 +207,33 @@ final class WorkspaceStore: ObservableObject {
         if markdown != files || modifiedAtByPath != modifiedAt {
             markdown = files
             modifiedAtByPath = modifiedAt
-            paths = files.keys.sorted()
+            if paths.count != files.count || paths.contains(where: { files[$0] == nil }) {
+                paths = files.keys.sorted()
+            }
             revisionTick += 1
         }
     }
 
     var index: WorkspaceIndex {
         if cachedIndexTick != revisionTick {
-            cachedIndex = WorkspaceIndex.build(
+            cachedIndex = indexPages.build(
                 paths: paths,
-                textForPath: { self.text(for: $0) },
-                modifiedAtForPath: { self.modifiedAt(for: $0) }
+                textForPath: { self.failedDrafts[$0] ?? self.markdown[$0] ?? "" },
+                modifiedAtForPath: { self.modifiedAtByPath[$0] ?? .distantPast }
             )
             cachedIndexTick = revisionTick
         }
         return cachedIndex
+    }
+
+    var sidebarTree: [WorkspaceSidebarNode] {
+        if cachedSidebarTick != revisionTick {
+            cachedSidebarTree = WorkspaceSidebarTree.build(
+                from: index.entries, textForPath: { self.text(for: $0) }
+            )
+            cachedSidebarTick = revisionTick
+        }
+        return cachedSidebarTree
     }
 
     func modifiedAt(for rawPath: String) -> Date {
@@ -542,9 +557,9 @@ final class WorkspaceStore: ObservableObject {
             failedDrafts.removeValue(forKey: path)
             failedLinkSaves.removeValue(forKey: path)
             fileConflicts.remove(path)
-            if notes != nil { pendingPaths.insert(path) }
+            if notes != nil, !pendingPaths.contains(path) { pendingPaths.insert(path) }
         }
-        paths = markdown.keys.sorted()
+        if paths.count != markdown.count { paths = markdown.keys.sorted() }
         revisionTick += 1
         didSave?()
     }

@@ -657,6 +657,7 @@ impl LocalNotes {
             .lock()
             .map_err(|_| anyhow::anyhow!("could not save notes"))?;
         let catalog_doc = store.load(CATALOG_ROOM)?;
+        let catalog_version = catalog_doc.document.oplog_vv();
         for raw_path in deletes {
             let path = WorkspacePath::parse(raw_path)?;
             let catalog = Catalog::load(&catalog_doc.document)?;
@@ -717,7 +718,12 @@ impl LocalNotes {
             .iter()
             .map(|(room, checkpoint)| (room.as_str(), checkpoint))
             .collect();
-        writes.push((CATALOG_ROOM, &catalog_doc));
+        if catalog_doc.document.oplog_vv() != catalog_version {
+            writes.push((CATALOG_ROOM, &catalog_doc));
+        }
+        if writes.is_empty() {
+            return Ok(());
+        }
         store.save_all(&writes)
     }
 }

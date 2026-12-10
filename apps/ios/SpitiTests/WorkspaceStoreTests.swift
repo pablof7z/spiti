@@ -54,6 +54,40 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(search("cba").isEmpty)
     }
 
+    func testIncrementalIndexMatchesFreshIndexAfterWorkspaceChanges() {
+        let home = "README.md"
+        let trip = "trips/athens.md"
+        let now = Date()
+        var files = [home: "# Home\n- [ ] Pack #travel", trip: "---\ndate: 2026-12-10\n---\n# Athens"]
+        var dates = [home: now, trip: now]
+        var cache = WorkspaceIndex.PageCache()
+
+        func checkIndex() {
+            let paths = files.keys.sorted()
+            let text: (String) -> String = { files[$0, default: ""] }
+            let date: (String) -> Date = { dates[$0, default: .distantPast] }
+            let fresh = WorkspaceIndex.build(paths: paths, textForPath: text, modifiedAtForPath: date)
+            let incremental = cache.build(paths: paths, textForPath: text, modifiedAtForPath: date)
+            XCTAssertEqual(incremental.entries, fresh.entries)
+            XCTAssertEqual(incremental.allTags, fresh.allTags)
+            XCTAssertEqual(incremental.contactTags, fresh.contactTags)
+            XCTAssertEqual(incremental.iconsByPath, fresh.iconsByPath)
+            XCTAssertEqual(incremental.todos, fresh.todos)
+            XCTAssertEqual(incremental.calendar, fresh.calendar)
+        }
+
+        checkIndex()
+        files[home] = "# Home\n- [x] Pack #done"
+        checkIndex()
+        dates[trip] = now.addingTimeInterval(10)
+        checkIndex()
+        files.removeValue(forKey: trip)
+        files["contacts/alex.md"] = "---\ntype: contact\n---\n# Alex\n#travel"
+        checkIndex()
+        files[trip] = "---\ndue: 2026-12-12\n---\n# Athens"
+        checkIndex()
+    }
+
     func testExistingFolderReadsAndWritesMarkdownInPlace() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

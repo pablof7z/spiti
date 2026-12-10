@@ -97,6 +97,7 @@ struct WorkspaceIndex {
     let todos: WorkspaceTodoSnapshot
     let calendar: WorkspaceCalendarSnapshot
     let allPropertyKeys: [String]
+    let iconsByPath: [String: String]
     private let entriesByLowerPath: [String: WorkspaceEntrySummary]
 
     init(
@@ -113,6 +114,9 @@ struct WorkspaceIndex {
         self.todos = todos
         self.calendar = calendar
         self.allPropertyKeys = allPropertyKeys
+        self.iconsByPath = Dictionary(entries.compactMap { entry in
+            entry.icon.map { (entry.path.lowercased(), $0) }
+        }, uniquingKeysWith: { first, _ in first })
         self.entriesByLowerPath = Dictionary(
             entries.map { ($0.path.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first }
@@ -127,53 +131,73 @@ struct WorkspaceIndex {
         entry(forPath: path)?.isContact ?? false
     }
 
-    var iconsByPath: [String: String] {
-        Dictionary(entries.compactMap { entry in
-            entry.icon.map { (entry.path.lowercased(), $0) }
-        }, uniquingKeysWith: { first, _ in first })
-    }
-
     static func build(
         paths: [String],
         textForPath: (String) -> String,
         modifiedAtForPath: (String) -> Date
     ) -> WorkspaceIndex {
-        var summaries: [WorkspaceEntrySummary] = []
-        var globalTagCounts: [String: Int] = [:]
-        var contactTagCounts: [String: Int] = [:]
-        var todoGroups: [WorkspaceTodoPageGroup] = []
-        var todoFallbackNames: [UUID: String] = [:]
-        var calendarItems: [WorkspaceCalendarItem] = []
-        var calendarFallbackNames: [UUID: String] = [:]
-        var propertyKeysByID: [String: String] = [:]
+        var cache = PageCache()
+        return cache.build(paths: paths, textForPath: textForPath, modifiedAtForPath: modifiedAtForPath)
+    }
 
-        for path in paths {
-            let source = textForPath(path)
-            let document = NoteDocument(source)
-            for prop in document.customProperties where propertyKeysByID[prop.id] == nil {
-                propertyKeysByID[prop.id] = prop.key
+    struct PageCache {
+        private var pages: [String: Page] = [:]
+        private var calendar: Calendar?
+
+        mutating func build(
+            paths: [String],
+            textForPath: (String) -> String,
+            modifiedAtForPath: (String) -> Date
+        ) -> WorkspaceIndex {
+            let currentCalendar = Calendar.current
+            if calendar != currentCalendar {
+                pages.removeAll()
+                calendar = currentCalendar
             }
+            var livePages: [String: Page] = [:]
+            livePages.reserveCapacity(paths.count)
+            let ordered = paths.map { path in
+                let source = textForPath(path)
+                let date = modifiedAtForPath(path)
+                let page: Page
+                if let cached = pages[path], cached.source == source, cached.summary.updatedAt == date {
+                    page = cached
+                } else {
+                    page = Page(path: path, source: source, updatedAt: date, calendar: currentCalendar)
+                }
+                livePages[path] = page
+                return page
+            }
+            pages = livePages
+            return WorkspaceIndex.assemble(ordered)
+        }
+    }
+
+    private struct Page {
+        let source: String
+        let summary: WorkspaceEntrySummary
+        let customPropertyKeys: [(id: String, key: String)]
+        let todo: (group: WorkspaceTodoPageGroup, fallbackNames: [UUID: String])?
+        let calendar: (items: [WorkspaceCalendarItem], fallbackNames: [UUID: String])
+
+        init(path: String, source: String, updatedAt: Date, calendar: Calendar) {
+            self.source = source
+            let document = NoteDocument(source)
+            self.customPropertyKeys = document.customProperties.map { (id: $0.id, key: $0.key) }
             let body = document.body
             let noteSummary = NoteSummary(text: body, pending: false, blocked: false, showsApproval: false)
             let fallbackTitle = WorkspacePath.displayName(for: path)
             let title = noteSummary.isUntitled ? fallbackTitle : noteSummary.title
-            let preview = Self.twoLinePreview(from: body, omittingTitle: noteSummary.isUntitled ? nil : noteSummary.title)
+            let preview = WorkspaceIndex.twoLinePreview(from: body, omittingTitle: noteSummary.isUntitled ? nil : noteSummary.title)
             let tags = WorkspaceHashtags.extract(from: body)
             let isContact = document.isContact
             let dir = WorkspacePath.parentDirectory(of: path)
-
-            for tag in tags {
-                globalTagCounts[tag, default: 0] += 1
-                if isContact {
-                    contactTagCounts[tag, default: 0] += 1
-                }
-            }
 
             var summary = WorkspaceEntrySummary(
                 path: path,
                 title: title,
                 preview: preview,
-                updatedAt: modifiedAtForPath(path),
+                updatedAt: updatedAt,
                 dueDateString: document.dueDateString,
                 dueDate: document.dueDate,
                 tags: tags,
@@ -194,30 +218,44 @@ struct WorkspaceIndex {
             } else {
                 explicitTitle = nil
             }
-            summary.checklistPreview = Self.twoLinePreview(from: previewBody, omittingTitle: explicitTitle)
-            summaries.append(summary)
+            summary.checklistPreview = WorkspaceIndex.twoLinePreview(from: previewBody, omittingTitle: explicitTitle)
+            self.summary = summary
+            todo = WorkspaceTodoExtractor.extractPageGroup(
+                summary: summary, document: document, pageMetadata: pageMetadata
+            )
+            self.calendar = WorkspaceCalendarExtractor.extractItems(
+                summary: summary, document: document, pageMetadata: pageMetadata, calendar: calendar
+            )
+        }
+    }
 
-            if let extracted = WorkspaceTodoExtractor.extractPageGroup(
-                summary: summary,
-                document: document,
-                pageMetadata: pageMetadata
-            ) {
-                todoGroups.append(extracted.group)
-                for (id, name) in extracted.fallbackNames where todoFallbackNames[id] == nil {
-                    todoFallbackNames[id] = name
+    private static func assemble(_ pages: [Page]) -> WorkspaceIndex {
+        var globalTagCounts: [String: Int] = [:]
+        var contactTagCounts: [String: Int] = [:]
+        var todoGroups: [WorkspaceTodoPageGroup] = []
+        var todoFallbackNames: [UUID: String] = [:]
+        var calendarItems: [WorkspaceCalendarItem] = []
+        var calendarFallbackNames: [UUID: String] = [:]
+        var propertyKeysByID: [String: String] = [:]
+
+        for page in pages {
+            for prop in page.customPropertyKeys where propertyKeysByID[prop.id] == nil {
+                propertyKeysByID[prop.id] = prop.key
+            }
+            for tag in page.summary.tags {
+                globalTagCounts[tag, default: 0] += 1
+                if page.summary.isContact {
+                    contactTagCounts[tag, default: 0] += 1
                 }
             }
 
-            let extractedCalendar = WorkspaceCalendarExtractor.extractItems(
-                summary: summary,
-                document: document,
-                pageMetadata: pageMetadata
-            )
-            if !extractedCalendar.items.isEmpty {
-                calendarItems.append(contentsOf: extractedCalendar.items)
-                for (id, name) in extractedCalendar.fallbackNames where calendarFallbackNames[id] == nil {
-                    calendarFallbackNames[id] = name
-                }
+            if let todo = page.todo {
+                todoGroups.append(todo.group)
+                todoFallbackNames.merge(todo.fallbackNames) { first, _ in first }
+            }
+            if !page.calendar.items.isEmpty {
+                calendarItems.append(contentsOf: page.calendar.items)
+                calendarFallbackNames.merge(page.calendar.fallbackNames) { first, _ in first }
             }
         }
 
@@ -234,7 +272,7 @@ struct WorkspaceIndex {
         }
 
         return WorkspaceIndex(
-            entries: summaries,
+            entries: pages.map(\.summary),
             allTags: allTags,
             contactTags: contactTags,
             todos: todos,

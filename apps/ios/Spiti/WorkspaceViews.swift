@@ -962,12 +962,6 @@ struct WorkspaceDocumentScreen: View {
         let directoryCards = (isOutlineMode || suppressesRootCards)
             ? []
             : (activePath.map { store.index.directoryCards(forDocumentPath: $0, excludingLinkedInBody: document.body) } ?? [])
-        let navigationHierarchy = WorkspaceSidebarTree.navigationHierarchy(
-            forPath: activePath,
-            draftDirectory: draftDirectory,
-            in: store.index,
-            textForPath: { store.text(for: $0) }
-        )
 
         BlockNoteEditor(
             path: effectivePath,
@@ -989,7 +983,7 @@ struct WorkspaceDocumentScreen: View {
             pageIcon: document.icon,
             showsProperties: !isDraft && showsProperties && (!isLocked || isContact),
             canShowProperties: !isDraft,
-            propertiesSource: currentSource,
+            propertiesSource: document.propertiesSource,
             workspacePropertyKeys: store.index.allPropertyKeys,
             roster: store.roster,
             isContact: isContact,
@@ -1143,9 +1137,15 @@ struct WorkspaceDocumentScreen: View {
                         .accessibilityIdentifier("home-settings-button")
                     }
                 } else if !isRoot && showsBackButton {
+                    let hierarchy = WorkspaceSidebarTree.navigationHierarchy(
+                        forPath: activePath,
+                        draftDirectory: draftDirectory,
+                        in: store.index,
+                        sidebarTree: store.sidebarTree
+                    )
                     ToolbarItem(placement: .topBarLeading) {
                         BackHierarchyButton(
-                            hierarchy: navigationHierarchy.isEmpty ? nil : navigationHierarchy,
+                            hierarchy: hierarchy.isEmpty ? nil : hierarchy,
                             onBack: {
                                 if isDraft { commitDraftIfReady(force: true) }
                                 onNavigateBack()
