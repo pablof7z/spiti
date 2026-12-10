@@ -3,6 +3,28 @@ import Foundation
 import NotesPeer
 
 @MainActor
+final class WorkspaceDownload: ObservableObject {
+    struct Status: Equatable {
+        let isReceiving: Bool
+        let notes: PeerNoteDownload?
+    }
+
+    @Published private(set) var status: Status?
+
+    func update(receiving: Bool, notes: PeerNoteDownload?) {
+        set(Status(isReceiving: receiving, notes: notes))
+    }
+
+    func clear() {
+        set(nil)
+    }
+
+    private func set(_ next: Status?) {
+        if status != next { status = next }
+    }
+}
+
+@MainActor
 final class WorkspaceSyncCoordinator: ObservableObject {
     enum Status: Equatable {
         case localOnly, waiting, synced, approvalRequired
@@ -14,6 +36,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     @Published private(set) var liveHighlights: [AuthoredRange] = []
     let store: WorkspaceStore
     let sharingEnabled: Bool
+    let download = WorkspaceDownload()
     var didUpdateProfile: ((UserProfile) -> Void)?
     private var active = false
     private var running: Task<Void, Never>?
@@ -283,6 +306,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         running?.cancel()
         wakeup?.finish()
         presenceUpdates?.cancel()
+        download.clear()
         refreshActivity()
         guard sharingEnabled, active, let notes = store.notes, store.roster?.currentMember != nil else {
             collaborators = []
@@ -336,12 +360,21 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 guard let self, !Task.isCancelled else { break }
                 self.refreshActivity()
                 do {
-                    try await notes.synchronize()
+                    try await self.synchronize(notes)
                     try Task.checkCancellation()
                     try self.store.reload()
                     self.refreshActivity()
-                    self.updateStatus(self.store.hasPendingChanges ? .waiting : .synced)
+                    let remaining = try? notes.noteDownload()
+                    if let remaining, remaining.received < remaining.total {
+                        self.download.update(receiving: false, notes: remaining)
+                        self.updateStatus(.waiting)
+                    } else {
+                        self.download.clear()
+                        self.updateStatus(self.store.hasPendingChanges ? .waiting : .synced)
+                    }
                 } catch WorkspaceError.ApprovalRequired {
+                    if Task.isCancelled { break }
+                    self.download.clear()
                     self.updateStatus(.approvalRequired)
                     self.presenceUpdates?.cancel()
                     self.collaborators = []
@@ -351,8 +384,46 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 } catch {
                     if Task.isCancelled { break }
                     try? self.store.reload()
+                    let remaining = try? notes.noteDownload()
+                    if remaining.map({ $0.received < $0.total }) ?? self.store.paths.isEmpty {
+                        self.download.update(receiving: false, notes: remaining)
+                    } else {
+                        self.download.clear()
+                    }
                     self.updateStatus(.waiting)
                 }
+            }
+        }
+    }
+
+    private func synchronize(_ notes: LocalNotes) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await notes.synchronize() }
+            group.addTask { await self.observeDownload(notes) }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
+    private func observeDownload(_ notes: LocalNotes) async {
+        let started = clock.now
+        var publishedCount = UInt64(store.paths.count)
+        var sawMissingNotes = false
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard !Task.isCancelled else { return }
+            let snapshot = try? notes.noteDownload()
+            if let snapshot, snapshot.received != publishedCount {
+                do {
+                    try store.reload()
+                    publishedCount = snapshot.received
+                } catch {
+                    continue
+                }
+            }
+            sawMissingNotes = sawMissingNotes || (snapshot.map { $0.received < $0.total } ?? store.paths.isEmpty)
+            if started.duration(to: clock.now) >= .seconds(1), sawMissingNotes || store.hasPendingChanges {
+                download.update(receiving: true, notes: snapshot.flatMap { $0.total > 0 ? $0 : nil })
             }
         }
     }

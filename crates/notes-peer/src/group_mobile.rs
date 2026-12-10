@@ -356,16 +356,12 @@ async fn synchronize_with(
         );
     }
     exchange(&conn, CATALOG_ROOM, auth, true, &mut rooms).await?;
-    let catalog = Catalog::load(&rooms.load_room(CATALOG_ROOM)?.document)?;
-    for note in catalog.entries() {
-        exchange(
-            &conn,
-            &format!("note/{}", note.document),
-            auth,
-            true,
-            &mut rooms,
-        )
-        .await?;
+    let note_rooms = {
+        let store = lock(store)?;
+        Catalog::load(&store.load(CATALOG_ROOM)?.document)?.note_rooms(&store)?
+    };
+    for (_, room) in note_rooms {
+        exchange(&conn, &room, auth, true, &mut rooms).await?;
     }
     if exchange(&conn, ASSETS_ROOM, auth, true, &mut rooms)
         .await
@@ -791,6 +787,58 @@ impl RoomStore for SharedRooms<'_> {
 mod tests {
     use super::*;
     use crate::LocalNotes;
+
+    #[tokio::test]
+    async fn reopened_peer_downloads_missing_notes_before_rechecking_saved_notes() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let founder_path = directory.path().join("founder.sqlite");
+        let guest_path = directory.path().join("guest.sqlite");
+        let founder = LocalNotes::open(founder_path.to_str().unwrap().into())?;
+        founder.create_group("Download review".into(), "Alex".into(), true)?;
+        for path in ["Saved.md", "README.md", "Missing.md"] {
+            founder.save_note(path.into(), path.into())?;
+        }
+        founder.start_presence().await?;
+        {
+            let guest = LocalNotes::open(guest_path.to_str().unwrap().into())?;
+            guest.enroll(founder.issue_invite("Casey".into())?, true).await?;
+            assert!(guest.note_download()?.is_none());
+        }
+        // Leave the guest with the checkpoints a partially completed pass
+        // would have committed before the app closed.
+        let (home, missing, saved) = {
+            let source = CheckpointStore::open(&founder_path)?;
+            let mut target = CheckpointStore::open(&guest_path)?;
+            let catalog = source.load(CATALOG_ROOM)?;
+            let rooms = Catalog::load(&catalog.document)?
+                .entries()
+                .map(|entry| (entry.path.as_str().to_owned(), format!("note/{}", entry.document)))
+                .collect::<BTreeMap<_, _>>();
+            let saved = rooms["Saved.md"].clone();
+            target.save_all(&[(CATALOG_ROOM, &catalog), (&saved, &source.load(&saved)?)])?;
+            let empty = target.load(&rooms["Missing.md"])?;
+            target.save(&rooms["Missing.md"], &empty)?;
+            (rooms["README.md"].clone(), rooms["Missing.md"].clone(), saved)
+        };
+        founder.save_note("Saved.md".into(), "Edited while Casey was offline".into())?;
+
+        let reopened = LocalNotes::open(guest_path.to_str().unwrap().into())?;
+        let progress = reopened.note_download()?.context("missing catalog")?;
+        assert_eq!((progress.received, progress.total), (1, 3));
+        assert_eq!(reopened.notes()?[0].path, "Saved.md");
+        {
+            let target = CheckpointStore::open(&guest_path)?;
+            let catalog = Catalog::load(&target.load(CATALOG_ROOM)?.document)?;
+            assert_eq!(catalog.note_rooms(&target)?, [(false, home), (false, missing), (true, saved)]);
+        }
+        reopened.synchronize().await?;
+        let progress = reopened.note_download()?.context("missing catalog")?;
+        assert_eq!((progress.received, progress.total), (3, 3));
+        assert!(reopened.notes()?.iter().any(|note| {
+            note.path == "Saved.md" && note.markdown == "Edited while Casey was offline"
+        }));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn an_ordinary_peer_can_accept_the_invite_with_the_issuer_offline() -> Result<()> {

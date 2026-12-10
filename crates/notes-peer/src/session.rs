@@ -108,7 +108,7 @@ pub(crate) async fn exchange(
         );
         coverage = checkpoint.document.oplog_vv();
     }
-    if confirm {
+    if confirm && checkpoint.confirmed_coverage.as_ref() != Some(&coverage) {
         checkpoint.confirmed_coverage = Some(coverage);
         store.persist_room(room, &checkpoint)?;
     }

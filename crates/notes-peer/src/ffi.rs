@@ -52,6 +52,12 @@ pub struct PeerNoteWrite {
 }
 
 #[derive(uniffi::Record)]
+pub struct PeerNoteDownload {
+    pub received: u64,
+    pub total: u64,
+}
+
+#[derive(uniffi::Record)]
 pub struct PeerNoteChange {
     pub id: String,
     pub timestamp_ms: i64,
@@ -249,6 +255,10 @@ impl LocalNotes {
         self.peer.synchronize(self.store.clone()).await
     }
 
+    pub fn note_download(&self) -> Result<Option<PeerNoteDownload>, WorkspaceError> {
+        self.read_note_download().map_err(|_| WorkspaceError::Read)
+    }
+
     pub async fn pause(&self) {
         self.peer.pause().await;
     }
@@ -346,6 +356,21 @@ impl LocalNotes {
 }
 
 impl LocalNotes {
+    fn read_note_download(&self) -> Result<Option<PeerNoteDownload>> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not read note download"))?;
+        if !store.contains(CATALOG_ROOM)? {
+            return Ok(None);
+        }
+        let rooms = Catalog::load(&store.load(CATALOG_ROOM)?.document)?.note_rooms(&store)?;
+        Ok(Some(PeerNoteDownload {
+            received: rooms.iter().filter(|(available, _)| *available).count() as u64,
+            total: rooms.len() as u64,
+        }))
+    }
+
     /// Return the original invitation for a recipient label on retry.
     pub fn issue_named_invite_once(&self, name: &str) -> Result<String> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
@@ -417,7 +442,7 @@ impl LocalNotes {
         let mut available = Vec::new();
         for entry in catalog.entries() {
             let room = format!("note/{}", entry.document);
-            if store.contains(&room)? {
+            if store.has_document(&room)? {
                 let checkpoint = store.load(&room)?;
                 let updated_at_ms = match checkpoint.document.get_map("note").get("updated_at_ms") {
                     Some(loro::ValueOrContainer::Value(LoroValue::I64(ts))) => ts,

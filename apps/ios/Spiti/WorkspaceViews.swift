@@ -710,6 +710,47 @@ struct WorkspaceDestinationRouter: View {
     }
 }
 
+private struct WorkspaceDownloadStatus: View {
+    @ObservedObject var download: WorkspaceDownload
+
+    var body: some View {
+        if let status = download.status {
+            Group {
+                if let notes = status.notes {
+                    DisclosureGroup {
+                        ProgressView(value: Double(notes.received), total: Double(notes.total))
+                            .accessibilityLabel("Note download progress")
+                        Text("\(notes.received) of \(notes.total) notes downloaded")
+                            .accessibilityIdentifier("sync-download-count")
+                    } label: {
+                        heading(receiving: status.isReceiving)
+                    }
+                } else {
+                    heading(receiving: status.isReceiving)
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(Color(.systemBackground))
+        }
+    }
+
+    private func heading(receiving: Bool) -> some View {
+        HStack(spacing: 8) {
+            if receiving {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityHidden(true)
+            }
+            Text(receiving ? "Syncing group" : "Waiting to sync")
+                .accessibilityIdentifier("sync-download-status")
+        }
+    }
+}
+
 struct WorkspaceDocumentScreen: View {
     let initialPath: String?
     let draftDirectory: String?
@@ -1014,6 +1055,8 @@ struct WorkspaceDocumentScreen: View {
                             .background(Color(.systemBackground))
                             .overlay(alignment: .bottom) { Divider() }
                             .accessibilityIdentifier("sync-status")
+                    } else if isRoot {
+                        WorkspaceDownloadStatus(download: sync.download)
                     }
                 }
             }

@@ -108,6 +108,15 @@ impl CheckpointStore {
         )?)
     }
 
+    pub(crate) fn has_document(&self, room: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM room_checkpoint WHERE room = ? AND applied_version != ?)",
+            )?
+            .query_row(params![room, VersionVector::default().encode()], |row| row.get(0))?)
+    }
+
     pub fn setting(&self, name: &str) -> Result<Option<Vec<u8>>> {
         Ok(self
             .db

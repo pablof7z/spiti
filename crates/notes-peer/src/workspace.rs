@@ -4,7 +4,10 @@ use anyhow::{Context, Result, bail, ensure};
 use loro::{LoroDoc, LoroValue};
 use uuid::Uuid;
 
-use crate::workspace_path::{AssetPath, WorkspacePath};
+use crate::{
+    checkpoint::CheckpointStore,
+    workspace_path::{AssetPath, WorkspacePath},
+};
 
 pub const CATALOG_ROOM: &str = "catalog";
 pub const ASSETS_ROOM: &str = "assets";
@@ -93,6 +96,22 @@ impl Catalog {
                 document: *id,
                 path: path.clone(),
             })
+    }
+
+    pub(crate) fn note_rooms(&self, store: &CheckpointStore) -> Result<Vec<(bool, String)>> {
+        let mut rooms = self
+            .entries()
+            .map(|entry| {
+                let room = format!("note/{}", entry.document);
+                let available = store.has_document(&room)?;
+                let is_home = entry.path.as_str().eq_ignore_ascii_case("README.md");
+                Ok((available, !is_home, room))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        // The on-disk checkpoints are the resume cursor. Fetch missing notes
+        // first, but still exchange known notes to pick up concurrent edits.
+        rooms.sort_by_key(|(available, not_home, _)| (*available, *not_home));
+        Ok(rooms.into_iter().map(|(available, _, room)| (available, room)).collect())
     }
 
     pub fn tombstoned_entries(&self) -> impl Iterator<Item = CatalogEntry> + '_ {
