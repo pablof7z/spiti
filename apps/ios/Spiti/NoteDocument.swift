@@ -1,4 +1,5 @@
 import Foundation
+import Yams
 
 struct WorkspaceDateRange: Equatable, Hashable {
     let start: Date
@@ -361,6 +362,31 @@ struct NoteDocument {
         case .editable(let frontmatter): return frontmatter.prefix
         case .opaque: return body
         }
+    }
+
+    var linkedDescriptions: (short: String?, long: String?) {
+        let source = propertiesSource
+        guard Self.startsWithFence(source) else { return (nil, nil) }
+        var bytes = source.utf8[...]
+        _ = Line.take(from: &bytes)
+        let start = bytes.startIndex
+        while !bytes.isEmpty {
+            let end = bytes.startIndex
+            guard let line = Line.take(from: &bytes) else { break }
+            guard line.text == "---" || line.text == "..." else { continue }
+            let yaml = String(decoding: source.utf8[start..<end], as: UTF8.self)
+            guard yaml.contains("description"),
+                  let node = try? Yams.compose(yaml: yaml), node.mapping != nil else { return (nil, nil) }
+
+            func text(for key: String) -> String? {
+                guard let value = node[key], value.tag == Tag(.str),
+                      let text = value.scalar?.string,
+                      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                return text
+            }
+            return (text(for: "short-description"), text(for: "description"))
+        }
+        return (nil, nil)
     }
 
     var bodyOffset: Int {

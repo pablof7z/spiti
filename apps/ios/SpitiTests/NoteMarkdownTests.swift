@@ -759,6 +759,16 @@ final class NoteMarkdownTests: XCTestCase {
         XCTAssertEqual(eofIconButton.frame.midY, eofCaret.midY, accuracy: 2.0)
     }
 
+    func testStandaloneWikiListLinkPreservesAliasAndTarget() throws {
+        let source = "- [[rooms/kitchen.md|Kitchen]]\n- `[[literal|Literal]]`"
+        let markdown = NoteMarkdown(source)
+        XCTAssertEqual(markdown.linkSpans.count, 1)
+        let link = try XCTUnwrap(markdown.linkSpans.first)
+        XCTAssertEqual(link.target, "rooms/kitchen.md")
+        XCTAssertEqual(markdown.source.substring(with: link.labelRange), "Kitchen")
+        XCTAssertEqual(markdown.source.substring(with: link.fullRange), "[[rooms/kitchen.md|Kitchen]]")
+    }
+
     func testHashtagColorNormalizationAndOpensidianSlotParity() {
         XCTAssertEqual(HashtagColor.paletteSize, 18)
         XCTAssertEqual(HashtagColor.normalize("#hashtag1"), "hashtag1")

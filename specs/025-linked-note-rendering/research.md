@@ -1,0 +1,5 @@
+# Research decisions
+
+- **Descriptions** Read exact frontmatter keys with a YAML parser. Opensidian writes YAML block scalars as well as quoted text. Reuse NoteDocument's frontmatter boundary detection and preserve its conservative editing rules. A line regex would lose multiline values or mistake nested properties for top-level values.
+- **Layout** Extend the existing TextKit list preview with native secondary labels. Measure from the final visible glyph line and stack at narrow widths. Inserting virtual characters into text storage would disturb editing offsets and collaboration ranges. Use preferred text styles and semantic secondary text color per [Apple typography guidance](https://developer.apple.com/design/human-interface-guidelines/typography).
+- **Tags** Keep the existing Opensidian hash and palette. Confirm note link presentation can retain the per-range colors. DigDig `52204/transcript^0` names the two sample tags. DigDig `51476/transcript^149` and `52036/transcript^39` establish the description hierarchy and plain-text rendering.

@@ -442,15 +442,35 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         let isBare: Bool
     }
 
-    struct ChecklistPreview: Equatable {
-        let line: NSRange
+    struct LinkedPreview: Equatable {
+        let short: String?
+        let description: String?
+        let checklistFallback: String?
+    }
+
+    struct LinkedPreviewLabel {
+        enum Kind: String {
+            case short = "linked-short-description"
+            case description = "linked-description"
+            case checklistFallback = "checklist-linked-preview"
+
+            var textStyle: UIFont.TextStyle { self == .short ? .footnote : .subheadline }
+        }
+
+        let kind: Kind
         let text: String
-        let inset: CGFloat
+        let frame: CGRect
+        var inline = false
+    }
+
+    private(set) var linkedPreviewLabels: [LinkedPreviewLabel] = []
+    private var lastLinkedPreviews: [Int: LinkedPreview] = [:]
+    private struct PreviewSpacing: Equatable {
+        let lastCharacter: Int
         let height: CGFloat
     }
 
-    private(set) var checklistPreviews: [ChecklistPreview] = []
-    private var lastChecklistPreviewText: [Int: String] = [:]
+    private var linkedPreviewSpacing: [Int: PreviewSpacing] = [:]
 
     private(set) var document = NoteMarkdown("")
     private(set) var linkSpans: [LinkSpan] = []
@@ -571,12 +591,16 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         !imageSpans.isEmpty && Self.imageLayoutWidth(in: textView) != lastLayoutWidth
     }
 
+    func needsLinkedPreviewLayout(in textView: UITextView) -> Bool {
+        !lastLinkedPreviews.isEmpty && Self.imageLayoutWidth(in: textView) != lastLayoutWidth
+    }
+
     func update(
         _ textView: UITextView,
         sourcePath: String,
         focusedListLine: Int?,
         iconsByPath: [String: String] = [:],
-        checklistPreviewText: [Int: String] = [:],
+        linkedPreviews: [Int: LinkedPreview] = [:],
         assetTick: Int = 0,
         imageProvider: ((String) -> UIImage?)? = nil,
         isOutlineMode: Bool = false,
@@ -626,15 +650,15 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         let widgetHeightsChanged = lastWidgetHeights != widgetHeights
         let titleLayoutChanged = abs(lastTitleLeadingIndent - titleLeadingIndent) > 0.5
             || abs(lastTitleBottomSpacing - titleBottomSpacing) > 0.5
-        let previewsChanged = lastChecklistPreviewText != checklistPreviewText
-            || (!checklistPreviewText.isEmpty && lastLayoutWidth != availableWidth)
+        let previewsChanged = lastLinkedPreviews != linkedPreviews
+            || (!linkedPreviews.isEmpty && lastLayoutWidth != availableWidth)
         guard changed || fontChanged || previewsChanged || lastFocusedListLine != focusedListLine || lastSourcePath != sourcePath || lastAssetTick != assetTick || lastIconsByPath != iconsByPath || lastIsOutlineMode != isOutlineMode || lastEditingWidgetLocation != editingWidgetLocation || lastEditingTodoLinkLocation != editingTodoLinkLocation || widgetHeightsChanged || titleLayoutChanged || needsImageLayout(in: textView) else {
             updateTypingAttributes(in: textView, bodyFont: font, titleFont: titleFont)
             return
         }
         lastFont = font
-        lastChecklistPreviewText = checklistPreviewText
-        checklistPreviews = []
+        lastLinkedPreviews = linkedPreviews
+        linkedPreviewLabels = []
         lastFocusedListLine = focusedListLine
         lastSourcePath = sourcePath
         lastAssetTick = assetTick
@@ -914,18 +938,6 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
                     if item.content.length > 0 {
                         paragraph.firstLineHeadIndent = paragraph.headIndent
                     }
-                    if let preview = checklistPreviewText[item.line.location] {
-                        let previewFont = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: textView.traitCollection)
-                        let width = max(1, availableWidth - paragraph.headIndent)
-                        let measured = (preview as NSString).boundingRect(
-                            with: CGSize(width: width, height: .greatestFiniteMagnitude),
-                            options: [.usesLineFragmentOrigin, .usesFontLeading],
-                            attributes: [.font: previewFont], context: nil
-                        )
-                        let height = ceil(min(previewFont.lineHeight * 2, max(previewFont.lineHeight, measured.height)))
-                        paragraph.paragraphSpacing += height + 4
-                        checklistPreviews.append(.init(line: item.content, text: preview, inset: paragraph.headIndent, height: height))
-                    }
                     storage.addAttribute(.paragraphStyle, value: paragraph, range: item.line)
                     if item.content.length == 0 {
                         let anchor = NSRange(location: item.marker.location, length: 1)
@@ -1147,11 +1159,103 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             }
         }
 
-        textView.linkTextAttributes = [
-            .foregroundColor: Self.linkColor,
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-        ]
+        // Preserve the explicit link styles applied to each range, including the per-tag color.
+        textView.linkTextAttributes = [:]
+        layoutLinkedPreviews(linkedPreviews, in: textView)
         updateTypingAttributes(in: textView, bodyFont: font, titleFont: titleFont)
+    }
+
+    private func layoutLinkedPreviews(_ previews: [Int: LinkedPreview], in textView: UITextView) {
+        let layout = textView.layoutManager
+        let container = textView.textContainer
+        let storage = textView.textStorage
+        let insets = textView.textContainerInset
+        let padding = container.lineFragmentPadding
+        let right = textView.bounds.width - insets.right - padding
+        let traits = textView.traitCollection
+        let full = NSRange(location: 0, length: storage.length)
+        guard !previews.isEmpty, textView.bounds.width > 0 else {
+            if !linkedPreviewSpacing.isEmpty {
+                linkedPreviewSpacing.removeAll()
+                layout.invalidateLayout(forCharacterRange: full, actualCharacterRange: nil)
+            }
+            return
+        }
+
+        struct Row {
+            let item: NoteMarkdown.ListItem
+            let glyph: Int
+            let labels: [LinkedPreviewLabel]
+            let extraSpacing: CGFloat
+        }
+
+        layout.ensureLayout(for: container)
+        var rows: [Row] = []
+        for item in document.listItems {
+            guard let preview = previews[item.line.location], item.content.length > 0,
+                  NSMaxRange(item.line) <= storage.length,
+                  let paragraph = storage.attribute(.paragraphStyle, at: item.line.location, effectiveRange: nil) as? NSParagraphStyle else { continue }
+            let glyphs = layout.glyphRange(forCharacterRange: item.content, actualCharacterRange: nil)
+            guard let lastGlyph = (glyphs.location..<NSMaxRange(glyphs)).reversed().first(where: {
+                !layout.propertyForGlyph(at: $0).contains(.null)
+            }) else { continue }
+            let leading = min(insets.left + padding + paragraph.headIndent, max(insets.left + padding, right - 64))
+            var below: CGFloat = 3
+            var labels: [LinkedPreviewLabel] = []
+
+            func add(_ text: String, kind: LinkedPreviewLabel.Kind) {
+                let font = UIFont.preferredFont(forTextStyle: kind.textStyle, compatibleWith: traits)
+                let metrics: [NSAttributedString.Key: Any] = [.font: font]
+                let bodyWidth = max(1, right - leading)
+                if kind == .short, !text.contains(where: \.isNewline),
+                   !traits.preferredContentSizeCategory.isAccessibilityCategory {
+                    let end = layout.lineFragmentUsedRect(forGlyphAt: lastGlyph, effectiveRange: nil).maxX
+                    let x = insets.left + end + 8
+                    let width = ceil((text as NSString).size(withAttributes: metrics).width)
+                    if x + width <= right + min(0, paragraph.tailIndent) {
+                        labels.append(.init(kind: kind, text: text,
+                                            frame: CGRect(x: x, y: -font.ascender, width: width, height: ceil(font.lineHeight)), inline: true))
+                        return
+                    }
+                }
+                let measured = (text as NSString).boundingRect(
+                    with: CGSize(width: bodyWidth, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    attributes: metrics, context: nil
+                )
+                let maxHeight = kind == .checklistFallback ? font.lineHeight * 2 : CGFloat.greatestFiniteMagnitude
+                let height = ceil(min(maxHeight, max(font.lineHeight, measured.height)))
+                labels.append(.init(kind: kind, text: text,
+                                    frame: CGRect(x: leading, y: below, width: bodyWidth, height: height)))
+                below += height + 2
+            }
+
+            if let short = preview.short { add(short, kind: .short) }
+            if let description = preview.description { add(description, kind: .description) }
+            if let fallback = preview.checklistFallback { add(fallback, kind: .checklistFallback) }
+            rows.append(Row(item: item, glyph: lastGlyph, labels: labels, extraSpacing: below == 3 ? 0 : below))
+        }
+
+        let spacing = Dictionary(uniqueKeysWithValues: rows.compactMap { row -> (Int, PreviewSpacing)? in
+            guard row.extraSpacing > 0 else { return nil }
+            let character = layout.characterIndexForGlyph(at: row.glyph)
+            return (row.item.line.location, PreviewSpacing(lastCharacter: character, height: row.extraSpacing))
+        })
+        if linkedPreviewSpacing != spacing {
+            linkedPreviewSpacing = spacing
+            layout.invalidateLayout(forCharacterRange: full, actualCharacterRange: nil)
+            layout.ensureLayout(for: container)
+        }
+
+        let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+        linkedPreviewLabels = rows.flatMap { row in
+            let line = layout.lineFragmentRect(forGlyphAt: row.glyph, effectiveRange: nil)
+            let baseline = line.minY + layout.location(forGlyphAt: row.glyph).y
+            return row.labels.map { label in
+                let frame = label.frame.offsetBy(dx: 0, dy: ceil(baseline - (label.inline ? 0 : body.descender)))
+                return LinkedPreviewLabel(kind: label.kind, text: label.text, frame: frame)
+            }
+        }
     }
 
     func isSynchronized(with text: String) -> Bool {
@@ -1241,6 +1345,26 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             .foregroundColor: UIColor.label,
             .paragraphStyle: paragraph,
         ]
+    }
+
+    func layoutManager(
+        _ layoutManager: NSLayoutManager,
+        shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<CGRect>,
+        lineFragmentUsedRect: UnsafeMutablePointer<CGRect>,
+        baselineOffset: UnsafeMutablePointer<CGFloat>,
+        in textContainer: NSTextContainer,
+        forGlyphRange glyphRange: NSRange
+    ) -> Bool {
+        guard !linkedPreviewSpacing.isEmpty, glyphRange.length > 0 else { return false }
+        let characters = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+        guard characters.location < document.source.length else { return false }
+        let line = document.source.lineRange(for: NSRange(location: characters.location, length: 0))
+        guard let spacing = linkedPreviewSpacing[line.location],
+              NSLocationInRange(spacing.lastCharacter, characters) else { return false }
+        // Extend only the last wrapped fragment and keep the link's glyphs on their original baseline.
+        lineFragmentRect.pointee.size.height += spacing.height
+        lineFragmentUsedRect.pointee.size.height += spacing.height
+        return true
     }
 
     func layoutManager(_ layoutManager: NSLayoutManager, shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>,

@@ -152,6 +152,9 @@ struct NoteMarkdown {
     )
     private static let markdownImage = try! NSRegularExpression(pattern: #"!\[([^\[\]\r\n]*)\]\(([^)\r\n]+)\)"#)
     private static let markdownLink = try! NSRegularExpression(pattern: #"(?<!\!)\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)"#)
+    private static let wikiListLink = try! NSRegularExpression(
+        pattern: #"\A\[\[([^\]#|]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\][ \t]*\z"#
+    )
     private static let bareFileLink = try! NSRegularExpression(pattern: #"(?<!\])\[([^\[\]\r\n]+\.md)\](?!\()"#, options: .caseInsensitive)
     private static let query = try! NSRegularExpression(pattern: #"(?:^|[\s(\[{])(@([\p{L}\p{M}\p{N}_.’'\-]*))$"#)
     private static let inlineCode = try! NSRegularExpression(pattern: #"(`+)([^`\r\n]+)\1"#)
@@ -285,6 +288,26 @@ struct NoteMarkdown {
                 isExternal: false,
                 isBareFileLink: true,
                 lineLocation: lineRange.location
+            ))
+        }
+        for item in listItems where !isLiteral(item.content) && !overlapsMentionOrTodo(item.content) {
+            guard item.label.hasPrefix("[["),
+                  let match = Self.wikiListLink.firstMatch(
+                    in: item.label, range: NSRange(location: 0, length: item.content.length)
+                  ) else { continue }
+            let target = MarkdownBlocks.parseItemLink(item.label).target
+            guard let target else { continue }
+            let alias = match.range(at: 2)
+            let localLabel = alias.location == NSNotFound ? match.range(at: 1) : alias
+            let label = NSRange(location: item.content.location + localLabel.location, length: localLabel.length)
+            let length = (item.label.trimmingCharacters(in: .whitespaces) as NSString).length
+            detectedLinks.append(LinkSpan(
+                fullRange: NSRange(location: item.content.location, length: length),
+                labelRange: label,
+                target: target,
+                isExternal: false,
+                isBareFileLink: false,
+                lineLocation: item.line.location
             ))
         }
         linkSpans = detectedLinks.sorted { $0.fullRange.location < $1.fullRange.location }
