@@ -40,8 +40,6 @@ struct BlockNoteEditor: UIViewControllerRepresentable {
     let onCreateOrOpenSubNote: (MarkdownBlock) -> Void
     let onOpenLinkedTarget: (String, Bool) -> Void
     let onOpenTag: (String) -> Void
-    var onOpenTodoLink: ((TodoViewLaunch) -> Void)? = nil
-    var onOpenCalendarLink: ((CalendarViewLaunch) -> Void)? = nil
     var onOpenWidgetEntry: ((String) -> Void)? = nil
     var onToggleWidgetTodo: ((EmbeddedWidgetTodoRow) -> Void)? = nil
     var onConfigureWidget: ((EmbeddedWidgetBlock) -> Void)? = nil
@@ -178,8 +176,6 @@ final class BlockNoteEditorController: UIViewController,
     private var onCreateOrOpenSubNote: ((MarkdownBlock) -> Void)?
     private var onOpenLinkedTarget: ((String, Bool) -> Void)?
     private var onOpenTag: ((String) -> Void)?
-    private var onOpenTodoLink: ((TodoViewLaunch) -> Void)?
-    private var onOpenCalendarLink: ((CalendarViewLaunch) -> Void)?
     private var onOpenWidgetEntry: ((String) -> Void)?
     private var onToggleWidgetTodo: ((EmbeddedWidgetTodoRow) -> Void)?
     private var onConfigureWidget: ((EmbeddedWidgetBlock) -> Void)?
@@ -836,7 +832,6 @@ final class BlockNoteEditorController: UIViewController,
                 document: presentation.document,
                 blocks: blocks,
                 linkIcons: presentation.linkIcons,
-                todoLinkIcons: presentation.todoLinkIcons,
                 imageSpans: presentation.imageSpans,
                 imageProvider: imageProvider,
                 focusedListLine: (isOutlineMode || isReadOnly) ? nil : currentFocusedListLine(),
@@ -919,8 +914,6 @@ final class BlockNoteEditorController: UIViewController,
         self.onCreateOrOpenSubNote = parent.onCreateOrOpenSubNote
         self.onOpenLinkedTarget = parent.onOpenLinkedTarget
         self.onOpenTag = parent.onOpenTag
-        self.onOpenTodoLink = parent.onOpenTodoLink
-        self.onOpenCalendarLink = parent.onOpenCalendarLink
         self.onOpenWidgetEntry = parent.onOpenWidgetEntry
         self.onToggleWidgetTodo = parent.onToggleWidgetTodo
         self.onConfigureWidget = parent.onConfigureWidget
@@ -1409,7 +1402,6 @@ final class BlockNoteEditorController: UIViewController,
             document: presentation.document,
             blocks: blocks,
             linkIcons: presentation.linkIcons,
-            todoLinkIcons: presentation.todoLinkIcons,
             imageSpans: presentation.imageSpans,
             imageProvider: imageProvider,
             focusedListLine: verifiedFocusedLine,
@@ -1800,7 +1792,6 @@ final class BlockNoteEditorController: UIViewController,
             document: presentation.document,
             blocks: blocks,
             linkIcons: presentation.linkIcons,
-            todoLinkIcons: presentation.todoLinkIcons,
             imageSpans: presentation.imageSpans,
             imageProvider: imageProvider,
             focusedListLine: (isOutlineMode || isReadOnly) ? nil : currentFocusedListLine(),
@@ -1823,10 +1814,6 @@ final class BlockNoteEditorController: UIViewController,
             onOpenLinkedTarget?(target, isExternal)
         case .tag(let tag):
             onOpenTag?(tag)
-        case .todo(let launch):
-            onOpenTodoLink?(launch)
-        case .calendar(let launch):
-            onOpenCalendarLink?(launch)
         }
     }
 

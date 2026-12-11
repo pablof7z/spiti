@@ -79,12 +79,10 @@ struct NoteMarkdown {
         }
 
         let renderedWidgetRanges: [WidgetRange]
-        let renderedTodoLinkRanges: [NSRange]
         let hiddenProseIndentRanges: [NSRange]
 
         static let empty = DeletionContext(
             renderedWidgetRanges: [],
-            renderedTodoLinkRanges: [],
             hiddenProseIndentRanges: []
         )
     }
@@ -134,7 +132,6 @@ struct NoteMarkdown {
     let linkSpans: [LinkSpan]
 
     internal let literalRanges: [NSRange]
-    internal let viewLinkRanges: [NSRange]
 
     private static let unorderedList = try! NSRegularExpression(
         pattern: #"(?m)^([ \t]*)([-+*])([ \t]+)(?:\[([ xX])\]([ \t]+|$))?"#
@@ -224,17 +221,13 @@ struct NoteMarkdown {
 
         mentionSpans = Self.mention.matches(in: text, range: all).filter { !isLiteral($0.range) }
         let mentionRanges = mentionSpans.map(\.range)
-        let todoRanges = TodoLinkParser.spans(in: text, excluding: literalRanges + mentionRanges).map(\.fullRange)
-            + CalendarLinkParser.spans(in: text, excluding: literalRanges + mentionRanges).map(\.fullRange)
-        self.viewLinkRanges = todoRanges
-        func overlapsMentionOrTodo(_ range: NSRange) -> Bool {
+        func overlapsMention(_ range: NSRange) -> Bool {
             mentionRanges.contains { NSIntersectionRange($0, range).length > 0 }
-                || todoRanges.contains { NSIntersectionRange($0, range).length > 0 }
         }
 
         var detectedImages: [ImageSpan] = []
         for match in Self.markdownImage.matches(in: text, range: all)
-            where !isLiteral(match.range) && !overlapsMentionOrTodo(match.range) {
+            where !isLiteral(match.range) && !overlapsMention(match.range) {
             let altRange = match.range(at: 1)
             let targetRange = match.range(at: 2)
             let alt = altRange.location != NSNotFound ? source.substring(with: altRange) : "Photo"
@@ -258,7 +251,7 @@ struct NoteMarkdown {
 
         var detectedLinks: [LinkSpan] = []
         for match in Self.markdownLink.matches(in: text, range: all)
-            where !isLiteral(match.range) && !overlapsMentionOrTodo(match.range) && !overlapsImage(match.range) {
+            where !isLiteral(match.range) && !overlapsMention(match.range) && !overlapsImage(match.range) {
             let labelRange = match.range(at: 1)
             let targetRange = match.range(at: 2)
             let target = source.substring(with: targetRange).trimmingCharacters(in: .whitespaces)
@@ -276,7 +269,7 @@ struct NoteMarkdown {
             ))
         }
         for match in Self.bareFileLink.matches(in: text, range: all)
-            where !isLiteral(match.range) && !overlapsMentionOrTodo(match.range) && !overlapsImage(match.range) {
+            where !isLiteral(match.range) && !overlapsMention(match.range) && !overlapsImage(match.range) {
             guard !detectedLinks.contains(where: { NSIntersectionRange($0.fullRange, match.range).length > 0 }) else { continue }
             let targetRange = match.range(at: 1)
             let target = source.substring(with: targetRange).trimmingCharacters(in: .whitespaces)
@@ -290,7 +283,7 @@ struct NoteMarkdown {
                 lineLocation: lineRange.location
             ))
         }
-        for item in listItems where !isLiteral(item.content) && !overlapsMentionOrTodo(item.content) {
+        for item in listItems where !isLiteral(item.content) && !overlapsMention(item.content) {
             guard item.label.hasPrefix("[["),
                   let match = Self.wikiListLink.firstMatch(
                     in: item.label, range: NSRange(location: 0, length: item.content.length)
@@ -324,7 +317,7 @@ struct NoteMarkdown {
             return parts
         }
         func overlapsNonStyledSyntax(_ range: NSRange) -> Bool {
-            overlapsMentionOrTodo(range)
+            overlapsMention(range)
                 || overlapsImage(range)
                 || linkSyntaxRanges.contains { NSIntersectionRange($0, range).length > 0 }
         }
@@ -651,17 +644,6 @@ struct NoteMarkdown {
             )
         }
 
-        // 4. Rendered [[todo:...]] links (not in source-edit mode): atomic removal.
-        if let todoRange = context.renderedTodoLinkRanges.first(where: {
-            loc > $0.location && loc <= NSMaxRange($0)
-        }) {
-            return MarkdownEdit(
-                range: todoRange,
-                replacement: "",
-                selection: NSRange(location: todoRange.location, length: 0)
-            )
-        }
-
         // 5. Bare file links `[file.md]`: atomic removal (editing inside breaks `.md` link syntax).
         if let bareLink = linkSpans.first(where: {
             $0.isBareFileLink && loc > $0.fullRange.location && loc <= NSMaxRange($0.fullRange)
@@ -969,10 +951,6 @@ struct NoteMarkdown {
             return MarkdownEdit(range: mention.range, replacement: "", selection: NSRange(location: loc, length: 0))
         }
 
-        if let todoRange = context.renderedTodoLinkRanges.first(where: { loc == $0.location }) {
-            return MarkdownEdit(range: todoRange, replacement: "", selection: NSRange(location: loc, length: 0))
-        }
-
         if let bareLink = linkSpans.first(where: { $0.isBareFileLink && loc == $0.fullRange.location }) {
             return MarkdownEdit(range: bareLink.fullRange, replacement: "", selection: NSRange(location: loc, length: 0))
         }
@@ -1209,14 +1187,6 @@ struct NoteMarkdown {
                 if mention.range.location < editStart || NSMaxRange(mention.range) > editEnd {
                     editStart = min(editStart, mention.range.location)
                     editEnd = max(editEnd, NSMaxRange(mention.range))
-                    touchedHiddenSyntax = true
-                    expanded = true
-                }
-            }
-            for todoRange in context.renderedTodoLinkRanges where NSIntersectionRange(current, todoRange).length > 0 {
-                if todoRange.location < editStart || NSMaxRange(todoRange) > editEnd {
-                    editStart = min(editStart, todoRange.location)
-                    editEnd = max(editEnd, NSMaxRange(todoRange))
                     touchedHiddenSyntax = true
                     expanded = true
                 }
@@ -1611,7 +1581,6 @@ struct NoteMarkdown {
         let protectedSpans = linkSpans.map(\.fullRange)
             + imageSpans.map(\.fullRange)
             + mentionSpans.map(\.range)
-            + viewLinkRanges
         for span in protectedSpans {
             if range.length == 0 {
                 if range.location > span.location && range.location < NSMaxRange(span) {

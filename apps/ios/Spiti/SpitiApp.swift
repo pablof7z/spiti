@@ -605,8 +605,6 @@ struct SpitiApp: App {
                 ---
                 # Household Home
                 Weekly checklist #home
-                [[todo:|Open TODO view]]
-                [[todo:path=^/projects/kitchen,status=blocked|Blocked Kitchen Todos]]
                 - [ ] Book summer ferry
                 - [x] Pay electricity bill
                 ```
@@ -848,7 +846,6 @@ struct SpitiApp: App {
                 store.edit("README.md", text: """
                 # Household Home
                 Quick hub #home
-                [[todo:|Open TODO view]]
                 * [Linked note](3.md)
 
                 ```pinned
@@ -874,7 +871,6 @@ struct SpitiApp: App {
                 "status": "blocked"
                 ---
                 # Project 1
-                [[todo:path=^/projects/project1,status=blocked|Blocked TODO items]]
                 - [ ] Waiting on permit
                 """)
                 store.edit("contacts/maria-garcia.md", text: """
@@ -914,7 +910,6 @@ struct SpitiApp: App {
 
                 store.edit("README.md", text: """
                 # Household Home
-                [[calendar:|Open Calendar]] · [[todo:|Open Todos]]
                 """)
                 store.edit("events/family-dinner.md", text: """
                 ---

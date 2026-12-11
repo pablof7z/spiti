@@ -332,27 +332,7 @@ final class CalendarTests: XCTestCase {
         XCTAssertEqual(index.calendar.filtered(by: typoFilter, now: now, calendar: calendar).map(\.pagePath), ["projects/kitchen.md"])
     }
 
-    // MARK: - CalendarLinkParser & Grid Helpers
-
-    func testCalendarLinkParserReusesFilterQueryAndParsesViewMode() {
-        let body = """
-        See [[calendar:path=^/trips,tag=family,view=week,status=confirmed|Family Trips]] and `[[calendar:|code]]`.
-        """
-        let codeRange = (body as NSString).range(of: "`[[calendar:|code]]`")
-        let spans = CalendarLinkParser.spans(in: body, excluding: [codeRange])
-        XCTAssertEqual(spans.count, 1)
-        let span = spans[0]
-        XCTAssertEqual(span.displayLabel, "Family Trips")
-        XCTAssertEqual(span.launch.initialViewMode, .week)
-        XCTAssertEqual(span.launch.initialFilter.selectedTags, ["family"])
-        XCTAssertEqual(span.launch.initialFilter.pathPattern?.rawPattern, "^/trips")
-        XCTAssertEqual(span.launch.initialFilter.propertyFilters.first?.normalizedKey, "status")
-        XCTAssertEqual(span.launch.initialFilter.propertyFilters.first?.value, "confirmed")
-
-        let url = CalendarLinkParser.makeURL(rawQuery: span.rawQuery, label: span.displayLabel)!
-        let roundTripped = CalendarLinkParser.parseURL(url)
-        XCTAssertEqual(roundTripped, span.launch)
-    }
+    // MARK: - Grid Helpers
 
     func testMonthAndWeekGridRespectFirstWeekday() {
         let dec15 = date(2026, 12, 15) // Tuesday

@@ -1149,8 +1149,6 @@ final class WorkspaceStore: ObservableObject {
         return """
         # \(title)
 
-        [[calendar:|Calendar]] · [[todo:|Open Todos]]
-
         ```pinned
         ```
 

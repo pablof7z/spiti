@@ -27,30 +27,6 @@ enum WorkspaceFilterHelpers {
             }
     }
 
-    static func resolveLaunchPersonFilter(
-        pendingPersonQuery: String?,
-        roster: HouseholdRoster?,
-        facets: WorkspaceFilterFacets,
-        filter: inout WorkspaceFilterState
-    ) {
-        guard let rawQuery = pendingPersonQuery?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawQuery.isEmpty else { return }
-        let lower = rawQuery.lowercased()
-        if lower == "me" || lower == "mine" {
-            if let me = roster?.currentMember {
-                filter.person = .member(me.id)
-            }
-            return
-        }
-        if let member = roster?.members.first(where: { $0.name.lowercased() == lower }) {
-            filter.person = .member(member.id)
-            return
-        }
-        if let match = facets.fallbackNamesByMemberID.first(where: { $0.value.lowercased() == lower }) {
-            filter.person = .member(match.key)
-        }
-    }
-
     static func scopeLabel(_ scope: WorkspaceScopeFilter, facets: WorkspaceFilterFacets) -> String {
         switch scope {
         case .all:

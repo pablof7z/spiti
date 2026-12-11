@@ -385,7 +385,26 @@ final class NoteMarkdownTests: XCTestCase {
         XCTAssertEqual(applying(optEdit, to: linkOnly), "[Deliveries and ](deliveries-and-errands.md)")
     }
 
-    func testBackspaceOnBoldItalicHeadingsWidgetsAndTodoLinksNeverBreaksMarkdown() throws {
+    func testRemovedViewLinksStayPlainText() {
+        for token in ["[[todo:|Open Todos]]", "[[calendar:view=week|Open Calendar]]"] {
+            let text = "- " + token
+            let markdown = NoteMarkdown(text)
+            XCTAssertTrue(markdown.linkSpans.isEmpty)
+            XCTAssertNil(MarkdownBlocks.parseItemLink(token).target)
+
+            let end = text.utf16.count
+            let edit = markdown.editForChange(
+                in: NSRange(location: end - 1, length: 1),
+                replacementText: "",
+                currentSelection: NSRange(location: end, length: 0)
+            )
+            if let edit {
+                XCTAssertEqual(applying(edit, to: text), String(text.dropLast()))
+            }
+        }
+    }
+
+    func testBackspaceOnBoldItalicHeadingsAndWidgetsNeverBreaksMarkdown() throws {
         // Bold: backspace at end deletes last char; trailing whitespace hoists outside `**`; empty removes `**`.
         let bold = "Hello **big a**!"
         let boldEnd = "Hello **big a**".utf16.count
@@ -449,7 +468,6 @@ final class NoteMarkdownTests: XCTestCase {
             renderedWidgetRanges: [
                 NoteMarkdown.DeletionContext.WidgetRange(fullRange: widgets[0].fullRange, lineRange: widgets[0].lineRange)
             ],
-            renderedTodoLinkRanges: [],
             hiddenProseIndentRanges: []
         )
         let widgetEnd = withWidget.utf16.count
@@ -462,26 +480,6 @@ final class NoteMarkdownTests: XCTestCase {
             )
         )
         XCTAssertEqual(applying(editWidget, to: withWidget), "# Home\n")
-
-        // Rendered [[todo:...]] link: backspace right after deletes the entire token atomically.
-        let withTodo = "Check [[todo:|Open Todos]] now"
-        let todoSpans = TodoLinkParser.spans(in: withTodo)
-        XCTAssertEqual(todoSpans.count, 1)
-        let todoCtx = NoteMarkdown.DeletionContext(
-            renderedWidgetRanges: [],
-            renderedTodoLinkRanges: [todoSpans[0].fullRange],
-            hiddenProseIndentRanges: []
-        )
-        let todoEnd = NSMaxRange(todoSpans[0].fullRange)
-        let editTodo = try XCTUnwrap(
-            NoteMarkdown(withTodo).editForChange(
-                in: NSRange(location: todoEnd - 1, length: 1),
-                replacementText: "",
-                currentSelection: NSRange(location: todoEnd, length: 0),
-                context: todoCtx
-            )
-        )
-        XCTAssertEqual(applying(editTodo, to: withTodo), "Check  now")
 
         // Return at visual end of bold advances past `**` so Return never splits bold syntax.
         let boldLine = "**Title**"

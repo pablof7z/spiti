@@ -4,7 +4,6 @@ import UIKit
 struct CalendarView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    let launch: CalendarViewLaunch
     let activeScope: WorkspaceScope
     let onOpenPage: (String) -> Void
     let onJumpToHome: () -> Void
@@ -20,12 +19,10 @@ struct CalendarView: View {
     @State private var focusedDate: Date
     @State private var selectedDate: Date
     @State private var showingDayInspector = false
-    @State private var didResolveLaunchPerson = false
 
     init(
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
-        launch: CalendarViewLaunch = .unfiltered,
         activeScope: WorkspaceScope = .home,
         onOpenPage: @escaping (String) -> Void,
         onJumpToHome: @escaping () -> Void,
@@ -34,15 +31,14 @@ struct CalendarView: View {
     ) {
         self.store = store
         self.sync = sync
-        self.launch = launch
         self.activeScope = activeScope
         self.onOpenPage = onOpenPage
         self.onJumpToHome = onJumpToHome
         self.onOpenTreeSheet = onOpenTreeSheet
         self.scopeHeaderTitle = scopeHeaderTitle
         let today = Calendar.current.startOfDay(for: Date())
-        _filter = State(initialValue: launch.initialFilter)
-        _viewMode = State(initialValue: launch.initialViewMode ?? Self.loadInitialViewMode())
+        _filter = State(initialValue: WorkspaceFilterState())
+        _viewMode = State(initialValue: Self.loadInitialViewMode())
         _focusedDate = State(initialValue: today)
         _selectedDate = State(initialValue: today)
     }
@@ -192,19 +188,8 @@ struct CalendarView: View {
                 )
             }
         }
-        .navigationTitle((!usesRegularGrid && onOpenTreeSheet != nil) ? "" : launch.resolvedTitle)
+        .navigationTitle((!usesRegularGrid && onOpenTreeSheet != nil) ? "" : "Calendar")
         .navigationBarTitleDisplayMode((usesRegularGrid || onOpenTreeSheet != nil) ? .inline : .large)
-        .onAppear {
-            if !didResolveLaunchPerson {
-                didResolveLaunchPerson = true
-                WorkspaceFilterHelpers.resolveLaunchPersonFilter(
-                    pendingPersonQuery: launch.pendingPersonQuery,
-                    roster: store.roster,
-                    facets: snapshot.facets,
-                    filter: &filter
-                )
-            }
-        }
         .searchable(
             text: $filter.searchQuery,
             placement: usesRegularGrid ? .toolbar : .automatic,

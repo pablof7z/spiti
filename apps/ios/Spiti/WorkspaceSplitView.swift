@@ -182,8 +182,6 @@ struct WorkspaceSplitView: View {
             path = nil
             draftDirectory = directory
             draftTitle = "New Note"
-        case .todos, .calendar:
-            return nil
         case nil:
             if case .newDraft(let directory) = selection {
                 path = nil
@@ -326,7 +324,6 @@ struct WorkspaceSplitView: View {
                 CalendarView(
                     store: store,
                     sync: sync,
-                    launch: .unfiltered,
                     onOpenPage: { path in
                         detailNavPath.append(.file(path: path, autoFocus: false))
                     },
@@ -351,7 +348,6 @@ struct WorkspaceSplitView: View {
                 TodosView(
                     store: store,
                     sync: sync,
-                    launch: .unfiltered,
                     onOpenPage: { path in
                         detailNavPath.append(.file(path: path, autoFocus: false))
                     },
@@ -485,11 +481,7 @@ struct WorkspaceSplitView: View {
                 }
             },
             onJumpToHierarchy: handleJumpToHierarchy,
-            onOpenTagSearch: { tag in onShowSearch(tag, false) },
-            onJumpToHome: {
-                detailNavPath = []
-                onSelectHistoryTarget(.home)
-            }
+            onOpenTagSearch: { tag in onShowSearch(tag, false) }
         )
     }
 
@@ -519,10 +511,6 @@ struct WorkspaceSplitView: View {
             }
         case .newDraft(let directory):
             onCreateNote(directory)
-        case .todos(let launch):
-            detailNavPath.append(.todos(launch))
-        case .calendar(let launch):
-            detailNavPath.append(.calendar(launch))
         }
     }
 

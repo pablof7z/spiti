@@ -432,14 +432,6 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
     enum ParsedLink {
         case noteOrExternal(sourcePath: String, target: String, isExternal: Bool)
         case tag(String)
-        case todo(TodoViewLaunch)
-        case calendar(CalendarViewLaunch)
-    }
-
-    struct ViewLinkBadge {
-        let symbolName: String
-        let label: String?
-        let isBare: Bool
     }
 
     struct LinkedPreview: Equatable {
@@ -474,10 +466,7 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
 
     private(set) var document = NoteMarkdown("")
     private(set) var linkSpans: [LinkSpan] = []
-    private(set) var todoLinkSpans: [TodoLinkSpan] = []
-    private(set) var calendarLinkSpans: [CalendarLinkSpan] = []
     private(set) var linkIcons: [Int: String] = [:]
-    private(set) var todoLinkIcons: [Int: ViewLinkBadge] = [:]
     private(set) var imageSpans: [ImageSpan] = []
     private(set) var widgetSpans: [WidgetSpan] = []
     private var hidden = IndexSet()
@@ -490,7 +479,6 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
     private var lastIconsByPath: [String: String] = [:]
     private var lastIsOutlineMode = false
     private var lastEditingWidgetLocation: Int?
-    private var lastEditingTodoLinkLocation: Int?
     private var lastWidgetHeights: [Int: CGFloat] = [:]
     private var lastTitleLeadingIndent: CGFloat = 0
     private var lastTitleBottomSpacing: CGFloat = 10
@@ -564,12 +552,6 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
     }
 
     static func parseURL(_ url: URL) -> ParsedLink? {
-        if let todoLaunch = TodoLinkParser.parseURL(url) {
-            return .todo(todoLaunch)
-        }
-        if let calendarLaunch = CalendarLinkParser.parseURL(url) {
-            return .calendar(calendarLaunch)
-        }
         if url.scheme == "spiti-note-tag" {
             guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                   let tag = components.queryItems?.first(where: { $0.name == "tag" })?.value,
@@ -630,29 +612,13 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
             .filter { $0.kind == .codeBlock }
             .map(\.rawRange)
         if changed { document = NoteMarkdown(text) }
-        let excludedForLinks = document.mentionSpans.map(\.range) + document.codeSpans.map(\.range)
-            + fencedCodeRanges + allWidgets.map(\.fullRange)
-        let rawTodoLinks = isOutlineMode ? [] : TodoLinkParser.spans(in: text, excluding: excludedForLinks)
-        let rawCalendarLinks = isOutlineMode ? [] : CalendarLinkParser.spans(in: text, excluding: excludedForLinks)
-        let editingTodoLinkLocation: Int? = {
-            guard let sel = focusedSelection else { return nil }
-            if let loc = rawTodoLinks.first(where: {
-                sel.location > $0.fullRange.location && sel.location < NSMaxRange($0.fullRange)
-            })?.fullRange.location {
-                return loc
-            }
-            return rawCalendarLinks.first(where: {
-                sel.location > $0.fullRange.location && sel.location < NSMaxRange($0.fullRange)
-            })?.fullRange.location
-        }()
-
         let fontChanged = lastFont != font
         let widgetHeightsChanged = lastWidgetHeights != widgetHeights
         let titleLayoutChanged = abs(lastTitleLeadingIndent - titleLeadingIndent) > 0.5
             || abs(lastTitleBottomSpacing - titleBottomSpacing) > 0.5
         let previewsChanged = lastLinkedPreviews != linkedPreviews
             || (!linkedPreviews.isEmpty && lastLayoutWidth != availableWidth)
-        guard changed || fontChanged || previewsChanged || lastFocusedListLine != focusedListLine || lastSourcePath != sourcePath || lastAssetTick != assetTick || lastIconsByPath != iconsByPath || lastIsOutlineMode != isOutlineMode || lastEditingWidgetLocation != editingWidgetLocation || lastEditingTodoLinkLocation != editingTodoLinkLocation || widgetHeightsChanged || titleLayoutChanged || needsImageLayout(in: textView) else {
+        guard changed || fontChanged || previewsChanged || lastFocusedListLine != focusedListLine || lastSourcePath != sourcePath || lastAssetTick != assetTick || lastIconsByPath != iconsByPath || lastIsOutlineMode != isOutlineMode || lastEditingWidgetLocation != editingWidgetLocation || widgetHeightsChanged || titleLayoutChanged || needsImageLayout(in: textView) else {
             updateTypingAttributes(in: textView, bodyFont: font, titleFont: titleFont)
             return
         }
@@ -666,7 +632,6 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         lastIconsByPath = iconsByPath
         lastIsOutlineMode = isOutlineMode
         lastEditingWidgetLocation = editingWidgetLocation
-        lastEditingTodoLinkLocation = editingTodoLinkLocation
         lastWidgetHeights = widgetHeights
         lastTitleLeadingIndent = titleLeadingIndent
         lastTitleBottomSpacing = titleBottomSpacing
@@ -684,10 +649,6 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         }
         widgetSpans = renderedWidgets
 
-        let detectedTodoLinks = rawTodoLinks
-        todoLinkSpans = detectedTodoLinks
-        let detectedCalendarLinks = rawCalendarLinks
-        calendarLinkSpans = detectedCalendarLinks
 
         let detectedImages: [ImageSpan] = document.imageSpans.map { img in
             let resolved = WorkspacePath.resolveAssetLink(img.target, from: sourcePath)
@@ -743,48 +704,6 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
                 suppressed.insert(integersIn: (widget.block.fullRange.location + 1)..<NSMaxRange(widget.block.fullRange))
             }
         }
-        var activeTodoIcons: [Int: ViewLinkBadge] = [:]
-        for todoLink in todoLinkSpans {
-            if editingTodoLinkLocation == todoLink.fullRange.location {
-                continue
-            }
-            if let labelRange = todoLink.labelRange {
-                // Keep first `[` as checklist icon anchor; suppress `[[todo:<query>|` remainder and trailing `]]`.
-                activeTodoIcons[todoLink.fullRange.location] = ViewLinkBadge(symbolName: "checklist", label: nil, isBare: false)
-                if labelRange.location > todoLink.fullRange.location + 1 {
-                    suppressed.insert(integersIn: (todoLink.fullRange.location + 1)..<labelRange.location)
-                }
-                if NSMaxRange(labelRange) < NSMaxRange(todoLink.fullRange) {
-                    suppressed.insert(integersIn: NSMaxRange(labelRange)..<NSMaxRange(todoLink.fullRange))
-                }
-            } else {
-                // Bare [[todo:]] — keep first `[` as anchor for icon + "Todos" drawn in gutter, suppress rest.
-                activeTodoIcons[todoLink.fullRange.location] = ViewLinkBadge(symbolName: "checklist", label: todoLink.displayLabel, isBare: true)
-                if todoLink.fullRange.length > 1 {
-                    suppressed.insert(integersIn: (todoLink.fullRange.location + 1)..<NSMaxRange(todoLink.fullRange))
-                }
-            }
-        }
-        for calLink in calendarLinkSpans {
-            if editingTodoLinkLocation == calLink.fullRange.location {
-                continue
-            }
-            if let labelRange = calLink.labelRange {
-                activeTodoIcons[calLink.fullRange.location] = ViewLinkBadge(symbolName: "calendar", label: nil, isBare: false)
-                if labelRange.location > calLink.fullRange.location + 1 {
-                    suppressed.insert(integersIn: (calLink.fullRange.location + 1)..<labelRange.location)
-                }
-                if NSMaxRange(labelRange) < NSMaxRange(calLink.fullRange) {
-                    suppressed.insert(integersIn: NSMaxRange(labelRange)..<NSMaxRange(calLink.fullRange))
-                }
-            } else {
-                activeTodoIcons[calLink.fullRange.location] = ViewLinkBadge(symbolName: "calendar", label: calLink.displayLabel, isBare: true)
-                if calLink.fullRange.length > 1 {
-                    suppressed.insert(integersIn: (calLink.fullRange.location + 1)..<NSMaxRange(calLink.fullRange))
-                }
-            }
-        }
-        todoLinkIcons = activeTodoIcons
         for link in linkSpans {
             if link.labelRange.location > link.fullRange.location {
                 // An icon uses the existing opening bracket as its layout anchor.
@@ -1000,96 +919,15 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
                     }
                 }
 
-                for todoLink in todoLinkSpans where NSMaxRange(todoLink.fullRange) <= storage.length {
-                    if editingTodoLinkLocation == todoLink.fullRange.location {
-                        storage.addAttributes([
-                            .font: monoBody,
-                            .foregroundColor: Self.linkColor,
-                            .backgroundColor: UIColor.tertiarySystemFill,
-                        ], range: todoLink.fullRange)
-                        continue
-                    }
-                    let url = TodoLinkParser.makeURL(rawQuery: todoLink.rawQuery, label: todoLink.labelRange != nil ? todoLink.displayLabel : nil)
-                    let anchorLoc = todoLink.fullRange.location
-                    let face = storage.attribute(.font, at: anchorLoc, effectiveRange: nil) as? UIFont ?? font
-                    let bracketWidth = ("[" as NSString).size(withAttributes: [.font: face]).width
-                    let iconLeadWidth = ceil(face.pointSize * 1.25)
-
-                    if let labelRange = todoLink.labelRange, NSMaxRange(labelRange) <= storage.length {
-                        storage.addAttributes([
-                            .foregroundColor: UIColor.clear,
-                            .kern: max(0, iconLeadWidth - bracketWidth),
-                        ], range: NSRange(location: anchorLoc, length: 1))
-                        if let url {
-                            storage.addAttribute(.link, value: url, range: labelRange)
-                        }
-                        storage.addAttributes([
-                            .foregroundColor: Self.linkColor,
-                            .underlineStyle: NSUnderlineStyle.single.rawValue,
-                        ], range: labelRange)
-                    } else {
-                        let labelWidth = (todoLink.displayLabel as NSString).size(withAttributes: [.font: face]).width
-                        let totalWidth = iconLeadWidth + labelWidth
-                        storage.addAttributes([
-                            .foregroundColor: UIColor.clear,
-                            .kern: max(0, totalWidth - bracketWidth),
-                        ], range: NSRange(location: anchorLoc, length: 1))
-                        if let url {
-                            storage.addAttribute(.link, value: url, range: NSRange(location: anchorLoc, length: 1))
-                        }
-                    }
-                }
-
-                for calLink in calendarLinkSpans where NSMaxRange(calLink.fullRange) <= storage.length {
-                    if editingTodoLinkLocation == calLink.fullRange.location {
-                        storage.addAttributes([
-                            .font: monoBody,
-                            .foregroundColor: Self.linkColor,
-                            .backgroundColor: UIColor.tertiarySystemFill,
-                        ], range: calLink.fullRange)
-                        continue
-                    }
-                    let url = CalendarLinkParser.makeURL(rawQuery: calLink.rawQuery, label: calLink.labelRange != nil ? calLink.displayLabel : nil)
-                    let anchorLoc = calLink.fullRange.location
-                    let face = storage.attribute(.font, at: anchorLoc, effectiveRange: nil) as? UIFont ?? font
-                    let bracketWidth = ("[" as NSString).size(withAttributes: [.font: face]).width
-                    let iconLeadWidth = ceil(face.pointSize * 1.25)
-
-                    if let labelRange = calLink.labelRange, NSMaxRange(labelRange) <= storage.length {
-                        storage.addAttributes([
-                            .foregroundColor: UIColor.clear,
-                            .kern: max(0, iconLeadWidth - bracketWidth),
-                        ], range: NSRange(location: anchorLoc, length: 1))
-                        if let url {
-                            storage.addAttribute(.link, value: url, range: labelRange)
-                        }
-                        storage.addAttributes([
-                            .foregroundColor: Self.linkColor,
-                            .underlineStyle: NSUnderlineStyle.single.rawValue,
-                        ], range: labelRange)
-                    } else {
-                        let labelWidth = (calLink.displayLabel as NSString).size(withAttributes: [.font: face]).width
-                        let totalWidth = iconLeadWidth + labelWidth
-                        storage.addAttributes([
-                            .foregroundColor: UIColor.clear,
-                            .kern: max(0, totalWidth - bracketWidth),
-                        ], range: NSRange(location: anchorLoc, length: 1))
-                        if let url {
-                            storage.addAttribute(.link, value: url, range: NSRange(location: anchorLoc, length: 1))
-                        }
-                    }
-                }
             }
 
             // Style inline #hashtags across the note body and make them tappable to filter/search.
             for (tagRange, tag) in WorkspaceHashtags.spans(in: text) where NSMaxRange(tagRange) <= storage.length {
                 let overlapsLink = linkSpans.contains { NSIntersectionRange($0.fullRange, tagRange).length > 0 }
-                let overlapsTodo = todoLinkSpans.contains { NSIntersectionRange($0.fullRange, tagRange).length > 0 }
-                    || calendarLinkSpans.contains { NSIntersectionRange($0.fullRange, tagRange).length > 0 }
                 let overlapsImg = imageSpans.contains { NSIntersectionRange($0.fullRange, tagRange).length > 0 }
                 let overlapsWidget = allWidgets.contains { NSIntersectionRange($0.fullRange, tagRange).length > 0 }
                 let overlapsFenced = fencedCodeRanges.contains { NSIntersectionRange($0, tagRange).length > 0 }
-                guard !overlapsLink, !overlapsTodo, !overlapsImg, !overlapsWidget, !overlapsFenced else { continue }
+                guard !overlapsLink, !overlapsImg, !overlapsWidget, !overlapsFenced else { continue }
                 if !isOutlineMode, let url = Self.makeTagURL(tag) {
                     storage.addAttribute(.link, value: url, range: tagRange)
                 }
@@ -1277,15 +1115,8 @@ final class MarkdownPresentation: NSObject, @preconcurrency NSLayoutManagerDeleg
         let renderedWidgets = widgetSpans.map {
             NoteMarkdown.DeletionContext.WidgetRange(fullRange: $0.block.fullRange, lineRange: $0.block.lineRange)
         }
-        let renderedTodos = (todoLinkSpans
-            .filter { lastEditingTodoLinkLocation != $0.fullRange.location }
-            .map(\.fullRange))
-            + (calendarLinkSpans
-                .filter { lastEditingTodoLinkLocation != $0.fullRange.location }
-                .map(\.fullRange))
         return NoteMarkdown.DeletionContext(
             renderedWidgetRanges: renderedWidgets,
-            renderedTodoLinkRanges: renderedTodos,
             hiddenProseIndentRanges: hiddenProseIndentSpans
         )
     }
@@ -1483,13 +1314,11 @@ final class MarkdownGutter: UIView {
     }
 
     private var visibleLinkIcons: [(emoji: String, origin: CGPoint, font: UIFont)] = []
-    private var visibleTodoBadges: [(origin: CGPoint, font: UIFont, symbolName: String, bareLabel: String?)] = []
 
     func update(
         document: NoteMarkdown,
         blocks: [MarkdownBlock],
         linkIcons: [Int: String],
-        todoLinkIcons: [Int: MarkdownPresentation.ViewLinkBadge] = [:],
         imageSpans: [MarkdownPresentation.ImageSpan] = [],
         imageProvider: ((String) -> UIImage?)? = nil,
         focusedListLine: Int?,
@@ -1502,7 +1331,6 @@ final class MarkdownGutter: UIView {
         bulletMarkers.removeAll()
         visibleListHits.removeAll()
         visibleLinkIcons.removeAll()
-        visibleTodoBadges.removeAll()
         var foundCaretTarget = false
 
         let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: textView.traitCollection)
@@ -1513,7 +1341,7 @@ final class MarkdownGutter: UIView {
             uniquingKeysWith: { first, _ in first }
         )
 
-        if (!document.listItems.isEmpty || !linkIcons.isEmpty || !todoLinkIcons.isEmpty) && !textView.bounds.isEmpty {
+        if (!document.listItems.isEmpty || !linkIcons.isEmpty) && !textView.bounds.isEmpty {
             let layout = textView.layoutManager
             let container = textView.textContainer
             let inset = textView.textContainerInset
@@ -1532,17 +1360,6 @@ final class MarkdownGutter: UIView {
                 let origin = CGPoint(x: fragment.minX + glyphOrigin.x + inset.left,
                                      y: fragment.minY + glyphOrigin.y + inset.top - face.ascender)
                 visibleLinkIcons.append((emoji, textView.convert(origin, to: self), face))
-            }
-
-            for (location, badge) in todoLinkIcons where NSLocationInRange(location, characters) {
-                let glyph = layout.glyphIndexForCharacter(at: location)
-                guard glyph < layout.numberOfGlyphs else { continue }
-                let fragment = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-                let glyphOrigin = layout.location(forGlyphAt: glyph)
-                let face = textView.textStorage.attribute(.font, at: location, effectiveRange: nil) as? UIFont ?? font
-                let origin = CGPoint(x: fragment.minX + glyphOrigin.x + inset.left,
-                                     y: fragment.minY + glyphOrigin.y + inset.top - face.ascender)
-                visibleTodoBadges.append((textView.convert(origin, to: self), face, badge.symbolName, badge.isBare ? badge.label : nil))
             }
 
             for item in document.listItems where NSIntersectionRange(item.line, characters).length > 0 {
@@ -1707,25 +1524,6 @@ final class MarkdownGutter: UIView {
     override func draw(_ rect: CGRect) {
         for icon in visibleLinkIcons {
             (icon.emoji as NSString).draw(at: icon.origin, withAttributes: [.font: icon.font])
-        }
-        for badge in visibleTodoBadges {
-            let symSize = max(12, round(badge.font.pointSize * 0.85))
-            if let symbol = UIImage(
-                systemName: badge.symbolName,
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: symSize, weight: .semibold)
-            )?.withTintColor(.spitiAccent, renderingMode: .alwaysOriginal) {
-                let yOffset = max(0, (badge.font.lineHeight - symbol.size.height) * 0.45)
-                symbol.draw(at: CGPoint(x: badge.origin.x, y: badge.origin.y + yOffset))
-            }
-            if let bareLabel = badge.bareLabel {
-                let leadWidth = ceil(badge.font.pointSize * 1.25)
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: badge.font,
-                    .foregroundColor: MarkdownPresentation.linkColor,
-                    .underlineStyle: NSUnderlineStyle.single.rawValue,
-                ]
-                (bareLabel as NSString).draw(at: CGPoint(x: badge.origin.x + leadWidth, y: badge.origin.y), withAttributes: attrs)
-            }
         }
         if let bulletImage = cachedBulletImage {
             let size = bulletImage.size

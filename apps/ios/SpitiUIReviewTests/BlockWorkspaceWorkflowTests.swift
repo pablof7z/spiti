@@ -462,22 +462,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.tabBars.buttons["Notes"].isSelected)
 
-        // 1c. Inside Project 1, tap parameterized [[todo:path=^/projects/project1,status=blocked|Blocked TODO items]] link
-        let blockedTodoLink = app.links["Blocked TODO items"].firstMatch
-        XCTAssertTrue(blockedTodoLink.waitForExistence(timeout: 5), app.debugDescription)
-        blockedTodoLink.tap()
-        XCTAssertTrue(app.navigationBars["Blocked TODO items"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["todos-active-path"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["todos-active-prop-status"].waitForExistence(timeout: 5))
-        XCTAssertTrue(scrollToFind(app.buttons["todo-row-projects/project1.md-0"], in: app, maxSwipes: 4))
-        _ = app.buttons["todos-page-header-projects/project1.md"].waitForExistence(timeout: 3)
-        capture("Pre-filtered Blocked TODO items from special link", in: app)
-        // Full TodosView Dynamic Type audit runs in testTodosViewGroupingFiltersSortingAndToggle;
-        // here Section 0's wrapping link-filter pills shift Section 1 cells during XCUITest's live size step.
-        try audit(app, types: .all.subtracting(.dynamicType))
-        // Back to Project 1, then Back to Home (zero tab switches!)
-        app.navigationBars["Blocked TODO items"].buttons.firstMatch.tap()
-        XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5))
         app.buttons["nav-back-button"].tap()
         XCTAssertFalse(app.buttons["nav-back-button"].exists)
         XCTAssertTrue(app.tabBars.buttons["Notes"].isSelected)
@@ -1497,6 +1481,28 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testInsertMenuOffersWidgetsWithoutViewLinks() {
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launch()
+
+        let actions = app.buttons["note-actions"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 10), app.debugDescription)
+        actions.tap()
+        let insert = app.buttons["Insert"].firstMatch
+        XCTAssertTrue(insert.waitForExistence(timeout: 5), app.debugDescription)
+        insert.tap()
+
+        XCTAssertTrue(app.buttons["Pinned Widget"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Recent Widget"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Due Soon Widget"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Calendar Link"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Todos Link"].firstMatch.exists)
+        capture("Insert menu with widgets", in: app)
+    }
+
+    @MainActor
     func testTodosViewGroupingFiltersSortingAndToggle() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -1504,17 +1510,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "todos-showcase"
         app.launch()
 
-        // 1. Unified Home opens /README.md containing [[todo:|Open TODO view]] special link
-        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 10))
-        XCTAssertEqual(app.tabBars.buttons.count, 5)
-        let todosLink = app.links["Open TODO view"].firstMatch
-        XCTAssertTrue(todosLink.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Unified Home with special Todos link", in: app)
-        try audit(app)
-
-        // 2. Open Todos view; verify clean list (no wrapping tag chip wall), grouped pages, unchecked items shown
-        todosLink.tap()
-        XCTAssertTrue(app.navigationBars["Open TODO view"].waitForExistence(timeout: 5))
+        // Open Todos from its dedicated tab.
+        openTodosTab(app)
         XCTAssertTrue(app.buttons["todos-filter-button"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["todos-chip-all"].exists)
         capture("Todos grouped by page (Most Recent)", in: app)
@@ -1568,7 +1565,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         groutRow.tap()
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
         app.buttons["nav-back-button"].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Open TODO view"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["todos-filter-button"].waitForExistence(timeout: 5))
         XCTAssertTrue(scrollToFind(app.buttons["todo-row-projects/kitchen.md-1"], in: app, maxSwipes: 6))
 
         // 7. Clear active #errands filter pill -> all pages return

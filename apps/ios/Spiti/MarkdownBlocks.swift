@@ -307,6 +307,7 @@ enum MarkdownBlocks {
                 .split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first
                 .map(String.init)?
                 .trimmingCharacters(in: .whitespaces) ?? ""
+            guard !rawTarget.isEmpty, !rawTarget.contains(":") else { return (content, nil, false) }
             let target: String
             if rawTarget.lowercased().hasSuffix(".md") {
                 target = rawTarget
@@ -320,7 +321,7 @@ enum MarkdownBlocks {
             } else {
                 label = WorkspacePath.displayName(for: target)
             }
-            return (label, rawTarget.isEmpty ? nil : target, false)
+            return (label, target, false)
         }
 
         return (content, nil, false)

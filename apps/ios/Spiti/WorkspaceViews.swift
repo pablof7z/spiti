@@ -5,8 +5,6 @@ import SwiftUI
 enum WorkspaceDestination: Hashable {
     case file(path: String, autoFocus: Bool, pendingSubNote: PendingSubNote? = nil)
     case newDraft(directory: String)
-    case todos(TodoViewLaunch)
-    case calendar(CalendarViewLaunch)
 }
 
 struct PendingSubNote: Hashable {
@@ -160,8 +158,6 @@ struct WorkspaceRootView: View {
                 return WorkspacePath.companionDirectory(for: path)
             case .newDraft(let directory):
                 return directory
-            case .todos, .calendar:
-                return ""
             }
         }
         return effectiveCompactScope.companionDirectory
@@ -438,10 +434,6 @@ struct WorkspaceRootView: View {
                     },
                     onJumpToHierarchy: handleJumpToHierarchy,
                     onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
-                    onJumpToHome: {
-                        homeNavPath = []
-                        selectedTab = .home
-                    },
                     onOpenTreeSheet: { showingTreeSheet = true }
                 )
             }
@@ -456,7 +448,6 @@ struct WorkspaceRootView: View {
             CalendarView(
                 store: store,
                 sync: sync,
-                launch: .unfiltered,
                 activeScope: scope,
                 onOpenPage: { path in
                     calendarNavPath.append(.file(path: path, autoFocus: false))
@@ -486,10 +477,6 @@ struct WorkspaceRootView: View {
                     },
                     onJumpToHierarchy: handleJumpToHierarchy,
                     onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
-                    onJumpToHome: {
-                        homeNavPath = []
-                        selectedTab = .home
-                    },
                     onOpenTreeSheet: { showingTreeSheet = true }
                 )
             }
@@ -504,7 +491,6 @@ struct WorkspaceRootView: View {
             TodosView(
                 store: store,
                 sync: sync,
-                launch: .unfiltered,
                 activeScope: scope,
                 onOpenPage: { path in
                     todosNavPath.append(.file(path: path, autoFocus: false))
@@ -541,10 +527,6 @@ struct WorkspaceRootView: View {
                     },
                     onJumpToHierarchy: handleJumpToHierarchy,
                     onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
-                    onJumpToHome: {
-                        homeNavPath = []
-                        selectedTab = .home
-                    },
                     onOpenTreeSheet: { showingTreeSheet = true }
                 )
             }
@@ -602,10 +584,6 @@ struct WorkspaceRootView: View {
                     },
                     onJumpToHierarchy: handleJumpToHierarchy,
                     onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
-                    onJumpToHome: {
-                        homeNavPath = []
-                        selectedTab = .home
-                    },
                     onOpenTreeSheet: { showingTreeSheet = true }
                 )
             }
@@ -764,22 +742,6 @@ struct WorkspaceRootView: View {
                     if isPending { splitDetailNavPath = [last] }
                 case .newDraft(let directory):
                     sidebarSelection = .newDraft(directory: directory)
-                case .todos(let launch):
-                    if launch == .unfiltered {
-                        sidebarSelection = .todos
-                        splitDetailNavPath = []
-                    } else {
-                        sidebarSelection = .home
-                        splitDetailNavPath = [.todos(launch)]
-                    }
-                case .calendar(let launch):
-                    if launch == .unfiltered {
-                        sidebarSelection = .calendar
-                        splitDetailNavPath = []
-                    } else {
-                        sidebarSelection = .home
-                        splitDetailNavPath = [.calendar(launch)]
-                    }
                 }
             } else if activeScopePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame {
                 sidebarSelection = .note(path: activeScopePath)
@@ -799,7 +761,6 @@ struct WorkspaceDestinationRouter: View {
     let onReplaceTop: (WorkspaceDestination) -> Void
     let onJumpToHierarchy: (WorkspaceHierarchyTarget) -> Void
     let onOpenTagSearch: (String) -> Void
-    var onJumpToHome: () -> Void = {}
     var onOpenTreeSheet: (() -> Void)? = nil
 
     var body: some View {
@@ -832,35 +793,6 @@ struct WorkspaceDestinationRouter: View {
                 onJumpToHierarchy: onJumpToHierarchy,
                 onOpenTagSearch: onOpenTagSearch,
                 onOpenTreeSheet: onOpenTreeSheet
-            )
-            .id(destination)
-        case .todos(let launch):
-            TodosView(
-                store: store,
-                sync: sync,
-                launch: launch,
-                onOpenPage: { path in
-                    onNavigate(.file(path: path, autoFocus: false))
-                },
-                onOpenSubNote: { draft in
-                    onNavigate(.file(
-                        path: store.proposedSubNotePath(for: draft),
-                        autoFocus: true,
-                        pendingSubNote: draft
-                    ))
-                },
-                onJumpToNotes: onJumpToHome
-            )
-            .id(destination)
-        case .calendar(let launch):
-            CalendarView(
-                store: store,
-                sync: sync,
-                launch: launch,
-                onOpenPage: { path in
-                    onNavigate(.file(path: path, autoFocus: false))
-                },
-                onJumpToHome: onJumpToHome
             )
             .id(destination)
         }
@@ -1155,12 +1087,6 @@ struct WorkspaceDocumentScreen: View {
             onCreateOrOpenSubNote: handleCreateOrOpenSubNote,
             onOpenLinkedTarget: handleOpenLinkedTarget,
             onOpenTag: onOpenTagSearch,
-            onOpenTodoLink: { launch in
-                onNavigate(.todos(launch))
-            },
-            onOpenCalendarLink: { launch in
-                onNavigate(.calendar(launch))
-            },
             onOpenWidgetEntry: { targetPath in
                 onNavigate(.file(path: targetPath, autoFocus: false))
             },
@@ -1357,17 +1283,6 @@ struct WorkspaceDocumentScreen: View {
                                         insertSnippet(EmbeddedWidgetKind.due.defaultSnippet)
                                     } label: {
                                         Label("Due Soon Widget", systemImage: "calendar")
-                                    }
-                                    Divider()
-                                    Button {
-                                        insertSnippet(CalendarLinkParser.defaultSnippet)
-                                    } label: {
-                                        Label("Calendar Link", systemImage: "calendar")
-                                    }
-                                    Button {
-                                        insertSnippet(TodoLinkParser.defaultSnippet)
-                                    } label: {
-                                        Label("Todos Link", systemImage: "checklist")
                                     }
                                 } label: {
                                     Label("Insert", systemImage: "plus.square.on.square")

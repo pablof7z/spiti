@@ -4,7 +4,6 @@ import UIKit
 struct TodosView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    let launch: TodoViewLaunch
     let activeScope: WorkspaceScope
     let onOpenPage: (String) -> Void
     let onOpenSubNote: ((PendingSubNote) -> Void)?
@@ -18,7 +17,6 @@ struct TodosView: View {
 
     @State private var filter: TodoFilterState
     @State private var sortOption: TodoSortOption
-    @State private var didResolveLaunchPerson = false
     private struct Undo {
         let edit: WorkspaceStore.TodoBranchEdit
         let message: String
@@ -43,7 +41,6 @@ struct TodosView: View {
     init(
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
-        launch: TodoViewLaunch = .unfiltered,
         activeScope: WorkspaceScope = .home,
         onOpenPage: @escaping (String) -> Void,
         onOpenSubNote: ((PendingSubNote) -> Void)? = nil,
@@ -53,15 +50,14 @@ struct TodosView: View {
     ) {
         self.store = store
         self.sync = sync
-        self.launch = launch
         self.activeScope = activeScope
         self.onOpenPage = onOpenPage
         self.onOpenSubNote = onOpenSubNote
         self.onJumpToNotes = onJumpToNotes
         self.onOpenTreeSheet = onOpenTreeSheet
         self.scopeHeaderTitle = scopeHeaderTitle
-        _filter = State(initialValue: launch.initialFilter)
-        _sortOption = State(initialValue: launch.initialSort ?? Self.loadInitialSortOption())
+        _filter = State(initialValue: WorkspaceFilterState())
+        _sortOption = State(initialValue: Self.loadInitialSortOption())
     }
 
     private static var sortPreferences: UserDefaults {
@@ -253,19 +249,8 @@ struct TodosView: View {
         } message: {
             Text("Review the current checklist and try again.")
         }
-        .navigationTitle(onOpenTreeSheet != nil ? "" : launch.resolvedTitle)
+        .navigationTitle(onOpenTreeSheet != nil ? "" : "Todos")
         .navigationBarTitleDisplayMode((horizontalSizeClass == .regular || onOpenTreeSheet != nil) ? .inline : .large)
-        .onAppear {
-            if !didResolveLaunchPerson {
-                didResolveLaunchPerson = true
-                WorkspaceFilterHelpers.resolveLaunchPersonFilter(
-                    pendingPersonQuery: launch.pendingPersonQuery,
-                    roster: store.roster,
-                    facets: snapshot.facets,
-                    filter: &filter
-                )
-            }
-        }
         .onChange(of: activeScope) { _, _ in
             sessionCompletedIDs.removeAll()
             showingHiddenCompleted = false
