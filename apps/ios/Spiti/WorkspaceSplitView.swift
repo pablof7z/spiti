@@ -62,6 +62,15 @@ struct WorkspaceSplitView: View {
                 )
         } detail: {
             detailPane
+                #if targetEnvironment(macCatalyst)
+                .toolbar {
+                    if let breadcrumbs = macBreadcrumbs(in: tree) {
+                        ToolbarItem(placement: .title) {
+                            macBreadcrumbTitle(breadcrumbs)
+                        }
+                    }
+                }
+                #endif
         }
         .navigationSplitViewStyle(.balanced)
         .onChange(of: selection) { _, newValue in
@@ -135,7 +144,9 @@ struct WorkspaceSplitView: View {
             }
         )
         .ignoresSafeArea(edges: .bottom)
+        #if !targetEnvironment(macCatalyst)
         .navigationTitle(store.groupName ?? "Spiti+")
+        #endif
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: onShowSettings) {
@@ -145,6 +156,114 @@ struct WorkspaceSplitView: View {
             }
         }
     }
+
+    #if targetEnvironment(macCatalyst)
+    private struct Breadcrumb {
+        let title: String
+        let open: (() -> Void)?
+    }
+
+    private func macBreadcrumbs(in tree: [WorkspaceSidebarNode]) -> [Breadcrumb]? {
+        let path: String?
+        let draftDirectory: String?
+        let draftTitle: String?
+        let stack = selection == .contacts ? contactsNavPath : detailNavPath
+        switch stack.last {
+        case .file(let destinationPath, _, let pending):
+            path = destinationPath
+            draftDirectory = nil
+            draftTitle = pending?.title
+        case .newDraft(let directory):
+            path = nil
+            draftDirectory = directory
+            draftTitle = "New Note"
+        case .todos, .calendar:
+            return nil
+        case nil:
+            if case .newDraft(let directory) = selection {
+                path = nil
+                draftDirectory = directory
+                draftTitle = "New Note"
+            } else {
+                guard let selectedPath = (selection ?? .home).activeNotePath else { return nil }
+                path = selectedPath
+                draftDirectory = nil
+                draftTitle = nil
+            }
+        }
+
+        let index = store.index
+        let rootPath = WorkspacePath.rootReadme
+        let rootEntry = index.entry(forPath: rootPath)
+        let rootTitle = rootEntry?.title ?? "Home"
+        var crumbs = [Breadcrumb(title: rootTitle) { onOpenEntry(rootPath) }]
+        if path?.caseInsensitiveCompare(rootPath) == .orderedSame { return crumbs }
+
+        let hierarchy = WorkspaceSidebarTree.navigationHierarchy(
+            forPath: path,
+            draftDirectory: draftDirectory,
+            in: index,
+            sidebarTree: tree
+        )
+        crumbs += hierarchy.parents.map { parent in
+            Breadcrumb(title: parent.title) {
+                // The ancestor may already be selected behind a pushed note.
+                detailNavPath = []
+                handleJumpToHierarchy(parent.target)
+            }
+        }
+        if let draftTitle {
+            crumbs.append(Breadcrumb(title: draftTitle, open: nil))
+        } else if let path {
+            let title = hierarchy.siblings.first(where: \.isCurrent)?.title
+                ?? index.entry(forPath: path)?.title
+                ?? WorkspacePath.displayName(for: path)
+            crumbs.append(Breadcrumb(title: title) { onOpenEntry(path) })
+        }
+        return crumbs
+    }
+
+    private func macBreadcrumbTitle(_ breadcrumbs: [Breadcrumb]) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+                ForEach(breadcrumbs.indices, id: \.self) { index in
+                    if index > 0 {
+                        Image(systemName: "chevron.forward")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    let crumb = breadcrumbs[index]
+                    if let open = crumb.open {
+                        Button(action: open) {
+                            Text(crumb.title)
+                                .fontWeight(index == breadcrumbs.count - 1 ? .semibold : .regular)
+                        }
+                        .buttonStyle(.borderless)
+                        .help(crumb.title)
+                    } else {
+                        Text(crumb.title).fontWeight(.semibold)
+                    }
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+
+            Menu {
+                ForEach(breadcrumbs.indices, id: \.self) { index in
+                    let crumb = breadcrumbs[index]
+                    if let open = crumb.open {
+                        Button(crumb.title, action: open)
+                    }
+                }
+            } label: {
+                Text(breadcrumbs.last?.title ?? "Home")
+                    .lineLimit(1)
+            }
+            .accessibilityLabel("Current path")
+        }
+        .lineLimit(1)
+    }
+    #endif
 
     @ViewBuilder
     private var detailPane: some View {
