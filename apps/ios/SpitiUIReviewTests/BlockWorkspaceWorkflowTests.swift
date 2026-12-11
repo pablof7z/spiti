@@ -19,7 +19,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(scrollToFind(configure, in: app, maxSwipes: 6), app.debugDescription)
         configure.tap()
         let customTitle = app.textFields["widget-config-title"]
-        XCTAssertTrue(customTitle.waitForExistence(timeout: 5), app.debugDescription)
+        let configuration = app.collectionViews.firstMatch
+        for _ in 0..<4 where !customTitle.isHittable { configuration.swipeUp() }
+        XCTAssertTrue(customTitle.isHittable, app.debugDescription)
         customTitle.tap()
         customTitle.typeText("Recent plans")
         capture("Recent widget settings with updated title", in: app)
