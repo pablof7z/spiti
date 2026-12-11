@@ -427,11 +427,11 @@ struct SegmentedNoteEditor: View {
         .toolbar {
             #if targetEnvironment(macCatalyst)
             if isEditable {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 4) {
-                        editingToolbarControls
-                    }
+                ToolbarSpacer(.flexible)
+                ToolbarItemGroup(placement: .primaryAction) {
+                    editingToolbarControls
                 }
+                ToolbarSpacer(.flexible)
             }
             #else
             ToolbarItemGroup(placement: .keyboard) {
