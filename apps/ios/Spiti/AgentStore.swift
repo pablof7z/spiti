@@ -137,8 +137,10 @@ final class AgentStore: ObservableObject {
             saveCache()
         } catch let err as AgentClientError {
             handleClientError(err)
-        } catch {
+        } catch is URLError {
             isOffline = true
+        } catch {
+            sendErrorMessage = error.localizedDescription
         }
     }
 
@@ -147,17 +149,25 @@ final class AgentStore: ObservableObject {
         do {
             let detail = try await backend.fetchSessionDetail(groupID: groupID, sessionID: sessionID)
             upsertSession(detail.session)
-            transcripts[sessionID] = detail.transcript
-            lastEventSeqBySession[sessionID] = detail.lastEventSeq
+            let isActivelyStreaming = streamingSessionIDs.contains(sessionID)
+            let existingCount = transcripts[sessionID]?.count ?? 0
+            // Avoid clobbering optimistic user + streaming assistant items right after sending
+            // the first prompt before the server flushes the transcript file to disk.
+            if !isActivelyStreaming || detail.transcript.count >= existingCount {
+                transcripts[sessionID] = detail.transcript
+            }
+            lastEventSeqBySession[sessionID] = max(lastEventSeqBySession[sessionID] ?? 0, detail.lastEventSeq)
             isOffline = false
             saveCache()
-            if detail.session.status == .running {
+            if detail.session.status == .running && !isActivelyStreaming {
                 startStream(for: sessionID)
             }
         } catch let err as AgentClientError {
             handleClientError(err)
-        } catch {
+        } catch is URLError {
             isOffline = true
+        } catch {
+            sendErrorMessage = error.localizedDescription
         }
     }
 
@@ -216,9 +226,12 @@ final class AgentStore: ObservableObject {
             handleClientError(err)
             sendErrorMessage = err.localizedDescription
             return targetID
-        } catch {
+        } catch is URLError {
             isOffline = true
             sendErrorMessage = "Couldn’t reach the household agent. Your message is kept below."
+            return targetID
+        } catch {
+            sendErrorMessage = error.localizedDescription
             return targetID
         }
     }
@@ -269,17 +282,57 @@ final class AgentStore: ObservableObject {
 
         streamTasks[sessionID] = Task { [weak self] in
             guard let self else { return }
+            var streamEndedWithTerminalEvent = false
+            var streamError: Error?
             do {
                 for try await event in backend.streamEvents(groupID: groupID, sessionID: sessionID, afterSeq: afterSeq) {
                     if Task.isCancelled { break }
+                    self.isOffline = false
                     self.apply(event: event, to: sessionID)
+                    switch event {
+                    case .turnCompleted, .turnStopped, .turnFailed:
+                        streamEndedWithTerminalEvent = true
+                    default:
+                        break
+                    }
                 }
             } catch {
                 if !Task.isCancelled {
-                    self.isOffline = true
+                    streamError = error
                 }
             }
             self.streamingSessionIDs.remove(sessionID)
+            self.streamTasks.removeValue(forKey: sessionID)
+
+            // If the stream dropped or closed before a terminal event, reconcile with the
+            // session endpoint instead of immediately claiming the device is offline.
+            if !Task.isCancelled && !streamEndedWithTerminalEvent {
+                if let clientErr = streamError as? AgentClientError {
+                    switch clientErr {
+                    case .unauthorized, .paused, .groupNotConfigured, .unconfigured:
+                        self.handleClientError(clientErr)
+                        return
+                    case .offline, .serverError:
+                        break
+                    }
+                }
+                do {
+                    let detail = try await backend.fetchSessionDetail(groupID: groupID, sessionID: sessionID)
+                    self.upsertSession(detail.session)
+                    if !detail.transcript.isEmpty {
+                        self.transcripts[sessionID] = detail.transcript
+                    }
+                    self.lastEventSeqBySession[sessionID] = max(self.lastEventSeqBySession[sessionID] ?? 0, detail.lastEventSeq)
+                    self.isOffline = false
+                    self.saveCache()
+                } catch let err as AgentClientError {
+                    self.handleClientError(err)
+                } catch is URLError {
+                    self.isOffline = true
+                } catch {
+                    // Non-network error during reconciliation; do not falsely mark offline.
+                }
+            }
         }
     }
 

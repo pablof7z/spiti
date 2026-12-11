@@ -93,6 +93,28 @@ struct AgentSSEParser {
     private var currentID: Int = 0
     private var currentEvent: String = ""
     private var dataLines: [String] = []
+    private var lineBuffer = Data()
+
+    mutating func feed(byte: UInt8) -> AgentStreamEvent? {
+        if byte == 0x0A { // '\n'
+            let line = String(decoding: lineBuffer, as: UTF8.self)
+            lineBuffer.removeAll(keepingCapacity: true)
+            return feed(line: line)
+        }
+        lineBuffer.append(byte)
+        return nil
+    }
+
+    mutating func finish() -> AgentStreamEvent? {
+        if !lineBuffer.isEmpty {
+            let line = String(decoding: lineBuffer, as: UTF8.self)
+            lineBuffer.removeAll(keepingCapacity: true)
+            if let evt = feed(line: line) {
+                return evt
+            }
+        }
+        return feed(line: "")
+    }
 
     mutating func feed(line rawLine: String) -> AgentStreamEvent? {
         let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
@@ -306,22 +328,39 @@ final class HTTPAAgentClient: AgentBackend {
         if afterSeq > 0 {
             extra["Last-Event-ID"] = String(afterSeq)
         }
-        let req = buildRequest(method: "GET", path: path, groupID: groupID, extraHeaders: extra)
+        var req = buildRequest(method: "GET", path: path, groupID: groupID, extraHeaders: extra)
+        req.timeoutInterval = 300
 
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     let (bytes, response) = try await session.bytes(for: req)
-                    guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                        continuation.finish(throwing: AgentClientError.offline("Streaming connection closed."))
+                    guard let http = response as? HTTPURLResponse else {
+                        continuation.finish(throwing: AgentClientError.offline("Invalid streaming response."))
+                        return
+                    }
+                    guard (200...299).contains(http.statusCode) else {
+                        switch http.statusCode {
+                        case 401, 403:
+                            continuation.finish(throwing: AgentClientError.unauthorized)
+                        case 423:
+                            continuation.finish(throwing: AgentClientError.paused)
+                        default:
+                            continuation.finish(throwing: AgentClientError.serverError(http.statusCode, "Streaming connection failed (\(http.statusCode))."))
+                        }
                         return
                     }
                     var parser = AgentSSEParser()
-                    for try await line in bytes.lines {
+                    // Read raw bytes instead of `bytes.lines`, because Foundation's AsyncLineSequence
+                    // skips empty lines and SSE relies on blank lines (`\n\n`) to delimit events.
+                    for try await byte in bytes {
                         if Task.isCancelled { break }
-                        if let event = parser.feed(line: line) {
+                        if let event = parser.feed(byte: byte) {
                             continuation.yield(event)
                         }
+                    }
+                    if !Task.isCancelled, let trailing = parser.finish() {
+                        continuation.yield(trailing)
                     }
                     continuation.finish()
                 } catch {

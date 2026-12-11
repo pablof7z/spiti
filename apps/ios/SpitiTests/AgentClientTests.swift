@@ -172,4 +172,56 @@ final class AgentClientTests: XCTestCase {
         XCTAssertTrue(localOnlyStore.isLocalFolderOnly)
         XCTAssertNotNil(localOnlyStore.unavailabilityMessage)
     }
+
+    func testSSEParserFeedsRawBytesPreservingBlankLineBoundariesAndUTF8() {
+        var parser = AgentSSEParser()
+        let raw = ": keepalive\n\nid: 1\nevent: text_delta\ndata: {\"turn_id\":\"t1\",\"delta\":\"Καλημέρα \"}\n\nid: 2\r\nevent: turn_completed\r\ndata: {\"turn_id\":\"t1\",\"title\":\"Nosara\",\"edited_paths\":[\"nosara.md\"]}\r\n\r\n"
+        var decoded: [AgentStreamEvent] = []
+        for byte in Data(raw.utf8) {
+            if let evt = parser.feed(byte: byte) {
+                decoded.append(evt)
+            }
+        }
+        if let trailing = parser.finish() {
+            decoded.append(trailing)
+        }
+        XCTAssertEqual(decoded.count, 2)
+        XCTAssertEqual(decoded[0], .textDelta(seq: 1, turnID: "t1", delta: "Καλημέρα "))
+        XCTAssertEqual(decoded[1], .turnCompleted(seq: 2, turnID: "t1", title: "Nosara", editedPaths: ["nosara.md"]))
+    }
+
+    func testAgentMarkdownParserAndNotePathLinkification() {
+        let md = """
+        ## Tools available
+
+        - **Read files**: Markdown and text.
+          - `crm/pantelis.md`
+        1. Create a note at nosara-weather-for-upcoming-trip.md
+        > Note: check [Nosara](nosara-weather-for-upcoming-trip.md) and https://example.com/a.md
+
+        ```bash
+        echo "hi"
+        ```
+        """
+        let blocks = AgentMarkdownBlock.parse(md)
+        XCTAssertEqual(blocks, [
+            .heading(level: 2, text: "Tools available"),
+            .bulletItem(indent: 0, text: "**Read files**: Markdown and text."),
+            .bulletItem(indent: 1, text: "`crm/pantelis.md`"),
+            .numberedItem(indent: 0, number: "1", text: "Create a note at nosara-weather-for-upcoming-trip.md"),
+            .blockquote(text: "Note: check [Nosara](nosara-weather-for-upcoming-trip.md) and https://example.com/a.md"),
+            .codeBlock(language: "bash", code: "echo \"hi\""),
+        ])
+
+        let linked = AgentMarkdownBlock.linkifyNotePaths("Created `crm/pantelis.md` and nosara.md; ignored /Users/p/a.md and https://x.io/b.md and [X](x.md)")
+        XCTAssertTrue(linked.contains("[crm/pantelis.md](spiti-note://open/crm/pantelis.md)"))
+        XCTAssertTrue(linked.contains("[nosara.md](spiti-note://open/nosara.md)"))
+        XCTAssertTrue(linked.contains("/Users/p/a.md"))
+        XCTAssertTrue(linked.contains("https://x.io/b.md"))
+        XCTAssertTrue(linked.contains("[X](x.md)"))
+
+        XCTAssertEqual(AgentMarkdownBlock.resolveNotePath(from: URL(string: "spiti-note://open/crm/pantelis.md")!), "crm/pantelis.md")
+        XCTAssertEqual(AgentMarkdownBlock.resolveNotePath(from: URL(string: "nosara.md")!), "nosara.md")
+        XCTAssertNil(AgentMarkdownBlock.resolveNotePath(from: URL(string: "https://example.com/nosara.md")!))
+    }
 }

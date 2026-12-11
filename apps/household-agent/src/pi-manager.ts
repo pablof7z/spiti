@@ -76,10 +76,11 @@ function buildSystemPrompt(group: GroupConfig, spitiBin: string): string {
     ``,
     `Spiti+ Markdown conventions:`,
     `- Titled notes start with an explicit \`# Title\` H1 heading on the first line (after optional YAML frontmatter \`---\`).`,
+    `- The Spiti+ sidebar tree is link-driven from \`README.md\`. Whenever you create a new note, ALSO link it from \`README.md\` or an appropriate existing parent note (for example, \`- [Note Title](note-path.md)\`) so it appears in the sidebar tree.`,
     `- Todos are Markdown checklists (\`- [ ] ...\`).`,
     `- Calendar items use YAML frontmatter \`date: YYYY-MM-DD\`, \`due: YYYY-MM-DD\`, or \`date-range: ...\`.`,
     `- Contacts use YAML frontmatter \`type: contact\` with optional \`role\`, \`phone\`, \`email\`.`,
-    `- After editing or creating notes, briefly state what you changed and mention the note path(s).`,
+    `- After editing or creating notes, briefly state what you changed and link each note as a Markdown link (e.g., \`[Note Title](path.md)\`).`,
   ].join('\n');
 }
 
@@ -168,6 +169,7 @@ export function readPiTranscript(piSessionPath: string): TranscriptItem[] {
   const lines = raw.split('\n');
   const items: TranscriptItem[] = [];
   let idx = 0;
+  let pendingEditedPaths = new Set<string>();
 
   for (const rawLine of lines) {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
@@ -182,7 +184,18 @@ export function readPiTranscript(piSessionPath: string): TranscriptItem[] {
       ? entry.message as Record<string, unknown>
       : entry;
     const role = msg.role;
+    if (role === 'toolResult') {
+      const toolName = typeof msg.toolName === 'string' ? msg.toolName : 'bash';
+      const resultText = unwrapToolResultText(msg);
+      for (const p of extractEditedPathsFromToolResult(toolName, resultText)) {
+        pendingEditedPaths.add(p);
+      }
+      continue;
+    }
     if (role !== 'user' && role !== 'assistant') continue;
+    if (role === 'user') {
+      pendingEditedPaths = new Set<string>();
+    }
 
     let text = '';
     if (typeof msg.content === 'string') {
@@ -200,13 +213,17 @@ export function readPiTranscript(piSessionPath: string): TranscriptItem[] {
       : typeof entry.timestamp === 'string'
         ? Date.parse(entry.timestamp) || Date.now()
         : Date.now();
+    const editedPaths = role === 'assistant' ? Array.from(pendingEditedPaths) : [];
+    if (role === 'assistant') {
+      pendingEditedPaths = new Set<string>();
+    }
     items.push({
       id: typeof entry.id === 'string' ? entry.id : `msg-${idx}`,
       turn_id: typeof entry.id === 'string' ? entry.id : `turn-${idx}`,
       role,
       text,
       activities: [],
-      edited_paths: [],
+      edited_paths: editedPaths,
       status: 'completed',
       timestamp_ms: timestampMs,
     });

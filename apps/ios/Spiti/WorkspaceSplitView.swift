@@ -48,6 +48,7 @@ struct WorkspaceSplitView: View {
     @State private var expandedNodeIDs: Set<String> = []
     @State private var pendingDeletePaths: [String] = []
     @State private var deleteErrorMessage: String?
+    @State private var agentNavPath: [AgentSessionsView.AgentSessionRoute] = []
 
     var body: some View {
         let _ = store.revisionTick
@@ -69,6 +70,7 @@ struct WorkspaceSplitView: View {
         .navigationSplitViewStyle(.balanced)
         .onChange(of: selection) { _, newValue in
             detailNavPath = []
+            agentNavPath = []
             expandAncestorsIfNeeded(for: newValue, in: tree)
         }
         .onChange(of: store.revisionTick) { _, _ in
@@ -287,12 +289,15 @@ struct WorkspaceSplitView: View {
             }
 
         case .agent:
-            NavigationStack(path: $detailNavPath) {
+            NavigationStack(path: $agentNavPath) {
                 AgentSessionsView(
                     agentStore: agentStore,
                     groupName: store.groupName,
                     onOpenNote: onOpenEntry,
-                    onShowSettings: nil
+                    onShowSettings: nil,
+                    onOpenSession: { route in
+                        agentNavPath.append(route)
+                    }
                 )
                 .modifier(DetailHistoryToolbarModifier(
                     canGoBack: canGoBack,
@@ -300,8 +305,15 @@ struct WorkspaceSplitView: View {
                     onGoBack: onGoBack,
                     onGoForward: onGoForward
                 ))
-                .navigationDestination(for: WorkspaceDestination.self) { destination in
-                    detailDestinationRouter(for: destination)
+                .navigationDestination(for: AgentSessionsView.AgentSessionRoute.self) { route in
+                    AgentChatView(
+                        agentStore: agentStore,
+                        initialSessionID: {
+                            if case .existing(let id) = route { return id }
+                            return nil
+                        }(),
+                        onOpenNote: onOpenEntry
+                    )
                 }
             }
 

@@ -5,11 +5,20 @@ struct AgentSessionsView: View {
     let groupName: String?
     let onOpenNote: (String) -> Void
     let onShowSettings: (() -> Void)?
+    var onOpenSession: ((AgentSessionRoute) -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
 
     @State private var activeSessionRoute: AgentSessionRoute?
     @State private var renamingSession: AgentSessionSummary?
     @State private var renameDraft: String = ""
+
+    private func openRoute(_ route: AgentSessionRoute) {
+        if let onOpenSession {
+            onOpenSession(route)
+        } else {
+            activeSessionRoute = route
+        }
+    }
 
     enum AgentSessionRoute: Hashable, Identifiable {
         case existing(UUID)
@@ -44,7 +53,7 @@ struct AgentSessionsView: View {
                     Text("Delegate household research or ask the agent to update notes in \(groupName ?? "this workspace").")
                 } actions: {
                     Button {
-                        activeSessionRoute = .newSession
+                        openRoute(.newSession)
                     } label: {
                         Label("New Session", systemImage: "square.and.pencil")
                     }
@@ -73,7 +82,7 @@ struct AgentSessionsView: View {
                     Section {
                         ForEach(agentStore.sessions) { session in
                             Button {
-                                activeSessionRoute = .existing(session.id)
+                                openRoute(.existing(session.id))
                             } label: {
                                 AgentSessionRow(
                                     session: session,
@@ -130,7 +139,7 @@ struct AgentSessionsView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    activeSessionRoute = .newSession
+                    openRoute(.newSession)
                 } label: {
                     Image(systemName: "square.and.pencil")
                 }
@@ -139,16 +148,12 @@ struct AgentSessionsView: View {
                 .accessibilityIdentifier("agent-new-session-button")
             }
         }
-        .navigationDestination(item: $activeSessionRoute) { route in
-            AgentChatView(
-                agentStore: agentStore,
-                initialSessionID: {
-                    if case .existing(let id) = route { return id }
-                    return nil
-                }(),
-                onOpenNote: onOpenNote
-            )
-        }
+        .modifier(AgentLocalSessionDestinationModifier(
+            enabled: onOpenSession == nil,
+            activeSessionRoute: $activeSessionRoute,
+            agentStore: agentStore,
+            onOpenNote: onOpenNote
+        ))
         .alert("Rename Session", isPresented: Binding(
             get: { renamingSession != nil },
             set: { if !$0 { renamingSession = nil } }
@@ -234,5 +239,29 @@ private struct AgentSessionRow: View {
         .frame(minHeight: 44)
         .accessibilityElement(children: .combine)
         .accessibilityValue(isStreaming ? "Running" : relativeTime)
+    }
+}
+
+private struct AgentLocalSessionDestinationModifier: ViewModifier {
+    let enabled: Bool
+    @Binding var activeSessionRoute: AgentSessionsView.AgentSessionRoute?
+    @ObservedObject var agentStore: AgentStore
+    let onOpenNote: (String) -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.navigationDestination(item: $activeSessionRoute) { route in
+                AgentChatView(
+                    agentStore: agentStore,
+                    initialSessionID: {
+                        if case .existing(let id) = route { return id }
+                        return nil
+                    }(),
+                    onOpenNote: onOpenNote
+                )
+            }
+        } else {
+            content
+        }
     }
 }
