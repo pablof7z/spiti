@@ -63,7 +63,7 @@ struct WorkspaceSplitView: View {
         } detail: {
             detailPane
                 #if targetEnvironment(macCatalyst)
-                .environment(\.workspaceBreadcrumbTitle, macBreadcrumbs(in: tree).map { AnyView(macBreadcrumbTitle($0)) })
+                .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: rootBreadcrumbDestination))
                 #endif
         }
         .navigationSplitViewStyle(.balanced)
@@ -157,31 +157,28 @@ struct WorkspaceSplitView: View {
         let open: (() -> Void)?
     }
 
-    private func macBreadcrumbs(in tree: [WorkspaceSidebarNode]) -> [Breadcrumb]? {
+    private var rootBreadcrumbDestination: WorkspaceDestination? {
+        // Contacts owns its own navigation stack.
+        if selection == .contacts { return contactsNavPath.last }
+        if case .newDraft(let directory) = selection { return .newDraft(directory: directory) }
+        guard let path = (selection ?? .home).activeNotePath else { return nil }
+        return .file(path: path, autoFocus: false)
+    }
+
+    private func macBreadcrumbView(for destination: WorkspaceDestination?) -> AnyView? {
+        guard let destination else { return nil }
         let path: String?
         let draftDirectory: String?
         let draftTitle: String?
-        let stack = selection == .contacts ? contactsNavPath : detailNavPath
-        switch stack.last {
+        switch destination {
         case .file(let destinationPath, _, let pending):
             path = destinationPath
             draftDirectory = nil
-            draftTitle = pending?.title
+            draftTitle = store.exists(destinationPath) ? nil : pending?.title
         case .newDraft(let directory):
             path = nil
             draftDirectory = directory
             draftTitle = "New Note"
-        case nil:
-            if case .newDraft(let directory) = selection {
-                path = nil
-                draftDirectory = directory
-                draftTitle = "New Note"
-            } else {
-                guard let selectedPath = (selection ?? .home).activeNotePath else { return nil }
-                path = selectedPath
-                draftDirectory = nil
-                draftTitle = nil
-            }
         }
 
         let index = store.index
@@ -189,13 +186,13 @@ struct WorkspaceSplitView: View {
         let rootEntry = index.entry(forPath: rootPath)
         let rootTitle = rootEntry?.title ?? "Home"
         var crumbs = [Breadcrumb(title: rootTitle) { onOpenEntry(rootPath) }]
-        if path?.caseInsensitiveCompare(rootPath) == .orderedSame { return crumbs }
+        if path?.caseInsensitiveCompare(rootPath) == .orderedSame { return AnyView(macBreadcrumbTitle(crumbs)) }
 
         let hierarchy = WorkspaceSidebarTree.navigationHierarchy(
             forPath: path,
             draftDirectory: draftDirectory,
             in: index,
-            sidebarTree: tree
+            sidebarTree: store.sidebarTree
         )
         crumbs += hierarchy.parents.map { parent in
             Breadcrumb(title: parent.title) {
@@ -212,7 +209,7 @@ struct WorkspaceSplitView: View {
                 ?? WorkspacePath.displayName(for: path)
             crumbs.append(Breadcrumb(title: title) { onOpenEntry(path) })
         }
-        return crumbs
+        return AnyView(macBreadcrumbTitle(crumbs))
     }
 
     private func macBreadcrumbTitle(_ breadcrumbs: [Breadcrumb]) -> some View {
@@ -472,6 +469,9 @@ struct WorkspaceSplitView: View {
             onJumpToHierarchy: handleJumpToHierarchy,
             onOpenTagSearch: { tag in onShowSearch(tag, false) }
         )
+        #if targetEnvironment(macCatalyst)
+        .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: destination))
+        #endif
     }
 
     private func handleJumpToHierarchy(_ target: WorkspaceHierarchyTarget) {

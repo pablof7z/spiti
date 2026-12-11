@@ -26,6 +26,46 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     #endif
 
     @MainActor
+    func testChecklistChildNoteOnFirstOpen() throws {
+        #if !targetEnvironment(macCatalyst)
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires the split workspace.") }
+        #endif
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "checklist-quick-add"
+        app.launch()
+
+        let packingList = app.descendants(matching: .any)["sidebar-note-packing.md"].firstMatch
+        XCTAssertTrue(packingList.waitForExistence(timeout: 10), app.debugDescription)
+        packingList.tap()
+        let item = app.textFields.matching(NSPredicate(format: "value == %@", "Pack socks")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5), app.debugDescription)
+        item.tap()
+        let details = app.buttons["Details"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 5), app.debugDescription)
+        details.tap()
+
+        let back = app.buttons["nav-back-button"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5), app.debugDescription)
+        let title = app.descendants(matching: .any)["segmented-note-title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(title.value as? String, "Pack socks")
+        capture("Checklist child on first open", in: app)
+        #if targetEnvironment(macCatalyst)
+        let parent = app.buttons["Packing list"].firstMatch
+        XCTAssertTrue(parent.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Household Home"].exists, app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Pack socks"].exists, app.debugDescription)
+        XCTAssertLessThan(back.frame.maxX, parent.frame.minX)
+        parent.tap()
+        #else
+        back.tap()
+        #endif
+        XCTAssertTrue(item.waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    @MainActor
     func testSegmentedWidgetSettingsKeepTitleAndPersist() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
