@@ -1,6 +1,18 @@
 import SwiftUI
 import UIKit
 
+enum EditorInteractionMode: Equatable {
+    case locked
+    case reading
+    case editing
+
+    var allowsTextEditing: Bool { self == .editing }
+    var allowsChecklistToggle: Bool { self != .locked }
+    var allowsReordering: Bool { self == .editing }
+    var allowsWidgetEditing: Bool { self == .editing }
+    var allowsMetadataEditing: Bool { self != .locked }
+}
+
 struct SegmentedNoteEditor: View {
     let store: WorkspaceStore
     let path: String

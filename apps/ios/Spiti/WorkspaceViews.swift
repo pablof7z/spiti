@@ -852,14 +852,6 @@ struct WorkspaceDocumentScreen: View {
     @State private var saveErrorTrigger = 0
     @State private var saveRecoveredTrigger = 0
 
-    // In-place Outline Mode state
-    @State private var outlineSession: OutlineSessionSnapshot?
-    @State private var outlineBuffer = ""
-    @State private var confirmsDiscardOutline = false
-    @State private var outlineConflict: OutlineConflict?
-    @State private var outlineSaveError: String?
-    @State private var outlineCommitSuccessTrigger = 0
-
     // Photo capture & insertion state
     @State private var showingPhotoOptions = false
     @State private var showingPhotosPicker = false
@@ -953,15 +945,6 @@ struct WorkspaceDocumentScreen: View {
         activePath == nil
     }
 
-    private var isOutlineMode: Bool {
-        outlineSession != nil
-    }
-
-    private var hasOutlineChanges: Bool {
-        guard let outlineSession else { return false }
-        return outlineBuffer != outlineSession.initialBuffer
-    }
-
     private var currentSource: String {
         guard let activePath else { return draftBody }
         return store.text(for: activePath)
@@ -1021,14 +1004,12 @@ struct WorkspaceDocumentScreen: View {
             guard let activePath,
                   !hasSavedDocument,
                   !saveFailed,
-                  !isOutlineMode,
                   !isContact else {
                 return []
             }
             return store.index.directoryCards(forDocumentPath: activePath, excludingLinkedInBody: nil)
         }()
         let editorBody: String = {
-            if isOutlineMode { return outlineBuffer }
             if let activePath, !unlinkedForMissingFile.isEmpty {
                 return NoteMarkdown.synthesizedDirectoryBody(
                     forDocumentPath: activePath,
@@ -1038,86 +1019,57 @@ struct WorkspaceDocumentScreen: View {
             return document.body
         }()
         let interactionMode: EditorInteractionMode = {
-            if isLocked && !isOutlineMode { return .locked }
-            if isOutlineMode || !requiresExplicitEditMode || isEditingOnCompact || isDraft {
+            if isLocked { return .locked }
+            if !requiresExplicitEditMode || isEditingOnCompact || isDraft {
                 return .editing
             }
             return .reading
         }()
 
-        Group {
-            if isOutlineMode {
-                outlineEditor(body: editorBody, interactionMode: interactionMode, document: document, assetTick: assetTick)
-            } else {
-                segmentedEditor(
-                    body: editorBody, interactionMode: interactionMode, document: document,
-                    hasSavedDocument: hasSavedDocument, hasSyntheticBody: !unlinkedForMissingFile.isEmpty
-                )
-            }
-        }
+        segmentedEditor(
+            body: editorBody, interactionMode: interactionMode, document: document,
+            hasSavedDocument: hasSavedDocument, hasSyntheticBody: !unlinkedForMissingFile.isEmpty
+        )
         .ignoresSafeArea(.container, edges: .bottom)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
-                if isOutlineMode {
-                    if let outlineSaveError {
-                        outlineSaveFailureBanner(message: outlineSaveError)
-                    }
-                } else {
-                    if saveFailed {
-                        saveFailureBanner
-                    } else if isRoot && (store.folderUnavailable || sync.status == .approvalRequired) {
-                        Label(store.folderUnavailable
-                              ? "Notes folder unavailable. Reconnect it or choose a folder in Settings."
-                              : "Sharing paused. Unlink this \(deviceLabel) in Settings to join again.",
-                              systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(.primary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(Color(.systemBackground))
-                            .overlay(alignment: .bottom) { Divider() }
-                            .accessibilityIdentifier("sync-status")
-                    } else if isRoot {
-                        WorkspaceDownloadStatus(download: sync.download)
-                    }
+                if saveFailed {
+                    saveFailureBanner
+                } else if isRoot && (store.folderUnavailable || sync.status == .approvalRequired) {
+                    Label(store.folderUnavailable
+                          ? "Notes folder unavailable. Reconnect it or choose a folder in Settings."
+                          : "Sharing paused. Unlink this \(deviceLabel) in Settings to join again.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color(.systemBackground))
+                        .overlay(alignment: .bottom) { Divider() }
+                        .accessibilityIdentifier("sync-status")
+                } else if isRoot {
+                    WorkspaceDownloadStatus(download: sync.download)
                 }
             }
         }
-        .navigationTitle(isOutlineMode ? titleText : "")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(isOutlineMode || (!isRoot && showsBackButton))
-        .modifier(OutlineModeTitleModifier(isOutlineMode: isOutlineMode))
+        .navigationBarBackButtonHidden(!isRoot && showsBackButton)
         .toolbar {
-            if isOutlineMode {
+            if let onOpenTreeSheet {
+                let header = documentScopeHeader(for: summary)
+                ToolbarItem(placement: .principal) {
+                    WorkspaceScopeTitleButton(
+                        title: header.title,
+                        isFilenameFallback: header.isFilenameFallback,
+                        action: onOpenTreeSheet
+                    )
+                }
+            }
+            if isRoot && showsRootUtilities, let onShowSettings {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancel") {
-                        handleCancelOutline()
-                    }
-                    .accessibilityIdentifier("outline-cancel-button")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") {
-                        commitOutline(forceOverwriteConflicts: false)
-                    }
-                    .fontWeight(.semibold)
-                    .accessibilityIdentifier("outline-done-button")
-                    .accessibilityHint("Saves outline and creates nested pages")
-                }
-            } else {
-                if let onOpenTreeSheet {
-                    let header = documentScopeHeader(for: summary)
-                    ToolbarItem(placement: .principal) {
-                        WorkspaceScopeTitleButton(
-                            title: header.title,
-                            isFilenameFallback: header.isFilenameFallback,
-                            action: onOpenTreeSheet
-                        )
-                    }
-                }
-                if isRoot && showsRootUtilities, let onShowSettings {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button(action: onShowSettings) {
+                    Button(action: onShowSettings) {
                             Label("Settings", systemImage: "gearshape")
                         }
                         .keyboardShortcut(",", modifiers: .command)
@@ -1154,7 +1106,7 @@ struct WorkspaceDocumentScreen: View {
                     if !isDraft && !isLocked && !sync.collaborators.isEmpty {
                         peopleMenu
                     }
-                    if requiresExplicitEditMode && !isLocked && !isOutlineMode && !isDraft {
+                    if requiresExplicitEditMode && !isLocked && !isDraft {
                         if isEditingOnCompact {
                             Button("Done") {
                                 isEditingOnCompact = false
@@ -1203,13 +1155,6 @@ struct WorkspaceDocumentScreen: View {
                                 .accessibilityIdentifier("note-changes")
                             }
                             if !isContact && !isLocked {
-                                Button {
-                                    enterOutlineMode(for: path)
-                                } label: {
-                                    Label("Outline Mode", systemImage: "list.bullet.indent")
-                                }
-                                .accessibilityIdentifier("note-outline-mode")
-
                                 Menu {
                                     Button {
                                         insertSnippet(EmbeddedWidgetKind.pinned.defaultSnippet)
@@ -1230,15 +1175,6 @@ struct WorkspaceDocumentScreen: View {
                                     Label("Insert", systemImage: "plus.square.on.square")
                                 }
                                 .accessibilityIdentifier("note-insert-menu")
-                            }
-                            if !isLocked {
-                                Button { showsProperties.toggle() } label: {
-                                    Label(
-                                        showsProperties ? "Hide Properties" : "Properties",
-                                        systemImage: "list.bullet.rectangle"
-                                    )
-                                }
-                                .accessibilityIdentifier("note-properties")
                             }
                             if hasSavedDocument && !isLocked {
                                 Divider()
@@ -1261,7 +1197,6 @@ struct WorkspaceDocumentScreen: View {
                         .accessibilityIdentifier("new-note-button")
                     }
                 }
-            }
         }
         .sheet(isPresented: $showsIconEditor) {
             NoteIconEditor(icon: document.icon) { icon in
@@ -1288,28 +1223,6 @@ struct WorkspaceDocumentScreen: View {
             }
         } message: {
             Text("Linked notes will stay in the workspace.")
-        }
-        .confirmationDialog("Discard outline changes?", isPresented: $confirmsDiscardOutline, titleVisibility: .visible) {
-            Button("Discard Changes", role: .destructive) {
-                exitOutlineMode()
-            }
-            Button("Keep Editing", role: .cancel) {}
-        } message: {
-            Text("Your unsaved outline edits will be lost.")
-        }
-        .alert("Pages changed outside Outline Mode", isPresented: Binding(
-            get: { outlineConflict != nil },
-            set: { if !$0 { outlineConflict = nil } }
-        )) {
-            Button("Keep Editing", role: .cancel) {}
-            Button("Overwrite with Outline", role: .destructive) {
-                commitOutline(forceOverwriteConflicts: true)
-            }
-        } message: {
-            let names = (outlineConflict?.changedPaths ?? [])
-                .map { WorkspacePath.displayName(for: $0) }
-                .joined(separator: ", ")
-            Text("Updated elsewhere since you opened Outline Mode: \(names).")
         }
         .alert("Couldn’t change note", isPresented: Binding(
             get: { noteActionIssue != nil },
@@ -1394,13 +1307,10 @@ struct WorkspaceDocumentScreen: View {
         }
         .onDisappear {
             reconciledUnlinkedPath = nil
-            if requiresExplicitEditMode && !isOutlineMode {
+            if requiresExplicitEditMode {
                 isEditingOnCompact = false
             }
             pendingDraftSaveTask?.cancel()
-            if isOutlineMode && hasOutlineChanges {
-                commitOutline(forceOverwriteConflicts: false, silentOnDisappear: true)
-            }
             if isDraft { commitDraftIfReady(force: true) }
             if let activePath {
                 sync.hideNote(activePath)
@@ -1422,7 +1332,6 @@ struct WorkspaceDocumentScreen: View {
         .sensoryFeedback(.selection, trigger: lockToggleTrigger)
         .sensoryFeedback(.error, trigger: saveErrorTrigger)
         .sensoryFeedback(.success, trigger: saveRecoveredTrigger)
-        .sensoryFeedback(.success, trigger: outlineCommitSuccessTrigger)
     }
 
     private func loadSelectedPhoto(_ item: PhotosPickerItem) {
@@ -1432,119 +1341,6 @@ struct WorkspaceDocumentScreen: View {
                 attachImage(image)
             }
         }
-    }
-
-    private func outlineEditor(
-        body editorBody: String, interactionMode: EditorInteractionMode, document: NoteDocument, assetTick: Int
-    ) -> some View {
-        let isLocked = document.isLocked
-        return BlockNoteEditor(
-            path: effectivePath,
-            body: editorBody,
-            mode: .outline,
-            interactionMode: interactionMode,
-            autoFocus: autoFocus && !isLocked,
-            focusTitleTrigger: focusTitleTrigger,
-            focusEditorTrigger: focusEditorTrigger,
-            assetRevisionTick: assetTick,
-            pendingInsertToken: pendingInsertToken,
-            pendingInsertText: pendingInsertText,
-            pendingSelectionToken: pendingSelectionToken,
-            pendingSelectionRange: pendingSelectionRange,
-            liveMarkers: (isDraft || isOutlineMode || isLocked) ? [] : sync.liveMarkers,
-            liveHighlights: (isDraft || isOutlineMode || isLocked) ? [] : sync.liveHighlights,
-            localCollaboratorColor: CollaboratorColor.forName(store.displayName.isEmpty ? "Me" : store.displayName),
-            linkIcons: store.index.iconsByPath,
-            linkedListNote: { store.index.checklistLinkedNote($0, from: effectivePath) },
-            workspaceRevisionTick: store.revisionTick,
-            pageIcon: document.icon,
-            showsProperties: !isDraft && showsProperties && (!isLocked || isContact),
-            canShowProperties: !isDraft,
-            propertiesSource: document.propertiesSource,
-            workspacePropertyKeys: store.index.allPropertyKeys,
-            roster: store.roster,
-            isContact: isContact,
-            onTapIcon: {
-                if !isLocked { showsIconEditor = true }
-            },
-            onShowProperties: {
-                if !isLocked { showsProperties = true }
-            },
-            onHideProperties: {
-                showsProperties = false
-            },
-            onPropertyChange: { change in
-                guard let activePath else { return }
-                try saveMetadata(change.applying(to: currentSource), at: activePath)
-            },
-            imageProvider: { store.image(for: $0) },
-            widgetContentProvider: { block, hasPinned in
-                EmbeddedWidgetEvaluator.content(
-                    for: block,
-                    in: store.index,
-                    roster: store.roster,
-                    hostingPath: activePath,
-                    documentHasPinnedWidget: hasPinned
-                )
-            },
-            onEdit: { body in
-                outlineBuffer = body
-                outlineSaveError = nil
-            },
-            onCreateOrOpenSubNote: handleCreateOrOpenSubNote,
-            onOpenLinkedTarget: handleOpenLinkedTarget,
-            onOpenTag: onOpenTagSearch,
-            onOpenWidgetEntry: { targetPath in
-                onNavigate(.file(path: targetPath, autoFocus: false))
-            },
-            onToggleWidgetTodo: { row in
-                _ = store.setTodoChecked(
-                    pagePath: row.pagePath,
-                    lineLocation: row.item.lineLocation,
-                    expectedRawLine: row.item.rawLineText,
-                    displayText: row.item.displayText,
-                    checked: true
-                )
-            },
-            onConfigureWidget: { block in
-                guard !isLocked else { return }
-                configuringWidget = EmbeddedWidgetEditTarget(block: block, body: NoteDocument(currentSource).body)
-            },
-            onTapImage: { assetPath, alt in
-                lightboxItem = PhotoLightboxItem(assetPath: assetPath, alt: alt)
-            },
-            onInsertPhoto: {
-                guard !isLocked else { return }
-                commitDraftIfReady(force: true)
-                if canCapturePhotoWithCamera {
-                    showingPhotoOptions = true
-                } else {
-                    showingPhotosPicker = true
-                }
-            },
-            onDismissKeyboard: {
-                if requiresExplicitEditMode {
-                    isEditingOnCompact = false
-                }
-            },
-            onFocusChange: { focused in
-                isEditorFocused = focused
-                if focused && requiresExplicitEditMode && !isLocked && !isOutlineMode {
-                    isEditingOnCompact = true
-                }
-                if !focused && isDraft {
-                    commitDraftIfReady(force: true)
-                }
-                if let activePath, !isOutlineMode, !isLocked {
-                    sync.showNote(activePath, editing: focused)
-                }
-            },
-            onSelectionChange: { selection in
-                if let activePath, !isOutlineMode, !isLocked {
-                    sync.updateLocalSelection(selection, for: activePath)
-                }
-            }
-        )
     }
 
     private func segmentedEditor(
@@ -1654,18 +1450,18 @@ struct WorkspaceDocumentScreen: View {
             },
             onFocusChange: { focused in
                 isEditorFocused = focused
-                if focused && requiresExplicitEditMode && !isLocked && !isOutlineMode {
+                if focused && requiresExplicitEditMode && !isLocked {
                     isEditingOnCompact = true
                 }
                 if !focused && isDraft {
                     commitDraftIfReady(force: true)
                 }
-                if let activePath, !isOutlineMode, !isLocked {
+                if let activePath, !isLocked {
                     sync.showNote(activePath, editing: focused)
                 }
             },
             onSelectionChange: { selection in
-                if let activePath, !isOutlineMode, !isLocked {
+                if let activePath, !isLocked {
                     sync.updateLocalSelection(selection, for: activePath)
                 }
             }
@@ -1677,8 +1473,7 @@ struct WorkspaceDocumentScreen: View {
         guard let targetPath,
               reconciledUnlinkedPath != targetPath,
               store.exists(targetPath),
-              !store.didFailSave(targetPath),
-              !isOutlineMode else {
+              !store.didFailSave(targetPath) else {
             return
         }
         let doc = NoteDocument(store.text(for: targetPath))
@@ -1699,7 +1494,7 @@ struct WorkspaceDocumentScreen: View {
     }
 
     private func addItemToLastList() {
-        guard !isContact, !isDraft, !isOutlineMode else { return }
+        guard !isContact, !isDraft else { return }
         let targetPath = activePath ?? initialPath ?? WorkspacePath.rootReadme
         let currentText = store.text(for: targetPath)
         let existingDoc = NoteDocument(currentText)
@@ -1737,109 +1532,6 @@ struct WorkspaceDocumentScreen: View {
         }
         pendingSelectionRange = result.selection
         pendingSelectionToken += 1
-    }
-
-    private func enterOutlineMode(for path: String) {
-        let snapshot = PageOutlineEngine.hydrate(
-            rootPath: path,
-            existingPaths: Set(store.paths),
-            textForPath: { store.text(for: $0) }
-        )
-        outlineSession = snapshot
-        outlineBuffer = snapshot.initialBuffer
-        outlineSaveError = nil
-        outlineConflict = nil
-        sync.updateLocalSelection(nil, for: path)
-    }
-
-    private func handleCancelOutline() {
-        if hasOutlineChanges {
-            confirmsDiscardOutline = true
-        } else {
-            exitOutlineMode()
-        }
-    }
-
-    private func exitOutlineMode() {
-        outlineSession = nil
-        outlineBuffer = ""
-        outlineSaveError = nil
-        outlineConflict = nil
-        confirmsDiscardOutline = false
-    }
-
-    private func commitOutline(forceOverwriteConflicts: Bool, silentOnDisappear: Bool = false) {
-        guard let session = outlineSession else { return }
-        let plan = PageOutlineEngine.planCommit(
-            buffer: outlineBuffer,
-            snapshot: session,
-            existingPaths: Set(store.paths),
-            textForPath: { store.text(for: $0) },
-            creatorReference: store.roster?.currentMember?.reference
-        )
-        let result = store.applyOutlineCommit(
-            writes: plan.writes,
-            expectedSources: session.originalSources,
-            forceOverwriteConflicts: forceOverwriteConflicts
-        )
-        switch result {
-        case .committed:
-            outlineCommitSuccessTrigger += 1
-            exitOutlineMode()
-        case .noChanges:
-            exitOutlineMode()
-        case .conflict(let conflict):
-            if !silentOnDisappear {
-                outlineConflict = conflict
-                saveErrorTrigger += 1
-            }
-        case .failed(let message):
-            if !silentOnDisappear {
-                outlineSaveError = message
-                saveErrorTrigger += 1
-            }
-        }
-    }
-
-    private func outlineSaveFailureBanner(message detail: String) -> some View {
-        let summary = VStack(alignment: .leading, spacing: 4) {
-            Label("Couldn’t save outline", systemImage: "exclamationmark.triangle.fill")
-                .font(typeSize.isAccessibilitySize ? .footnote.weight(.semibold) : .subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(detail.isEmpty ? "Your outline is still here. Retry to save all pages." : detail)
-                .font(.footnote)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        let retryButton = Button("Retry") {
-            commitOutline(forceOverwriteConflicts: false)
-        }
-        .buttonStyle(.borderedProminent)
-        .tint(HighContrastTint.accent)
-        .accessibilityIdentifier("outline-retry-button")
-
-        return Group {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 10) {
-                    summary
-                    retryButton
-                }
-            } else {
-                HStack(alignment: .center, spacing: 12) {
-                    summary
-                    Spacer(minLength: 8)
-                    retryButton
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(Color(.systemBackground))
-        .overlay(alignment: .bottom) { Divider() }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("outline-save-failure-banner")
     }
 
     private func saveMetadata(_ source: String, at path: String) throws {
@@ -2121,19 +1813,6 @@ private struct BackHierarchyButton: View {
                 }
                 .presentationCompactAdaptation(.popover)
             }
-        }
-    }
-}
-
-private struct OutlineModeTitleModifier: ViewModifier {
-    let isOutlineMode: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if isOutlineMode {
-            content.navigationSubtitle("Outline Mode")
-        } else {
-            content
         }
     }
 }
