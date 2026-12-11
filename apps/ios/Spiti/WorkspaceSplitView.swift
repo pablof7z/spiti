@@ -65,8 +65,13 @@ struct WorkspaceSplitView: View {
                 #if targetEnvironment(macCatalyst)
                 .toolbar {
                     if let breadcrumbs = macBreadcrumbs(in: tree) {
-                        ToolbarItem(placement: .title) {
+                        let item = ToolbarItem(placement: .topBarLeading) {
                             macBreadcrumbTitle(breadcrumbs)
+                        }
+                        if #available(iOS 26.0, *) {
+                            item.sharedBackgroundVisibility(.hidden)
+                        } else {
+                            item
                         }
                     }
                 }
@@ -225,7 +230,7 @@ struct WorkspaceSplitView: View {
 
     private func macBreadcrumbTitle(_ breadcrumbs: [Breadcrumb]) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 ForEach(breadcrumbs.indices, id: \.self) { index in
                     if index > 0 {
                         Image(systemName: "chevron.forward")
@@ -238,6 +243,7 @@ struct WorkspaceSplitView: View {
                         Button(action: open) {
                             Text(crumb.title)
                                 .fontWeight(index == breadcrumbs.count - 1 ? .semibold : .regular)
+                                .foregroundStyle(index == breadcrumbs.count - 1 ? Color.primary : Color.secondary)
                         }
                         .buttonStyle(.borderless)
                         .help(crumb.title)
@@ -246,6 +252,7 @@ struct WorkspaceSplitView: View {
                     }
                 }
             }
+            .padding(.horizontal, 4)
             .fixedSize(horizontal: true, vertical: false)
 
             Menu {
@@ -260,6 +267,7 @@ struct WorkspaceSplitView: View {
                     .lineLimit(1)
             }
             .accessibilityLabel("Current path")
+            .accessibilityValue(breadcrumbs.map(\.title).joined(separator: ", "))
         }
         .lineLimit(1)
     }
