@@ -611,4 +611,64 @@ enum SegmentedDocumentCodec {
         let separator = body.isEmpty || body.hasSuffix("\n\n") ? "" : body.hasSuffix("\n") ? "\n" : "\n\n"
         return doc.replacingBody(with: body + separator + trimmed + "\n")
     }
+
+    /// Returns UTF-16 source ranges of fenced code blocks (` ``` ` / `~~~`) in a Markdown fragment.
+    static func fencedCodeRanges(in text: String) -> [NSRange] {
+        guard !text.isEmpty else { return [] }
+        let lines = text.components(separatedBy: "\n")
+        var ranges: [NSRange] = []
+        var activeFence: (marker: Character, count: Int, startOffset: Int)? = nil
+        var offset = 0
+
+        for (idx, line) in lines.enumerated() {
+            let lineLen = line.utf16.count
+            let lineEnd = offset + lineLen + (idx < lines.count - 1 ? 1 : 0)
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let fence = activeFence {
+                if isClosingFence(trimmed, marker: fence.marker, minCount: fence.count) {
+                    ranges.append(NSRange(location: fence.startOffset, length: lineEnd - fence.startOffset))
+                    activeFence = nil
+                }
+            } else if let opened = openingFence(trimmed) {
+                activeFence = (opened.marker, opened.count, offset)
+            }
+            offset = lineEnd
+        }
+
+        if let fence = activeFence {
+            ranges.append(NSRange(location: fence.startOffset, length: offset - fence.startOffset))
+        }
+        return ranges
+    }
+
+    /// Resolves a checklist item's source `MarkdownBlock` for branch edits and pending sub-note promotion.
+    static func sourceChecklistBlock(
+        in persistedBody: String,
+        persistedDocument: SegmentedDocument,
+        itemID: UUID
+    ) -> MarkdownBlock? {
+        let projection = parse(persistedBody, preservingIDsFrom: persistedDocument.blocks)
+        for (index, block) in projection.blocks.enumerated() {
+            guard case .checklist(_, let items) = block,
+                  let row = items.firstIndex(where: { $0.id == itemID }) else { continue }
+            let range = projection.blockRanges[index]
+            let lines = (persistedBody as NSString).substring(with: range).components(separatedBy: "\n")
+            let offset = range.location + lines.prefix(row).reduce(0) { $0 + $1.utf16.count + 1 }
+            return MarkdownBlocks.parse(persistedBody).first { $0.rawRange.location == offset && $0.isChecklist }
+        }
+        return nil
+    }
+
+    /// Applies a checklist branch move or deletion in `persistedBody` while preserving nested sub-items.
+    static func applyingChecklistBranchEdit(
+        in persistedBody: String,
+        from source: MarkdownBlock,
+        to target: MarkdownBlock?
+    ) -> String? {
+        let blocks = MarkdownBlocks.parse(persistedBody)
+        guard let from = blocks.firstIndex(of: source) else { return nil }
+        let to = target.flatMap { blocks.firstIndex(of: $0) }
+        guard target == nil || to != nil else { return nil }
+        return MarkdownBlocks.editChecklistBranch(in: persistedBody, blocks: blocks, from: from, to: to)
+    }
 }

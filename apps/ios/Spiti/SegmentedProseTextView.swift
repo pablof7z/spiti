@@ -439,7 +439,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             if md.isEmpty {
                 return [SegmentedProseLine(kind: .body, segments: [])]
             }
-            let literals = MarkdownBlocks.parse(md).filter { $0.kind == .codeBlock }.map(\.rawRange)
+            let literals = SegmentedDocumentCodec.fencedCodeRanges(in: md)
             var offset = 0
             return md.components(separatedBy: "\n").map { raw in
                 let location = offset
@@ -465,7 +465,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private func isLiteralLine(_ index: Int) -> Bool {
             let markdown = serialize(lines)
             let offset = markdown.components(separatedBy: "\n").prefix(index).reduce(0) { $0 + $1.utf16.count + 1 }
-            return MarkdownBlocks.parse(markdown).contains { $0.kind == .codeBlock && NSLocationInRange(offset, $0.rawRange) }
+            return SegmentedDocumentCodec.fencedCodeRanges(in: markdown).contains { NSLocationInRange(offset, $0) }
         }
 
         private func parseInlineSegments(_ text: String) -> [SegmentedInlineSegment] {
