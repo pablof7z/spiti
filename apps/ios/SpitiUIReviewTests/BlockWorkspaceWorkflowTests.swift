@@ -19,7 +19,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(scrollToFind(configure, in: app, maxSwipes: 6), app.debugDescription)
         configure.tap()
         let customTitle = app.textFields["widget-config-title"]
-        let configuration = app.collectionViews.firstMatch
+        let configuration = app.collectionViews.containing(.button, identifier: "widget-config-type").firstMatch
         for _ in 0..<4 where !customTitle.isHittable { configuration.swipeUp() }
         XCTAssertTrue(customTitle.isHittable, app.debugDescription)
         customTitle.tap()
