@@ -26,6 +26,7 @@ struct SegmentedChecklistSection: View {
     let onFocusItem: (UUID) -> Void
     let onReturnKey: (UUID) -> Void
     let onBackspaceWhenEmpty: (UUID) -> Void
+    let onMoveFocus: (UUID, Int) -> Void
     let onToolbarHeading: (SegmentedHeadingLevel) -> Void
     let onToolbarToggleChecklist: () -> Void
     let onToolbarToggleBullet: () -> Void
@@ -73,6 +74,7 @@ struct SegmentedChecklistSection: View {
                     onFocus: { onFocusItem(item.id) },
                     onReturnKey: { onReturnKey(item.id) },
                     onBackspaceWhenEmpty: { onBackspaceWhenEmpty(item.id) },
+                    onMoveFocus: { onMoveFocus(item.id, $0) },
                     onToolbarHeading: onToolbarHeading,
                     onToolbarToggleChecklist: onToolbarToggleChecklist,
                     onToolbarToggleBullet: onToolbarToggleBullet,
@@ -196,6 +198,7 @@ private struct SegmentedChecklistRow: View {
     let onFocus: () -> Void
     let onReturnKey: () -> Void
     let onBackspaceWhenEmpty: () -> Void
+    let onMoveFocus: (Int) -> Void
     let onToolbarHeading: (SegmentedHeadingLevel) -> Void
     let onToolbarToggleChecklist: () -> Void
     let onToolbarToggleBullet: () -> Void
@@ -258,6 +261,7 @@ private struct SegmentedChecklistRow: View {
                         onBeginEditing: onFocus,
                         onReturn: onReturnKey,
                         onBackspaceWhenEmpty: onBackspaceWhenEmpty,
+                        onMoveFocus: onMoveFocus,
                         onToolbarHeading: onToolbarHeading,
                         onToolbarToggleChecklist: onToolbarToggleChecklist,
                         onToolbarToggleBullet: onToolbarToggleBullet,
@@ -548,6 +552,35 @@ private struct SegmentedQuickPill: View {
 
 private final class BackspaceAwareUITextField: UITextField {
     var onDeleteWhenEmpty: (() -> Void)?
+    var onMoveUp: (() -> Void)?
+    var onMoveDown: (() -> Void)?
+    var pendingFocusOnMoveToWindow = false
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil && pendingFocusOnMoveToWindow && isEnabled {
+            pendingFocusOnMoveToWindow = false
+            DispatchQueue.main.async { [weak self] in
+                self?.becomeFirstResponder()
+            }
+        }
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(handleMoveUp))
+        up.wantsPriorityOverSystemBehavior = true
+        let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleMoveDown))
+        down.wantsPriorityOverSystemBehavior = true
+        return [up, down]
+    }
+
+    @objc private func handleMoveUp() {
+        onMoveUp?()
+    }
+
+    @objc private func handleMoveDown() {
+        onMoveDown?()
+    }
 
     override func deleteBackward() {
         if (text ?? "").isEmpty {
@@ -567,6 +600,7 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
     let onBeginEditing: () -> Void
     let onReturn: () -> Void
     let onBackspaceWhenEmpty: () -> Void
+    let onMoveFocus: (Int) -> Void
     let onToolbarHeading: (SegmentedHeadingLevel) -> Void
     let onToolbarToggleChecklist: () -> Void
     let onToolbarToggleBullet: () -> Void
@@ -593,12 +627,27 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
         tf.onDeleteWhenEmpty = { [weak coord = context.coordinator] in
             coord?.parent.onBackspaceWhenEmpty()
         }
+        tf.onMoveUp = { [weak coord = context.coordinator] in
+            coord?.parent.onMoveFocus(-1)
+        }
+        tf.onMoveDown = { [weak coord = context.coordinator] in
+            coord?.parent.onMoveFocus(1)
+        }
         #if !targetEnvironment(macCatalyst)
         tf.inputAccessoryView = context.coordinator.makeNativeKeyboardToolbar()
         #endif
         context.coordinator.textField = tf
         context.coordinator.lastFocusToken = focusToken
         applyStyle(to: tf)
+        if focusToken > 0 && isEditable {
+            if tf.window != nil {
+                DispatchQueue.main.async {
+                    tf.becomeFirstResponder()
+                }
+            } else {
+                tf.pendingFocusOnMoveToWindow = true
+            }
+        }
         return tf
     }
 

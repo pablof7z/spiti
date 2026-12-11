@@ -293,6 +293,7 @@ struct SegmentedNoteEditor: View {
                                     onFocusItem: { session.activateChecklistFocus(itemID: $0, proxy: proxy) },
                                     onReturnKey: { session.handleChecklistReturn(blockIndex: blockIndex, itemID: $0) },
                                     onBackspaceWhenEmpty: { session.handleChecklistBackspaceWhenEmpty(blockIndex: blockIndex, itemID: $0, proxy: proxy) },
+                                    onMoveFocus: { session.moveChecklistFocus(blockIndex: blockIndex, itemID: $0, delta: $1, proxy: proxy) },
                                     onToolbarHeading: { session.applyHeading($0) },
                                     onToolbarToggleChecklist: { session.toggleChecklistMode() },
                                     onToolbarToggleBullet: { session.breakOutOfChecklistIntoProse(asBullet: true) },
@@ -426,8 +427,10 @@ struct SegmentedNoteEditor: View {
         .toolbar {
             #if targetEnvironment(macCatalyst)
             if isEditable {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    editingToolbarControls
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 4) {
+                        editingToolbarControls
+                    }
                 }
             }
             #else

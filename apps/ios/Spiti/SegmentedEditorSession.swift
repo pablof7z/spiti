@@ -661,7 +661,9 @@ final class SegmentedEditorSession {
                     parsed.blocks.append(.checklist(items: [newItem]))
                 }
                 focusedItemID = newItem.id
+                quickNoteBaseline = QuickNoteBaseline(itemID: newItem.id, childPath: nil, text: "")
                 quickNoteDraft = ""
+                itemFocusTokens[newItem.id, default: 0] += 1
             }
             onRequestActiveField?(.checklistItem(newItem.id))
             persist()
@@ -899,6 +901,40 @@ final class SegmentedEditorSession {
         guard isEditable, let block = sourceChecklistBlock(for: itemID) else { return }
         dismissEditing()
         onOpenPendingSubNote?(block)
+    }
+
+    func moveChecklistFocus(blockIndex: Int, itemID: UUID, delta: Int, proxy: ScrollViewProxy) {
+        guard blockIndex < parsed.blocks.count,
+              case .checklist(_, let items) = parsed.blocks[blockIndex],
+              let idx = items.firstIndex(where: { $0.id == itemID }) else { return }
+
+        let targetIdx = idx + delta
+        if items.indices.contains(targetIdx) {
+            let nextID = items[targetIdx].id
+            activateChecklistFocus(itemID: nextID, proxy: proxy)
+            focusChecklistItem(nextID)
+        } else if delta < 0 {
+            commitQuickNoteIfNeeded()
+            pruneEmptyChecklistItems(keeping: nil)
+            focusEndOfBlock(at: blockIndex - 1)
+        } else if delta > 0 {
+            commitQuickNoteIfNeeded()
+            pruneEmptyChecklistItems(keeping: nil)
+            let nextBlockIdx = blockIndex + 1
+            if nextBlockIdx < parsed.blocks.count {
+                switch parsed.blocks[nextBlockIdx] {
+                case .prose(let id, _):
+                    focusProseBlock(id, at: 0)
+                case .checklist(_, let nextItems):
+                    if let first = nextItems.first {
+                        activateChecklistFocus(itemID: first.id, proxy: proxy)
+                        focusChecklistItem(first.id)
+                    }
+                case .widget, .image:
+                    break
+                }
+            }
+        }
     }
 
     func appendNewItem(blockIndex: Int) {
