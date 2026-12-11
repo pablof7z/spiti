@@ -12,3 +12,17 @@
 - Start with the guide's SwiftUI patterns. Before adopting an unfamiliar control, modifier, symbol, or material, check Apple's HIG and API availability for the affected devices and the deployment target in `apps/ios/project.yml`.
 - Run the [UI review](apps/ios/DESIGN.md#review-a-running-build) on a simulator with synthetic data. Look at the actual screenshots and exercise the changed interaction. Report the scenario, device, OS, appearance, type size, and relevant gaps.
 - Edit [project.yml](apps/ios/project.yml) for target, scheme, and source membership changes. Regenerate the checked-in Xcode project with `xcodegen generate --spec apps/ios/project.yml` from the repository root.
+- Run `python3 apps/ios/scripts/check-ios-guardrails.py` locally before committing iOS changes (same check runs in `.github/workflows/notes-peer.yml`).
+
+## Rule Enforcement Table
+
+| Rule | Enforced by |
+| --- | --- |
+| Target iOS 26.0+ directly (no `#available(iOS ...)` fallbacks) | `check-ios-guardrails.py` (`no-ios-availability-guard`) + CI `ios-guardrails` |
+| Use native `UIToolbar`, `.toolbar`, and `Menu` (no `.ultraThinMaterial`/`.thinMaterial` fake chrome) | `check-ios-guardrails.py` (`no-custom-material-chrome`) + CI `ios-guardrails` |
+| Do not re-introduce `BlockNoteEditor`, Outline Mode, or the `...` Properties menu item | Architecture (deleted in `92aa59c`) + `check-ios-guardrails.py` (`no-legacy-editor-or-outline`) + CI |
+| Keep Segmented editor state in `SegmentedEditorSession` and Markdown parsing behind `SegmentedDocumentCodec` | Architecture (`3529013`) + `check-ios-guardrails.py` (`single-codec-boundary`) + CI |
+| Parse/style hashtags only via `WorkspaceHashtags.spans(in:)` | `check-ios-guardrails.py` (`single-hashtag-parser`) + `SegmentedEditorTests` + CI |
+| Keep `apps/ios/Spiti.xcodeproj/project.pbxproj` in sync with `apps/ios/project.yml` and `.swift` files | `check-ios-guardrails.py` (`pbxproj-in-sync`) + CI `ios-guardrails` |
+| Preserve Markdown round-trip, bullet/heading edits, lead notes, and hidden leaf todo tree items | `SpitiTests/SegmentedEditorTests.swift` |
+| Commit and push verified changes promptly; use a separate worktree for overlapping edits | Agent workflow discipline (judgment boundary; cannot be enforced by lint) |
