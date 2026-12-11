@@ -63,14 +63,7 @@ struct WorkspaceSplitView: View {
         } detail: {
             detailPane
                 #if targetEnvironment(macCatalyst)
-                .toolbar {
-                    if let breadcrumbs = macBreadcrumbs(in: tree) {
-                        ToolbarItem(placement: .topBarLeading) {
-                            macBreadcrumbTitle(breadcrumbs)
-                        }
-                        .sharedBackgroundVisibility(.hidden)
-                    }
-                }
+                .environment(\.workspaceBreadcrumbTitle, macBreadcrumbs(in: tree).map { AnyView(macBreadcrumbTitle($0)) })
                 #endif
         }
         .navigationSplitViewStyle(.balanced)
@@ -561,11 +554,21 @@ struct WorkspaceSplitView: View {
     }
 }
 
+#if targetEnvironment(macCatalyst)
+extension EnvironmentValues {
+    @Entry var workspaceBreadcrumbTitle: AnyView? = nil
+}
+#endif
+
 private struct DetailHistoryToolbarModifier: ViewModifier {
     let canGoBack: Bool
     let canGoForward: Bool
     let onGoBack: () -> Void
     let onGoForward: () -> Void
+
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle
+    #endif
 
     func body(content: Content) -> some View {
         #if targetEnvironment(macCatalyst)
@@ -586,6 +589,10 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
                         .accessibilityIdentifier("mac-history-forward")
                     }
                 }
+            }
+            if let breadcrumbTitle {
+                ToolbarItem(placement: .topBarLeading) { breadcrumbTitle }
+                    .sharedBackgroundVisibility(.hidden)
             }
         }
         #else

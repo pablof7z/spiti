@@ -2,6 +2,29 @@ import UIKit
 import XCTest
 
 final class BlockWorkspaceWorkflowTests: XCTestCase {
+    #if targetEnvironment(macCatalyst)
+    @MainActor
+    func testMacBackPrecedesBreadcrumbs() {
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
+        app.launch()
+
+        let projects = app.descendants(matching: .any)["sidebar-note-projects/README.md"].firstMatch
+        XCTAssertTrue(projects.waitForExistence(timeout: 10), app.debugDescription)
+        projects.tap()
+
+        let back = app.buttons["mac-history-back"].firstMatch
+        let breadcrumb = app.buttons["Projects"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(breadcrumb.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertLessThan(back.frame.maxX, breadcrumb.frame.minX)
+        capture("Back before the Mac breadcrumb trail", in: app)
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 5))
+    }
+    #endif
+
     @MainActor
     func testSegmentedWidgetSettingsKeepTitleAndPersist() throws {
         continueAfterFailure = false

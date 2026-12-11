@@ -872,6 +872,10 @@ struct WorkspaceDocumentScreen: View {
     @State private var editingWidgetSource: EmbeddedWidgetEditTarget?
     @State private var widgetSourceDraft = ""
 
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle
+    #endif
+
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1140,6 +1144,12 @@ struct WorkspaceDocumentScreen: View {
                         )
                     }
                 }
+                #if targetEnvironment(macCatalyst)
+                if showsBackButton, let breadcrumbTitle {
+                    ToolbarItem(placement: .topBarLeading) { breadcrumbTitle }
+                        .sharedBackgroundVisibility(.hidden)
+                }
+                #endif
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !isDraft && !isLocked && !sync.collaborators.isEmpty {
                         peopleMenu
