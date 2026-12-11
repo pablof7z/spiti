@@ -315,6 +315,41 @@ struct EmbeddedWidgetBlock: Equatable, Hashable, Identifiable {
     let rawBody: String
 }
 
+struct EmbeddedWidgetEditTarget: Identifiable {
+    let block: EmbeddedWidgetBlock
+    private let originalBody: String
+    private let originalFence: String
+
+    var id: String { block.id }
+
+    init?(block: EmbeddedWidgetBlock, body: String) {
+        guard EmbeddedWidgetParser.parse(body).contains(block) else { return nil }
+        self.block = block
+        originalBody = body
+        originalFence = (body as NSString).substring(with: block.fullRange)
+    }
+
+    func updating(_ body: String, replacement: String) -> String? {
+        let source = body as NSString
+        let range: NSRange
+        if originalBody.utf16.elementsEqual(body.utf16) {
+            range = block.fullRange
+        } else {
+            let original = originalBody as NSString
+            let originalMatches = EmbeddedWidgetParser.parse(originalBody).filter {
+                $0.kind == block.kind && original.substring(with: $0.fullRange).utf16.elementsEqual(originalFence.utf16)
+            }
+            guard originalMatches.count == 1 else { return nil }
+            let matches = EmbeddedWidgetParser.parse(body).filter {
+                $0.kind == block.kind && source.substring(with: $0.fullRange).utf16.elementsEqual(originalFence.utf16)
+            }
+            guard matches.count == 1 else { return nil }
+            range = matches[0].fullRange
+        }
+        return source.replacingCharacters(in: range, with: replacement)
+    }
+}
+
 enum EmbeddedWidgetParser {
     private static let fenceRegex = try! NSRegularExpression(pattern: #"^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$"#)
 

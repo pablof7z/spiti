@@ -868,7 +868,9 @@ struct WorkspaceDocumentScreen: View {
     @State private var pendingInsertToken = 0
     @State private var pendingInsertText: String?
     @State private var lightboxItem: PhotoLightboxItem?
-    @State private var configuringWidget: EmbeddedWidgetBlock?
+    @State private var configuringWidget: EmbeddedWidgetEditTarget?
+    @State private var editingWidgetSource: EmbeddedWidgetEditTarget?
+    @State private var widgetSourceDraft = ""
 
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
@@ -1039,119 +1041,16 @@ struct WorkspaceDocumentScreen: View {
             return .reading
         }()
 
-        BlockNoteEditor(
-            path: effectivePath,
-            body: editorBody,
-            mode: isOutlineMode ? .outline : .standard,
-            interactionMode: interactionMode,
-            autoFocus: autoFocus && !isLocked,
-            focusTitleTrigger: focusTitleTrigger,
-            focusEditorTrigger: focusEditorTrigger,
-            assetRevisionTick: assetTick,
-            pendingInsertToken: pendingInsertToken,
-            pendingInsertText: pendingInsertText,
-            pendingSelectionToken: pendingSelectionToken,
-            pendingSelectionRange: pendingSelectionRange,
-            liveMarkers: (isDraft || isOutlineMode || isLocked) ? [] : sync.liveMarkers,
-            liveHighlights: (isDraft || isOutlineMode || isLocked) ? [] : sync.liveHighlights,
-            localCollaboratorColor: CollaboratorColor.forName(store.displayName.isEmpty ? "Me" : store.displayName),
-            linkIcons: store.index.iconsByPath,
-            linkedListNote: { store.index.checklistLinkedNote($0, from: effectivePath) },
-            workspaceRevisionTick: store.revisionTick,
-            pageIcon: document.icon,
-            showsProperties: !isDraft && showsProperties && (!isLocked || isContact),
-            canShowProperties: !isDraft,
-            propertiesSource: document.propertiesSource,
-            workspacePropertyKeys: store.index.allPropertyKeys,
-            roster: store.roster,
-            isContact: isContact,
-            onTapIcon: {
-                if !isLocked { showsIconEditor = true }
-            },
-            onShowProperties: {
-                if !isLocked { showsProperties = true }
-            },
-            onHideProperties: {
-                showsProperties = false
-            },
-            onPropertyChange: { change in
-                guard let activePath else { return }
-                try saveMetadata(change.applying(to: currentSource), at: activePath)
-            },
-            imageProvider: { store.image(for: $0) },
-            widgetContentProvider: { block, hasPinned in
-                EmbeddedWidgetEvaluator.content(
-                    for: block,
-                    in: store.index,
-                    roster: store.roster,
-                    hostingPath: activePath,
-                    documentHasPinnedWidget: hasPinned
+        Group {
+            if isOutlineMode {
+                outlineEditor(body: editorBody, interactionMode: interactionMode, document: document, assetTick: assetTick)
+            } else {
+                segmentedEditor(
+                    body: editorBody, interactionMode: interactionMode, document: document,
+                    hasSavedDocument: hasSavedDocument, hasSyntheticBody: !unlinkedForMissingFile.isEmpty
                 )
-            },
-            onEdit: { body in
-                if isOutlineMode {
-                    outlineBuffer = body
-                    outlineSaveError = nil
-                    return
-                }
-                if isLocked { return }
-                if hasSavedDocument && !store.exists(effectivePath) { return }
-                handleBodyEdit(body)
-            },
-            onCreateOrOpenSubNote: handleCreateOrOpenSubNote,
-            onOpenLinkedTarget: handleOpenLinkedTarget,
-            onOpenTag: onOpenTagSearch,
-            onOpenWidgetEntry: { targetPath in
-                onNavigate(.file(path: targetPath, autoFocus: false))
-            },
-            onToggleWidgetTodo: { row in
-                _ = store.setTodoChecked(
-                    pagePath: row.pagePath,
-                    lineLocation: row.item.lineLocation,
-                    expectedRawLine: row.item.rawLineText,
-                    displayText: row.item.displayText,
-                    checked: true
-                )
-            },
-            onConfigureWidget: { block in
-                guard !isLocked else { return }
-                configuringWidget = block
-            },
-            onTapImage: { assetPath, alt in
-                lightboxItem = PhotoLightboxItem(assetPath: assetPath, alt: alt)
-            },
-            onInsertPhoto: {
-                guard !isLocked else { return }
-                commitDraftIfReady(force: true)
-                if canCapturePhotoWithCamera {
-                    showingPhotoOptions = true
-                } else {
-                    showingPhotosPicker = true
-                }
-            },
-            onDismissKeyboard: {
-                if requiresExplicitEditMode {
-                    isEditingOnCompact = false
-                }
-            },
-            onFocusChange: { focused in
-                isEditorFocused = focused
-                if focused && requiresExplicitEditMode && !isLocked && !isOutlineMode {
-                    isEditingOnCompact = true
-                }
-                if !focused && isDraft {
-                    commitDraftIfReady(force: true)
-                }
-                if let activePath, !isOutlineMode, !isLocked {
-                    sync.showNote(activePath, editing: focused)
-                }
-            },
-            onSelectionChange: { selection in
-                if let activePath, !isOutlineMode, !isLocked {
-                    sync.updateLocalSelection(selection, for: activePath)
-                }
             }
-        )
+        }
         .ignoresSafeArea(.container, edges: .bottom)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
@@ -1421,14 +1320,7 @@ struct WorkspaceDocumentScreen: View {
         .onChange(of: selectedPhotoItem) { _, item in
             guard let item else { return }
             selectedPhotoItem = nil
-            Task {
-                if let data = try? await item.loadTransferable(type: Data.self),
-                   let image = UIImage(data: data) {
-                    await MainActor.run {
-                        attachImage(image)
-                    }
-                }
-            }
+            loadSelectedPhoto(item)
         }
         #if !targetEnvironment(macCatalyst)
         .fullScreenCover(isPresented: $showingCamera) {
@@ -1441,13 +1333,33 @@ struct WorkspaceDocumentScreen: View {
         .fullScreenCover(item: $lightboxItem) { item in
             PhotoLightboxView(image: store.image(for: item.assetPath), title: item.alt)
         }
-        .sheet(item: $configuringWidget) { block in
+        .sheet(item: $editingWidgetSource) { target in
+            NavigationStack {
+                TextEditor(text: $widgetSourceDraft)
+                    .font(.body.monospaced())
+                    .accessibilityLabel("Widget source")
+                    .navigationTitle("Widget Source")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { editingWidgetSource = nil }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") {
+                                applyWidgetSourceUpdate(target: target, replacement: widgetSourceDraft)
+                                editingWidgetSource = nil
+                            }
+                        }
+                    }
+            }
+        }
+        .sheet(item: $configuringWidget) { target in
             RecentWidgetConfigSheet(
-                block: block,
+                block: target.block,
                 availableTags: store.index.allTags,
                 roster: store.roster
             ) { updatedConfig in
-                applyWidgetConfigUpdate(block: block, config: updatedConfig)
+                applyWidgetConfigUpdate(target: target, config: updatedConfig)
             }
         }
         .onAppear {
@@ -1501,6 +1413,253 @@ struct WorkspaceDocumentScreen: View {
         .sensoryFeedback(.error, trigger: saveErrorTrigger)
         .sensoryFeedback(.success, trigger: saveRecoveredTrigger)
         .sensoryFeedback(.success, trigger: outlineCommitSuccessTrigger)
+    }
+
+    private func loadSelectedPhoto(_ item: PhotosPickerItem) {
+        Task { @MainActor in
+            if let data = try? await item.loadTransferable(type: Data.self),
+               let image = UIImage(data: data) {
+                attachImage(image)
+            }
+        }
+    }
+
+    private func outlineEditor(
+        body editorBody: String, interactionMode: EditorInteractionMode, document: NoteDocument, assetTick: Int
+    ) -> some View {
+        let isLocked = document.isLocked
+        return BlockNoteEditor(
+            path: effectivePath,
+            body: editorBody,
+            mode: .outline,
+            interactionMode: interactionMode,
+            autoFocus: autoFocus && !isLocked,
+            focusTitleTrigger: focusTitleTrigger,
+            focusEditorTrigger: focusEditorTrigger,
+            assetRevisionTick: assetTick,
+            pendingInsertToken: pendingInsertToken,
+            pendingInsertText: pendingInsertText,
+            pendingSelectionToken: pendingSelectionToken,
+            pendingSelectionRange: pendingSelectionRange,
+            liveMarkers: (isDraft || isOutlineMode || isLocked) ? [] : sync.liveMarkers,
+            liveHighlights: (isDraft || isOutlineMode || isLocked) ? [] : sync.liveHighlights,
+            localCollaboratorColor: CollaboratorColor.forName(store.displayName.isEmpty ? "Me" : store.displayName),
+            linkIcons: store.index.iconsByPath,
+            linkedListNote: { store.index.checklistLinkedNote($0, from: effectivePath) },
+            workspaceRevisionTick: store.revisionTick,
+            pageIcon: document.icon,
+            showsProperties: !isDraft && showsProperties && (!isLocked || isContact),
+            canShowProperties: !isDraft,
+            propertiesSource: document.propertiesSource,
+            workspacePropertyKeys: store.index.allPropertyKeys,
+            roster: store.roster,
+            isContact: isContact,
+            onTapIcon: {
+                if !isLocked { showsIconEditor = true }
+            },
+            onShowProperties: {
+                if !isLocked { showsProperties = true }
+            },
+            onHideProperties: {
+                showsProperties = false
+            },
+            onPropertyChange: { change in
+                guard let activePath else { return }
+                try saveMetadata(change.applying(to: currentSource), at: activePath)
+            },
+            imageProvider: { store.image(for: $0) },
+            widgetContentProvider: { block, hasPinned in
+                EmbeddedWidgetEvaluator.content(
+                    for: block,
+                    in: store.index,
+                    roster: store.roster,
+                    hostingPath: activePath,
+                    documentHasPinnedWidget: hasPinned
+                )
+            },
+            onEdit: { body in
+                outlineBuffer = body
+                outlineSaveError = nil
+            },
+            onCreateOrOpenSubNote: handleCreateOrOpenSubNote,
+            onOpenLinkedTarget: handleOpenLinkedTarget,
+            onOpenTag: onOpenTagSearch,
+            onOpenWidgetEntry: { targetPath in
+                onNavigate(.file(path: targetPath, autoFocus: false))
+            },
+            onToggleWidgetTodo: { row in
+                _ = store.setTodoChecked(
+                    pagePath: row.pagePath,
+                    lineLocation: row.item.lineLocation,
+                    expectedRawLine: row.item.rawLineText,
+                    displayText: row.item.displayText,
+                    checked: true
+                )
+            },
+            onConfigureWidget: { block in
+                guard !isLocked else { return }
+                configuringWidget = EmbeddedWidgetEditTarget(block: block, body: NoteDocument(currentSource).body)
+            },
+            onTapImage: { assetPath, alt in
+                lightboxItem = PhotoLightboxItem(assetPath: assetPath, alt: alt)
+            },
+            onInsertPhoto: {
+                guard !isLocked else { return }
+                commitDraftIfReady(force: true)
+                if canCapturePhotoWithCamera {
+                    showingPhotoOptions = true
+                } else {
+                    showingPhotosPicker = true
+                }
+            },
+            onDismissKeyboard: {
+                if requiresExplicitEditMode {
+                    isEditingOnCompact = false
+                }
+            },
+            onFocusChange: { focused in
+                isEditorFocused = focused
+                if focused && requiresExplicitEditMode && !isLocked && !isOutlineMode {
+                    isEditingOnCompact = true
+                }
+                if !focused && isDraft {
+                    commitDraftIfReady(force: true)
+                }
+                if let activePath, !isOutlineMode, !isLocked {
+                    sync.showNote(activePath, editing: focused)
+                }
+            },
+            onSelectionChange: { selection in
+                if let activePath, !isOutlineMode, !isLocked {
+                    sync.updateLocalSelection(selection, for: activePath)
+                }
+            }
+        )
+    }
+
+    private func segmentedEditor(
+        body editorBody: String,
+        interactionMode: EditorInteractionMode,
+        document: NoteDocument,
+        hasSavedDocument: Bool,
+        hasSyntheticBody: Bool
+    ) -> some View {
+        let isLocked = document.isLocked
+        return SegmentedNoteEditor(
+            store: store,
+            path: effectivePath,
+            bodyText: editorBody,
+            interactionMode: interactionMode,
+            autoFocus: autoFocus && !isLocked,
+            focusTitleTrigger: focusTitleTrigger,
+            focusEditorTrigger: focusEditorTrigger,
+            pendingSelectionRange: pendingSelectionRange,
+            liveMarkers: (isDraft || isLocked) ? [] : sync.liveMarkers,
+            liveHighlights: (isDraft || isLocked) ? [] : sync.liveHighlights,
+            focusLastItemTrigger: pendingSelectionToken,
+            pendingInsertToken: pendingInsertToken,
+            pendingInsertText: pendingInsertText,
+            showsProperties: !isDraft && showsProperties && (!isLocked || isContact),
+            canShowProperties: !isDraft,
+            propertiesSource: document.propertiesSource,
+            workspacePropertyKeys: store.index.allPropertyKeys,
+            roster: store.roster,
+            isContact: isContact,
+            pageIcon: document.icon,
+            onTapIcon: {
+                if !isLocked { showsIconEditor = true }
+            },
+            onShowProperties: {
+                if !isLocked { showsProperties = true }
+            },
+            onHideProperties: {
+                showsProperties = false
+            },
+            onPropertyChange: { change in
+                guard let activePath else { return }
+                try saveMetadata(change.applying(to: currentSource), at: activePath)
+            },
+            imageProvider: { store.image(for: $0) },
+            widgetContentProvider: { block, hasPinned in
+                EmbeddedWidgetEvaluator.content(
+                    for: block,
+                    in: store.index,
+                    roster: store.roster,
+                    hostingPath: activePath,
+                    documentHasPinnedWidget: hasPinned
+                )
+            },
+            onEdit: { original, body in
+                let latest = NoteDocument(currentSource)
+                guard !latest.isLocked, !hasSavedDocument || store.exists(effectivePath) else { return false }
+                guard latest.body.utf16.elementsEqual(original.utf16) ||
+                    (!hasSavedDocument && hasSyntheticBody && editorBody.utf16.elementsEqual(original.utf16)) else {
+                    noteActionIssue = "This note changed during editing. Please try that edit again."
+                    return false
+                }
+                handleBodyEdit(body)
+                return true
+            },
+            onOpenLinkedTarget: handleOpenLinkedTarget,
+            onOpenPendingSubNote: handleCreateOrOpenSubNote,
+            onOpenTag: onOpenTagSearch,
+            onOpenWidgetEntry: { targetPath in
+                onNavigate(.file(path: targetPath, autoFocus: false))
+            },
+            onToggleWidgetTodo: { row in
+                _ = store.setTodoChecked(
+                    pagePath: row.pagePath,
+                    lineLocation: row.item.lineLocation,
+                    expectedRawLine: row.item.rawLineText,
+                    displayText: row.item.displayText,
+                    checked: true
+                )
+            },
+            onConfigureWidget: { block in
+                guard !isLocked else { return }
+                configuringWidget = EmbeddedWidgetEditTarget(block: block, body: NoteDocument(currentSource).body)
+            },
+            onEditWidgetSource: { block, fence in
+                if let target = EmbeddedWidgetEditTarget(block: block, body: NoteDocument(currentSource).body) {
+                    widgetSourceDraft = fence
+                    editingWidgetSource = target
+                }
+            },
+            onTapImage: { assetPath, alt in
+                lightboxItem = PhotoLightboxItem(assetPath: assetPath, alt: alt)
+            },
+            onInsertPhoto: {
+                guard !isLocked else { return }
+                commitDraftIfReady(force: true)
+                if canCapturePhotoWithCamera {
+                    showingPhotoOptions = true
+                } else {
+                    showingPhotosPicker = true
+                }
+            },
+            onDismissKeyboard: {
+                if requiresExplicitEditMode {
+                    isEditingOnCompact = false
+                }
+            },
+            onFocusChange: { focused in
+                isEditorFocused = focused
+                if focused && requiresExplicitEditMode && !isLocked && !isOutlineMode {
+                    isEditingOnCompact = true
+                }
+                if !focused && isDraft {
+                    commitDraftIfReady(force: true)
+                }
+                if let activePath, !isOutlineMode, !isLocked {
+                    sync.showNote(activePath, editing: focused)
+                }
+            },
+            onSelectionChange: { selection in
+                if let activePath, !isOutlineMode, !isLocked {
+                    sync.updateLocalSelection(selection, for: activePath)
+                }
+            }
+        )
     }
 
     private func reconcileUnlinkedDescendants(for path: String? = nil) {
@@ -1691,14 +1850,17 @@ struct WorkspaceDocumentScreen: View {
         pendingInsertToken += 1
     }
 
-    private func applyWidgetConfigUpdate(block: EmbeddedWidgetBlock, config: EmbeddedWidgetConfig) {
+    private func applyWidgetConfigUpdate(target: EmbeddedWidgetEditTarget, config: EmbeddedWidgetConfig) {
+        applyWidgetSourceUpdate(target: target, replacement: config.serializedMarkdown(kind: target.block.kind))
+    }
+
+    private func applyWidgetSourceUpdate(target: EmbeddedWidgetEditTarget, replacement: String) {
         let doc = NoteDocument(currentSource)
-        let nsBody = doc.body as NSString
-        guard block.fullRange.location >= 0,
-              NSMaxRange(block.fullRange) <= nsBody.length else { return }
-        let replacement = config.serializedMarkdown(kind: block.kind)
-        let updatedBody = nsBody.replacingCharacters(in: block.fullRange, with: replacement)
-        handleBodyEdit(updatedBody)
+        guard !doc.isLocked, let updated = target.updating(doc.body, replacement: replacement) else {
+            noteActionIssue = "This widget changed while its settings were open. Open its settings again to retry."
+            return
+        }
+        handleBodyEdit(updated)
     }
 
     private func attachImage(_ image: UIImage) {

@@ -3,6 +3,41 @@ import XCTest
 
 final class BlockWorkspaceWorkflowTests: XCTestCase {
     @MainActor
+    func testSegmentedWidgetSettingsKeepTitleAndPersist() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "unified-home-showcase"
+        app.launch()
+
+        let title = app.descendants(matching: .any)["segmented-note-title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(title.value as? String, "Household Home")
+        let edit = app.buttons["note-edit-toggle"]
+        if edit.exists { edit.tap() }
+        let configure = app.buttons["widget-configure-recent"]
+        XCTAssertTrue(scrollToFind(configure, in: app, maxSwipes: 6), app.debugDescription)
+        configure.tap()
+        let customTitle = app.textFields["widget-config-title"]
+        let configuration = app.collectionViews.containing(.button, identifier: "widget-config-type").firstMatch
+        for _ in 0..<4 where !customTitle.isHittable { configuration.swipeUp() }
+        XCTAssertTrue(customTitle.isHittable, app.debugDescription)
+        customTitle.tap()
+        customTitle.typeText("Recent plans")
+        capture("Recent widget settings with updated title", in: app)
+        app.buttons["widget-config-save"].tap()
+        XCTAssertTrue(app.staticTexts["Recent plans"].waitForExistence(timeout: 5), app.debugDescription)
+        capture("Recent widget with saved settings", in: app)
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(title.value as? String, "Household Home")
+        XCTAssertTrue(scrollToFind(app.staticTexts["Recent plans"], in: app, maxSwipes: 6), app.debugDescription)
+        capture("Saved widget after reopening the note", in: app)
+    }
+
+    @MainActor
     func testChecklistQuickAddInNote() {
         continueAfterFailure = false
         let app = XCUIApplication()

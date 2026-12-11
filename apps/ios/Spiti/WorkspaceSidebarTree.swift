@@ -141,7 +141,17 @@ enum WorkspaceSidebarTree {
             }
         }
 
-        return buildNodes(in: root, textForPath: textForPath, contactPaths: contactPaths)
+        let rootChecklistLinks = checklistLinkedTargetPaths(
+            in: textForPath?(WorkspacePath.rootReadme),
+            from: WorkspacePath.rootReadme,
+            companionDirectory: ""
+        )
+        return buildNodes(
+            in: root,
+            textForPath: textForPath,
+            contactPaths: contactPaths,
+            parentChecklistLinks: rootChecklistLinks
+        )
     }
 
     static func canMove(node: WorkspaceSidebarNode, toDirectory rawDestination: String) -> Bool {
@@ -466,7 +476,8 @@ enum WorkspaceSidebarTree {
         in bucket: FolderBucket,
         textForPath: ((String) -> String)?,
         contactPaths: Set<String>,
-        insideChecklist: Bool = false
+        insideChecklist: Bool = false,
+        parentChecklistLinks: Set<String> = []
     ) -> [WorkspaceSidebarNode] {
         var nodes: [WorkspaceSidebarNode] = []
         var absorbedSubfolders: Set<String> = []
@@ -489,6 +500,11 @@ enum WorkspaceSidebarTree {
 
             if let companion {
                 absorbedSubfolders.insert(stemKey)
+                let parentChecklistLinks = checklistLinkedTargetPaths(
+                    in: textForPath?(leaf.path),
+                    from: leaf.path,
+                    companionDirectory: companion.fullDirPath
+                )
                 if let extraReadme = companion.readmeEntry {
                     let extraIcon = classifyIcon(
                         forPath: extraReadme.path,
@@ -516,10 +532,19 @@ enum WorkspaceSidebarTree {
                         in: companion,
                         textForPath: textForPath,
                         contactPaths: contactPaths,
-                        insideChecklist: childInsideChecklist
+                        insideChecklist: childInsideChecklist,
+                        parentChecklistLinks: parentChecklistLinks
                     )
                 )
                 childNodes.sort(by: sortNodes)
+            }
+            if shouldHideChecklistLeaf(
+                notePath: leaf.path,
+                hasVisibleChildren: !childNodes.isEmpty,
+                parentChecklistLinks: parentChecklistLinks,
+                markdown: textForPath?(leaf.path)
+            ) {
+                continue
             }
             nodes.append(
                 WorkspaceSidebarNode(
@@ -551,11 +576,17 @@ enum WorkspaceSidebarTree {
                 contactPaths: contactPaths
             )
             let childInsideChecklist = insideChecklist || (icon == .checklist)
+            let subParentChecklistLinks = checklistLinkedTargetPaths(
+                in: readmeMarkdown,
+                from: notePath,
+                companionDirectory: subfolder.fullDirPath
+            )
             let subChildren = buildNodes(
                 in: subfolder,
                 textForPath: textForPath,
                 contactPaths: contactPaths,
-                insideChecklist: childInsideChecklist
+                insideChecklist: childInsideChecklist,
+                parentChecklistLinks: subParentChecklistLinks
             )
 
             nodes.append(
@@ -574,6 +605,52 @@ enum WorkspaceSidebarTree {
         }
 
         return nodes.sorted(by: sortNodes)
+    }
+
+    private static func checklistLinkedTargetPaths(
+        in markdown: String?,
+        from parentPath: String,
+        companionDirectory: String
+    ) -> Set<String> {
+        guard let markdown, !markdown.isEmpty else { return [] }
+        let parsed = SegmentedDocumentCodec.parse(NoteDocument(markdown).body)
+        var targets: Set<String> = []
+        for block in parsed.blocks {
+            guard case .checklist(_, let items) = block else { continue }
+            for item in items {
+                guard let rawTarget = item.linkTarget, !rawTarget.isEmpty,
+                      !WorkspacePath.isExternalURL(rawTarget) else { continue }
+                if let resolved = WorkspacePath.resolveLink(rawTarget, from: parentPath) {
+                    targets.insert(resolved.lowercased())
+                }
+                if !rawTarget.contains("/") && !companionDirectory.isEmpty {
+                    let normalized = rawTarget.hasSuffix(".md") ? rawTarget : "\(rawTarget).md"
+                    targets.insert("\(companionDirectory)/\(normalized)".lowercased())
+                }
+            }
+        }
+        return targets
+    }
+
+    private static func shouldHideChecklistLeaf(
+        notePath: String,
+        hasVisibleChildren: Bool,
+        parentChecklistLinks: Set<String>,
+        markdown: String?
+    ) -> Bool {
+        guard !hasVisibleChildren,
+              parentChecklistLinks.contains(notePath.lowercased()) else {
+            return false
+        }
+        guard let markdown, !markdown.isEmpty else {
+            return true
+        }
+        let parsed = SegmentedDocumentCodec.parse(NoteDocument(markdown).body)
+        let hasOwnChecklist = parsed.blocks.contains { block in
+            if case .checklist(_, let items) = block { return !items.isEmpty }
+            return false
+        }
+        return !hasOwnChecklist
     }
 
     private static func sortNodes(_ lhs: WorkspaceSidebarNode, _ rhs: WorkspaceSidebarNode) -> Bool {
