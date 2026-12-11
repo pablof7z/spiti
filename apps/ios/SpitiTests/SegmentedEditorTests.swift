@@ -250,11 +250,24 @@ final class SegmentedEditorTests: XCTestCase {
 
     func testConvertProseLineToChecklistPreservesLinkAndBold() {
         var spawnedTitle: String?
-        let (_, coord, _) = makeProseHarness(initialMarkdown: "Review [[specs/plan.md]] with **team**") { _, title, _ in
+        let (textView, coord, _) = makeProseHarness(initialMarkdown: "Review [[specs/plan.md]] with **team**") { _, title, _ in
             spawnedTitle = title
         }
-        coord.perform(action: .convertLineToChecklist)
+        withExtendedLifetime(textView) {
+            coord.perform(action: .convertLineToChecklist)
+        }
         XCTAssertEqual(spawnedTitle, "Review [[specs/plan.md]] with **team**")
+    }
+
+    func testEditingProseKeepsBulletMarkerAndLiteralFence() {
+        let original = "Intro\n* Bullet\n\n```markdown\n- [x] Literal\n```"
+        let (textView, coordinator, getMarkdown) = makeProseHarness(initialMarkdown: original)
+        let changed = NSMutableAttributedString(attributedString: textView.attributedText)
+        changed.replaceCharacters(in: NSRange(location: 0, length: 5), with: "Edited")
+        textView.attributedText = changed
+        textView.selectedRange = NSRange(location: 6, length: 0)
+        coordinator.textViewDidChange(textView)
+        XCTAssertEqual(getMarkdown(), original.replacingOccurrences(of: "Intro", with: "Edited"))
     }
 
     func testHierarchicalUnicodeAndParenthesizedTagsAreStyled() {
