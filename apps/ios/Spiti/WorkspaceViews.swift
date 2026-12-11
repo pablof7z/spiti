@@ -341,61 +341,24 @@ struct WorkspaceRootView: View {
         let calendarBadgeCount = index.calendar.filtered(by: .init(), scope: scope).count
         let contactsBadgeCount = index.contacts(in: scope).count
 
-        if #available(iOS 18.0, *) {
-            TabView(selection: $selectedTab) {
-                Tab(WorkspaceTab.home.title, systemImage: WorkspaceTab.home.systemImage, value: WorkspaceTab.home) {
-                    compactHomeTab
-                }
-                Tab(WorkspaceTab.todos.title, systemImage: WorkspaceTab.todos.systemImage, value: WorkspaceTab.todos) {
-                    compactTodosTab(scope: scope, headerTitle: headerTitle)
-                }
-                .badge(todosBadgeCount)
-                Tab(WorkspaceTab.calendar.title, systemImage: WorkspaceTab.calendar.systemImage, value: WorkspaceTab.calendar) {
-                    compactCalendarTab(scope: scope, headerTitle: headerTitle)
-                }
-                .badge(calendarBadgeCount)
-                Tab(WorkspaceTab.contacts.title, systemImage: WorkspaceTab.contacts.systemImage, value: WorkspaceTab.contacts) {
-                    compactContactsTab(scope: scope, headerTitle: headerTitle)
-                }
-                .badge(contactsBadgeCount)
-                Tab(value: WorkspaceTab.search, role: .search) {
-                    compactSearchTab(scope: scope, headerTitle: headerTitle)
-                }
-            }
-        } else {
-            TabView(selection: $selectedTab) {
+        TabView(selection: $selectedTab) {
+            Tab(WorkspaceTab.home.title, systemImage: WorkspaceTab.home.systemImage, value: WorkspaceTab.home) {
                 compactHomeTab
-                    .tabItem {
-                        Label(WorkspaceTab.home.title, systemImage: WorkspaceTab.home.systemImage)
-                    }
-                    .tag(WorkspaceTab.home)
-
+            }
+            Tab(WorkspaceTab.todos.title, systemImage: WorkspaceTab.todos.systemImage, value: WorkspaceTab.todos) {
                 compactTodosTab(scope: scope, headerTitle: headerTitle)
-                    .tabItem {
-                        Label(WorkspaceTab.todos.title, systemImage: WorkspaceTab.todos.systemImage)
-                    }
-                    .badge(todosBadgeCount)
-                    .tag(WorkspaceTab.todos)
-
+            }
+            .badge(todosBadgeCount)
+            Tab(WorkspaceTab.calendar.title, systemImage: WorkspaceTab.calendar.systemImage, value: WorkspaceTab.calendar) {
                 compactCalendarTab(scope: scope, headerTitle: headerTitle)
-                    .tabItem {
-                        Label(WorkspaceTab.calendar.title, systemImage: WorkspaceTab.calendar.systemImage)
-                    }
-                    .badge(calendarBadgeCount)
-                    .tag(WorkspaceTab.calendar)
-
+            }
+            .badge(calendarBadgeCount)
+            Tab(WorkspaceTab.contacts.title, systemImage: WorkspaceTab.contacts.systemImage, value: WorkspaceTab.contacts) {
                 compactContactsTab(scope: scope, headerTitle: headerTitle)
-                    .tabItem {
-                        Label(WorkspaceTab.contacts.title, systemImage: WorkspaceTab.contacts.systemImage)
-                    }
-                    .badge(contactsBadgeCount)
-                    .tag(WorkspaceTab.contacts)
-
+            }
+            .badge(contactsBadgeCount)
+            Tab(value: WorkspaceTab.search, role: .search) {
                 compactSearchTab(scope: scope, headerTitle: headerTitle)
-                    .tabItem {
-                        Label(WorkspaceTab.search.title, systemImage: WorkspaceTab.search.systemImage)
-                    }
-                    .tag(WorkspaceTab.search)
             }
         }
     }
@@ -1221,10 +1184,7 @@ struct WorkspaceDocumentScreen: View {
         .navigationTitle(isOutlineMode ? titleText : "")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(isOutlineMode || (!isRoot && showsBackButton))
-        .modifier(OutlineModeTitleModifier(
-            isOutlineMode: isOutlineMode,
-            title: titleText
-        ))
+        .modifier(OutlineModeTitleModifier(isOutlineMode: isOutlineMode))
         .toolbar {
             if isOutlineMode {
                 ToolbarItem(placement: .topBarLeading) {
@@ -1995,37 +1955,11 @@ private struct BackHierarchyButton: View {
 
 private struct OutlineModeTitleModifier: ViewModifier {
     let isOutlineMode: Bool
-    let title: String
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if isOutlineMode {
-            #if !targetEnvironment(macCatalyst)
-            if #available(iOS 26.0, *) {
-                content
-                    .navigationSubtitle("Outline Mode")
-            } else {
-                content.toolbar {
-                    ToolbarItem(placement: .principal) {
-                        VStack(spacing: 0) {
-                            Text(title)
-                                .font(.headline)
-                                .foregroundStyle(Color(.label))
-                                .lineLimit(1)
-                            Text("Outline Mode")
-                                .font(.caption)
-                                .foregroundStyle(Color(MarkdownPresentation.secondaryTextColor))
-                                .lineLimit(1)
-                        }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("note-title-subtitle")
-                    }
-                }
-            }
-            #else
-            content
-                .navigationSubtitle("Outline Mode")
-            #endif
+            content.navigationSubtitle("Outline Mode")
         } else {
             content
         }

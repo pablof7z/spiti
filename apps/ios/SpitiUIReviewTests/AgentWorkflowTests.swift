@@ -62,7 +62,6 @@ final class AgentWorkflowTests: XCTestCase {
         _ app: XCUIApplication,
         types: XCUIAccessibilityAuditType = .all
     ) throws {
-        guard #available(iOS 17.0, *) else { return }
         let navBarFrame = app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame : .zero
         let tabBarFrame = app.tabBars.firstMatch.exists ? app.tabBars.firstMatch.frame : .zero
         try app.performAccessibilityAudit(for: types) { issue in

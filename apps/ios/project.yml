@@ -1,7 +1,7 @@
 name: Spiti
 options:
   deploymentTarget:
-    iOS: "17.5"
+    iOS: "26.0"
 packages:
   Yams:
     url: https://github.com/jpsim/Yams.git

@@ -65,14 +65,10 @@ struct WorkspaceSplitView: View {
                 #if targetEnvironment(macCatalyst)
                 .toolbar {
                     if let breadcrumbs = macBreadcrumbs(in: tree) {
-                        let item = ToolbarItem(placement: .topBarLeading) {
+                        ToolbarItem(placement: .topBarLeading) {
                             macBreadcrumbTitle(breadcrumbs)
                         }
-                        if #available(iOS 26.0, *) {
-                            item.sharedBackgroundVisibility(.hidden)
-                        } else {
-                            item
-                        }
+                        .sharedBackgroundVisibility(.hidden)
                     }
                 }
                 #endif
