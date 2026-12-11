@@ -60,7 +60,7 @@ struct SpitiCommands: Commands {
         }
 
         CommandMenu("Go") {
-            Button("Home") {
+            Button("Notes") {
                 actions?.showHome()
             }
             .keyboardShortcut("1", modifiers: .command)

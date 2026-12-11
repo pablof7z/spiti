@@ -2412,18 +2412,20 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.buttons["nav-back-button"].tap()
         XCTAssertTrue(app.buttons["todos-filter-button"].waitForExistence(timeout: 5))
 
-        // 4. Open Tree Sheet via scope title button, scope to Kitchen Remodel, confirm staying on Todos with only Kitchen visible
+        // 4. Open Sidebar Drawer via scope title button, scope to Kitchen Remodel, confirm staying on Todos with only Kitchen visible
         let scopeTitle = app.buttons["scope-title-button"].firstMatch
         XCTAssertTrue(scopeTitle.waitForExistence(timeout: 5))
         scopeTitle.tap()
-        XCTAssertTrue(app.buttons["tree-sheet-home"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["sidebar-drawer-header"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["tree-sheet-settings-button"].exists)
-        capture("Variant F Tree Sheet with profile footer and Settings", in: app)
-        let projectsToggle = app.buttons["tree-sheet-toggle-projects/README.md"]
+        XCTAssertFalse(app.cells["sidebar-home"].exists)
+        XCTAssertFalse(app.cells["sidebar-agent"].exists)
+        capture("Variant F Sidebar Drawer with profile footer and Settings", in: app)
+        let projectsToggle = app.buttons["sidebar-disclosure-projects/README.md"]
         if projectsToggle.waitForExistence(timeout: 3) {
             projectsToggle.tap()
         }
-        let kitchenNode = app.buttons["tree-sheet-node-projects/kitchen.md"]
+        let kitchenNode = app.cells["sidebar-note-projects/kitchen.md"]
         XCTAssertTrue(scrollToFind(kitchenNode, in: app, maxSwipes: 4), app.debugDescription)
         kitchenNode.tap()
         // Stays on Todos tab, scoped to Kitchen Remodel (README.md todos are excluded)

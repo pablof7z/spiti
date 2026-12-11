@@ -90,8 +90,6 @@ struct WorkspaceRootView: View {
     @State private var activeScopePath: String = WorkspacePath.rootReadme
     @State private var showingTreeSheet = false
     @State private var showingAgentSheet = false
-    @State private var pendingSettingsAfterTreeDismiss = false
-    @State private var pendingAgentAfterTreeDismiss = false
     @State private var homeNavPath: [WorkspaceDestination] = []
     @State private var calendarNavPath: [WorkspaceDestination] = []
     @State private var todosNavPath: [WorkspaceDestination] = []
@@ -122,6 +120,16 @@ struct WorkspaceRootView: View {
 
     private var canGoForward: Bool {
         usesSidebarNavigation && sidebarHistoryIndex < sidebarHistory.count - 1
+    }
+
+    private var isAtCompactTabRoot: Bool {
+        switch selectedTab {
+        case .home: return homeNavPath.isEmpty
+        case .todos: return todosNavPath.isEmpty
+        case .calendar: return calendarNavPath.isEmpty
+        case .contacts: return contactsNavPath.isEmpty
+        case .search: return searchNavPath.isEmpty
+        }
     }
 
     private var effectiveCompactScope: WorkspaceScope {
@@ -191,7 +199,39 @@ struct WorkspaceRootView: View {
                     onGoForward: goForwardInSidebar
                 )
             } else {
-                compactTabView
+                ZStack {
+                    compactTabView
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 20, coordinateSpace: .global)
+                                .onEnded { value in
+                                    guard !showingTreeSheet,
+                                          isAtCompactTabRoot,
+                                          value.startLocation.x < 28,
+                                          value.translation.width > 64,
+                                          abs(value.translation.width) > abs(value.translation.height) * 1.4 else {
+                                        return
+                                    }
+                                    showingTreeSheet = true
+                                }
+                        )
+
+                    WorkspaceSidebarDrawerOverlay(
+                        isPresented: $showingTreeSheet,
+                        store: store,
+                        fallbackGroupName: fallbackGroupName,
+                        activeScope: effectiveCompactScope,
+                        onSelectPath: { selectedPath in
+                            selectCompactScope(selectedPath)
+                        },
+                        onCreateNote: { directory in
+                            createNewNote(inDirectory: directory)
+                        },
+                        onOpenSettings: {
+                            showingTreeSheet = false
+                            showingSettings = true
+                        }
+                    )
+                }
             }
         }
         .onChange(of: sidebarSelection) { _, newValue in
@@ -260,34 +300,6 @@ struct WorkspaceRootView: View {
             goBack: canGoBack ? goBackInSidebar : nil,
             goForward: canGoForward ? goForwardInSidebar : nil
         ))
-        .sheet(isPresented: $showingTreeSheet, onDismiss: {
-            if pendingSettingsAfterTreeDismiss {
-                pendingSettingsAfterTreeDismiss = false
-                showingSettings = true
-            } else if pendingAgentAfterTreeDismiss {
-                pendingAgentAfterTreeDismiss = false
-                showingAgentSheet = true
-            }
-        }) {
-            WorkspaceTreeSheetView(
-                store: store,
-                fallbackGroupName: fallbackGroupName,
-                activeScope: effectiveCompactScope,
-                onSelectPath: { selectedPath in
-                    selectCompactScope(selectedPath)
-                },
-                onOpenAgent: {
-                    pendingAgentAfterTreeDismiss = true
-                    showingTreeSheet = false
-                },
-                onOpenSettings: {
-                    pendingSettingsAfterTreeDismiss = true
-                    showingTreeSheet = false
-                }
-            )
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
-        }
         .sheet(isPresented: $showingAgentSheet) {
             NavigationStack {
                 AgentSessionsView(

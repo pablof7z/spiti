@@ -1,7 +1,13 @@
 import SwiftUI
 import UIKit
 
+enum WorkspaceSidebarMode: Equatable {
+    case fullSidebar
+    case compactDrawer
+}
+
 struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
+    var mode: WorkspaceSidebarMode = .fullSidebar
     let tree: [WorkspaceSidebarNode]
     let pinnedItems: [WorkspaceEntrySummary]
     let rootIcon: String?
@@ -28,6 +34,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             }
         }
         controller.update(
+            mode: mode,
             tree: tree,
             pinnedItems: pinnedItems,
             rootIcon: rootIcon,
@@ -50,6 +57,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             }
         }
         controller.update(
+            mode: mode,
             tree: tree,
             pinnedItems: pinnedItems,
             rootIcon: rootIcon,
@@ -553,7 +561,10 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         recognizer.delegate = self
         return recognizer
     }()
+    private var mode: WorkspaceSidebarMode = .fullSidebar
+    private var showsTopSection: Bool { mode == .fullSidebar }
     private var alreadySelectedNoteIDAtTouchDown: String?
+    private var alreadySelectedRowAtTouchDown: RowID?
 
     private var currentTree: [WorkspaceSidebarNode] = []
     private var currentPinnedItems: [WorkspaceEntrySummary] = []
@@ -617,10 +628,20 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         if gestureRecognizer === reselectTapRecognizer {
             if isTouchInsideControl(touch) {
                 alreadySelectedNoteIDAtTouchDown = nil
+                alreadySelectedRowAtTouchDown = nil
                 return false
             }
             let location = touch.location(in: collectionView)
-            if multiSelectedNoteIDs.count <= 1,
+            if mode == .compactDrawer {
+                alreadySelectedNoteIDAtTouchDown = nil
+                if let indexPath = collectionView.indexPathForItem(at: location),
+                   let itemID = dataSource.itemIdentifier(for: indexPath),
+                   rowID(for: currentSelection) == itemID {
+                    alreadySelectedRowAtTouchDown = itemID
+                } else {
+                    alreadySelectedRowAtTouchDown = nil
+                }
+            } else if multiSelectedNoteIDs.count <= 1,
                let indexPath = collectionView.indexPathForItem(at: location),
                let itemID = dataSource.itemIdentifier(for: indexPath),
                case .note(let id) = itemID,
@@ -628,8 +649,10 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                let node = nodeByID[id],
                !(node.children?.isEmpty ?? true) {
                 alreadySelectedNoteIDAtTouchDown = id
+                alreadySelectedRowAtTouchDown = nil
             } else {
                 alreadySelectedNoteIDAtTouchDown = nil
+                alreadySelectedRowAtTouchDown = nil
             }
         }
         return true
@@ -644,7 +667,32 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
     @objc private func handleSidebarTap(_ recognizer: UITapGestureRecognizer) {
         guard recognizer.state == .ended else { return }
-        defer { alreadySelectedNoteIDAtTouchDown = nil }
+        defer {
+            alreadySelectedNoteIDAtTouchDown = nil
+            alreadySelectedRowAtTouchDown = nil
+        }
+        if mode == .compactDrawer {
+            guard let targetRow = alreadySelectedRowAtTouchDown else { return }
+            let location = recognizer.location(in: collectionView)
+            guard let indexPath = collectionView.indexPathForItem(at: location),
+                  let itemID = dataSource.itemIdentifier(for: indexPath),
+                  itemID == targetRow else {
+                return
+            }
+            switch itemID {
+            case .note(let id):
+                if let node = nodeByID[id] {
+                    onSelect?(.note(path: node.notePath))
+                }
+            case .pinned(let path):
+                if let entry = pinnedByPath[path] {
+                    onOpenPinned?(entry)
+                }
+            default:
+                break
+            }
+            return
+        }
         guard let targetID = alreadySelectedNoteIDAtTouchDown else { return }
         let modifiers = modifierTracker.latestModifierFlags
         guard !modifiers.contains(.command), !modifiers.contains(.shift) else { return }
@@ -679,18 +727,21 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     }
 
     func update(
+        mode: WorkspaceSidebarMode = .fullSidebar,
         tree: [WorkspaceSidebarNode],
         pinnedItems: [WorkspaceEntrySummary],
         rootIcon: String?,
         selection: WorkspaceSidebarSelection?,
         expandedNodeIDs: Set<String>
     ) {
+        let modeChanged = (mode != self.mode)
+        self.mode = mode
         let treeChanged = (tree != currentTree || rootIcon != self.rootIcon)
         let pinnedChanged = (pinnedItems != currentPinnedItems)
         let expandedChanged = (expandedNodeIDs != self.expandedNodeIDs)
         let selectionChanged = (selection != currentSelection)
 
-        guard treeChanged || pinnedChanged || expandedChanged || selectionChanged else { return }
+        guard modeChanged || treeChanged || pinnedChanged || expandedChanged || selectionChanged else { return }
         if treeChanged {
             currentTree = tree
             rebuildNodeIndex(from: tree)
@@ -735,7 +786,11 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         }
 
         guard isViewLoaded else { return }
-        if treeChanged || pinnedChanged || expandedChanged {
+        if modeChanged {
+            collectionView.allowsMultipleSelection = (mode == .fullSidebar)
+            collectionView.dragInteractionEnabled = (mode == .fullSidebar)
+        }
+        if modeChanged || treeChanged || pinnedChanged || expandedChanged {
             applySnapshots(treeChanged: treeChanged, pinnedChanged: pinnedChanged)
         }
         syncCollectionViewSelection()
@@ -801,9 +856,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         collectionView.delegate = self
         collectionView.dragDelegate = self
         collectionView.dropDelegate = self
-        collectionView.dragInteractionEnabled = true
+        collectionView.dragInteractionEnabled = (mode == .fullSidebar)
         collectionView.allowsSelection = true
-        collectionView.allowsMultipleSelection = true
+        collectionView.allowsMultipleSelection = (mode == .fullSidebar)
         collectionView.alwaysBounceVertical = true
         collectionView.addGestureRecognizer(modifierTracker)
         collectionView.addGestureRecognizer(reselectTapRecognizer)
@@ -1058,8 +1113,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
         switch itemID {
         case .home:
-            title = "Home"
-            systemImage = "house"
+            title = "Notes"
+            systemImage = "doc.text"
             icon = rootIcon
             accessibilityID = "sidebar-home"
             hasChildren = false
@@ -1347,6 +1402,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         if showPinned && !mainSnapshot.sectionIdentifiers.contains(.pinned) {
             if mainSnapshot.sectionIdentifiers.contains(.top) {
                 mainSnapshot.insertSections([.pinned], afterSection: .top)
+            } else if mainSnapshot.sectionIdentifiers.contains(.notes) {
+                mainSnapshot.insertSections([.pinned], beforeSection: .notes)
             } else {
                 mainSnapshot.appendSections([.pinned])
             }
@@ -1373,9 +1430,12 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         defer { isApplyingProgrammaticState = false }
 
         let showPinned = shouldShowPinnedSection
-        let desiredSections: [Section] = showPinned
-            ? [.top, .pinned, .notes]
-            : [.top, .notes]
+        let desiredSections: [Section]
+        if showsTopSection {
+            desiredSections = showPinned ? [.top, .pinned, .notes] : [.top, .notes]
+        } else {
+            desiredSections = showPinned ? [.pinned, .notes] : [.notes]
+        }
         var mainSnapshot = dataSource.snapshot()
         if mainSnapshot.sectionIdentifiers.isEmpty {
             mainSnapshot.appendSections(desiredSections)
@@ -1384,6 +1444,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             if showPinned && !mainSnapshot.sectionIdentifiers.contains(.pinned) {
                 if mainSnapshot.sectionIdentifiers.contains(.top) {
                     mainSnapshot.insertSections([.pinned], afterSection: .top)
+                } else if mainSnapshot.sectionIdentifiers.contains(.notes) {
+                    mainSnapshot.insertSections([.pinned], beforeSection: .notes)
                 } else {
                     mainSnapshot.appendSections([.pinned])
                 }
@@ -1398,9 +1460,11 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }
         }
 
-        var topSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
-        topSnapshot.append([.home, .agent, .calendar, .todos, .contacts, .search])
-        dataSource.apply(topSnapshot, to: .top, animatingDifferences: false)
+        if showsTopSection {
+            var topSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
+            topSnapshot.append([.home, .agent, .calendar, .todos, .contacts, .search])
+            dataSource.apply(topSnapshot, to: .top, animatingDifferences: false)
+        }
 
         if showPinned {
             var pinnedSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
@@ -1415,7 +1479,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         applyNotesSectionSnapshot()
 
         if treeChanged || pinnedChanged {
-            var itemsToReconfigure: [RowID] = [.home]
+            var itemsToReconfigure: [RowID] = showsTopSection ? [.home] : []
             itemsToReconfigure.append(contentsOf: currentPinnedItems.map { RowID.pinned($0.path) })
             if treeChanged {
                 itemsToReconfigure.append(contentsOf: nodeByID.keys.map { RowID.note($0) })

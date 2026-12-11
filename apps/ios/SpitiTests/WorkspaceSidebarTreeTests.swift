@@ -802,4 +802,45 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(WorkspaceTab.contacts.defaultSidebarSelection, .contacts)
         XCTAssertEqual(WorkspaceTab.search.defaultSidebarSelection, .search)
     }
+
+    @MainActor
+    func testCompactDrawerModeOmitsTopSectionAndDisablesMultiSelection() {
+        let child = WorkspaceSidebarNode(
+            id: "note:projects/kitchen.md",
+            title: "Kitchen",
+            notePath: "projects/kitchen.md",
+            childDirectory: "projects/kitchen",
+            isDirectory: false,
+            iconKind: .document,
+            icon: nil,
+            children: nil
+        )
+        let parent = WorkspaceSidebarNode(
+            id: "dir:projects",
+            title: "Projects",
+            notePath: "projects/README.md",
+            childDirectory: "projects",
+            isDirectory: true,
+            iconKind: .folder,
+            icon: nil,
+            children: [child]
+        )
+
+        let controller = WorkspaceSidebarOutlineController()
+        controller.loadViewIfNeeded()
+        controller.update(
+            mode: .compactDrawer,
+            tree: [parent],
+            pinnedItems: [],
+            rootIcon: nil,
+            selection: nil,
+            expandedNodeIDs: []
+        )
+
+        let collectionView = controller.view.subviews.compactMap { $0 as? UICollectionView }.first
+        XCTAssertNotNil(collectionView)
+        XCTAssertEqual(collectionView?.allowsMultipleSelection, false)
+        XCTAssertEqual(collectionView?.numberOfSections, 1)
+        XCTAssertEqual(collectionView?.numberOfItems(inSection: 0), 1)
+    }
 }
