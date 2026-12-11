@@ -80,6 +80,10 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
 
+            if let Err(err) = peer.start_sync().await {
+                eprintln!("Initial persistent sync start deferred: {err}");
+            }
+
             let _control_task = if let Some(socket_path) = control_socket {
                 let server =
                     ControlSocketServer::bind(&socket_path, folder.clone(), peer.clone())?;
@@ -96,7 +100,7 @@ async fn main() -> Result<()> {
             let mut poll = interval(Duration::from_secs(2));
             let shutdown = tokio::signal::ctrl_c();
             tokio::pin!(shutdown);
-            let mut last_error = None;
+            let mut ticks: u64 = 0;
             loop {
                 tokio::select! {
                     _ = poll.tick() => {}
@@ -108,20 +112,13 @@ async fn main() -> Result<()> {
                 if let Err(error) = folder.reconcile_files() {
                     eprintln!("Folder reconciliation deferred: {error:#}");
                 }
-                let sync = tokio::select! {
-                    sync = peer.synchronize() => sync,
-                    result = &mut shutdown => {
-                        drop(peer);
-                        return result.context("listen for shutdown");
-                    }
-                };
-                let error = sync.err().map(|error| error.to_string());
-                if error != last_error
-                    && let Some(error) = &error
-                {
-                    eprintln!("Sync deferred: {error}");
+                // Persistent per-peer sync (`start_sync`) pushes local/control-socket edits
+                // immediately via CheckpointStore's change log; nudge periodically so
+                // re-enrolled or sleeping peers reconnect promptly without blocking the loop.
+                ticks = ticks.wrapping_add(1);
+                if ticks.is_multiple_of(15) {
+                    peer.nudge_sync();
                 }
-                last_error = error;
             }
         }
         _ => bail!("{USAGE}"),

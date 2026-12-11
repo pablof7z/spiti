@@ -596,6 +596,7 @@ pub async fn apply_edit_request(
                     });
                 } else {
                     workspace.delete_live_note(&parsed_path)?;
+                    peer.nudge_sync();
                     results.push(EditResult {
                         id: edit.id,
                         path: parsed_path.as_str().to_owned(),
@@ -712,7 +713,9 @@ async fn commit_live_note_steps(
 ) -> Result<String> {
     let steps = build_typing_steps(from, to);
     if steps.is_empty() {
-        return workspace.write_live_note(path, to, commit_message);
+        let change_id = workspace.write_live_note(path, to, commit_message)?;
+        peer.nudge_sync();
+        return Ok(change_id);
     }
 
     let initial_offset = steps[0].1;
@@ -725,6 +728,7 @@ async fn commit_live_note_steps(
 
     // Ensure the note exists in the catalog so `set_open_note` resolves its room immediately.
     let first_change_id = workspace.write_live_note(path, &steps[0].0, commit_message)?;
+    peer.nudge_sync();
     let presence = PresenceGuard::start(peer, path.as_str(), display_name, initial_offset);
 
     let mut last_change_id = first_change_id;
@@ -735,6 +739,7 @@ async fn commit_live_note_steps(
         presence.move_cursor(cursor, cursor);
         last_change_id = workspace.write_live_note(path, &text, commit_message)?;
     }
+    peer.nudge_sync();
 
     // Brief settle pause when pacing is enabled so peers see final cursor before clear.
     if per_step_ms > 0 {
