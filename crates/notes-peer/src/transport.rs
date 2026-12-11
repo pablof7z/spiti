@@ -5,7 +5,8 @@ use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use iroh::{
     Endpoint, RelayMode, SecretKey,
-    endpoint::{RecvStream, SendStream, presets},
+    dns::{DnsResolver, FallbackMode},
+    endpoint::{Builder, RecvStream, SendStream, presets},
 };
 use loro_protocol::{MAX_MESSAGE_SIZE, ProtocolMessage, decode, encode};
 use tokio::time::timeout;
@@ -27,7 +28,7 @@ impl PeerNetwork {
                 .clear_ip_transports()
                 .bind_addr((Ipv4Addr::LOCALHOST, port))?
                 .relay_mode(RelayMode::Disabled),
-            Self::Public => Endpoint::builder(presets::N0),
+            Self::Public => public_endpoint_builder(),
         };
         Ok(builder
             .secret_key(key)
@@ -35,6 +36,17 @@ impl PeerNetwork {
             .bind()
             .await?)
     }
+}
+
+pub(crate) fn public_endpoint_builder() -> Builder {
+    // A silent system resolver can exhaust Iroh's lookup deadline before its
+    // default deferred fallback gets a chance to answer.
+    Endpoint::builder(presets::N0).dns_resolver(
+        DnsResolver::builder()
+            .with_system_defaults()
+            .with_fallback_mode(FallbackMode::Eager)
+            .build(),
+    )
 }
 
 /// One ordered Iroh stream, carrying upstream Loro Protocol messages.

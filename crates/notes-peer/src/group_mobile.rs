@@ -1681,7 +1681,7 @@ mod tests {
                 .expect("invalid test key"),
         );
         let bind = |key| async {
-            iroh::Endpoint::builder(iroh::endpoint::presets::N0)
+            crate::transport::public_endpoint_builder()
                 .clear_ip_transports()
                 .secret_key(key)
                 .alpns(vec![ALPN.to_vec()])
