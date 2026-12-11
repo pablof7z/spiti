@@ -754,12 +754,18 @@ async fn sync_with_peer(
     let mut changes_rx = change_log.subscribe();
     let mut nudge_rx = sync.subscribe_nudge();
     let mut backoff = INITIAL_SYNC_BACKOFF;
+    let mut last_err: Option<String> = None;
 
     loop {
         sync.set_peer_state(remote, PeerLinkState::Connecting, &store);
         let conn = match dial(&endpoint, address.clone()).await {
             Ok(conn) => conn,
-            Err(_) => {
+            Err(err) => {
+                let msg = format!("{err:#}");
+                if last_err.as_deref() != Some(msg.as_str()) {
+                    eprintln!("[notes-peer] dial {} failed: {}", remote.fmt_short(), msg);
+                    last_err = Some(msg);
+                }
                 sync.set_peer_state(remote, PeerLinkState::BackingOff, &store);
                 tokio::select! {
                     _ = sleep(backoff) => {
@@ -783,9 +789,17 @@ async fn sync_with_peer(
         };
 
         backoff = INITIAL_SYNC_BACKOFF;
+        if last_err.take().is_some() {
+            eprintln!("[notes-peer] connected to {}", remote.fmt_short());
+        }
         sync.set_peer_state(remote, PeerLinkState::CatchingUp, &store);
         let mut last_seq = change_log.current_seq();
         if let Err(err) = catch_up(&conn, own, &store, group_id, Some(sync.clone())).await {
+            let msg = format!("{err:#}");
+            if last_err.as_deref() != Some(msg.as_str()) {
+                eprintln!("[notes-peer] catch_up {} failed: {}", remote.fmt_short(), msg);
+                last_err = Some(msg);
+            }
             if is_approval_required(&err) {
                 sync.set_peer_state(remote, PeerLinkState::ApprovalRequired, &store);
                 return;
