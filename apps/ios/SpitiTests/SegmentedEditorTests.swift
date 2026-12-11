@@ -274,13 +274,16 @@ final class SegmentedEditorTests: XCTestCase {
         let (tv, _, _) = makeProseHarness(initialMarkdown: "Check #status/plan (#urgent) and #café today")
         let attr = tv.attributedText!
         let ns = attr.string as NSString
-        var coloredTags: [String] = []
+        var coloredTags: [(String, UIColor)] = []
         attr.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: attr.length), options: []) { value, range, _ in
-            if let color = value as? UIColor, color == .systemBlue {
-                coloredTags.append(ns.substring(with: range))
+            if let color = value as? UIColor, color != .label {
+                coloredTags.append((ns.substring(with: range), color))
             }
         }
-        XCTAssertEqual(coloredTags, ["#status/plan", "#urgent", "#café"])
+        XCTAssertEqual(coloredTags.map(\.0), ["#status/plan", "#urgent", "#café"])
+        for (rawTag, color) in coloredTags {
+            XCTAssertEqual(color, HashtagColor.foreground(for: rawTag), "Expected deterministic HashtagColor for \(rawTag)")
+        }
     }
 
     // MARK: - Sidebar Tree Hides Leaf Todo Item Files

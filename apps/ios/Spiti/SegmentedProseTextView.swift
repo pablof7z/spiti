@@ -730,6 +730,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                             .segmentedBulletIndent: line.bulletIndent,
                             .segmentedBold: true
                         ])
+                        applyTagStyling(to: attr)
                         output.append(attr)
 
                     case .link(let target, let fallbackLabel, let explicitAlias, let usesWikilink):
@@ -784,7 +785,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         private func applyTagStyling(to attr: NSMutableAttributedString) {
             for span in WorkspaceHashtags.spans(in: attr.string) {
-                attr.addAttribute(.foregroundColor, value: parent.accentUIColor, range: span.range)
+                attr.addAttribute(.foregroundColor, value: HashtagColor.foreground(for: span.tag), range: span.range)
             }
         }
 
