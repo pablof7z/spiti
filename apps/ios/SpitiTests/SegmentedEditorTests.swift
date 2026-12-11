@@ -1,0 +1,267 @@
+import SwiftUI
+import UIKit
+import XCTest
+@testable import Spiti
+
+@MainActor
+final class SegmentedEditorTests: XCTestCase {
+
+    // MARK: - SegmentedDocumentCodec Round-Trip & ID Reconciliation
+
+    func testFencedCodeBlockContainingChecklistAndImageStaysIntact() {
+        let input = """
+        # Docs
+
+        ```markdown
+        - [ ] example task
+        ![diagram](diagram.png)
+        ```
+
+        """
+        let parsed = SegmentedDocumentCodec.parse(input)
+        XCTAssertEqual(parsed.blocks.count, 1)
+        XCTAssertEqual(SegmentedDocumentCodec.serialize(parsed), input)
+    }
+
+    func testChecklistWikilinkAliasPreservedOnRoundTrip() {
+        let input = "# Groceries\n\n- [ ] [[items/milk.md|Organic Whole Milk]]\n"
+        let parsed = SegmentedDocumentCodec.parse(input)
+        XCTAssertEqual(SegmentedDocumentCodec.serialize(parsed), input)
+    }
+
+    func testChecklistDeepIndentationPreservedOnRoundTrip() {
+        let input = """
+        # Plan
+
+        - [ ] Level 0
+          - [ ] Level 1
+            - [ ] Level 2
+              - [ ] Level 3
+                - [ ] Level 4
+
+        """
+        let parsed = SegmentedDocumentCodec.parse(input)
+        XCTAssertEqual(SegmentedDocumentCodec.serialize(parsed), input)
+    }
+
+    func testEmptyLeadingTitleRoundTripsAsLeadingTitle() {
+        let input = "# \n\nBody paragraph\n"
+        let parsed = SegmentedDocumentCodec.parse(input)
+        XCTAssertTrue(parsed.hasLeadingTitle)
+        XCTAssertEqual(parsed.title, "")
+        XCTAssertEqual(parsed.blocks.count, 1)
+        if case .prose(_, let text) = parsed.blocks[0] {
+            XCTAssertEqual(text, "Body paragraph")
+        } else {
+            XCTFail("Expected prose block")
+        }
+        XCTAssertEqual(SegmentedDocumentCodec.serialize(parsed), input)
+    }
+
+    func testReconcileIDsPreservesBlockIdentityAcrossRemoteEdits() {
+        let initial = SegmentedDocumentCodec.parse("# Doc\n\nHello world\n\n- [ ] Milk\n")
+        let updated = SegmentedDocumentCodec.parse(
+            "# Doc\n\nRemote intro\n\nHello world\n\n- [ ] Milk\n- [ ] Eggs\n",
+            preservingIDsFrom: initial.blocks
+        )
+        XCTAssertEqual(updated.blocks.count, 2)
+        XCTAssertEqual(updated.blocks[0].id, initial.blocks[0].id)
+        XCTAssertEqual(updated.blocks[1].id, initial.blocks[1].id)
+    }
+
+    func testLeadNoteTextDoesNotReadOrOverwriteFooterProseBelowChecklist() {
+        let source = "# Groceries\n\n- [ ] Milk\n- [ ] Eggs\n\nRemember to bring reusable bags.\n"
+        XCTAssertEqual(SegmentedDocumentCodec.extractLeadNoteText(from: source), "")
+
+        let updated = SegmentedDocumentCodec.updatingLeadNoteText(
+            in: source,
+            titleFallback: "Groceries",
+            noteText: "Shop at Trader Joe's"
+        )
+        XCTAssertEqual(
+            updated,
+            "# Groceries\n\nShop at Trader Joe's\n\n- [ ] Milk\n- [ ] Eggs\n\nRemember to bring reusable bags.\n"
+        )
+        XCTAssertEqual(SegmentedDocumentCodec.extractLeadNoteText(from: updated), "Shop at Trader Joe's")
+    }
+
+    // MARK: - SegmentedProseTextView Editing & Serialization
+
+    private func makeProseHarness(
+        initialMarkdown: String,
+        resolveLinkedEntry: @escaping (String) -> WorkspaceEntrySummary? = { _ in nil },
+        onOpenTag: @escaping (String) -> Void = { _ in },
+        onSpawnChecklist: @escaping (String, String, String) -> Void = { _, _, _ in }
+    ) -> (UITextView, SegmentedProseTextView.Coordinator, () -> String) {
+        var md = initialMarkdown
+        var action: SegmentedProseAction = .none
+        let view = SegmentedProseTextView(
+            markdown: Binding(get: { md }, set: { md = $0 }),
+            actionTrigger: Binding(get: { action }, set: { action = $0 }),
+            isEditable: true,
+            accentUIColor: .systemBlue,
+            requestFocusToken: 0,
+            workspaceRevisionTick: 0,
+            resolveLinkedEntry: resolveLinkedEntry,
+            onFocusChanged: { _ in },
+            onActiveStateChanged: { _ in },
+            onOpenLink: { _ in },
+            onOpenTag: onOpenTag,
+            onPromoteLine: { _ in nil },
+            onSpawnChecklist: onSpawnChecklist,
+            onInsertPhoto: {},
+            onPasteImage: { _ in },
+            onDismissKeyboard: {},
+            onBackspaceAtStart: { false }
+        )
+        let coord = view.makeCoordinator()
+        let tv = UITextView()
+        tv.delegate = coord
+        coord.textView = tv
+        coord.loadMarkdown(initialMarkdown)
+        return (tv, coord, { md })
+    }
+
+    func testDeletingNewlineBeforeHeadingAndBulletPreservesBulletAndAvoidsFakeBold() {
+        let (tv, coord, getMD) = makeProseHarness(initialMarkdown: "Intro\n# Heading\n- Bullet item")
+        let newlineLoc = (tv.attributedText.string as NSString).range(of: "\n").location
+        XCTAssertNotEqual(newlineLoc, NSNotFound)
+
+        let mutable = NSMutableAttributedString(attributedString: tv.attributedText)
+        mutable.deleteCharacters(in: NSRange(location: newlineLoc, length: 1))
+        tv.attributedText = mutable
+        tv.selectedRange = NSRange(location: newlineLoc, length: 0)
+        coord.textViewDidChange(tv)
+
+        XCTAssertEqual(getMD(), "IntroHeading\n- Bullet item")
+    }
+
+    func testReturnBeforeBulletDoesNotCorruptBulletPrefix() {
+        let (tv, coord, getMD) = makeProseHarness(initialMarkdown: "Alpha\n- Beta")
+        let endOfAlpha = ("Alpha" as NSString).length
+        let handled = coord.textView(tv, shouldChangeTextIn: NSRange(location: endOfAlpha, length: 0), replacementText: "\n")
+        XCTAssertFalse(handled)
+        XCTAssertEqual(getMD(), "Alpha\n\n- Beta")
+        XCTAssertEqual(tv.attributedText.string, "Alpha\n\n•  Beta")
+    }
+
+    func testMultilinePasteBeforeBulletPreservesBullet() {
+        let (tv, coord, getMD) = makeProseHarness(initialMarkdown: "Alpha\n- Beta")
+        let endOfAlpha = ("Alpha" as NSString).length
+        let mutable = NSMutableAttributedString(attributedString: tv.attributedText)
+        mutable.insert(
+            NSAttributedString(string: " one\nLine two", attributes: [.font: UIFont.preferredFont(forTextStyle: .body)]),
+            at: endOfAlpha
+        )
+        tv.attributedText = mutable
+        tv.selectedRange = NSRange(location: endOfAlpha + 13, length: 0)
+        coord.textViewDidChange(tv)
+
+        XCTAssertEqual(getMD(), "Alpha one\nLine two\n- Beta")
+    }
+
+    func testProseRoundTripPreservesWikilinkAliasCustomLabelHeadingBoldAndNestedBullets() {
+        let original = "See [[sub/note.md|Custom Label]] and [My Link](other.md)\n## Heading with **bold**\n- Parent bullet\n  - Child bullet"
+        let (tv, coord, getMD) = makeProseHarness(initialMarkdown: original)
+        coord.textViewDidChange(tv)
+        XCTAssertEqual(getMD(), original)
+    }
+
+    func testProseMarkdownLinkWithBalancedParenthesesPreservesFullURL() {
+        let original = "Read [Swift](https://en.wikipedia.org/wiki/Swift_(programming_language)) docs"
+        let (tv, coord, getMD) = makeProseHarness(initialMarkdown: original)
+        coord.textViewDidChange(tv)
+        XCTAssertEqual(getMD(), original)
+    }
+
+    func testTypingMarkdownChecklistCharByCharSpawnsChecklist() {
+        var spawnedTitle: String?
+        let (tv, coord, _) = makeProseHarness(initialMarkdown: "") { _, title, _ in
+            spawnedTitle = title
+        }
+        for ch in "- [ ] Buy milk" {
+            let mutable = NSMutableAttributedString(attributedString: tv.attributedText)
+            let loc = tv.selectedRange.location
+            mutable.insert(
+                NSAttributedString(string: String(ch), attributes: [.font: UIFont.preferredFont(forTextStyle: .body)]),
+                at: loc
+            )
+            tv.attributedText = mutable
+            tv.selectedRange = NSRange(location: loc + 1, length: 0)
+            coord.textViewDidChange(tv)
+            if spawnedTitle != nil { break }
+        }
+        XCTAssertNotNil(spawnedTitle)
+    }
+
+    func testEmptyHeadingAndEmptyBulletReloadCleanly() {
+        let (tv1, _, _) = makeProseHarness(initialMarkdown: "# ")
+        XCTAssertEqual(tv1.attributedText.string, "")
+
+        let (tv2, _, _) = makeProseHarness(initialMarkdown: "Some prose\n- ")
+        XCTAssertEqual(tv2.attributedText.string, "Some prose\n•  ")
+    }
+
+    func testConvertProseLineToChecklistPreservesLinkAndBold() {
+        var spawnedTitle: String?
+        let (_, coord, _) = makeProseHarness(initialMarkdown: "Review [[specs/plan.md]] with **team**") { _, title, _ in
+            spawnedTitle = title
+        }
+        coord.perform(action: .convertLineToChecklist)
+        XCTAssertEqual(spawnedTitle, "Review [[specs/plan.md]] with **team**")
+    }
+
+    func testHierarchicalUnicodeAndParenthesizedTagsAreStyled() {
+        let (tv, _, _) = makeProseHarness(initialMarkdown: "Check #status/plan (#urgent) and #café today")
+        let attr = tv.attributedText!
+        let ns = attr.string as NSString
+        var coloredTags: [String] = []
+        attr.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: attr.length), options: []) { value, range, _ in
+            if let color = value as? UIColor, color == .systemBlue {
+                coloredTags.append(ns.substring(with: range))
+            }
+        }
+        XCTAssertEqual(coloredTags, ["#status/plan", "#urgent", "#café"])
+    }
+
+    // MARK: - Sidebar Tree Hides Leaf Todo Item Files
+
+    func testSidebarTreeHidesLeafTodoItemsButShowsItemsWithSubItems() {
+        let fixtures: [String: String] = [
+            "path1/list.md": """
+            # list
+            - [ ] [[list/item1.md]]
+            - [ ] [[list/item2.md]]
+            """,
+            "path1/list/item1.md": """
+            ---
+            due: 2026-12-20
+            ---
+            # item1
+
+            Just a leaf todo note.
+            """,
+            "path1/list/item2.md": """
+            # item2
+            - [ ] [[item2/item2-1.md]]
+            """,
+            "path1/list/item2/item2-1.md": """
+            # item2.1
+            """,
+        ]
+
+        let index = WorkspaceIndex.build(
+            paths: Array(fixtures.keys),
+            textForPath: { fixtures[$0] ?? "" },
+            modifiedAtForPath: { _ in .distantPast }
+        )
+        let tree = WorkspaceSidebarTree.build(from: index.entries, textForPath: { fixtures[$0] ?? "" })
+
+        XCTAssertNotNil(WorkspaceSidebarTree.node(forNotePath: "path1/list.md", in: tree))
+        XCTAssertNil(WorkspaceSidebarTree.node(forNotePath: "path1/list/item1.md", in: tree))
+        let item2 = WorkspaceSidebarTree.node(forNotePath: "path1/list/item2.md", in: tree)
+        XCTAssertNotNil(item2)
+        XCTAssertNil(item2?.children)
+        XCTAssertNil(WorkspaceSidebarTree.node(forNotePath: "path1/list/item2/item2-1.md", in: tree))
+    }
+}

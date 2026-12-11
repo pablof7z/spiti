@@ -954,76 +954,76 @@ struct InlinePropertiesPanel: View {
         let hasDraft = !trimmedKey.isEmpty || !draftValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let showsSuggestions = focusedDraftField == .key && !matchingSuggestions.isEmpty
 
-        let keyControl = InlinePropertyTextField(
-            placeholder: "Property",
-            text: $draftKey,
-            isFocused: Binding(
-                get: { focusedDraftField == .key },
-                set: { focused in
-                    if focused {
-                        focusedDraftField = .key
-                    } else if focusedDraftField == .key {
-                        focusedDraftField = nil
+        let keyControl = HStack(spacing: 4) {
+            InlinePropertyTextField(
+                placeholder: "Property",
+                text: $draftKey,
+                isFocused: Binding(
+                    get: { focusedDraftField == .key },
+                    set: { focused in
+                        if focused {
+                            focusedDraftField = .key
+                        } else if focusedDraftField == .key {
+                            focusedDraftField = nil
+                        }
+                    }
+                ),
+                keyboardType: .default,
+                autocapitalizationType: .none,
+                autocorrectionType: .no,
+                returnKeyType: .next,
+                accessibilityLabel: "Property name",
+                accessibilityIdentifier: "property-key",
+                handlesArrowNavigation: false,
+                onMoveUp: {},
+                onMoveDown: {},
+                onEscape: {
+                    focusedDraftField = nil
+                },
+                onTab: {
+                    if !trimmedKey.isEmpty {
+                        focusedDraftField = .value
+                    }
+                },
+                onSubmit: {
+                    if kind == .due {
+                        apply(.setDueDate(NoteDocument.formatISODate(draftDate)))
+                        resetDraft(refocusKey: false)
+                    } else if kind == .date {
+                        apply(.setCalendarDate(NoteDocument.formatISODate(draftDate)))
+                        resetDraft(refocusKey: false)
+                    } else if kind == .dateRange {
+                        apply(.setDateRange(WorkspaceDateRange(start: draftRangeStart, end: max(draftRangeEnd, draftRangeStart), hasTime: draftRangeHasTime)))
+                        resetDraft(refocusKey: false)
+                    } else if !trimmedKey.isEmpty {
+                        focusedDraftField = .value
                     }
                 }
-            ),
-            keyboardType: .default,
-            autocapitalizationType: .none,
-            autocorrectionType: .no,
-            returnKeyType: .next,
-            accessibilityLabel: "Property name",
-            accessibilityIdentifier: "property-key",
-            handlesArrowNavigation: showsSuggestions,
-            onMoveUp: {
-                guard !matchingSuggestions.isEmpty else { return }
-                highlightedSuggestionIndex = (highlightedSuggestionIndex - 1 + matchingSuggestions.count) % matchingSuggestions.count
-            },
-            onMoveDown: {
-                guard !matchingSuggestions.isEmpty else { return }
-                highlightedSuggestionIndex = (highlightedSuggestionIndex + 1) % matchingSuggestions.count
-            },
-            onEscape: {
-                focusedDraftField = nil
-            },
-            onTab: {
-                if !trimmedKey.isEmpty {
-                    focusedDraftField = .value
+            )
+
+            if !matchingSuggestions.isEmpty {
+                Menu {
+                    ForEach(matchingSuggestions, id: \.self) { suggestion in
+                        Button(suggestion) {
+                            selectSuggestion(suggestion)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                        .frame(width: 24, height: PropertyPanelMetrics.rowMinHeight)
+                        .contentShape(Rectangle())
                 }
-            },
-            onSubmit: {
-                if showsSuggestions,
-                   highlightedSuggestionIndex >= 0,
-                   highlightedSuggestionIndex < matchingSuggestions.count,
-                   trimmedKey.isEmpty || matchingSuggestions[highlightedSuggestionIndex].localizedCaseInsensitiveContains(trimmedKey) {
-                    let chosen = matchingSuggestions[highlightedSuggestionIndex]
-                    selectSuggestion(chosen)
-                } else if kind == .due {
-                    apply(.setDueDate(NoteDocument.formatISODate(draftDate)))
-                    resetDraft(refocusKey: false)
-                } else if kind == .date {
-                    apply(.setCalendarDate(NoteDocument.formatISODate(draftDate)))
-                    resetDraft(refocusKey: false)
-                } else if kind == .dateRange {
-                    apply(.setDateRange(WorkspaceDateRange(start: draftRangeStart, end: max(draftRangeEnd, draftRangeStart), hasTime: draftRangeHasTime)))
-                    resetDraft(refocusKey: false)
-                } else if !trimmedKey.isEmpty {
-                    focusedDraftField = .value
-                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Choose property")
             }
-        )
+        }
         .padding(.horizontal, focusedDraftField == .key ? 6 : 0)
         .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .stroke(focusedDraftField == .key ? Color(.separator) : Color.clear, lineWidth: 1)
-        )
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: KeyFieldRectKey.self,
-                    value: proxy.frame(in: .named("inline-properties-panel"))
-                )
-            }
         )
 
         let valueArea = Group {
@@ -1681,48 +1681,119 @@ private struct InlinePropertyTextField: UIViewRepresentable {
     }
 }
 
+private final class EmojiPreferredTextField: UITextField {
+    override var textInputContextIdentifier: String? { "" }
+
+    override var textInputMode: UITextInputMode? {
+        for mode in UITextInputMode.activeInputModes {
+            if mode.primaryLanguage == "emoji" {
+                return mode
+            }
+        }
+        return super.textInputMode
+    }
+}
+
+private struct EmojiKeyboardInput: UIViewRepresentable {
+    let onPickedEmoji: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPickedEmoji: onPickedEmoji)
+    }
+
+    func makeUIView(context: Context) -> UITextField {
+        let tf = EmojiPreferredTextField()
+        tf.placeholder = "Tap an emoji on your keyboard"
+        tf.font = .preferredFont(forTextStyle: .title2)
+        tf.textAlignment = .center
+        tf.borderStyle = .none
+        tf.backgroundColor = .clear
+        tf.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            tf.becomeFirstResponder()
+        }
+        return tf
+    }
+
+    func updateUIView(_ uiView: UITextField, context: Context) {
+        context.coordinator.onPickedEmoji = onPickedEmoji
+    }
+
+    final class Coordinator: NSObject {
+        var onPickedEmoji: (String) -> Void
+
+        init(onPickedEmoji: @escaping (String) -> Void) {
+            self.onPickedEmoji = onPickedEmoji
+        }
+
+        @objc func changed(_ tf: UITextField) {
+            let trimmed = (tf.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if let last = trimmed.last {
+                let candidate = String(last)
+                if NoteDocument.isEmoji(candidate) {
+                    onPickedEmoji(candidate)
+                }
+            }
+            tf.text = ""
+        }
+    }
+}
+
 struct NoteIconEditor: View {
+    let currentIcon: String?
     let onSave: (String?) throws -> Void
     @Environment(\.dismiss) private var dismiss
-    @ScaledMetric(relativeTo: .title2) private var tileSize = 44.0
-    @State private var value: String
     @State private var issue: String?
 
+    private let quickIcons = [
+        "🏠", "📋", "📌", "✅", "🛒", "📅", "💡", "🛠️",
+        "✈️", "🎄", "🎁", "🍽️", "🚗", "💰", "🏥", "📚",
+        "💻", "🎯", "🌱", "🐾", "❤️", "⭐️", "🔥", "🎉"
+    ]
+
     init(icon: String?, onSave: @escaping (String?) throws -> Void) {
+        self.currentIcon = icon
         self.onSave = onSave
-        _value = State(initialValue: icon ?? "")
     }
 
     var body: some View {
-        let emoji = value.trimmingCharacters(in: .whitespacesAndNewlines)
         NavigationStack {
-            Form {
-                Section {
-                    TextField("Emoji", text: $value)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("note-emoji-field")
-                } footer: {
-                    Text("Use a suggestion or your emoji keyboard.")
+            VStack(spacing: 16) {
+                EmojiKeyboardInput { picked in
+                    commit(picked)
                 }
-                Section("Suggestions") {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: tileSize))]) {
-                        ForEach(["🏠", "🏗️", "📦", "🛠️", "🛒", "📅", "⭐", "📌", "👤", "✅", "💡", "❤️"], id: \.self) { icon in
-                            Button { value = icon } label: {
-                                Text(icon)
-                                    .font(.title2)
-                                    .frame(minWidth: tileSize, minHeight: tileSize)
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityAddTraits(emoji == icon ? .isSelected : [])
+                .frame(height: 44)
+                .padding(.horizontal, 16)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .accessibilityIdentifier("note-emoji-field")
+
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 8)], spacing: 10) {
+                    ForEach(quickIcons, id: \.self) { icon in
+                        Button {
+                            commit(icon)
+                        } label: {
+                            Text(icon)
+                                .font(.title2)
+                                .frame(width: 44, height: 44)
+                                .background(
+                                    currentIcon == icon ? Color(uiColor: .tertiarySystemFill) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                )
                         }
+                        .buttonStyle(.plain)
                     }
                 }
-                if !value.isEmpty {
-                    Button("Clear Icon") { value = "" }
-                }
+                .padding(.horizontal, 20)
+
                 if let issue {
-                    Text(issue).foregroundStyle(.secondary)
+                    Text(issue)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
                 }
+
+                Spacer()
             }
             .navigationTitle("Icon")
             .navigationBarTitleDisplayMode(.inline)
@@ -1730,18 +1801,24 @@ struct NoteIconEditor: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        do {
-                            try onSave(emoji.isEmpty ? nil : emoji)
-                            dismiss()
-                        } catch {
-                            issue = error.localizedDescription
+                if currentIcon != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Remove", role: .destructive) {
+                            commit(nil)
                         }
                     }
-                    .disabled(!emoji.isEmpty && !NoteDocument.isEmoji(emoji))
                 }
             }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func commit(_ icon: String?) {
+        do {
+            try onSave(icon)
+            dismiss()
+        } catch {
+            issue = error.localizedDescription
         }
     }
 }

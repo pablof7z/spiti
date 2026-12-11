@@ -1,0 +1,1060 @@
+import SwiftUI
+import UIKit
+
+enum SegmentedHeadingLevel: Equatable {
+    case body
+    case h1
+    case h2
+    case h3
+}
+
+struct SegmentedProseActiveState: Equatable {
+    var heading: SegmentedHeadingLevel = .body
+    var isBullet: Bool = false
+    var hasSelection: Bool = false
+}
+
+enum SegmentedProseAction: Equatable {
+    case none
+    case setHeading(SegmentedHeadingLevel)
+    case toggleBullet
+    case convertLineToChecklist
+    case createPageFromSelection
+}
+
+private extension NSAttributedString.Key {
+    static let segmentedLineKind = NSAttributedString.Key("SpitiSegmentedLineKind")
+    static let segmentedBulletPrefix = NSAttributedString.Key("SpitiSegmentedBulletPrefix")
+    static let segmentedBulletIndent = NSAttributedString.Key("SpitiSegmentedBulletIndent")
+    static let segmentedBold = NSAttributedString.Key("SpitiSegmentedBold")
+}
+
+// MARK: - Inline Link Pill Attachment
+
+private final class SegmentedInlineLinkPillAttachment: NSTextAttachment {
+    let target: String
+    let displayTitle: String
+    let explicitAlias: String?
+    let originalLabel: String
+    let usesWikilink: Bool
+
+    init(
+        target: String,
+        displayTitle: String,
+        explicitAlias: String? = nil,
+        originalLabel: String? = nil,
+        icon: String?,
+        usesWikilink: Bool,
+        tintColor: UIColor
+    ) {
+        self.target = target
+        self.displayTitle = displayTitle
+        self.explicitAlias = explicitAlias
+        self.originalLabel = originalLabel ?? displayTitle
+        self.usesWikilink = usesWikilink
+        super.init(data: nil, ofType: nil)
+
+        let rendered = Self.renderPill(title: displayTitle, icon: icon, tint: tintColor)
+        self.image = rendered
+        let bodyFont = UIFont.preferredFont(forTextStyle: .body)
+        // Align pill vertically with surrounding body text baseline
+        let yOffset = (bodyFont.capHeight - rendered.size.height) / 2.0
+        self.bounds = CGRect(x: 0, y: yOffset, width: rendered.size.width, height: rendered.size.height)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    static func renderPill(title: String, icon: String?, tint: UIColor) -> UIImage {
+        let labelText = icon.map { "\($0) \(title)" } ?? title
+        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize - 1, weight: .medium)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: tint
+        ]
+        let textSize = (labelText as NSString).size(withAttributes: attrs)
+        let hPad: CGFloat = 8
+        let vPad: CGFloat = 2.5
+        let size = CGSize(
+            width: ceil(textSize.width + hPad * 2),
+            height: ceil(textSize.height + vPad * 2)
+        )
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { _ in
+            let rect = CGRect(origin: .zero, size: size)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: 7)
+            tint.withAlphaComponent(0.12).setFill()
+            path.fill()
+
+            let textOrigin = CGPoint(x: hPad, y: (size.height - textSize.height) / 2.0)
+            (labelText as NSString).draw(at: textOrigin, withAttributes: attrs)
+        }
+    }
+}
+
+private enum SegmentedProseLineKind: String, Equatable {
+    case heading1
+    case heading2
+    case heading3
+    case bullet
+    case body
+}
+
+private enum SegmentedInlineSegment: Equatable {
+    case text(String)
+    case bold(String)
+    case link(target: String, fallbackLabel: String, explicitAlias: String? = nil, usesWikilink: Bool)
+}
+
+private struct SegmentedProseLine {
+    var kind: SegmentedProseLineKind
+    var bulletIndent: String = ""
+    var segments: [SegmentedInlineSegment]
+
+    var plainTextForExport: String {
+        segments.map { seg in
+            switch seg {
+            case .text(let s), .bold(let s): return s
+            case .link(_, let label, let alias, _): return alias ?? label
+            }
+        }.joined()
+    }
+
+    var markdownBodyForExport: String {
+        segments.map { seg -> String in
+            switch seg {
+            case .text(let s): return s
+            case .bold(let s): return "**\(s)**"
+            case .link(let target, let label, let alias, let usesWikilink):
+                if usesWikilink {
+                    if let alias, !alias.isEmpty {
+                        return "[[\(target)|\(alias)]]"
+                    }
+                    return "[[\(target)]]"
+                } else {
+                    return "[\(label)](\(target))"
+                }
+            }
+        }.joined()
+    }
+}
+
+private final class BackspaceAwareTextView: UITextView {
+    var onDeleteAtStart: (() -> Bool)?
+    var onPasteImage: ((UIImage) -> Void)?
+
+    override func deleteBackward() {
+        if selectedRange.location == 0 && selectedRange.length == 0 {
+            if onDeleteAtStart?() == true {
+                return
+            }
+        }
+        super.deleteBackward()
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(UIResponderStandardEditActions.paste(_:)),
+           isEditable,
+           UIPasteboard.general.hasImages {
+            return true
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        if isEditable, let image = UIPasteboard.general.image {
+            onPasteImage?(image)
+            return
+        }
+        super.paste(sender)
+    }
+}
+
+struct SegmentedProseTextView: UIViewRepresentable {
+    @Binding var markdown: String
+    @Binding var actionTrigger: SegmentedProseAction
+    let isEditable: Bool
+    let accentUIColor: UIColor
+    let requestFocusToken: Int
+    let workspaceRevisionTick: Int
+    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
+    let onFocusChanged: (Bool) -> Void
+    let onActiveStateChanged: (SegmentedProseActiveState) -> Void
+    let onOpenLink: (String) -> Void
+    let onOpenTag: (String) -> Void
+    let onPromoteLine: (String) -> String?
+    let onSpawnChecklist: (String, String, String) -> Void
+    let onInsertPhoto: () -> Void
+    let onPasteImage: (UIImage) -> Void
+    let onDismissKeyboard: () -> Void
+    let onBackspaceAtStart: () -> Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let tv = BackspaceAwareTextView()
+        tv.delegate = context.coordinator
+        tv.isScrollEnabled = false
+        tv.isEditable = isEditable
+        tv.backgroundColor = .clear
+        tv.textContainerInset = UIEdgeInsets(top: 2, left: 4, bottom: 2, right: 4)
+        tv.font = .preferredFont(forTextStyle: .body)
+        tv.adjustsFontForContentSizeCategory = true
+        tv.tintColor = accentUIColor
+        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tv.onDeleteAtStart = { [weak coord = context.coordinator] in
+            coord?.handleDeleteAtStart() ?? false
+        }
+        tv.onPasteImage = { [weak coord = context.coordinator] image in
+            coord?.parent.onPasteImage(image)
+        }
+
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delegate = context.coordinator
+        tv.addGestureRecognizer(tap)
+
+        #if !targetEnvironment(macCatalyst)
+        tv.inputAccessoryView = context.coordinator.makeNativeKeyboardToolbar()
+        #endif
+
+        context.coordinator.textView = tv
+        context.coordinator.lastFocusToken = requestFocusToken
+        context.coordinator.lastRevisionTick = workspaceRevisionTick
+        context.coordinator.loadMarkdown(markdown)
+        if requestFocusToken > 0 && isEditable {
+            DispatchQueue.main.async {
+                tv.becomeFirstResponder()
+                let end = tv.attributedText.length
+                tv.selectedRange = NSRange(location: end, length: 0)
+            }
+        }
+        return tv
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        context.coordinator.parent = self
+        uiView.isEditable = isEditable
+        uiView.tintColor = accentUIColor
+
+        let isActivelyEditing = uiView.isFirstResponder
+        let markdownChangedExternally = context.coordinator.lastSyncedMarkdown != markdown
+        let revisionChangedWhileIdle = !isActivelyEditing && context.coordinator.lastRevisionTick != workspaceRevisionTick
+        if !context.coordinator.isApplyingInternalEdit && (markdownChangedExternally || revisionChangedWhileIdle) {
+            context.coordinator.lastRevisionTick = workspaceRevisionTick
+            context.coordinator.loadMarkdown(markdown, preservingCursor: isActivelyEditing)
+        } else {
+            context.coordinator.lastRevisionTick = workspaceRevisionTick
+        }
+
+        if requestFocusToken != context.coordinator.lastFocusToken {
+            context.coordinator.lastFocusToken = requestFocusToken
+            if isEditable {
+                DispatchQueue.main.async {
+                    uiView.becomeFirstResponder()
+                    let end = uiView.attributedText.length
+                    uiView.selectedRange = NSRange(location: end, length: 0)
+                }
+            }
+        }
+
+        if actionTrigger != .none {
+            let act = actionTrigger
+            DispatchQueue.main.async {
+                self.actionTrigger = .none
+                context.coordinator.perform(action: act)
+            }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        let width = proposal.width ?? 680
+        let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: max(30, fitting.height))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
+        var parent: SegmentedProseTextView
+        weak var textView: UITextView?
+        private var lines: [SegmentedProseLine] = []
+        var lastSyncedMarkdown: String = ""
+        var lastRevisionTick: Int = 0
+        var isApplyingInternalEdit = false
+        var lastFocusToken: Int = 0
+
+        // Matches [[target|label]], [[target]], [label](target with balanced parens), or **bold**
+        private static let inlineTokenRegex = try! NSRegularExpression(
+            pattern: #"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|\*\*([^*]+)\*\*"#
+        )
+
+        init(_ parent: SegmentedProseTextView) {
+            self.parent = parent
+        }
+
+        // MARK: - Parse & Serialize (True Inline Pills + Bold + Headings + Bullets)
+
+        func loadMarkdown(_ md: String, preservingCursor: Bool = false) {
+            let oldText = textView?.attributedText.string ?? ""
+            let oldSelection = textView?.selectedRange ?? NSRange(location: 0, length: 0)
+            lastSyncedMarkdown = md
+            lines = parseProseMarkdown(md)
+            if preservingCursor, let tv = textView, tv.isFirstResponder {
+                renderAttributedText(preservingSelection: false, targetCursorLocation: nil)
+                let newText = tv.attributedText.string
+                let adjusted = Self.adjustedCursorLocation(
+                    oldLocation: oldSelection.location,
+                    oldText: oldText,
+                    newText: newText
+                )
+                isApplyingInternalEdit = true
+                tv.selectedRange = NSRange(location: adjusted, length: 0)
+                isApplyingInternalEdit = false
+            } else {
+                renderAttributedText(preservingSelection: false)
+            }
+        }
+
+        private static func adjustedCursorLocation(oldLocation: Int, oldText: String, newText: String) -> Int {
+            let oldNS = oldText as NSString
+            let newNS = newText as NSString
+            let oldLen = oldNS.length
+            let newLen = newNS.length
+            let clampedOld = max(0, min(oldLocation, oldLen))
+
+            var prefix = 0
+            let minLen = min(oldLen, newLen)
+            while prefix < minLen && oldNS.character(at: prefix) == newNS.character(at: prefix) {
+                prefix += 1
+            }
+            if clampedOld <= prefix {
+                return min(clampedOld, newLen)
+            }
+            let shifted = clampedOld + (newLen - oldLen)
+            return max(prefix, min(shifted, newLen))
+        }
+
+        private func parseProseMarkdown(_ md: String) -> [SegmentedProseLine] {
+            if md.isEmpty {
+                return [SegmentedProseLine(kind: .body, segments: [])]
+            }
+            return md.components(separatedBy: "\n").map { raw in
+                let leading = String(raw.prefix(while: { $0 == " " || $0 == "\t" }))
+                let rest = String(raw.dropFirst(leading.count))
+                if rest.hasPrefix("### ") {
+                    return SegmentedProseLine(kind: .heading3, segments: parseInlineSegments(String(rest.dropFirst(4))))
+                } else if rest.hasPrefix("## ") {
+                    return SegmentedProseLine(kind: .heading2, segments: parseInlineSegments(String(rest.dropFirst(3))))
+                } else if rest.hasPrefix("# ") {
+                    return SegmentedProseLine(kind: .heading1, segments: parseInlineSegments(String(rest.dropFirst(2))))
+                } else if rest.hasPrefix("* ") || rest.hasPrefix("- ") {
+                    return SegmentedProseLine(
+                        kind: .bullet,
+                        bulletIndent: leading,
+                        segments: parseInlineSegments(String(rest.dropFirst(2)))
+                    )
+                } else {
+                    return SegmentedProseLine(kind: .body, segments: parseInlineSegments(raw))
+                }
+            }
+        }
+
+        private func parseInlineSegments(_ text: String) -> [SegmentedInlineSegment] {
+            guard !text.isEmpty else { return [] }
+            let ns = text as NSString
+            let matches = Self.inlineTokenRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            guard !matches.isEmpty else { return [.text(text)] }
+
+            var segments: [SegmentedInlineSegment] = []
+            var cursor = 0
+
+            for match in matches {
+                if match.range.location > cursor {
+                    let plain = ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                    if !plain.isEmpty { segments.append(.text(plain)) }
+                }
+
+                if match.range(at: 1).location != NSNotFound {
+                    let target = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
+                    let explicitLabel = match.range(at: 2).location != NSNotFound
+                        ? ns.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespaces)
+                        : nil
+                    let normalizedAlias = explicitLabel?.isEmpty == false ? explicitLabel : nil
+                    let fallback = normalizedAlias ?? WorkspacePath.displayName(for: target)
+                    segments.append(.link(
+                        target: target,
+                        fallbackLabel: fallback,
+                        explicitAlias: normalizedAlias,
+                        usesWikilink: true
+                    ))
+                } else if match.range(at: 3).location != NSNotFound && match.range(at: 4).location != NSNotFound {
+                    let label = ns.substring(with: match.range(at: 3))
+                    let target = ns.substring(with: match.range(at: 4))
+                    segments.append(.link(target: target, fallbackLabel: label, explicitAlias: nil, usesWikilink: false))
+                } else if match.range(at: 5).location != NSNotFound {
+                    let boldText = ns.substring(with: match.range(at: 5))
+                    segments.append(.bold(boldText))
+                }
+
+                cursor = match.range.location + match.range.length
+            }
+
+            if cursor < ns.length {
+                let tail = ns.substring(from: cursor)
+                if !tail.isEmpty { segments.append(.text(tail)) }
+            }
+            return segments
+        }
+
+        private func serialize(_ list: [SegmentedProseLine]) -> String {
+            list.map { line -> String in
+                let body = line.markdownBodyForExport
+                switch line.kind {
+                case .heading1: return "# \(body)"
+                case .heading2: return "## \(body)"
+                case .heading3: return "### \(body)"
+                case .bullet: return "\(line.bulletIndent)- \(body)"
+                case .body: return body
+                }
+            }.joined(separator: "\n")
+        }
+
+        /// Reconstructs `lines` directly from `textView.attributedText` preserving per-line kinds, bullet indents, inline pills, and explicit bold runs.
+        private func extractLinesFromTextView(_ tv: UITextView) -> [SegmentedProseLine] {
+            let attr = tv.attributedText ?? NSAttributedString()
+            let fullString = attr.string as NSString
+            let rawParagraphs = attr.string.components(separatedBy: "\n")
+            var extracted: [SegmentedProseLine] = []
+            var offset = 0
+
+            for (idx, para) in rawParagraphs.enumerated() {
+                let paraLen = (para as NSString).length
+                let paraRange = NSRange(location: offset, length: paraLen)
+
+                // Determine line kind from the paragraph's own attributed metadata first
+                var detectedKind: SegmentedProseLineKind?
+                var detectedIndent: String = ""
+                if paraLen > 0 {
+                    if let rawKind = attr.attribute(.segmentedLineKind, at: offset, effectiveRange: nil) as? String,
+                       let parsedKind = SegmentedProseLineKind(rawValue: rawKind) {
+                        detectedKind = parsedKind
+                    }
+                    if let indent = attr.attribute(.segmentedBulletIndent, at: offset, effectiveRange: nil) as? String {
+                        detectedIndent = indent
+                    }
+                } else if rawParagraphs.count == lines.count && idx < lines.count {
+                    detectedKind = lines[idx].kind
+                    detectedIndent = lines[idx].bulletIndent
+                }
+                let existingKind = detectedKind ?? .body
+
+                var segments: [SegmentedInlineSegment] = []
+                if paraLen > 0 {
+                    attr.enumerateAttributes(in: paraRange, options: []) { attrs, subRange, _ in
+                        // Never serialize visual "•  " bullet prefixes back into Markdown
+                        if attrs[.segmentedBulletPrefix] as? Bool == true {
+                            return
+                        }
+                        if let pill = attrs[.attachment] as? SegmentedInlineLinkPillAttachment {
+                            segments.append(.link(
+                                target: pill.target,
+                                fallbackLabel: pill.originalLabel,
+                                explicitAlias: pill.explicitAlias,
+                                usesWikilink: pill.usesWikilink
+                            ))
+                            return
+                        }
+                        let rawPiece = fullString.substring(with: subRange)
+                            .replacingOccurrences(of: "\u{FFFC}", with: "")
+                        guard !rawPiece.isEmpty else { return }
+
+                        let isExplicitBold: Bool = {
+                            if let marked = attrs[.segmentedBold] as? Bool {
+                                return marked
+                            }
+                            guard existingKind == .body || existingKind == .bullet,
+                                  let font = attrs[.font] as? UIFont else { return false }
+                            // Only treat unmarked bold font as bold if this run isn't from a merged heading
+                            if let runKind = attrs[.segmentedLineKind] as? String,
+                               runKind == SegmentedProseLineKind.heading1.rawValue
+                                || runKind == SegmentedProseLineKind.heading2.rawValue
+                                || runKind == SegmentedProseLineKind.heading3.rawValue {
+                                return false
+                            }
+                            return font.fontDescriptor.symbolicTraits.contains(.traitBold)
+                        }()
+
+                        if isExplicitBold {
+                            if case .bold(let prev) = segments.last {
+                                segments[segments.count - 1] = .bold(prev + rawPiece)
+                            } else {
+                                segments.append(.bold(rawPiece))
+                            }
+                        } else {
+                            if case .text(let prev) = segments.last {
+                                segments[segments.count - 1] = .text(prev + rawPiece)
+                            } else {
+                                segments.append(.text(rawPiece))
+                            }
+                        }
+                    }
+                }
+
+                extracted.append(SegmentedProseLine(kind: existingKind, bulletIndent: detectedIndent, segments: segments))
+                offset += paraLen + 1
+            }
+
+            return extracted
+        }
+
+        private func syncUp() {
+            let md = serialize(lines)
+            lastSyncedMarkdown = md
+            isApplyingInternalEdit = true
+            parent.markdown = md
+            isApplyingInternalEdit = false
+        }
+
+        private func reportActiveState() {
+            guard let tv = textView else { return }
+            let idx = min(lineIndex(forCharOffset: tv.selectedRange.location, in: tv.attributedText.string), max(0, lines.count - 1))
+            guard idx < lines.count else { return }
+            let kind = lines[idx].kind
+            let heading: SegmentedHeadingLevel
+            switch kind {
+            case .heading1: heading = .h1
+            case .heading2: heading = .h2
+            case .heading3: heading = .h3
+            case .body, .bullet: heading = .body
+            }
+            parent.onActiveStateChanged(SegmentedProseActiveState(
+                heading: heading,
+                isBullet: kind == .bullet,
+                hasSelection: tv.selectedRange.length > 0
+            ))
+        }
+
+        // MARK: - Rich Native Rendering
+
+        private func renderAttributedText(preservingSelection: Bool, targetCursorLocation: Int? = nil) {
+            guard let tv = textView else { return }
+            let saved = tv.selectedRange
+            let output = NSMutableAttributedString()
+            let bodyFont = UIFont.preferredFont(forTextStyle: .body)
+            let boldFont = UIFont.boldSystemFont(ofSize: bodyFont.pointSize)
+            let h1Font = UIFont.systemFont(ofSize: bodyFont.pointSize + 9, weight: .bold)
+            let h2Font = UIFont.systemFont(ofSize: bodyFont.pointSize + 4, weight: .bold)
+            let h3Font = UIFont.systemFont(ofSize: bodyFont.pointSize + 2, weight: .semibold)
+
+            for (idx, line) in lines.enumerated() {
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.lineSpacing = 4
+
+                let baseFont: UIFont
+                let kindValue = line.kind.rawValue
+                switch line.kind {
+                case .heading1:
+                    paragraph.paragraphSpacingBefore = idx == 0 ? 0 : 14
+                    paragraph.paragraphSpacing = 6
+                    baseFont = h1Font
+                case .heading2:
+                    paragraph.paragraphSpacingBefore = idx == 0 ? 0 : 10
+                    paragraph.paragraphSpacing = 4
+                    baseFont = h2Font
+                case .heading3:
+                    paragraph.paragraphSpacingBefore = idx == 0 ? 0 : 8
+                    paragraph.paragraphSpacing = 3
+                    baseFont = h3Font
+                case .bullet:
+                    let indentDepth = line.bulletIndent.reduce(0) { $0 + ($1 == "\t" ? 2 : 1) } / 2
+                    let extraIndent = CGFloat(min(indentDepth, 4)) * 18
+                    paragraph.paragraphSpacing = 5
+                    paragraph.firstLineHeadIndent = extraIndent
+                    paragraph.headIndent = 22 + extraIndent
+                    baseFont = bodyFont
+                    output.append(NSAttributedString(string: "•", attributes: [
+                        .font: UIFont.systemFont(ofSize: bodyFont.pointSize + 8, weight: .bold),
+                        .foregroundColor: UIColor.label,
+                        .baselineOffset: -1.5,
+                        .paragraphStyle: paragraph,
+                        .segmentedLineKind: kindValue,
+                        .segmentedBulletPrefix: true,
+                        .segmentedBulletIndent: line.bulletIndent
+                    ]))
+                    output.append(NSAttributedString(string: "  ", attributes: [
+                        .font: bodyFont,
+                        .foregroundColor: UIColor.label,
+                        .paragraphStyle: paragraph,
+                        .segmentedLineKind: kindValue,
+                        .segmentedBulletPrefix: true,
+                        .segmentedBulletIndent: line.bulletIndent
+                    ]))
+                case .body:
+                    paragraph.paragraphSpacing = 4
+                    baseFont = bodyFont
+                }
+
+                for seg in line.segments {
+                    switch seg {
+                    case .text(let s):
+                        let attr = NSMutableAttributedString(string: s, attributes: [
+                            .font: baseFont,
+                            .foregroundColor: UIColor.label,
+                            .paragraphStyle: paragraph,
+                            .segmentedLineKind: kindValue,
+                            .segmentedBulletIndent: line.bulletIndent
+                        ])
+                        applyTagStyling(to: attr)
+                        output.append(attr)
+
+                    case .bold(let s):
+                        let attr = NSMutableAttributedString(string: s, attributes: [
+                            .font: line.kind == .body || line.kind == .bullet ? boldFont : baseFont,
+                            .foregroundColor: UIColor.label,
+                            .paragraphStyle: paragraph,
+                            .segmentedLineKind: kindValue,
+                            .segmentedBulletIndent: line.bulletIndent,
+                            .segmentedBold: true
+                        ])
+                        output.append(attr)
+
+                    case .link(let target, let fallbackLabel, let explicitAlias, let usesWikilink):
+                        let resolved = parent.resolveLinkedEntry(target)
+                        let displayTitle: String
+                        if usesWikilink {
+                            displayTitle = explicitAlias ?? resolved?.title ?? fallbackLabel
+                        } else {
+                            displayTitle = fallbackLabel.isEmpty ? (resolved?.title ?? WorkspacePath.displayName(for: target)) : fallbackLabel
+                        }
+                        let pill = SegmentedInlineLinkPillAttachment(
+                            target: target,
+                            displayTitle: displayTitle,
+                            explicitAlias: explicitAlias,
+                            originalLabel: fallbackLabel,
+                            icon: resolved?.icon,
+                            usesWikilink: usesWikilink,
+                            tintColor: parent.accentUIColor
+                        )
+                        let pillAttr = NSMutableAttributedString(attachment: pill)
+                        pillAttr.addAttributes([
+                            .paragraphStyle: paragraph,
+                            .segmentedLineKind: kindValue,
+                            .segmentedBulletIndent: line.bulletIndent
+                        ], range: NSRange(location: 0, length: pillAttr.length))
+                        output.append(pillAttr)
+                    }
+                }
+
+                if idx < lines.count - 1 {
+                    output.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont]))
+                }
+            }
+
+            isApplyingInternalEdit = true
+            tv.attributedText = output
+            let maxLen = output.length
+            if let loc = targetCursorLocation {
+                tv.selectedRange = NSRange(location: min(loc, maxLen), length: 0)
+            } else if preservingSelection {
+                tv.selectedRange = NSRange(location: min(saved.location, maxLen), length: 0)
+            }
+            tv.typingAttributes = [
+                .font: bodyFont,
+                .foregroundColor: UIColor.label
+            ]
+            isApplyingInternalEdit = false
+        }
+
+        private func applyTagStyling(to attr: NSMutableAttributedString) {
+            for span in WorkspaceHashtags.spans(in: attr.string) {
+                attr.addAttribute(.foregroundColor, value: parent.accentUIColor, range: span.range)
+            }
+        }
+
+        // MARK: - Native System UIToolbar Keyboard Accessory
+
+        #if !targetEnvironment(macCatalyst)
+        func makeNativeKeyboardToolbar() -> UIToolbar {
+            let toolbar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 390, height: 44))
+            toolbar.sizeToFit()
+
+            let headingMenu = UIMenu(title: "", children: [
+                UIAction(title: "Heading 1") { [weak self] _ in self?.perform(action: .setHeading(.h1)) },
+                UIAction(title: "Heading 2") { [weak self] _ in self?.perform(action: .setHeading(.h2)) },
+                UIAction(title: "Heading 3") { [weak self] _ in self?.perform(action: .setHeading(.h3)) },
+                UIAction(title: "Body") { [weak self] _ in self?.perform(action: .setHeading(.body)) }
+            ])
+            let aaButton = UIBarButtonItem(title: "Aa", menu: headingMenu)
+            let checklistButton = UIBarButtonItem(
+                image: UIImage(systemName: "checklist"),
+                style: .plain,
+                target: self,
+                action: #selector(toolbarToggleChecklist)
+            )
+            let bulletButton = UIBarButtonItem(
+                image: UIImage(systemName: "list.bullet"),
+                style: .plain,
+                target: self,
+                action: #selector(toolbarToggleBullet)
+            )
+            let pageButton = UIBarButtonItem(
+                image: UIImage(systemName: "doc.badge.plus"),
+                style: .plain,
+                target: self,
+                action: #selector(toolbarCreatePage)
+            )
+            let photoButton = UIBarButtonItem(
+                image: UIImage(systemName: "photo"),
+                style: .plain,
+                target: self,
+                action: #selector(toolbarInsertPhoto)
+            )
+            let spacer = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
+            let doneButton = UIBarButtonItem(
+                barButtonSystemItem: .done,
+                target: self,
+                action: #selector(toolbarDismissKeyboard)
+            )
+
+            toolbar.items = [aaButton, checklistButton, bulletButton, pageButton, photoButton, spacer, doneButton]
+            return toolbar
+        }
+
+        @objc private func toolbarToggleChecklist() {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            perform(action: .convertLineToChecklist)
+        }
+
+        @objc private func toolbarToggleBullet() {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            perform(action: .toggleBullet)
+        }
+
+        @objc private func toolbarCreatePage() {
+            perform(action: .createPageFromSelection)
+        }
+
+        @objc private func toolbarInsertPhoto() {
+            parent.onInsertPhoto()
+        }
+
+        @objc private func toolbarDismissKeyboard() {
+            textView?.resignFirstResponder()
+            parent.onDismissKeyboard()
+        }
+        #endif
+
+        // MARK: - Tap on Inline Link Pill or Tag
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            guard let tv = textView else { return }
+            var location = gesture.location(in: tv)
+            location.x -= tv.textContainerInset.left
+            location.y -= tv.textContainerInset.top
+
+            let charIndex = tv.layoutManager.characterIndex(
+                for: location,
+                in: tv.textContainer,
+                fractionOfDistanceBetweenInsertionPoints: nil
+            )
+            guard charIndex < tv.attributedText.length else { return }
+
+            // Tap directly on an inline link pill opens the linked note!
+            for idx in [charIndex, max(0, charIndex - 1)] {
+                guard idx < tv.attributedText.length else { continue }
+                if let pill = tv.attributedText.attribute(.attachment, at: idx, effectiveRange: nil) as? SegmentedInlineLinkPillAttachment {
+                    let glyphRange = tv.layoutManager.glyphRange(forCharacterRange: NSRange(location: idx, length: 1), actualCharacterRange: nil)
+                    let rect = tv.layoutManager.boundingRect(forGlyphRange: glyphRange, in: tv.textContainer).insetBy(dx: -6, dy: -8)
+                    if rect.contains(location) {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        DispatchQueue.main.async {
+                            tv.resignFirstResponder()
+                            self.parent.onOpenLink(pill.target)
+                        }
+                        return
+                    }
+                }
+            }
+
+            // Tap on a #tag when not editing
+            if !tv.isFirstResponder {
+                let text = tv.attributedText.string
+                for span in WorkspaceHashtags.spans(in: text) {
+                    if NSLocationInRange(charIndex, span.range) {
+                        parent.onOpenTag(span.tag)
+                        return
+                    }
+                }
+            }
+        }
+
+        // MARK: - Editing & Live Markdown Shortcuts
+
+        private func lineIndex(forCharOffset offset: Int, in string: String) -> Int {
+            let prefix = (string as NSString).substring(to: min(offset, (string as NSString).length))
+            return prefix.components(separatedBy: "\n").count - 1
+        }
+
+        private func lineStartOffset(forLine targetLine: Int) -> Int {
+            guard let tv = textView else { return 0 }
+            let rawLines = tv.attributedText.string.components(separatedBy: "\n")
+            var offset = 0
+            for i in 0..<min(targetLine, rawLines.count) {
+                offset += (rawLines[i] as NSString).length + 1
+            }
+            return offset
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            parent.onFocusChanged(true)
+            reportActiveState()
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            parent.onFocusChanged(false)
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            guard !isApplyingInternalEdit else { return }
+            let sel = textView.selectedRange
+            if sel.length == 0 {
+                let idx = lineIndex(forCharOffset: sel.location, in: textView.attributedText.string)
+                if idx < lines.count, lines[idx].kind == .bullet {
+                    let minPos = lineStartOffset(forLine: idx) + 3
+                    if sel.location < minPos && minPos <= textView.attributedText.length {
+                        isApplyingInternalEdit = true
+                        textView.selectedRange = NSRange(location: minPos, length: 0)
+                        textView.typingAttributes = [
+                            .font: UIFont.preferredFont(forTextStyle: .body),
+                            .foregroundColor: UIColor.label
+                        ]
+                        isApplyingInternalEdit = false
+                    }
+                }
+            }
+            reportActiveState()
+        }
+
+        func handleDeleteAtStart() -> Bool {
+            if let first = lines.first, first.kind != .body {
+                lines[0].kind = .body
+                renderAttributedText(preservingSelection: false, targetCursorLocation: 0)
+                syncUp()
+                reportActiveState()
+                return true
+            }
+            return parent.onBackspaceAtStart()
+        }
+
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            if text == "\n" {
+                let idx = lineIndex(forCharOffset: range.location, in: textView.attributedText.string)
+                guard idx < lines.count else { return true }
+
+                let currentKind = lines[idx].kind
+
+                // Empty bullet Return exits bullet mode
+                if currentKind == .bullet && lines[idx].plainTextForExport.trimmingCharacters(in: .whitespaces).isEmpty && lines[idx].segments.allSatisfy({ if case .link = $0 { return false }; return true }) {
+                    lines[idx].kind = .body
+                    let start = lineStartOffset(forLine: idx)
+                    renderAttributedText(preservingSelection: false, targetCursorLocation: start)
+                    syncUp()
+                    reportActiveState()
+                    return false
+                }
+
+                // Perform the split natively on the attributed text so inline pills stay intact!
+                let mutable = NSMutableAttributedString(attributedString: textView.attributedText)
+                let bodyFont = UIFont.preferredFont(forTextStyle: .body)
+                let nl = NSAttributedString(string: "\n", attributes: [.font: bodyFont, .foregroundColor: UIColor.label])
+                mutable.replaceCharacters(in: range, with: nl)
+
+                isApplyingInternalEdit = true
+                textView.attributedText = mutable
+                isApplyingInternalEdit = false
+
+                let nextKind: SegmentedProseLineKind = (currentKind == .bullet) ? .bullet : .body
+                let nextIndent: String = (currentKind == .bullet) ? lines[idx].bulletIndent : ""
+                var extracted = extractLinesFromTextView(textView)
+                if idx + 1 < extracted.count {
+                    extracted[idx + 1].kind = nextKind
+                    extracted[idx + 1].bulletIndent = nextIndent
+                }
+                lines = extracted
+                renderAttributedText(preservingSelection: false)
+                let nextCursor = lineStartOffset(forLine: idx + 1) + (nextKind == .bullet ? 3 : 0)
+                textView.selectedRange = NSRange(location: min(nextCursor, textView.attributedText.length), length: 0)
+                syncUp()
+                reportActiveState()
+                return false
+            }
+
+            // Backspace at start of bullet/heading reverts to body
+            if text.isEmpty && range.length == 1 {
+                let idx = lineIndex(forCharOffset: range.location, in: textView.attributedText.string)
+                let start = lineStartOffset(forLine: idx)
+                if idx < lines.count && range.location <= start + 2 {
+                    if lines[idx].kind == .bullet || (lines[idx].kind != .body && lines[idx].segments.isEmpty) {
+                        lines[idx].kind = .body
+                        renderAttributedText(preservingSelection: false, targetCursorLocation: start)
+                        syncUp()
+                        reportActiveState()
+                        return false
+                    }
+                }
+            }
+
+            return true
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            guard !isApplyingInternalEdit else { return }
+            lines = extractLinesFromTextView(textView)
+
+            // Check live Markdown typing triggers on the current line
+            let idx = min(lineIndex(forCharOffset: textView.selectedRange.location, in: textView.attributedText.string), max(0, lines.count - 1))
+            if idx < lines.count,
+               lines[idx].segments.count == 1,
+               case .text(let raw) = lines[idx].segments[0] {
+                let trimmed = raw.trimmingCharacters(in: .whitespaces)
+                if trimmed == "[]" || trimmed == "- [ ]" || raw.hasPrefix("[] ") || raw.hasPrefix("- [ ] ")
+                    || (lines[idx].kind == .bullet && (trimmed == "[ ]" || raw.hasPrefix("[ ] "))) {
+                    let itemTitle = raw.replacingOccurrences(of: #"^\s*(-\s*)?\[\s*\]\s*"#, with: "", options: .regularExpression)
+                    let before = serialize(Array(lines.prefix(idx)))
+                    let after = idx + 1 < lines.count ? serialize(Array(lines.dropFirst(idx + 1))) : ""
+                    parent.onSpawnChecklist(before, itemTitle, after)
+                    return
+                }
+
+                if raw.hasPrefix("### ") {
+                    lines[idx].kind = .heading3
+                    lines[idx].segments = [.text(String(raw.dropFirst(4)))]
+                    renderAttributedText(preservingSelection: false, targetCursorLocation: lineStartOffset(forLine: idx) + (String(raw.dropFirst(4)) as NSString).length)
+                    syncUp()
+                    reportActiveState()
+                    return
+                } else if raw.hasPrefix("## ") {
+                    lines[idx].kind = .heading2
+                    lines[idx].segments = [.text(String(raw.dropFirst(3)))]
+                    renderAttributedText(preservingSelection: false, targetCursorLocation: lineStartOffset(forLine: idx) + (String(raw.dropFirst(3)) as NSString).length)
+                    syncUp()
+                    reportActiveState()
+                    return
+                } else if raw.hasPrefix("# ") {
+                    lines[idx].kind = .heading1
+                    lines[idx].segments = [.text(String(raw.dropFirst(2)))]
+                    renderAttributedText(preservingSelection: false, targetCursorLocation: lineStartOffset(forLine: idx) + (String(raw.dropFirst(2)) as NSString).length)
+                    syncUp()
+                    reportActiveState()
+                    return
+                } else if raw.hasPrefix("* ") || raw.hasPrefix("- ") {
+                    lines[idx].kind = .bullet
+                    lines[idx].segments = [.text(String(raw.dropFirst(2)))]
+                    renderAttributedText(preservingSelection: false, targetCursorLocation: lineStartOffset(forLine: idx) + 3 + (String(raw.dropFirst(2)) as NSString).length)
+                    syncUp()
+                    reportActiveState()
+                    return
+                }
+            }
+
+            syncUp()
+            reportActiveState()
+        }
+
+        // MARK: - Programmatic Actions
+
+        func perform(action: SegmentedProseAction) {
+            guard let tv = textView else { return }
+            let idx = min(lineIndex(forCharOffset: tv.selectedRange.location, in: tv.attributedText.string), max(0, lines.count - 1))
+            guard idx < lines.count else { return }
+
+            switch action {
+            case .none:
+                break
+
+            case .setHeading(let level):
+                switch level {
+                case .h1: lines[idx].kind = lines[idx].kind == .heading1 ? .body : .heading1
+                case .h2: lines[idx].kind = lines[idx].kind == .heading2 ? .body : .heading2
+                case .h3: lines[idx].kind = lines[idx].kind == .heading3 ? .body : .heading3
+                case .body: lines[idx].kind = .body
+                }
+                renderAttributedText(preservingSelection: true)
+                syncUp()
+                reportActiveState()
+
+            case .toggleBullet:
+                let wasBullet = lines[idx].kind == .bullet
+                lines[idx].kind = wasBullet ? .body : .bullet
+                let lineStart = lineStartOffset(forLine: idx)
+                let newCursor: Int
+                if wasBullet {
+                    newCursor = max(lineStart, tv.selectedRange.location - 3)
+                } else {
+                    newCursor = max(lineStart + 3, tv.selectedRange.location + 3)
+                }
+                renderAttributedText(preservingSelection: false, targetCursorLocation: newCursor)
+                syncUp()
+                reportActiveState()
+
+            case .convertLineToChecklist:
+                let itemTitle = lines[idx].markdownBodyForExport.trimmingCharacters(in: .whitespacesAndNewlines)
+                let before = serialize(Array(lines.prefix(idx)))
+                let after = idx + 1 < lines.count ? serialize(Array(lines.dropFirst(idx + 1))) : ""
+                parent.onSpawnChecklist(before, itemTitle, after)
+
+            case .createPageFromSelection:
+                let sel = tv.selectedRange
+                if sel.length > 0, sel.location + sel.length <= tv.attributedText.length {
+                    let selectedText = (tv.attributedText.string as NSString)
+                        .substring(with: sel)
+                        .replacingOccurrences(of: "\u{FFFC}", with: "")
+                        .replacingOccurrences(of: "^•\\s*", with: "", options: .regularExpression)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !selectedText.isEmpty, let relLink = parent.onPromoteLine(selectedText) else { return }
+
+                    // Replace ONLY the selected range with an inline link pill — keeping the rest of the sentence intact!
+                    let pill = SegmentedInlineLinkPillAttachment(
+                        target: relLink,
+                        displayTitle: selectedText,
+                        icon: nil,
+                        usesWikilink: true,
+                        tintColor: parent.accentUIColor
+                    )
+                    let mutable = NSMutableAttributedString(attributedString: tv.attributedText)
+                    mutable.replaceCharacters(in: sel, with: NSAttributedString(attachment: pill))
+                    isApplyingInternalEdit = true
+                    tv.attributedText = mutable
+                    isApplyingInternalEdit = false
+
+                    lines = extractLinesFromTextView(tv)
+                    renderAttributedText(preservingSelection: false)
+                    syncUp()
+                    tv.resignFirstResponder()
+                    parent.onOpenLink(relLink)
+                    return
+                }
+
+                // No selection: if the line is a single link, open it; otherwise promote whole line to a pill
+                if lines[idx].segments.count == 1, case .link(let target, _, _, _) = lines[idx].segments[0] {
+                    tv.resignFirstResponder()
+                    parent.onOpenLink(target)
+                    return
+                }
+                let title = lines[idx].plainTextForExport.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty, let relLink = parent.onPromoteLine(title) else { return }
+                lines[idx].segments = [.link(target: relLink, fallbackLabel: title, explicitAlias: nil, usesWikilink: true)]
+                renderAttributedText(preservingSelection: false)
+                syncUp()
+                tv.resignFirstResponder()
+                parent.onOpenLink(relLink)
+            }
+        }
+    }
+}
