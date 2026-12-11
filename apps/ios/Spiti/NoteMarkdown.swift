@@ -93,10 +93,16 @@ struct NoteMarkdown {
     }
 
     struct ActiveFormats: Equatable {
+        let headingLevel: Int?
         let isBold: Bool
         let isBullet: Bool
         let isChecklist: Bool
         let isOrdered: Bool
+    }
+
+    struct ListAppendResult: Equatable {
+        let markdown: String
+        let selection: NSRange
     }
 
     let source: NSString
@@ -335,7 +341,7 @@ struct NoteMarkdown {
 
     func activeFormats(at selection: NSRange) -> ActiveFormats {
         guard contains(selection) else {
-            return ActiveFormats(isBold: false, isBullet: false, isChecklist: false, isOrdered: false)
+            return ActiveFormats(headingLevel: nil, isBold: false, isBullet: false, isChecklist: false, isOrdered: false)
         }
         let isBold = boldSpans.contains { match in
             selection == match.range || selection == match.range(at: 1) ||
@@ -343,16 +349,17 @@ struct NoteMarkdown {
                 && selection.location <= NSMaxRange(match.range(at: 1)))
         }
         let line = source.lineRange(for: NSRange(location: min(selection.location, source.length), length: 0))
+        let headingLevel = headings.first { $0.line.location == line.location }?.level
         let item = listItems.first { $0.line.location == line.location }
         switch item?.kind {
         case .bullet:
-            return ActiveFormats(isBold: isBold, isBullet: true, isChecklist: false, isOrdered: false)
+            return ActiveFormats(headingLevel: headingLevel, isBold: isBold, isBullet: true, isChecklist: false, isOrdered: false)
         case .checklist:
-            return ActiveFormats(isBold: isBold, isBullet: false, isChecklist: true, isOrdered: false)
+            return ActiveFormats(headingLevel: headingLevel, isBold: isBold, isBullet: false, isChecklist: true, isOrdered: false)
         case .ordered:
-            return ActiveFormats(isBold: isBold, isBullet: false, isChecklist: false, isOrdered: true)
+            return ActiveFormats(headingLevel: headingLevel, isBold: isBold, isBullet: false, isChecklist: false, isOrdered: true)
         case nil:
-            return ActiveFormats(isBold: isBold, isBullet: false, isChecklist: false, isOrdered: false)
+            return ActiveFormats(headingLevel: headingLevel, isBold: isBold, isBullet: false, isChecklist: false, isOrdered: false)
         }
     }
 
@@ -1515,6 +1522,154 @@ struct NoteMarkdown {
             columns += (ch == "\t") ? 2 : 1
         }
         return columns / 2
+    }
+
+    func cycleHeadingEdit(at selection: NSRange) -> MarkdownEdit? {
+        guard contains(selection) else { return nil }
+        let line = source.lineRange(for: NSRange(location: selection.location, length: 0))
+        let inlineRanges = Set(codeSpans.map(\.range))
+        let fencedRanges = literalRanges.filter { !inlineRanges.contains($0) }
+        guard !fencedRanges.contains(where: { NSLocationInRange(line.location, $0) }) else {
+            return nil
+        }
+
+        let oldPrefixRange: NSRange
+        let replacementPrefix: String
+
+        if let heading = headings.first(where: { $0.line.location == line.location }) {
+            oldPrefixRange = NSRange(
+                location: heading.line.location,
+                length: heading.content.location - heading.line.location
+            )
+            switch heading.level {
+            case 1: replacementPrefix = "## "
+            case 2: replacementPrefix = "### "
+            default: replacementPrefix = ""
+            }
+        } else if let item = listItems.first(where: { $0.line.location == line.location }) {
+            oldPrefixRange = NSRange(
+                location: item.line.location,
+                length: NSMaxRange(item.prefix) - item.line.location
+            )
+            replacementPrefix = "# "
+        } else {
+            oldPrefixRange = NSRange(location: line.location, length: 0)
+            replacementPrefix = "# "
+        }
+
+        let newPrefixLen = (replacementPrefix as NSString).length
+        let oldPrefixEnd = NSMaxRange(oldPrefixRange)
+        func map(_ pos: Int) -> Int {
+            if pos <= oldPrefixEnd {
+                return oldPrefixRange.location + newPrefixLen
+            }
+            return pos + (newPrefixLen - oldPrefixRange.length)
+        }
+        let start = map(selection.location)
+        let end = map(NSMaxRange(selection))
+        return MarkdownEdit(
+            range: oldPrefixRange,
+            replacement: replacementPrefix,
+            selection: NSRange(location: start, length: max(0, end - start))
+        )
+    }
+
+    static func appendItems(
+        _ items: [String],
+        toLastListIn body: String,
+        defaultKind: ListKind = .bullet
+    ) -> ListAppendResult {
+        let doc = NoteMarkdown(body)
+        if let lastItem = doc.listItems.last(where: { item in
+            switch item.kind {
+            case .bullet, .checklist: return true
+            case .ordered: return false
+            }
+        }) {
+            if items == [""], lastItem.content.length == 0, lastItem.indentLevel == 0 {
+                let isUncheckedOrBullet: Bool
+                switch lastItem.kind {
+                case .bullet: isUncheckedOrBullet = true
+                case .checklist(let checked): isUncheckedOrBullet = !checked
+                case .ordered: isUncheckedOrBullet = false
+                }
+                if isUncheckedOrBullet {
+                    return ListAppendResult(
+                        markdown: body,
+                        selection: NSRange(location: NSMaxRange(lastItem.prefix), length: 0)
+                    )
+                }
+            }
+
+            let prefix: String
+            switch lastItem.kind {
+            case .checklist: prefix = "- [ ] "
+            case .bullet, .ordered: prefix = "- "
+            }
+            let insertLoc = NSMaxRange(lastItem.content)
+            guard !items.isEmpty else {
+                return ListAppendResult(markdown: body, selection: NSRange(location: insertLoc, length: 0))
+            }
+            let insertion = items.map { "\n\(prefix)\($0)" }.joined()
+            let updated = (body as NSString).replacingCharacters(in: NSRange(location: insertLoc, length: 0), with: insertion)
+            let caret = insertLoc + (insertion as NSString).length
+            return ListAppendResult(markdown: updated, selection: NSRange(location: caret, length: 0))
+        }
+
+        let defaultPrefix: String
+        switch defaultKind {
+        case .checklist: defaultPrefix = "- [ ] "
+        case .bullet, .ordered: defaultPrefix = "- "
+        }
+        guard !items.isEmpty else {
+            return ListAppendResult(
+                markdown: body,
+                selection: NSRange(location: (body as NSString).length, length: 0)
+            )
+        }
+        let block = items.map { "\(defaultPrefix)\($0)" }.joined(separator: "\n")
+        if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return ListAppendResult(
+                markdown: block,
+                selection: NSRange(location: (block as NSString).length, length: 0)
+            )
+        }
+        let separator: String
+        if body.hasSuffix("\n\n") || body.hasSuffix("\r\n\r\n") {
+            separator = ""
+        } else if body.hasSuffix("\n") || body.hasSuffix("\r") {
+            separator = "\n"
+        } else {
+            separator = "\n\n"
+        }
+        let updated = body + separator + block
+        return ListAppendResult(
+            markdown: updated,
+            selection: NSRange(location: (updated as NSString).length, length: 0)
+        )
+    }
+
+    static func directoryLinkItem(from sourcePath: String, entry: WorkspaceEntrySummary) -> String {
+        let collapsed = entry.title
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .replacingOccurrences(of: "[", with: "(")
+            .replacingOccurrences(of: "]", with: ")")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = collapsed.isEmpty ? WorkspacePath.displayName(for: entry.path) : collapsed
+        let target = WorkspacePath.relativeLink(from: sourcePath, to: entry.path)
+        return "[\(title)](\(target))"
+    }
+
+    static func synthesizedDirectoryBody(
+        forDocumentPath documentPath: String,
+        descendants: [WorkspaceEntrySummary]
+    ) -> String {
+        let heading = "# \(WorkspacePath.displayName(for: documentPath))\n\n"
+        guard !descendants.isEmpty else { return heading }
+        let lines = descendants.map { "- \(directoryLinkItem(from: documentPath, entry: $0))" }
+        return heading + lines.joined(separator: "\n")
     }
 
     /// When typing plain single-line text into an empty document (e.g. a brand-new note),

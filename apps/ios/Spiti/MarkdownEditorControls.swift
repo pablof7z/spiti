@@ -141,6 +141,7 @@ private final class InlinePhotoButton: UIButton {}
 
 @MainActor
 final class MarkdownTextView: UITextView {
+    var headingCommand: (() -> Void)?
     var boldCommand: (() -> Void)?
     var bulletCommand: (() -> Void)?
     var checklistCommand: (() -> Void)?
@@ -274,6 +275,7 @@ final class MarkdownTextView: UITextView {
     override var keyCommands: [UIKeyCommand]? {
         guard isEditable else { return super.keyCommands }
         var commands = (super.keyCommands ?? []) + [
+            UIKeyCommand(title: "Heading", action: #selector(formatHeading), input: "h", modifierFlags: [.command, .shift]),
             UIKeyCommand(title: "Bold", action: #selector(formatBold), input: "b", modifierFlags: .command),
             UIKeyCommand(title: "Bulleted List", action: #selector(formatBullets), input: "8", modifierFlags: [.command, .shift]),
             UIKeyCommand(title: "Checklist", action: #selector(formatChecklist), input: "7", modifierFlags: [.command, .shift]),
@@ -302,6 +304,7 @@ final class MarkdownTextView: UITextView {
         super.paste(sender)
     }
 
+    @objc private func formatHeading() { headingCommand?() }
     @objc private func formatBold() { boldCommand?() }
     @objc private func formatBullets() { bulletCommand?() }
     @objc private func formatChecklist() { checklistCommand?() }
@@ -1632,10 +1635,11 @@ final class MarkdownGutter: UIView {
     }
 }
 
-// MARK: - Minimal Keyboard Formatting Bar (Bold, Bullets, Checklist, Photo, Dismiss)
+// MARK: - Formatting Bar & Keyboard Accessory (Heading, Bold, Bullets, Checklist, Photo, Dismiss)
 
 @MainActor
-final class MarkdownKeyboard: UIInputView {
+final class MarkdownFormattingBar: UIView {
+    var onHeading: (() -> Void)?
     var onBold: (() -> Void)?
     var onBullet: (() -> Void)?
     var onChecklist: (() -> Void)?
@@ -1645,11 +1649,40 @@ final class MarkdownKeyboard: UIInputView {
     var onDismissKeyboard: (() -> Void)?
 
     private let stack = UIStackView()
+    private let separator = UIView()
+    private let buttonSize: CGSize
     private var lastActiveFormats: NoteMarkdown.ActiveFormats?
 
-    private lazy var boldButton = makeActionButton(symbol: "bold", label: "Bold") { [weak self] in self?.onBold?() }
-    private lazy var bulletsButton = makeActionButton(symbol: "list.bullet", label: "Bulleted List") { [weak self] in self?.onBullet?() }
-    private lazy var checklistButton = makeActionButton(symbol: "checklist", label: "Checklist") { [weak self] in self?.onChecklist?() }
+    private lazy var headingButton: UIButton = {
+        var config = UIButton.Configuration.plain()
+        config.contentInsets = .zero
+        let button = UIButton(configuration: config)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.accessibilityIdentifier = "format-heading"
+        button.accessibilityLabel = "Heading"
+        button.accessibilityHint = "Cycles heading level"
+        button.addAction(UIAction { [weak self] _ in self?.onHeading?() }, for: .touchUpInside)
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: buttonSize.width),
+            button.heightAnchor.constraint(equalToConstant: buttonSize.height),
+        ])
+        return button
+    }()
+    private lazy var boldButton: UIButton = {
+        let btn = makeActionButton(symbol: "bold", label: "Bold") { [weak self] in self?.onBold?() }
+        btn.accessibilityIdentifier = "format-bold"
+        return btn
+    }()
+    private lazy var bulletsButton: UIButton = {
+        let btn = makeActionButton(symbol: "list.bullet", label: "Bulleted List") { [weak self] in self?.onBullet?() }
+        btn.accessibilityIdentifier = "format-bullets"
+        return btn
+    }()
+    private lazy var checklistButton: UIButton = {
+        let btn = makeActionButton(symbol: "checklist", label: "Checklist") { [weak self] in self?.onChecklist?() }
+        btn.accessibilityIdentifier = "format-checklist"
+        return btn
+    }()
     private lazy var outdentButton: UIButton = {
         let btn = makeActionButton(symbol: "decrease.indent", label: "Outdent") { [weak self] in self?.onOutdent?() }
         btn.accessibilityIdentifier = "keyboard-outdent"
@@ -1671,10 +1704,13 @@ final class MarkdownKeyboard: UIInputView {
     }()
     private lazy var dismissButton = makeActionButton(symbol: "keyboard.chevron.compact.down", label: "Dismiss keyboard") { [weak self] in self?.onDismissKeyboard?() }
 
-    init() {
-        super.init(frame: CGRect(x: 0, y: 0, width: 0, height: 48), inputViewStyle: .keyboard)
-        translatesAutoresizingMaskIntoConstraints = true
-        autoresizingMask = [.flexibleWidth]
+    init(
+        showsDismissButton: Bool,
+        showsBottomSeparator: Bool = false,
+        buttonSize: CGSize = CGSize(width: 44, height: 44)
+    ) {
+        self.buttonSize = buttonSize
+        super.init(frame: .zero)
 
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
@@ -1684,7 +1720,11 @@ final class MarkdownKeyboard: UIInputView {
         let spacer = UIView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        for view in [boldButton, bulletsButton, checklistButton, outdentButton, indentButton, photoButton, spacer, dismissButton] {
+        var views: [UIView] = [headingButton, boldButton, bulletsButton, checklistButton, outdentButton, indentButton, photoButton, spacer]
+        if showsDismissButton {
+            views.append(dismissButton)
+        }
+        for view in views {
             stack.addArrangedSubview(view)
         }
         addSubview(stack)
@@ -1692,18 +1732,31 @@ final class MarkdownKeyboard: UIInputView {
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
+
+        if showsBottomSeparator {
+            separator.translatesAutoresizingMaskIntoConstraints = false
+            separator.backgroundColor = .separator
+            addSubview(separator)
+            NSLayoutConstraint.activate([
+                separator.leadingAnchor.constraint(equalTo: leadingAnchor),
+                separator.trailingAnchor.constraint(equalTo: trailingAnchor),
+                separator.bottomAnchor.constraint(equalTo: bottomAnchor),
+                separator.heightAnchor.constraint(equalToConstant: 0.5),
+            ])
+        }
+
+        applyHeadingStyle(level: nil)
     }
+
+    required init?(coder: NSCoder) { fatalError("Use init(showsDismissButton:)") }
 
     func setOutlineMode(_ enabled: Bool) {
         outdentButton.isHidden = !enabled
         indentButton.isHidden = !enabled
         photoButton.isHidden = enabled
     }
-
-    required init?(coder: NSCoder) { fatalError("Use init()") }
 
     private func makeActionButton(symbol: String, label: String, action: @escaping () -> Void) -> UIButton {
         var config = UIButton.Configuration.plain()
@@ -1715,10 +1768,29 @@ final class MarkdownKeyboard: UIInputView {
         button.accessibilityLabel = label
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
         NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(equalToConstant: 44),
-            button.heightAnchor.constraint(equalToConstant: 44),
+            button.widthAnchor.constraint(equalToConstant: buttonSize.width),
+            button.heightAnchor.constraint(equalToConstant: buttonSize.height),
         ])
         return button
+    }
+
+    private func applyHeadingStyle(level: Int?) {
+        let selected = level != nil
+        let title = level.map { "H\($0)" } ?? "H"
+        let font = UIFontMetrics(forTextStyle: .callout).scaledFont(
+            for: .systemFont(ofSize: 15, weight: .semibold),
+            maximumPointSize: 20
+        )
+        headingButton.isSelected = selected
+        headingButton.accessibilityValue = level.map { "Heading \($0)" } ?? "None"
+        var config = headingButton.configuration ?? UIButton.Configuration.plain()
+        config.attributedTitle = AttributedString(title, attributes: AttributeContainer([
+            .font: font,
+        ]))
+        config.baseForegroundColor = selected ? .tintColor : .label
+        config.background.backgroundColor = selected ? UIColor.tintColor.withAlphaComponent(0.14) : .clear
+        config.background.cornerRadius = 8
+        headingButton.configuration = config
     }
 
     private func applySelectionStyle(_ button: UIButton, selected: Bool) {
@@ -1733,10 +1805,78 @@ final class MarkdownKeyboard: UIInputView {
     func updateActiveFormats(_ formats: NoteMarkdown.ActiveFormats) {
         guard lastActiveFormats != formats else { return }
         lastActiveFormats = formats
+        applyHeadingStyle(level: formats.headingLevel)
         applySelectionStyle(boldButton, selected: formats.isBold)
         applySelectionStyle(bulletsButton, selected: formats.isBullet)
         applySelectionStyle(checklistButton, selected: formats.isChecklist)
     }
+}
+
+@MainActor
+final class MarkdownKeyboard: UIInputView {
+    let formattingBar = MarkdownFormattingBar(
+        showsDismissButton: true,
+        showsBottomSeparator: false,
+        buttonSize: CGSize(width: 44, height: 44)
+    )
+
+    var onHeading: (() -> Void)? {
+        get { formattingBar.onHeading }
+        set { formattingBar.onHeading = newValue }
+    }
+    var onBold: (() -> Void)? {
+        get { formattingBar.onBold }
+        set { formattingBar.onBold = newValue }
+    }
+    var onBullet: (() -> Void)? {
+        get { formattingBar.onBullet }
+        set { formattingBar.onBullet = newValue }
+    }
+    var onChecklist: (() -> Void)? {
+        get { formattingBar.onChecklist }
+        set { formattingBar.onChecklist = newValue }
+    }
+    var onOutdent: (() -> Void)? {
+        get { formattingBar.onOutdent }
+        set { formattingBar.onOutdent = newValue }
+    }
+    var onIndent: (() -> Void)? {
+        get { formattingBar.onIndent }
+        set { formattingBar.onIndent = newValue }
+    }
+    var onInsertPhoto: (() -> Void)? {
+        get { formattingBar.onInsertPhoto }
+        set { formattingBar.onInsertPhoto = newValue }
+    }
+    var onDismissKeyboard: (() -> Void)? {
+        get { formattingBar.onDismissKeyboard }
+        set { formattingBar.onDismissKeyboard = newValue }
+    }
+
+    init() {
+        super.init(frame: CGRect(x: 0, y: 0, width: 0, height: 48), inputViewStyle: .keyboard)
+        translatesAutoresizingMaskIntoConstraints = true
+        autoresizingMask = [.flexibleWidth]
+
+        formattingBar.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(formattingBar)
+        NSLayoutConstraint.activate([
+            formattingBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            formattingBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            formattingBar.topAnchor.constraint(equalTo: topAnchor),
+            formattingBar.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    func setOutlineMode(_ enabled: Bool) {
+        formattingBar.setOutlineMode(enabled)
+    }
+
+    func updateActiveFormats(_ formats: NoteMarkdown.ActiveFormats) {
+        formattingBar.updateActiveFormats(formats)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init()") }
 }
 
 private extension NSString {
