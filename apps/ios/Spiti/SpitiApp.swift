@@ -231,7 +231,7 @@ struct SpitiApp: App {
             #if targetEnvironment(macCatalyst)
             .frame(minWidth: 640, minHeight: 480)
             .onAppear {
-                configureMacWindowSizeRestrictions()
+                configureMacWindow()
             }
             #endif
             .task {
@@ -241,7 +241,7 @@ struct SpitiApp: App {
             .onChange(of: phase) { _, phase in
                 #if targetEnvironment(macCatalyst)
                 if phase == .active {
-                    configureMacWindowSizeRestrictions()
+                    configureMacWindow()
                 }
                 #endif
                 if case .ready(let sync) = loadState {
@@ -256,9 +256,10 @@ struct SpitiApp: App {
     }
 
     #if targetEnvironment(macCatalyst)
-    private func configureMacWindowSizeRestrictions() {
+    private func configureMacWindow() {
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
+            windowScene.titlebar?.titleVisibility = .hidden
             windowScene.sizeRestrictions?.minimumSize = CGSize(width: 640, height: 480)
             windowScene.sizeRestrictions?.maximumSize = CGSize(
                 width: CGFloat.greatestFiniteMagnitude,
