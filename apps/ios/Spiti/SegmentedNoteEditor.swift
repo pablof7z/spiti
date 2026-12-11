@@ -201,6 +201,7 @@ struct SegmentedNoteEditor: View {
                                     onFocusChanged: { focused in
                                         if focused {
                                             session.commitQuickNoteIfNeeded()
+                                            session.pruneEmptyChecklistItems(keeping: nil)
                                             if showsProperties {
                                                 withAnimation(.easeOut(duration: 0.2)) {
                                                     onHideProperties()
@@ -299,6 +300,7 @@ struct SegmentedNoteEditor: View {
                                     onToolbarInsertPhoto: onInsertPhoto,
                                     onToolbarDismiss: { session.dismissEditing() },
                                     onSetDueDate: { session.setDueDate(blockIndex: blockIndex, itemID: $0, date: $1) },
+                                    onSelectMention: { session.assignMentionedMember($1, blockIndex: blockIndex, itemID: $0) },
                                     onIndent: { session.indentItem(blockIndex: blockIndex, itemID: $0, delta: $1) },
                                     onReorder: { session.reorderItem(blockIndex: blockIndex, draggedID: $0, targetID: $1) },
                                     onDelete: { session.deleteItem(blockIndex: blockIndex, itemID: $0) },
@@ -402,6 +404,7 @@ struct SegmentedNoteEditor: View {
                         onFocusChange(true)
                     case .title:
                         session.commitQuickNoteIfNeeded()
+                        session.pruneEmptyChecklistItems(keeping: nil)
                         session.focusedItemID = nil
                         session.focusedProseID = nil
                         if canShowProperties && !showsProperties {
@@ -413,6 +416,7 @@ struct SegmentedNoteEditor: View {
                     case nil:
                         if session.focusedProseID == nil {
                             session.commitQuickNoteIfNeeded()
+                            session.pruneEmptyChecklistItems(keeping: nil)
                             onFocusChange(false)
                         }
                     }
@@ -422,7 +426,7 @@ struct SegmentedNoteEditor: View {
         .toolbar {
             #if targetEnvironment(macCatalyst)
             if isEditable {
-                ToolbarItemGroup(placement: .principal) {
+                ToolbarItemGroup(placement: .primaryAction) {
                     editingToolbarControls
                 }
             }
@@ -454,6 +458,7 @@ struct SegmentedNoteEditor: View {
         }
         .onDisappear {
             session.commitQuickNoteIfNeeded()
+            session.pruneEmptyChecklistItems(keeping: nil)
         }
         .alert("Quick note changed elsewhere", isPresented: Binding(
             get: { session.showsQuickNoteConflict },

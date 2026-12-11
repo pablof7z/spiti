@@ -586,8 +586,10 @@ struct InlinePropertiesPanel: View {
                 property: property,
                 keyColumnWidth: effectiveKeyColumnWidth,
                 isReadOnly: isReadOnly,
-                onSave: { newValue in
-                    apply(.save(key: property.key, value: newValue, renaming: property.key))
+                onSave: { newKey, newValue in
+                    let trimmedKey = newKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let effectiveKey = trimmedKey.isEmpty ? property.key : trimmedKey
+                    apply(.save(key: effectiveKey, value: newValue, renaming: property.key))
                 },
                 onDelete: {
                     apply(.remove(key: property.key))
@@ -611,7 +613,14 @@ struct InlinePropertiesPanel: View {
 
     private func dueRow(_ document: NoteDocument) -> some View {
         let canDelete = !isReadOnly && document.canEditDueDate
-        let keyLabel = propertyKeyLabel(title: "Due")
+        let keyLabel = EditablePropertyKeyLabel(
+            title: "Due",
+            isReadOnly: !canDelete,
+            onRename: { newKey in
+                guard let currentDue = document.dueDate else { return }
+                apply(.save(key: newKey, value: NoteDocument.formatISODate(currentDue), renaming: "due"))
+            }
+        )
         let valueControl = Group {
             if !document.canEditDueDate {
                 Text("Preserved")
@@ -650,7 +659,14 @@ struct InlinePropertiesPanel: View {
 
     private func calendarDateRow(_ document: NoteDocument) -> some View {
         let canDelete = !isReadOnly && document.canEditCalendarDate
-        let keyLabel = propertyKeyLabel(title: "Date")
+        let keyLabel = EditablePropertyKeyLabel(
+            title: "Date",
+            isReadOnly: !canDelete,
+            onRename: { newKey in
+                guard let currentDate = document.calendarDate else { return }
+                apply(.save(key: newKey, value: NoteDocument.formatISODate(currentDate), renaming: "date"))
+            }
+        )
         let valueControl = Group {
             if !document.canEditCalendarDate {
                 Text("Preserved")
@@ -1272,23 +1288,80 @@ struct InlinePropertiesPanel: View {
     }
 }
 
+private struct EditablePropertyKeyLabel: View {
+    let title: String
+    let isReadOnly: Bool
+    let onRename: (String) -> Void
+
+    @State private var draft: String
+    @FocusState private var isFocused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(title: String, isReadOnly: Bool, onRename: @escaping (String) -> Void) {
+        self.title = title
+        self.isReadOnly = isReadOnly
+        self.onRename = onRename
+        _draft = State(initialValue: title)
+    }
+
+    var body: some View {
+        if isReadOnly {
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(HighContrastTint.secondaryText)
+                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+        } else {
+            TextField("Property", text: $draft)
+                .font(.subheadline)
+                .foregroundStyle(HighContrastTint.secondaryText)
+                .focused($isFocused)
+                .submitLabel(.done)
+                .onSubmit { commit() }
+                .onChange(of: isFocused) { _, focused in
+                    if !focused { commit() }
+                }
+                .onChange(of: title) { _, external in
+                    if !isFocused && draft != external {
+                        draft = external
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+        }
+    }
+
+    private func commit() {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            draft = title
+            return
+        }
+        if trimmed.caseInsensitiveCompare(title) != .orderedSame {
+            onRename(trimmed)
+        }
+    }
+}
+
 private struct InlineCustomPropertyRow: View {
     let property: NoteDocument.Property
     let keyColumnWidth: CGFloat
     let isReadOnly: Bool
-    let onSave: (String) -> Void
+    let onSave: (String, String) -> Void
     let onDelete: () -> Void
 
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var draftKey: String
     @State private var draftValue: String
     @State private var isFocused = false
+    @FocusState private var isKeyFocused: Bool
 
     init(
         property: NoteDocument.Property,
         keyColumnWidth: CGFloat,
         isReadOnly: Bool,
-        onSave: @escaping (String) -> Void,
+        onSave: @escaping (String, String) -> Void,
         onDelete: @escaping () -> Void
     ) {
         self.property = property
@@ -1296,6 +1369,7 @@ private struct InlineCustomPropertyRow: View {
         self.isReadOnly = isReadOnly
         self.onSave = onSave
         self.onDelete = onDelete
+        _draftKey = State(initialValue: property.key)
         _draftValue = State(initialValue: property.value)
     }
 
@@ -1311,12 +1385,33 @@ private struct InlineCustomPropertyRow: View {
     }
 
     var body: some View {
-        let keyLabel = Text(displayKey)
-            .font(.subheadline)
-            .foregroundStyle(HighContrastTint.secondaryText)
-            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+        let keyLabel = Group {
+            if isReadOnly {
+                Text(displayKey)
+                    .font(.subheadline)
+                    .foregroundStyle(HighContrastTint.secondaryText)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+            } else {
+                TextField("Property", text: $draftKey)
+                    .font(.subheadline)
+                    .foregroundStyle(HighContrastTint.secondaryText)
+                    .focused($isKeyFocused)
+                    .submitLabel(.done)
+                    .onSubmit { commitIfChanged() }
+                    .onChange(of: isKeyFocused) { _, focused in
+                        if !focused { commitIfChanged() }
+                    }
+                    .onChange(of: property.key) { _, external in
+                        if !isKeyFocused && draftKey != external {
+                            draftKey = external
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+                    .accessibilityIdentifier("property-key-\(property.id)")
+            }
+        }
 
         let valueArea = Group {
             if isReadOnly {
@@ -1504,9 +1599,11 @@ private struct InlineCustomPropertyRow: View {
     }
 
     private func commitIfChanged() {
-        let trimmed = draftValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed != property.value {
-            onSave(trimmed)
+        let trimmedKey = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveKey = trimmedKey.isEmpty ? property.key : trimmedKey
+        let trimmedValue = draftValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if effectiveKey != property.key || trimmedValue != property.value {
+            onSave(effectiveKey, trimmedValue)
         }
     }
 }

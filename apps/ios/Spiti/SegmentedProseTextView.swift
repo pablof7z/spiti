@@ -224,6 +224,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.backgroundColor = .clear
         tv.textContainerInset = UIEdgeInsets(top: 2, left: 4, bottom: 2, right: 4)
         tv.font = .preferredFont(forTextStyle: .body)
+        tv.textColor = .label
         tv.adjustsFontForContentSizeCategory = true
         tv.tintColor = accentUIColor
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -909,7 +910,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     output.addAttribute(.segmentedSourcePrefix, value: prefix, range: NSRange(location: start, length: output.length - start))
                 }
                 if idx < lines.count - 1 {
-                    output.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont]))
+                    output.append(NSAttributedString(string: "\n", attributes: [
+                        .font: bodyFont,
+                        .foregroundColor: UIColor.label
+                    ]))
                 }
             }
 

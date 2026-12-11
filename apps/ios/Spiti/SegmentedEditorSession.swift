@@ -121,6 +121,7 @@ final class SegmentedEditorSession {
 
     func dismissEditing() {
         commitQuickNoteIfNeeded()
+        pruneEmptyChecklistItems(keeping: nil)
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
             focusedItemID = nil
             focusedProseID = nil
@@ -129,6 +130,61 @@ final class SegmentedEditorSession {
         onRequestActiveField?(nil)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         onDismissKeyboard?()
+    }
+
+    func pruneEmptyChecklistItems(keeping keptItemID: UUID? = nil) {
+        guard isEditable else { return }
+        var changed = false
+        var idx = parsed.blocks.count - 1
+        while idx >= 0 {
+            if case .checklist(let id, var items) = parsed.blocks[idx] {
+                let beforeCount = items.count
+                items.removeAll { item in
+                    item.id != keptItemID
+                        && item.linkTarget == nil
+                        && item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+                if items.count != beforeCount {
+                    changed = true
+                    if items.isEmpty {
+                        parsed.blocks.remove(at: idx)
+                    } else {
+                        parsed.blocks[idx] = .checklist(id: id, items: items)
+                    }
+                }
+            }
+            idx -= 1
+        }
+        if changed {
+            persist()
+        }
+    }
+
+    func assignMentionedMember(_ member: HouseholdMember, blockIndex: Int, itemID: UUID) {
+        guard isEditable,
+              let store,
+              let roster = store.roster,
+              blockIndex < parsed.blocks.count,
+              case .checklist(_, let items) = parsed.blocks[blockIndex],
+              let item = items.first(where: { $0.id == itemID }) else { return }
+
+        let currentTitle = displayTitle(for: item)
+        let stripped = currentTitle
+            .replacingOccurrences(of: #"(?:^|\s)@[^\s@#]*$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if stripped != currentTitle {
+            updateItemTitle(blockIndex: blockIndex, itemID: itemID, newTitle: stripped)
+        }
+        guard !stripped.isEmpty else { return }
+        let ref = member.reference(in: roster)
+        guard let childPath = ensureLinkedChildPath(blockIndex: blockIndex, itemID: itemID, assignedToReference: ref),
+              store.exists(childPath) else { return }
+        let currentSource = store.text(for: childPath)
+        if let updated = try? NoteDocument(currentSource).settingPerson(.assignedTo, reference: ref),
+           updated != currentSource {
+            store.edit(childPath, text: updated)
+        }
     }
 
     // MARK: - Frontmatter-Only Metadata & Single-Source-of-Truth Title Sync
@@ -317,6 +373,7 @@ final class SegmentedEditorSession {
     func activateChecklistFocus(itemID: UUID, proxy: ScrollViewProxy) {
         if focusedItemID != itemID {
             commitQuickNoteIfNeeded()
+            pruneEmptyChecklistItems(keeping: itemID)
         }
         if showsProperties {
             withAnimation(.easeOut(duration: 0.2)) {
@@ -584,6 +641,17 @@ final class SegmentedEditorSession {
         } else if focusedProseID != nil {
             proseAction = .convertLineToChecklist
         } else {
+            // Reuse trailing empty checklist item instead of stacking blank rows
+            if case .checklist(_, let items) = parsed.blocks.last,
+               let existingEmpty = items.last,
+               existingEmpty.linkTarget == nil,
+               existingEmpty.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                focusedItemID = existingEmpty.id
+                quickNoteDraft = ""
+                onRequestActiveField?(.checklistItem(existingEmpty.id))
+                itemFocusTokens[existingEmpty.id, default: 0] += 1
+                return
+            }
             let newItem = SegmentedChecklistItem(isChecked: false, title: "")
             withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                 if case .checklist(let id, var items) = parsed.blocks.last {
@@ -834,6 +902,17 @@ final class SegmentedEditorSession {
     }
 
     func appendNewItem(blockIndex: Int) {
+        if blockIndex < parsed.blocks.count,
+           case .checklist(_, let items) = parsed.blocks[blockIndex],
+           let existingEmpty = items.last,
+           existingEmpty.linkTarget == nil,
+           existingEmpty.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            focusedItemID = existingEmpty.id
+            quickNoteDraft = ""
+            itemFocusTokens[existingEmpty.id, default: 0] += 1
+            onRequestActiveField?(.checklistItem(existingEmpty.id))
+            return
+        }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let newItem = SegmentedChecklistItem(isChecked: false, title: "")
         withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {

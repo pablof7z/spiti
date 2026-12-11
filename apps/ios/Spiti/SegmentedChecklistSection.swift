@@ -33,6 +33,7 @@ struct SegmentedChecklistSection: View {
     let onToolbarInsertPhoto: () -> Void
     let onToolbarDismiss: () -> Void
     let onSetDueDate: (UUID, Date?) -> Void
+    let onSelectMention: (UUID, HouseholdMember) -> Void
     let onIndent: (UUID, Int) -> Void
     let onReorder: (UUID, UUID) -> Void
     let onDelete: (UUID) -> Void
@@ -53,6 +54,7 @@ struct SegmentedChecklistSection: View {
                     displayTitle: title,
                     dueDate: due,
                     assignedMember: assignedMember,
+                    rosterMembers: store.roster?.members ?? [],
                     preview: preview,
                     accent: accent,
                     isEditable: isEditable,
@@ -78,6 +80,7 @@ struct SegmentedChecklistSection: View {
                     onToolbarInsertPhoto: onToolbarInsertPhoto,
                     onToolbarDismiss: onToolbarDismiss,
                     onSetDueDate: { onSetDueDate(item.id, $0) },
+                    onSelectMention: { onSelectMention(item.id, $0) },
                     onIndent: { onIndent(item.id, $0) },
                     onOpenItemPage: { onOpenItemPage(item.id) }
                 )
@@ -176,6 +179,7 @@ private struct SegmentedChecklistRow: View {
     let displayTitle: String
     let dueDate: Date?
     let assignedMember: String?
+    let rosterMembers: [HouseholdMember]
     let preview: String?
     let accent: Color
     let isEditable: Bool
@@ -199,6 +203,7 @@ private struct SegmentedChecklistRow: View {
     let onToolbarInsertPhoto: () -> Void
     let onToolbarDismiss: () -> Void
     let onSetDueDate: (Date?) -> Void
+    let onSelectMention: (HouseholdMember) -> Void
     let onIndent: (Int) -> Void
     let onOpenItemPage: () -> Void
 
@@ -221,6 +226,17 @@ private struct SegmentedChecklistRow: View {
         guard let dueDate else { return false }
         let cal = Calendar.current
         return cal.isDateInToday(dueDate) || dueDate < cal.startOfDay(for: Date())
+    }
+
+    private var matchingMentionMembers: [HouseholdMember] {
+        guard isFocused, !rosterMembers.isEmpty else { return [] }
+        let ns = displayTitle as NSString
+        guard let regex = try? NSRegularExpression(pattern: #"(?:^|\s)@([^\s@#]*)$"#),
+              let match = regex.firstMatch(in: displayTitle, range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges >= 2 else { return [] }
+        let query = ns.substring(with: match.range(at: 1)).lowercased()
+        if query.isEmpty { return rosterMembers }
+        return rosterMembers.filter { $0.name.lowercased().contains(query) }
     }
 
     var body: some View {
@@ -275,6 +291,28 @@ private struct SegmentedChecklistRow: View {
                     }
 
                     if isFocused {
+                        if !matchingMentionMembers.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(matchingMentionMembers) { member in
+                                        Button {
+                                            UISelectionFeedbackGenerator().selectionChanged()
+                                            onSelectMention(member)
+                                        } label: {
+                                            Label(member.name, systemImage: "person.circle.fill")
+                                                .font(.caption.weight(.medium))
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 5)
+                                                .background(accent.opacity(0.14), in: Capsule())
+                                                .foregroundStyle(accent)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.top, 2)
+                            }
+                        }
+
                         TextField("Add Note", text: $quickNoteDraft)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -700,7 +738,29 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
         }
 
         @objc func textDidChange(_ textField: UITextField) {
-            parent.text = textField.text ?? ""
+            let current = textField.text ?? ""
+            parent.text = current
+            guard textField.markedTextRange == nil else { return }
+            let sel = textField.selectedTextRange
+            let font = UIFont.preferredFont(forTextStyle: .body)
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: parent.isChecked ? UIColor.secondaryLabel : UIColor.label
+            ]
+            if parent.isChecked {
+                attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                attrs[.strikethroughColor] = UIColor.secondaryLabel
+            }
+            let styled = NSMutableAttributedString(string: current, attributes: attrs)
+            if !parent.isChecked {
+                for span in WorkspaceHashtags.spans(in: current) {
+                    styled.addAttribute(.foregroundColor, value: HashtagColor.foreground(for: span.tag), range: span.range)
+                }
+            }
+            textField.attributedText = styled
+            if let sel {
+                textField.selectedTextRange = sel
+            }
         }
 
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {

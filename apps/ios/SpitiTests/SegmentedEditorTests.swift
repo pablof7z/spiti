@@ -407,4 +407,25 @@ final class SegmentedEditorTests: XCTestCase {
         coord.textViewDidChange(tv)
         XCTAssertEqual(getMD(), original)
     }
+
+    func testNewlineSeparatorPreservesDynamicLabelColorForDarkMode() {
+        let (tv, _, _) = makeProseHarness(initialMarkdown: "Line one\nLine two")
+        let attr = tv.attributedText!
+        let nlRange = (attr.string as NSString).range(of: "\n")
+        XCTAssertNotEqual(nlRange.location, NSNotFound)
+        let color = attr.attribute(.foregroundColor, at: nlRange.location, effectiveRange: nil) as? UIColor
+        XCTAssertEqual(color, UIColor.label)
+    }
+
+    func testPruneEmptyChecklistItemsRemovesStackedBlankRows() {
+        let session = SegmentedEditorSession()
+        var saved = ""
+        session.onEdit = { _, updated in
+            saved = updated
+            return true
+        }
+        session.loadFromBody("# List\n\n- [ ] Real task\n- [ ] \n- [ ] \n- [ ] \n")
+        session.pruneEmptyChecklistItems(keeping: nil)
+        XCTAssertEqual(saved, "# List\n\n- [ ] Real task\n")
+    }
 }
