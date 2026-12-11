@@ -76,13 +76,13 @@ final class WorkspaceScopeTests: XCTestCase {
 
         let fallbackTitle = WorkspaceScope(rootPath: "projects/scratch-pad.md")
             .headerTitle(in: index, textForPath: { files[$0] ?? "" })
-        XCTAssertEqual(fallbackTitle.title, "scratch-pad.md")
-        XCTAssertTrue(fallbackTitle.isFilenameFallback)
+        XCTAssertEqual(fallbackTitle.title, "Scratch pad")
+        XCTAssertFalse(fallbackTitle.isFilenameFallback)
 
         let untitledJournalHeader = WorkspaceScope(rootPath: "Archive/Journal/2026-12-09.md")
             .headerTitle(in: index, textForPath: { files[$0] ?? "" })
-        XCTAssertEqual(untitledJournalHeader.title, "2026-12-09.md")
-        XCTAssertTrue(untitledJournalHeader.isFilenameFallback)
+        XCTAssertEqual(untitledJournalHeader.title, "2026-12-09")
+        XCTAssertFalse(untitledJournalHeader.isFilenameFallback)
         XCTAssertEqual(index.entry(forPath: "Archive/Journal/2026-12-09.md")?.title, "2026-12-09")
         XCTAssertEqual(
             index.todos.groups.first(where: { $0.pagePath == "Archive/Journal/2026-12-09.md" })?.title,

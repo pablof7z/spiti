@@ -49,10 +49,8 @@ struct WorkspaceScope: Equatable, Hashable {
         if !summary.isUntitled {
             return (summary.title, false)
         }
-        if index.entry(forPath: rootPath) == nil && WorkspacePath.isReadme(rootPath) {
-            return (WorkspacePath.displayName(for: rootPath), false)
-        }
-        return (WorkspacePath.fileName(for: rootPath), true)
+        let fallback = index.entry(forPath: rootPath)?.title ?? WorkspacePath.displayName(for: rootPath)
+        return (fallback, false)
     }
 
     func relativeBreadcrumb(for path: String, in index: WorkspaceIndex) -> String? {
