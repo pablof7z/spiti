@@ -862,6 +862,11 @@ struct WorkspaceDocumentScreen: View {
     @State private var draftBody: String
     @State private var pendingDraftSaveTask: Task<Void, Never>?
     @State private var focusTitleTrigger = 0
+    @State private var focusEditorTrigger = 0
+    @State private var pendingSelectionToken = 0
+    @State private var pendingSelectionRange: NSRange?
+    @State private var isEditingOnCompact: Bool
+    @State private var reconciledUnlinkedPath: String?
     @State private var isEditorFocused = false
     @State private var showsProperties = false
     @State private var showsIconEditor = false
@@ -933,6 +938,15 @@ struct WorkspaceDocumentScreen: View {
         _activePath = State(initialValue: isUnwrittenSubNote ? nil : path)
         _draftBody = State(initialValue: pendingSubNote?.initialBody ?? "")
         _showsProperties = State(initialValue: path.map { NoteDocument(store.text(for: $0)).isContact } ?? false)
+        _isEditingOnCompact = State(initialValue: autoFocus || path == nil || pendingSubNote != nil)
+    }
+
+    private var requiresExplicitEditMode: Bool {
+        #if targetEnvironment(macCatalyst)
+        false
+        #else
+        UIDevice.current.userInterfaceIdiom == .phone
+        #endif
     }
 
     private var canCapturePhotoWithCamera: Bool {
@@ -1022,25 +1036,50 @@ struct WorkspaceDocumentScreen: View {
         let titleText = navTitle(for: summary)
         let saveFailed = activePath.map { store.didFailSave($0) } ?? false
         let hasSavedDocument = activePath.map { store.exists($0) } ?? false
-        let suppressesRootCards = isRoot && EmbeddedWidgetParser.containsRecentWidget(in: document.body)
-        let directoryCards = (isOutlineMode || suppressesRootCards)
-            ? []
-            : (activePath.map { store.index.directoryCards(forDocumentPath: $0, excludingLinkedInBody: document.body) } ?? [])
+        let unlinkedForMissingFile: [WorkspaceEntrySummary] = {
+            guard let activePath,
+                  !hasSavedDocument,
+                  !saveFailed,
+                  !isOutlineMode,
+                  !isContact else {
+                return []
+            }
+            return store.index.directoryCards(forDocumentPath: activePath, excludingLinkedInBody: nil)
+        }()
+        let editorBody: String = {
+            if isOutlineMode { return outlineBuffer }
+            if let activePath, !unlinkedForMissingFile.isEmpty {
+                return NoteMarkdown.synthesizedDirectoryBody(
+                    forDocumentPath: activePath,
+                    descendants: unlinkedForMissingFile
+                )
+            }
+            return document.body
+        }()
+        let interactionMode: EditorInteractionMode = {
+            if isLocked && !isOutlineMode { return .locked }
+            if isOutlineMode || !requiresExplicitEditMode || isEditingOnCompact || isDraft {
+                return .editing
+            }
+            return .reading
+        }()
 
         BlockNoteEditor(
             path: effectivePath,
-            body: isOutlineMode ? outlineBuffer : document.body,
+            body: editorBody,
             mode: isOutlineMode ? .outline : .standard,
-            isReadOnly: isLocked && !isOutlineMode,
+            interactionMode: interactionMode,
             autoFocus: autoFocus && !isLocked,
             focusTitleTrigger: focusTitleTrigger,
+            focusEditorTrigger: focusEditorTrigger,
             assetRevisionTick: assetTick,
             pendingInsertToken: pendingInsertToken,
             pendingInsertText: pendingInsertText,
+            pendingSelectionToken: pendingSelectionToken,
+            pendingSelectionRange: pendingSelectionRange,
             liveMarkers: (isDraft || isOutlineMode || isLocked) ? [] : sync.liveMarkers,
             liveHighlights: (isDraft || isOutlineMode || isLocked) ? [] : sync.liveHighlights,
             localCollaboratorColor: CollaboratorColor.forName(store.displayName.isEmpty ? "Me" : store.displayName),
-            directoryCards: directoryCards,
             linkIcons: store.index.iconsByPath,
             linkedListNote: { store.index.checklistLinkedNote($0, from: effectivePath) },
             workspaceRevisionTick: store.revisionTick,
@@ -1115,11 +1154,16 @@ struct WorkspaceDocumentScreen: View {
                     showingPhotosPicker = true
                 }
             },
-            onOpenDirectoryCard: { targetPath in
-                onNavigate(.file(path: targetPath, autoFocus: false))
+            onDismissKeyboard: {
+                if requiresExplicitEditMode {
+                    isEditingOnCompact = false
+                }
             },
             onFocusChange: { focused in
                 isEditorFocused = focused
+                if focused && requiresExplicitEditMode && !isLocked && !isOutlineMode {
+                    isEditingOnCompact = true
+                }
                 if !focused && isDraft {
                     commitDraftIfReady(force: true)
                 }
@@ -1229,6 +1273,23 @@ struct WorkspaceDocumentScreen: View {
                     if !isDraft && !isLocked && !sync.collaborators.isEmpty {
                         peopleMenu
                     }
+                    if requiresExplicitEditMode && !isLocked && !isOutlineMode && !isDraft {
+                        if isEditingOnCompact {
+                            Button("Done") {
+                                isEditingOnCompact = false
+                            }
+                            .fontWeight(.semibold)
+                            .accessibilityIdentifier("note-edit-toggle")
+                        } else {
+                            Button {
+                                isEditingOnCompact = true
+                                focusEditorTrigger += 1
+                            } label: {
+                                Label("Edit", systemImage: "pencil")
+                            }
+                            .accessibilityIdentifier("note-edit-toggle")
+                        }
+                    }
                     if let path = activePath {
                         Menu {
                             #if DEBUG && targetEnvironment(simulator)
@@ -1312,11 +1373,10 @@ struct WorkspaceDocumentScreen: View {
                     }
                     if !isContact && !isDraft && !isLocked {
                         Button {
-                            onNavigate(.newDraft(directory: currentDirectory))
+                            addItemToLastList()
                         } label: {
-                            Label("New note", systemImage: "plus")
+                            Label("Add item", systemImage: "plus")
                         }
-                        .keyboardShortcut("n", modifiers: .command)
                         .accessibilityIdentifier("new-note-button")
                     }
                 }
@@ -1419,11 +1479,18 @@ struct WorkspaceDocumentScreen: View {
             }
         }
         .onAppear {
+            reconcileUnlinkedDescendants()
             if let activePath, !isLocked {
                 sync.showNote(activePath, editing: isEditorFocused)
             }
         }
+        .onChange(of: activePath) { _, newPath in
+            reconcileUnlinkedDescendants(for: newPath)
+        }
         .onChange(of: isLocked) { _, locked in
+            if locked {
+                isEditingOnCompact = false
+            }
             guard let activePath else { return }
             if locked {
                 sync.hideNote(activePath)
@@ -1432,6 +1499,10 @@ struct WorkspaceDocumentScreen: View {
             }
         }
         .onDisappear {
+            reconciledUnlinkedPath = nil
+            if requiresExplicitEditMode && !isOutlineMode {
+                isEditingOnCompact = false
+            }
             pendingDraftSaveTask?.cancel()
             if isOutlineMode && hasOutlineChanges {
                 commitOutline(forceOverwriteConflicts: false, silentOnDisappear: true)
@@ -1458,6 +1529,73 @@ struct WorkspaceDocumentScreen: View {
         .sensoryFeedback(.error, trigger: saveErrorTrigger)
         .sensoryFeedback(.success, trigger: saveRecoveredTrigger)
         .sensoryFeedback(.success, trigger: outlineCommitSuccessTrigger)
+    }
+
+    private func reconcileUnlinkedDescendants(for path: String? = nil) {
+        let targetPath = path ?? activePath
+        guard let targetPath,
+              reconciledUnlinkedPath != targetPath,
+              store.exists(targetPath),
+              !store.didFailSave(targetPath),
+              !isOutlineMode else {
+            return
+        }
+        let doc = NoteDocument(store.text(for: targetPath))
+        guard !doc.isLocked, !doc.isContact else { return }
+        let suppressesRootCards = isRoot && EmbeddedWidgetParser.containsRecentWidget(in: doc.body)
+        guard !suppressesRootCards else { return }
+
+        reconciledUnlinkedPath = targetPath
+        let unlinked = store.index.directoryCards(forDocumentPath: targetPath, excludingLinkedInBody: doc.body)
+        guard !unlinked.isEmpty else { return }
+
+        let links = unlinked.map { NoteMarkdown.directoryLinkItem(from: targetPath, entry: $0) }
+        let result = NoteMarkdown.appendItems(links, toLastListIn: doc.body)
+        let updatedSource = doc.replacingBody(with: result.markdown)
+        if updatedSource != store.text(for: targetPath) {
+            store.edit(targetPath, text: updatedSource)
+        }
+    }
+
+    private func addItemToLastList() {
+        guard !isContact, !isDraft, !isOutlineMode else { return }
+        let targetPath = activePath ?? initialPath ?? WorkspacePath.rootReadme
+        let currentText = store.text(for: targetPath)
+        let existingDoc = NoteDocument(currentText)
+        guard !existingDoc.isLocked else { return }
+
+        let baseBody: String
+        let hadSavedOrDraft = store.exists(targetPath) || store.didFailSave(targetPath)
+        if hadSavedOrDraft {
+            baseBody = existingDoc.body
+        } else {
+            let unlinked = store.index.directoryCards(forDocumentPath: targetPath, excludingLinkedInBody: nil)
+            if !unlinked.isEmpty {
+                baseBody = NoteMarkdown.synthesizedDirectoryBody(
+                    forDocumentPath: targetPath,
+                    descendants: unlinked
+                )
+            } else if targetPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+                baseBody = ""
+            } else {
+                baseBody = "# \(WorkspacePath.displayName(for: targetPath))"
+            }
+        }
+
+        let result = NoteMarkdown.appendItems([""], toLastListIn: baseBody, defaultKind: .bullet)
+        let updatedSource = hadSavedOrDraft ? existingDoc.replacingBody(with: result.markdown) : result.markdown
+        if updatedSource != currentText {
+            if hadSavedOrDraft {
+                sync.recordLocalBodyEdit(from: existingDoc.body, to: result.markdown, for: targetPath)
+            }
+            store.edit(targetPath, text: updatedSource)
+        }
+        activePath = targetPath
+        if requiresExplicitEditMode {
+            isEditingOnCompact = true
+        }
+        pendingSelectionRange = result.selection
+        pendingSelectionToken += 1
     }
 
     private func enterOutlineMode(for path: String) {
@@ -1574,6 +1712,9 @@ struct WorkspaceDocumentScreen: View {
     }
 
     private func insertSnippet(_ snippet: String) {
+        if requiresExplicitEditMode {
+            isEditingOnCompact = true
+        }
         pendingInsertText = snippet
         pendingInsertToken += 1
     }
@@ -1608,6 +1749,9 @@ struct WorkspaceDocumentScreen: View {
             guard !content.isEmpty, content != prefilledTitle else { return }
             let target = store.proposedSubNotePath(for: pendingSubNote)
             activePath = target
+            if requiresExplicitEditMode {
+                isEditingOnCompact = true
+            }
             store.promotePendingSubNote(
                 parentPath: pendingSubNote.parentPath,
                 block: pendingSubNote.block,
@@ -1668,6 +1812,9 @@ struct WorkspaceDocumentScreen: View {
             store.edit(created, text: current)
         }
         activePath = created
+        if requiresExplicitEditMode {
+            isEditingOnCompact = true
+        }
         sync.showNote(created, editing: isEditorFocused)
         onDraftCommitted?(created)
     }

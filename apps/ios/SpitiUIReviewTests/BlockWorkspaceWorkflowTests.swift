@@ -16,6 +16,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertFalse(addItem.exists)
         packingList.tap()
         let editor = app.textViews["Note text"]
+        let editToggle = app.buttons["note-edit-toggle"]
+        if editToggle.waitForExistence(timeout: 2) {
+            XCTAssertFalse(addItem.exists)
+            editToggle.tap()
+        }
         XCTAssertTrue(addItem.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(addItem.label, "Add checklist item")
         let tabBar = app.tabBars.firstMatch
@@ -41,6 +46,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         }
         XCTAssertTrue(packingList.waitForExistence(timeout: 5))
         packingList.tap()
+        if editToggle.waitForExistence(timeout: 2) {
+            editToggle.tap()
+        }
         XCTAssertTrue(addItem.waitForExistence(timeout: 5))
         XCTAssertTrue((editor.value as? String)?.contains("\n- [ ] Pack a raincoat") == true)
 
@@ -650,6 +658,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         openNotesTab(app)
 
         if let text = environment["NOTES_PEER_REVIEW_WRITE"] {
+            let editToggle = app.buttons["note-edit-toggle"]
+            if editToggle.waitForExistence(timeout: 2) {
+                editToggle.tap()
+            }
             let editor = app.textViews.firstMatch
             XCTAssertTrue(editor.waitForExistence(timeout: 5))
             editor.tap()
@@ -838,12 +850,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         }
         capture("Checked Shampoo auto-sorted below Flight ticket", in: app)
 
-        // 3. Directory file card under README opens 3.md with inline photo + lightbox
-        let dirCard = app.buttons["directory-card-3.md"]
-        if !dirCard.isHittable { editor.swipeUp() }
-        XCTAssertTrue(dirCard.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts["Files in This Folder"].exists)
-        dirCard.tap()
+        // 3. Linked note opens 3.md with inline photo + lightbox (and unlocked pages open in reading mode on iPhone)
+        let linkedNote = app.links["Linked note"].firstMatch
+        XCTAssertTrue(linkedNote.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["directory-card-3.md"].exists)
+        linkedNote.tap()
         let inlinePhoto = app.buttons["inline-photo-card"].firstMatch
         XCTAssertTrue(inlinePhoto.waitForExistence(timeout: 5))
         capture("Note with inline rendered photo", in: app)
@@ -853,67 +864,58 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Full-screen photo lightbox", in: app)
         app.navigationBars["Kitchen renovation"].buttons["Done"].tap()
 
-        // 3b. Top-right [+] from leaf note 3.md creates a new file inside /3/ and shows it under 3.md
-        let leafNewNoteButton = app.buttons["new-note-button"]
-        XCTAssertTrue(leafNewNoteButton.waitForExistence(timeout: 5))
-        leafNewNoteButton.tap()
-        let leafBackBeforeSave = app.buttons["nav-back-button"]
-        XCTAssertTrue(leafBackBeforeSave.waitForExistence(timeout: 5))
-        XCTAssertEqual(leafBackBeforeSave.label, "Back")
-        let subDraftEditor = app.textViews["Note text"]
-        XCTAssertTrue(subDraftEditor.waitForExistence(timeout: 5))
+        // 3b. Top-right [+] adds an item to 3.md's last list and enters edit mode on iPhone
+        let leafAddItemButton = app.buttons["new-note-button"]
+        XCTAssertTrue(leafAddItemButton.waitForExistence(timeout: 5))
+        leafAddItemButton.tap()
+        let leafBack = app.buttons["nav-back-button"]
+        XCTAssertTrue(leafBack.waitForExistence(timeout: 5))
+        XCTAssertEqual(leafBack.label, "Back")
+        let subEditor = app.textViews["Note text"]
+        XCTAssertTrue(subEditor.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        subEditor.typeText("Sub Idea")
+        let subCaret = app.buttons["list-item-caret"]
+        XCTAssertTrue(subCaret.waitForExistence(timeout: 5))
+        subCaret.tap()
+        let subNoteEditor = app.textViews["Note text"]
+        XCTAssertTrue(subNoteEditor.waitForExistence(timeout: 5))
         if !app.keyboards.firstMatch.exists {
-            subDraftEditor.tap()
+            subNoteEditor.tap()
         }
-        subDraftEditor.typeText("Sub Idea\nNested under 3")
+        subNoteEditor.typeText("Nested under 3")
         XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.buttons["nav-back-button"].label, "Back")
         if app.buttons["Dismiss keyboard"].exists {
             app.buttons["Dismiss keyboard"].tap()
         }
         capture("New file from leaf note saved in companion directory 3/sub-idea.md", in: app)
         app.buttons["nav-back-button"].tap()
-        let subCard = app.buttons["directory-card-3/sub-idea.md"]
-        if !subCard.isHittable { app.textViews["Note text"].swipeUp() }
-        XCTAssertTrue(subCard.waitForExistence(timeout: 5))
-        capture("Leaf note 3.md showing companion directory card", in: app)
+        XCTAssertTrue(app.links["Sub Idea"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["directory-card-3/sub-idea.md"].exists)
+        capture("Leaf note 3.md showing linked sub-note in list", in: app)
         app.buttons["nav-back-button"].tap()
 
-        // 4. Top-right [+] creates a new file in current directory and saves under sluggified title once typed
-        let newNoteButton = app.buttons["new-note-button"]
-        XCTAssertTrue(newNoteButton.waitForExistence(timeout: 5))
-        newNoteButton.tap()
-        let draftEditor = app.textViews["Note text"]
-        XCTAssertTrue(draftEditor.waitForExistence(timeout: 5))
-        if !app.keyboards.firstMatch.exists {
-            draftEditor.tap()
-        }
-        // Minimal keyboard bar has Photo button and NO Indent/Outdent/@
+        // 4. Top-right [+] on README appends a list item and exposes Heading + Photo buttons on keyboard bar
+        let addItemButton = app.buttons["new-note-button"]
+        XCTAssertTrue(addItemButton.waitForExistence(timeout: 5))
+        addItemButton.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["format-heading"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["keyboard-insert-photo"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Indent"].exists)
         XCTAssertFalse(app.buttons["Outdent"].exists)
         XCTAssertFalse(app.buttons["Mention"].exists)
-        draftEditor.typeText("Garden Plan\nBuy compost")
-        XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Buy compost"))
-            .firstMatch.waitForExistence(timeout: 5))
+        editor.typeText("Garden Plan")
         if app.buttons["Dismiss keyboard"].exists {
             app.buttons["Dismiss keyboard"].tap()
         }
-        capture("New file saved under sluggified title garden-plan", in: app)
-        app.buttons["nav-back-button"].tap()
+        capture("README after adding item via toolbar plus button", in: app)
 
         // 5. The caret opens a draft. Writing creates and links the child note.
-        if !app.links["Linked note"].firstMatch.isHittable { editor.swipeDown() }
-        let linkedLink = app.links["Linked note"].firstMatch
-        XCTAssertTrue(linkedLink.waitForExistence(timeout: 5))
-        // Place cursor at end of Linked note line and add `* item2`
-        let lineEnd = linkedLink.coordinate(withNormalizedOffset: CGVector(dx: 1.5, dy: 0.5))
-        lineEnd.tap()
-        if !app.keyboards.firstMatch.exists {
-            editor.tap()
-        }
-        editor.typeText("\nitem2")
+        let editToggle = app.buttons["note-edit-toggle"]
+        addItemButton.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        editor.typeText("item2")
         let caret = app.buttons["list-item-caret"]
         XCTAssertTrue(caret.waitForExistence(timeout: 5))
         capture("Focused list item showing far-right caret", in: app)
@@ -922,12 +924,15 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let childEditor = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "# item2")).firstMatch
         XCTAssertTrue(childEditor.waitForExistence(timeout: 5))
         app.buttons["nav-back-button"].tap()
+        let linkedLink = app.links["Linked note"].firstMatch
         XCTAssertTrue(linkedLink.waitForExistence(timeout: 5))
         XCTAssertFalse((editor.value as? String ?? "").contains("[item2]("))
         XCTAssertFalse(app.buttons["directory-card-item2.md"].exists)
 
         // Refocus the untouched item and open the same draft again.
-        linkedLink.coordinate(withNormalizedOffset: CGVector(dx: 1.5, dy: 1.5)).tap()
+        if editToggle.waitForExistence(timeout: 2), editToggle.label == "Edit" {
+            editToggle.tap()
+        }
         XCTAssertTrue(caret.waitForExistence(timeout: 5))
         XCTAssertEqual(caret.label, "Open item2")
         caret.tap()
@@ -950,7 +955,12 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         }
         capture("Nested draft with back button and first-path subtitle", in: app)
         try audit(app)
-        if !app.keyboards.firstMatch.exists { nestedEditor.tap() }
+        if editToggle.waitForExistence(timeout: 2), editToggle.label == "Edit" {
+            editToggle.tap()
+        }
+        if !app.keyboards.firstMatch.exists {
+            nestedEditor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).tap()
+        }
         nestedEditor.typeText("Nested content")
         app.buttons["nav-back-button"].tap()
         XCTAssertTrue(app.links["item 2 a"].waitForExistence(timeout: 5))
@@ -971,32 +981,29 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
         app.launch()
 
-        // Open Something else from Notes root, then create a second sibling Child 2 beside Child 1
+        // Open Something else from reconciled list link in Notes root, then create sibling Child 2 beside Child 1
         openNotesTab(app)
-        let somethingCard = app.buttons["directory-card-something-else.md"]
-        for _ in 0..<4 where !somethingCard.isHittable {
-            app.textViews["Note text"].swipeUp()
-        }
-        XCTAssertTrue(somethingCard.waitForExistence(timeout: 8))
-        somethingCard.tap()
+        let somethingLink = app.links["Something else"].firstMatch
+        XCTAssertTrue(somethingLink.waitForExistence(timeout: 8), app.debugDescription)
+        somethingLink.tap()
 
         XCTAssertEqual(app.buttons["nav-back-button"].label, "Back")
         let addSubNote = app.buttons["new-note-button"]
-        if addSubNote.waitForExistence(timeout: 3) {
-            addSubNote.tap()
-        } else {
-            let moreButton = app.navigationBars.buttons["More"].firstMatch
-            XCTAssertTrue(moreButton.waitForExistence(timeout: 5))
-            moreButton.tap()
-            let newNoteMenuItem = app.buttons["New note"].firstMatch
-            XCTAssertTrue(newNoteMenuItem.waitForExistence(timeout: 5))
-            newNoteMenuItem.tap()
-        }
+        XCTAssertTrue(addSubNote.waitForExistence(timeout: 5))
+        addSubNote.tap()
+
+        let parentEditor = app.textViews["Note text"]
+        XCTAssertTrue(parentEditor.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        parentEditor.typeText("Child 2")
+        let childCaret = app.buttons["list-item-caret"]
+        XCTAssertTrue(childCaret.waitForExistence(timeout: 5))
+        childCaret.tap()
 
         let draftEditor = app.textViews["Note text"]
         XCTAssertTrue(draftEditor.waitForExistence(timeout: 5))
         if !app.keyboards.firstMatch.exists { draftEditor.tap() }
-        draftEditor.typeText("Child 2\nSecond sibling under Something else")
+        draftEditor.typeText("Second sibling under Something else")
         XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
         if app.buttons["Dismiss keyboard"].exists {
             app.buttons["Dismiss keyboard"].tap()
@@ -1056,6 +1063,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launch()
 
         openNotesTab(app)
+        let editToggle = app.buttons["note-edit-toggle"]
+        if editToggle.waitForExistence(timeout: 2), editToggle.label == "Edit" {
+            editToggle.tap()
+        }
         let editor = app.textViews.firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         editor.tap()
@@ -1218,6 +1229,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         // 3. Write a note inside the created group
         openNotesTab(app)
+        let editToggle = app.buttons["note-edit-toggle"]
+        if editToggle.waitForExistence(timeout: 2), editToggle.label == "Edit" {
+            editToggle.tap()
+        }
         let editor = app.textViews["Note text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         editor.tap()
@@ -1612,33 +1627,20 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launch()
 
         openNotesTab(app)
-        let familyCard = app.buttons["directory-card-family.md"]
-        XCTAssertTrue(scrollToFind(familyCard, in: app, maxSwipes: 4))
-        XCTAssertTrue(familyCard.label.contains("Buy a white dress for the play."), familyCard.label)
-        XCTAssertFalse(familyCard.label.contains("]("), familyCard.label)
-        XCTAssertFalse(familyCard.label.contains("["), familyCard.label)
+        let editor = app.textViews["Note text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["directory-card-family.md"].exists)
+        XCTAssertFalse(app.buttons["directory-card-move-to-platy-gialos.md"].exists)
+        XCTAssertTrue(app.links["Deliveries and errands"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.links["Family"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.links["Move to Platy Gialos"].firstMatch.waitForExistence(timeout: 5))
 
-        let moveCard = app.buttons["directory-card-move-to-platy-gialos.md"]
-        XCTAssertTrue(scrollToFind(moveCard, in: app, maxSwipes: 4))
-        XCTAssertTrue(moveCard.label.contains("Pantelis offered to help with the van."), moveCard.label)
-        XCTAssertTrue(moveCard.label.contains("January 15, 2027"), moveCard.label)
-        XCTAssertFalse(moveCard.label.contains("]("), moveCard.label)
-        XCTAssertFalse(moveCard.label.contains("**"), moveCard.label)
-
-        let errandsCard = app.buttons["directory-card-deliveries-and-errands.md"]
-        XCTAssertTrue(scrollToFind(errandsCard, in: app, maxSwipes: 6))
-        XCTAssertTrue(errandsCard.label.contains("Ask Eleni about package at Post Office"), errandsCard.label)
-        XCTAssertTrue(errandsCard.label.contains("See Pantelis for gate code"), errandsCard.label)
-        XCTAssertFalse(errandsCard.label.contains("]("), errandsCard.label)
-        XCTAssertFalse(errandsCard.label.contains("`"), errandsCard.label)
-        XCTAssertFalse(errandsCard.label.contains(".md"), errandsCard.label)
-
-        capture("Directory file cards with clean Markdown previews", in: app)
+        capture("Unlinked descendants reconciled into README bullet list", in: app)
         try audit(app)
 
         // Verify Search recent rows also show clean previews without raw markdown syntax
         openSearchTab(app)
-        XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
         let searchMoveRow = app.buttons.containing(.staticText, identifier: "Move to Platy Gialos").firstMatch
         XCTAssertTrue(scrollToFind(searchMoveRow, in: app, maxSwipes: 4))
         XCTAssertTrue(searchMoveRow.label.contains("Pantelis offered to help with the van."), searchMoveRow.label)
@@ -1664,14 +1666,20 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let noteEditor = app.textViews["Note text"]
         XCTAssertTrue(noteEditor.waitForExistence(timeout: 10))
 
-        // Create a clean dedicated note ("Path 1") so Outline Mode exercises Pablo's exact workflow cleanly
+        // Create a clean dedicated note ("Path 1") via [+] list item + caret promotion so Outline Mode exercises Pablo's workflow cleanly
         let addNote = app.buttons["new-note-button"]
         XCTAssertTrue(addNote.waitForExistence(timeout: 5))
         addNote.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        noteEditor.typeText("Path 1")
+        let path1Caret = app.buttons["list-item-caret"]
+        XCTAssertTrue(path1Caret.waitForExistence(timeout: 5))
+        path1Caret.tap()
+
         let draftEditor = app.textViews["Note text"]
         XCTAssertTrue(draftEditor.waitForExistence(timeout: 5))
         if !app.keyboards.firstMatch.exists { draftEditor.tap() }
-        draftEditor.typeText("# Path 1\n\nThis is a list of things\n")
+        draftEditor.typeText("\nThis is a list of things\n")
         if app.buttons["Dismiss keyboard"].exists {
             app.buttons["Dismiss keyboard"].tap()
         }
@@ -1909,20 +1917,18 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let rootEditor = app.textViews["Note text"]
         XCTAssertTrue(rootEditor.waitForExistence(timeout: 10))
         let linkedNote = app.links["Linked note"].firstMatch
-        if linkedNote.waitForExistence(timeout: 5) {
-            linkedNote.tap()
-        } else {
-            let dirCard = app.buttons["directory-card-3.md"]
-            if !dirCard.isHittable { rootEditor.swipeUp() }
-            XCTAssertTrue(dirCard.waitForExistence(timeout: 5))
-            dirCard.tap()
-        }
+        XCTAssertTrue(linkedNote.waitForExistence(timeout: 5))
+        linkedNote.tap()
 
         let inlinePhoto = app.buttons["inline-photo-card"].firstMatch
         XCTAssertTrue(inlinePhoto.waitForExistence(timeout: 5))
         capture("Backspace review - photo before delete", in: app)
 
-        // Focus editor at the end (below the photo) and press Backspace: the photo block must disappear cleanly.
+        // Enter edit mode on iPhone, focus below the photo, and press Backspace: the photo block must disappear cleanly.
+        let editToggle = app.buttons["note-edit-toggle"]
+        if editToggle.waitForExistence(timeout: 2), editToggle.label == "Edit" {
+            editToggle.tap()
+        }
         let noteEditor = app.textViews["Note text"]
         XCTAssertTrue(noteEditor.waitForExistence(timeout: 5))
         let tabBar = app.tabBars.firstMatch
@@ -1947,18 +1953,23 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         }
         try audit(app)
 
-        // 2. Create a new note and test backspacing across a Markdown link and bold text.
+        // 2. Create a new note via [+] + caret and test backspacing across a Markdown link and bold text.
         app.buttons["nav-back-button"].tap()
         let newNoteButton = app.buttons["new-note-button"]
         XCTAssertTrue(newNoteButton.waitForExistence(timeout: 5))
         newNoteButton.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        rootEditor.typeText("Check")
+        let checkCaret = app.buttons["list-item-caret"]
+        XCTAssertTrue(checkCaret.waitForExistence(timeout: 5))
+        checkCaret.tap()
 
         let draftEditor = app.textViews["Note text"]
         XCTAssertTrue(draftEditor.waitForExistence(timeout: 5))
         if !app.keyboards.firstMatch.waitForExistence(timeout: 3) {
             draftEditor.tap()
         }
-        draftEditor.typeText("Check\n- [Family](family.md) ok")
+        draftEditor.typeText("\n- [Family](family.md) ok")
         // Delete " ok" (3 backspaces) + 1 backspace into the link label -> "Famil" (link intact, never broken `)`).
         draftEditor.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4))
         let afterLinkCharDelete = draftEditor.value as? String ?? ""

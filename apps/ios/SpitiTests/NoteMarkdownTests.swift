@@ -525,7 +525,6 @@ final class NoteMarkdownTests: XCTestCase {
             liveMarkers: [],
             liveHighlights: [],
             localCollaboratorColor: .systemRed,
-            directoryCards: [],
             linkIcons: [:],
             imageProvider: { _ in nil },
             onEdit: { editedBody = $0 },
@@ -534,7 +533,6 @@ final class NoteMarkdownTests: XCTestCase {
             onOpenTag: { _ in },
             onTapImage: { _, _ in },
             onInsertPhoto: {},
-            onOpenDirectoryCard: { _ in },
             onFocusChange: { _ in },
             onSelectionChange: { _ in }
         )
@@ -580,7 +578,6 @@ final class NoteMarkdownTests: XCTestCase {
             liveMarkers: [],
             liveHighlights: [],
             localCollaboratorColor: .systemRed,
-            directoryCards: [],
             linkIcons: [:],
             imageProvider: { _ in nil },
             onEdit: { _ in },
@@ -589,7 +586,6 @@ final class NoteMarkdownTests: XCTestCase {
             onOpenTag: { _ in },
             onTapImage: { _, _ in },
             onInsertPhoto: {},
-            onOpenDirectoryCard: { _ in },
             onFocusChange: { _ in },
             onSelectionChange: { _ in }
         )
@@ -658,7 +654,6 @@ final class NoteMarkdownTests: XCTestCase {
             liveMarkers: [],
             liveHighlights: [],
             localCollaboratorColor: .systemRed,
-            directoryCards: [],
             linkIcons: [:],
             imageProvider: { _ in nil },
             onEdit: { _ in },
@@ -667,7 +662,6 @@ final class NoteMarkdownTests: XCTestCase {
             onOpenTag: { _ in },
             onTapImage: { _, _ in },
             onInsertPhoto: {},
-            onOpenDirectoryCard: { _ in },
             onFocusChange: { _ in },
             onSelectionChange: { _ in }
         )
@@ -721,7 +715,6 @@ final class NoteMarkdownTests: XCTestCase {
                 liveMarkers: [],
                 liveHighlights: [],
                 localCollaboratorColor: .systemRed,
-                directoryCards: [],
                 linkIcons: [:],
                 pageIcon: "🗂️",
                 imageProvider: { _ in nil },
@@ -731,7 +724,6 @@ final class NoteMarkdownTests: XCTestCase {
                 onOpenTag: { _ in },
                 onTapImage: { _, _ in },
                 onInsertPhoto: {},
-                onOpenDirectoryCard: { _ in },
                 onFocusChange: { _ in },
                 onSelectionChange: { _ in }
             )
@@ -1192,6 +1184,321 @@ final class NoteMarkdownTests: XCTestCase {
         XCTAssertNil(NoteMarkdown.autoTitleEditForEmptyDocument(replacing: NSRange(location: 0, length: 0), with: "\n"))
         XCTAssertNil(NoteMarkdown.autoTitleEditForEmptyDocument(replacing: NSRange(location: 0, length: 0), with: " "))
         XCTAssertNil(NoteMarkdown.autoTitleEditForEmptyDocument(replacing: NSRange(location: 0, length: 0), with: "Line 1\nLine 2"))
+    }
+
+    func testCycleHeadingEditCyclesLevelsStripsListsAndPreservesCursor() throws {
+        // Plain -> H1 -> H2 -> H3 -> plain, preserving offset inside content
+        let plain = "Intro\nShopping list"
+        let cursorInPlain = "Intro\nShop".utf16.count
+        let toH1 = try XCTUnwrap(NoteMarkdown(plain).cycleHeadingEdit(at: NSRange(location: cursorInPlain, length: 0)))
+        let h1 = applying(toH1, to: plain)
+        XCTAssertEqual(h1, "Intro\n# Shopping list")
+        XCTAssertEqual(toH1.selection, NSRange(location: "Intro\n# Shop".utf16.count, length: 0))
+        XCTAssertEqual(NoteMarkdown(h1).activeFormats(at: toH1.selection).headingLevel, 1)
+
+        let toH2 = try XCTUnwrap(NoteMarkdown(h1).cycleHeadingEdit(at: toH1.selection))
+        let h2 = applying(toH2, to: h1)
+        XCTAssertEqual(h2, "Intro\n## Shopping list")
+        XCTAssertEqual(toH2.selection, NSRange(location: "Intro\n## Shop".utf16.count, length: 0))
+        XCTAssertEqual(NoteMarkdown(h2).activeFormats(at: toH2.selection).headingLevel, 2)
+
+        let toH3 = try XCTUnwrap(NoteMarkdown(h2).cycleHeadingEdit(at: toH2.selection))
+        let h3 = applying(toH3, to: h2)
+        XCTAssertEqual(h3, "Intro\n### Shopping list")
+        XCTAssertEqual(toH3.selection, NSRange(location: "Intro\n### Shop".utf16.count, length: 0))
+        XCTAssertEqual(NoteMarkdown(h3).activeFormats(at: toH3.selection).headingLevel, 3)
+
+        let toPlain = try XCTUnwrap(NoteMarkdown(h3).cycleHeadingEdit(at: toH3.selection))
+        let backToPlain = applying(toPlain, to: h3)
+        XCTAssertEqual(backToPlain, plain)
+        XCTAssertEqual(toPlain.selection, NSRange(location: cursorInPlain, length: 0))
+        XCTAssertNil(NoteMarkdown(backToPlain).activeFormats(at: toPlain.selection).headingLevel)
+
+        // List item strips list prefix and becomes H1
+        let checklist = "  - [ ] Buy milk"
+        let caretInMilk = "  - [ ] Buy ".utf16.count
+        let listToH1 = try XCTUnwrap(NoteMarkdown(checklist).cycleHeadingEdit(at: NSRange(location: caretInMilk, length: 0)))
+        let listHeading = applying(listToH1, to: checklist)
+        XCTAssertEqual(listHeading, "# Buy milk")
+        XCTAssertEqual(listToH1.selection, NSRange(location: "# Buy ".utf16.count, length: 0))
+
+        // Empty line cycles to `# `
+        let emptyEdit = try XCTUnwrap(NoteMarkdown("").cycleHeadingEdit(at: NSRange(location: 0, length: 0)))
+        XCTAssertEqual(applying(emptyEdit, to: ""), "# ")
+        XCTAssertEqual(emptyEdit.selection, NSRange(location: 2, length: 0))
+
+        // Selection inside fenced code block does nothing
+        let fenced = "```\ncode\n```"
+        XCTAssertNil(NoteMarkdown(fenced).cycleHeadingEdit(at: NSRange(location: 4, length: 0)))
+    }
+
+    func testAppendItemsToLastListHandlesBulletsChecklistsEmptyReuseAndTrailingText() {
+        // Appends to last bullet list while preserving trailing content
+        let withTrailing = "# Plan\n- First\n- Second\n\nTrailing notes"
+        let res1 = NoteMarkdown.appendItems(["Third"], toLastListIn: withTrailing)
+        XCTAssertEqual(res1.markdown, "# Plan\n- First\n- Second\n- Third\n\nTrailing notes")
+        XCTAssertEqual(res1.selection, NSRange(location: "# Plan\n- First\n- Second\n- Third".utf16.count, length: 0))
+
+        // Chooses last list when both bullet and checklist exist
+        let mixed = "- Bullet\n\n- [ ] Task one\n- [x] Task done"
+        let res2 = NoteMarkdown.appendItems(["Task two"], toLastListIn: mixed)
+        XCTAssertEqual(res2.markdown, "- Bullet\n\n- [ ] Task one\n- [x] Task done\n- [ ] Task two")
+        XCTAssertEqual(res2.selection, NSRange(location: res2.markdown.utf16.count, length: 0))
+
+        // Ignores ordered lists when searching for last bullet/checklist
+        let orderedOnly = "# Steps\n1. Step one"
+        let res3 = NoteMarkdown.appendItems(["Added"], toLastListIn: orderedOnly)
+        XCTAssertEqual(res3.markdown, "# Steps\n1. Step one\n\n- Added")
+
+        // Creates list with clean newline spacing when none exists
+        XCTAssertEqual(NoteMarkdown.appendItems([""], toLastListIn: "").markdown, "- ")
+        XCTAssertEqual(NoteMarkdown.appendItems([""], toLastListIn: "# Title").markdown, "# Title\n\n- ")
+        XCTAssertEqual(NoteMarkdown.appendItems([""], toLastListIn: "# Title\n").markdown, "# Title\n\n- ")
+        XCTAssertEqual(NoteMarkdown.appendItems([""], toLastListIn: "# Title\n\n").markdown, "# Title\n\n- ")
+        XCTAssertEqual(
+            NoteMarkdown.appendItems(["Task"], toLastListIn: "# Title", defaultKind: .checklist(false)).markdown,
+            "# Title\n\n- [ ] Task"
+        )
+
+        // Reuses trailing empty unchecked/bullet item when appending `[""]`
+        let trailingBlankBullet = "# Notes\n- One\n- "
+        let reusedBullet = NoteMarkdown.appendItems([""], toLastListIn: trailingBlankBullet)
+        XCTAssertEqual(reusedBullet.markdown, trailingBlankBullet)
+        XCTAssertEqual(reusedBullet.selection, NSRange(location: trailingBlankBullet.utf16.count, length: 0))
+
+        let trailingBlankCheck = "# Tasks\n- [ ] "
+        let reusedCheck = NoteMarkdown.appendItems([""], toLastListIn: trailingBlankCheck)
+        XCTAssertEqual(reusedCheck.markdown, trailingBlankCheck)
+        XCTAssertEqual(reusedCheck.selection, NSRange(location: trailingBlankCheck.utf16.count, length: 0))
+
+        // Does not reuse indented or checked empty items
+        let indentedBlank = "- Parent\n  - "
+        let notReusedIndent = NoteMarkdown.appendItems([""], toLastListIn: indentedBlank)
+        XCTAssertEqual(notReusedIndent.markdown, "- Parent\n  - \n- ")
+
+        let checkedBlank = "- [x] "
+        let notReusedChecked = NoteMarkdown.appendItems([""], toLastListIn: checkedBlank)
+        XCTAssertEqual(notReusedChecked.markdown, "- [x] \n- [ ] ")
+    }
+
+    func testSynthesizedDirectoryBodyUsesRelativeLinksAndCleanTitles() {
+        let entries = [
+            WorkspaceEntrySummary(
+                path: "path1/child.md",
+                title: "Child [Draft]",
+                preview: nil,
+                updatedAt: .now,
+                dueDateString: nil,
+                dueDate: nil,
+                tags: [],
+                isContact: false,
+                phone: nil,
+                email: nil,
+                role: nil,
+                directoryLabel: "path1",
+                icon: nil,
+                isPinned: false
+            ),
+            WorkspaceEntrySummary(
+                path: "path1/subdir/README.md",
+                title: "Sub Folder",
+                preview: nil,
+                updatedAt: .now,
+                dueDateString: nil,
+                dueDate: nil,
+                tags: [],
+                isContact: false,
+                phone: nil,
+                email: nil,
+                role: nil,
+                directoryLabel: "path1/subdir",
+                icon: nil,
+                isPinned: false
+            ),
+        ]
+        let body = NoteMarkdown.synthesizedDirectoryBody(forDocumentPath: "path1/README.md", descendants: entries)
+        XCTAssertEqual(body, "# Path1\n\n- [Child (Draft)](child.md)\n- [Sub Folder](subdir/README.md)")
+        XCTAssertEqual(
+            MarkdownBlocks.extractLinkedWorkspacePaths(from: body, sourcePath: "path1/README.md"),
+            Set(["path1/child.md", "path1/subdir/README.md"])
+        )
+    }
+
+    @MainActor
+    func testInteractionModesControlTextEditingChecklistsAndFormattingBar() throws {
+        let body = "# Plan\n- [ ] Task one"
+        func makeEditor(mode: EditorInteractionMode, pendingSelectionToken: Int = 0, pendingSelectionRange: NSRange? = nil) -> BlockNoteEditor {
+            BlockNoteEditor(
+                path: "plan.md",
+                body: body,
+                interactionMode: mode,
+                autoFocus: false,
+                focusTitleTrigger: 0,
+                assetRevisionTick: 0,
+                pendingInsertToken: 0,
+                pendingInsertText: nil,
+                pendingSelectionToken: pendingSelectionToken,
+                pendingSelectionRange: pendingSelectionRange,
+                liveMarkers: [],
+                liveHighlights: [],
+                localCollaboratorColor: .systemRed,
+                linkIcons: [:],
+                imageProvider: { _ in nil },
+                onEdit: { _ in },
+                onCreateOrOpenSubNote: { _ in },
+                onOpenLinkedTarget: { _, _ in },
+                onOpenTag: { _ in },
+                onTapImage: { _, _ in },
+                onInsertPhoto: {},
+                onFocusChange: { _ in },
+                onSelectionChange: { _ in }
+            )
+        }
+
+        let controller = BlockNoteEditorController()
+        controller.configure(from: makeEditor(mode: .reading))
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        controller.view.layoutIfNeeded()
+
+        let textView = try XCTUnwrap(controller.view.subviews.first(where: { $0 is UITextView }) as? UITextView)
+        XCTAssertFalse(textView.isEditable)
+        XCTAssertTrue(textView.isSelectable)
+        #if !targetEnvironment(macCatalyst)
+        XCTAssertNil(textView.inputAccessoryView)
+        #endif
+        let readingCheckbox = try XCTUnwrap(findButton(identifier: "Checklist item", in: controller.view))
+        XCTAssertTrue(readingCheckbox.isUserInteractionEnabled)
+
+        controller.configure(from: makeEditor(mode: .locked))
+        controller.view.layoutIfNeeded()
+        XCTAssertFalse(textView.isEditable)
+        let lockedCheckbox = try XCTUnwrap(findButton(identifier: "Checklist item", in: controller.view))
+        XCTAssertFalse(lockedCheckbox.isUserInteractionEnabled)
+
+        let targetLoc = body.utf16.count
+        controller.configure(from: makeEditor(
+            mode: .editing,
+            pendingSelectionToken: 1,
+            pendingSelectionRange: NSRange(location: targetLoc, length: 0)
+        ))
+        controller.view.layoutIfNeeded()
+        XCTAssertTrue(textView.isEditable)
+        XCTAssertEqual(textView.selectedRange, NSRange(location: targetLoc, length: 0))
+        #if targetEnvironment(macCatalyst)
+        XCTAssertNil(textView.inputAccessoryView)
+        let desktopBar = try XCTUnwrap(controller.view.subviews.first(where: { $0 is MarkdownFormattingBar }) as? MarkdownFormattingBar)
+        XCTAssertFalse(desktopBar.isHidden)
+        #else
+        XCTAssertTrue(textView.inputAccessoryView is MarkdownKeyboard)
+        #endif
+    }
+
+    @MainActor
+    func testFormattingBarHeadingButtonReflectsAndCyclesLevels() throws {
+        let bar = MarkdownFormattingBar(showsDismissButton: false)
+        let headingButton = try XCTUnwrap(findButton(identifier: "format-heading", in: bar))
+        XCTAssertEqual(headingButton.accessibilityLabel, "Heading")
+        XCTAssertEqual(headingButton.accessibilityValue, "None")
+        XCTAssertEqual(headingButton.configuration?.attributedTitle.map { String($0.characters) }, "H")
+        XCTAssertFalse(headingButton.isSelected)
+
+        for level in 1...3 {
+            bar.updateActiveFormats(NoteMarkdown.ActiveFormats(
+                headingLevel: level,
+                isBold: false,
+                isBullet: false,
+                isChecklist: false,
+                isOrdered: false
+            ))
+            XCTAssertEqual(headingButton.configuration?.attributedTitle.map { String($0.characters) }, "H\(level)")
+            XCTAssertEqual(headingButton.accessibilityValue, "Heading \(level)")
+            XCTAssertTrue(headingButton.isSelected)
+        }
+
+        bar.updateActiveFormats(NoteMarkdown.ActiveFormats(
+            headingLevel: nil,
+            isBold: false,
+            isBullet: false,
+            isChecklist: false,
+            isOrdered: false
+        ))
+        XCTAssertEqual(headingButton.configuration?.attributedTitle.map { String($0.characters) }, "H")
+        XCTAssertEqual(headingButton.accessibilityValue, "None")
+        XCTAssertFalse(headingButton.isSelected)
+    }
+
+    @MainActor
+    func testEditorControllerCyclesHeadingViaFormattingBar() throws {
+        var editedBody = "Intro\nSection"
+        let controller = BlockNoteEditorController()
+        let parent = BlockNoteEditor(
+            path: "note.md",
+            body: editedBody,
+            interactionMode: .editing,
+            autoFocus: false,
+            focusTitleTrigger: 0,
+            assetRevisionTick: 0,
+            pendingInsertToken: 0,
+            pendingInsertText: nil,
+            liveMarkers: [],
+            liveHighlights: [],
+            localCollaboratorColor: .systemRed,
+            linkIcons: [:],
+            imageProvider: { _ in nil },
+            onEdit: { editedBody = $0 },
+            onCreateOrOpenSubNote: { _ in },
+            onOpenLinkedTarget: { _, _ in },
+            onOpenTag: { _ in },
+            onTapImage: { _, _ in },
+            onInsertPhoto: {},
+            onFocusChange: { _ in },
+            onSelectionChange: { _ in }
+        )
+        controller.configure(from: parent)
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 600, height: 600)
+        controller.view.layoutIfNeeded()
+
+        let textView = try XCTUnwrap(controller.view.subviews.first(where: { $0 is UITextView }) as? UITextView)
+        textView.selectedRange = NSRange(location: "Intro\nSec".utf16.count, length: 0)
+
+        let bar: MarkdownFormattingBar
+        #if targetEnvironment(macCatalyst)
+        bar = try XCTUnwrap(controller.view.subviews.first(where: { $0 is MarkdownFormattingBar }) as? MarkdownFormattingBar)
+        #else
+        let keyboard = try XCTUnwrap(textView.inputAccessoryView as? MarkdownKeyboard)
+        bar = keyboard.formattingBar
+        #endif
+        let headingButton = try XCTUnwrap(findButton(identifier: "format-heading", in: bar))
+
+        headingButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(editedBody, "Intro\n# Section")
+        XCTAssertEqual(headingButton.configuration?.attributedTitle.map { String($0.characters) }, "H1")
+
+        headingButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(editedBody, "Intro\n## Section")
+        XCTAssertEqual(headingButton.configuration?.attributedTitle.map { String($0.characters) }, "H2")
+
+        headingButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(editedBody, "Intro\n### Section")
+        XCTAssertEqual(headingButton.configuration?.attributedTitle.map { String($0.characters) }, "H3")
+
+        headingButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(editedBody, "Intro\nSection")
+        XCTAssertEqual(headingButton.configuration?.attributedTitle.map { String($0.characters) }, "H")
+    }
+
+    private func findButton(identifier: String, in root: UIView) -> UIButton? {
+        if let button = root as? UIButton, button.accessibilityIdentifier == identifier {
+            return button
+        }
+        for child in root.subviews {
+            if let found = findButton(identifier: identifier, in: child) {
+                return found
+            }
+        }
+        return nil
     }
 
     private func applying(_ edit: MarkdownEdit, to text: String) -> String {

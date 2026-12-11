@@ -90,6 +90,8 @@ final class WorkspacePathTests: XCTestCase {
 
         XCTAssertEqual(WorkspacePath.relativeLink(from: "README.md", to: "project1.md"), "project1.md")
         XCTAssertEqual(WorkspacePath.relativeLink(from: "project1.md", to: "project1/budget.md"), "project1/budget.md")
+        XCTAssertEqual(WorkspacePath.relativeLink(from: "path1/README.md", to: "path1/child.md"), "child.md")
+        XCTAssertEqual(WorkspacePath.relativeLink(from: "path1/README.md", to: "path1/subdir/README.md"), "subdir/README.md")
     }
 
     func testDisplayNamePreservesISODateStems() {
