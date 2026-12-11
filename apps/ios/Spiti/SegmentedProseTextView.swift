@@ -17,6 +17,7 @@ struct SegmentedProseActiveState: Equatable {
 enum SegmentedProseAction: Equatable {
     case none
     case setHeading(SegmentedHeadingLevel)
+    case toggleBold
     case toggleBullet
     case convertLineToChecklist
     case createPageFromSelection
@@ -28,6 +29,10 @@ private extension NSAttributedString.Key {
     static let segmentedBulletIndent = NSAttributedString.Key("SpitiSegmentedBulletIndent")
     static let segmentedSourcePrefix = NSAttributedString.Key("SpitiSegmentedSourcePrefix")
     static let segmentedBold = NSAttributedString.Key("SpitiSegmentedBold")
+    static let segmentedItalic = NSAttributedString.Key("SpitiSegmentedItalic")
+    static let segmentedCode = NSAttributedString.Key("SpitiSegmentedCode")
+    static let segmentedStrikethrough = NSAttributedString.Key("SpitiSegmentedStrikethrough")
+    static let segmentedLinkPreview = NSAttributedString.Key("SpitiSegmentedLinkPreview")
 }
 
 // MARK: - Inline Link Pill Attachment
@@ -99,12 +104,17 @@ private enum SegmentedProseLineKind: String, Equatable {
     case heading2
     case heading3
     case bullet
+    case ordered
+    case blockquote
     case body
 }
 
 private enum SegmentedInlineSegment: Equatable {
     case text(String)
     case bold(String)
+    case italic(String)
+    case code(String)
+    case strikethrough(String)
     case link(target: String, fallbackLabel: String, explicitAlias: String? = nil, usesWikilink: Bool)
 }
 
@@ -117,7 +127,7 @@ private struct SegmentedProseLine {
     var plainTextForExport: String {
         segments.map { seg in
             switch seg {
-            case .text(let s), .bold(let s): return s
+            case .text(let s), .bold(let s), .italic(let s), .code(let s), .strikethrough(let s): return s
             case .link(_, let label, let alias, _): return alias ?? label
             }
         }.joined()
@@ -128,6 +138,9 @@ private struct SegmentedProseLine {
             switch seg {
             case .text(let s): return s
             case .bold(let s): return "**\(s)**"
+            case .italic(let s): return "*\(s)*"
+            case .code(let s): return "`\(s)`"
+            case .strikethrough(let s): return "~~\(s)~~"
             case .link(let target, let label, let alias, let usesWikilink):
                 if usesWikilink {
                     if let alias, !alias.isEmpty {
@@ -303,10 +316,11 @@ struct SegmentedProseTextView: UIViewRepresentable {
         var isApplyingInternalEdit = false
         var lastFocusToken: Int = 0
 
-        // Matches [[target|label]], [[target]], [label](target with balanced parens), or **bold**
+        // Matches [[target|label]], [[target]], [label](target with balanced parens), **bold**, `code`, ~~strike~~, or *italic*
         private static let inlineTokenRegex = try! NSRegularExpression(
-            pattern: #"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|\*\*([^*]+)\*\*"#
+            pattern: #"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|\*\*([^*]+)\*\*|`([^`\r\n]+)`|~~([^~\r\n]+)~~|(?<!\*)\*([^\s*][^*\r\n]*?)\*(?!\*)"#
         )
+        private static let orderedPrefixRegex = try! NSRegularExpression(pattern: #"^(\d+\.\s+)"#)
 
         init(_ parent: SegmentedProseTextView) {
             self.parent = parent
@@ -451,10 +465,21 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 let rest = String(raw.dropFirst(leading.count))
                 for (prefix, kind): (String, SegmentedProseLineKind) in [
                     ("### ", .heading3), ("## ", .heading2), ("# ", .heading1),
-                    ("* ", .bullet), ("- ", .bullet), ("+ ", .bullet)
+                    ("* ", .bullet), ("- ", .bullet), ("+ ", .bullet),
+                    ("> ", .blockquote)
                 ] where rest.hasPrefix(prefix) {
                     return SegmentedProseLine(
                         kind: kind, bulletIndent: kind == .bullet ? leading : "", sourcePrefix: leading + prefix,
+                        segments: parseInlineSegments(String(rest.dropFirst(prefix.count)))
+                    )
+                }
+                let restNS = rest as NSString
+                if let orderedMatch = Self.orderedPrefixRegex.firstMatch(in: rest, range: NSRange(location: 0, length: restNS.length)) {
+                    let prefix = restNS.substring(with: orderedMatch.range(at: 1))
+                    return SegmentedProseLine(
+                        kind: .ordered,
+                        bulletIndent: leading,
+                        sourcePrefix: leading + prefix,
                         segments: parseInlineSegments(String(rest.dropFirst(prefix.count)))
                     )
                 }
@@ -503,6 +528,15 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 } else if match.range(at: 5).location != NSNotFound {
                     let boldText = ns.substring(with: match.range(at: 5))
                     segments.append(.bold(boldText))
+                } else if match.range(at: 6).location != NSNotFound {
+                    let codeText = ns.substring(with: match.range(at: 6))
+                    segments.append(.code(codeText))
+                } else if match.range(at: 7).location != NSNotFound {
+                    let strikeText = ns.substring(with: match.range(at: 7))
+                    segments.append(.strikethrough(strikeText))
+                } else if match.range(at: 8).location != NSNotFound {
+                    let italicText = ns.substring(with: match.range(at: 8))
+                    segments.append(.italic(italicText))
                 }
 
                 cursor = match.range.location + match.range.length
@@ -524,6 +558,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 case .heading2: return "## \(body)"
                 case .heading3: return "### \(body)"
                 case .bullet: return "\(line.bulletIndent)- \(body)"
+                case .ordered: return "\(line.bulletIndent)1. \(body)"
+                case .blockquote: return "> \(body)"
                 case .body: return body
                 }
             }.joined(separator: "\n")
@@ -564,8 +600,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 var segments: [SegmentedInlineSegment] = []
                 if paraLen > 0 {
                     attr.enumerateAttributes(in: paraRange, options: []) { attrs, subRange, _ in
-                        // Never serialize visual "•  " bullet prefixes back into Markdown
-                        if attrs[.segmentedBulletPrefix] as? Bool == true {
+                        // Never serialize visual "•  " / ordered prefixes or read-only link previews back into Markdown
+                        if attrs[.segmentedBulletPrefix] as? Bool == true || attrs[.segmentedLinkPreview] as? Bool == true {
                             return
                         }
                         if let pill = attrs[.attachment] as? SegmentedInlineLinkPillAttachment {
@@ -579,13 +615,39 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         }
                         let rawPiece = fullString.substring(with: subRange)
                             .replacingOccurrences(of: "\u{FFFC}", with: "")
+                            .replacingOccurrences(of: "\u{2028}", with: "")
                         guard !rawPiece.isEmpty else { return }
+
+                        if attrs[.segmentedCode] as? Bool == true {
+                            if case .code(let prev) = segments.last {
+                                segments[segments.count - 1] = .code(prev + rawPiece)
+                            } else {
+                                segments.append(.code(rawPiece))
+                            }
+                            return
+                        }
+                        if attrs[.segmentedStrikethrough] as? Bool == true {
+                            if case .strikethrough(let prev) = segments.last {
+                                segments[segments.count - 1] = .strikethrough(prev + rawPiece)
+                            } else {
+                                segments.append(.strikethrough(rawPiece))
+                            }
+                            return
+                        }
+                        if attrs[.segmentedItalic] as? Bool == true {
+                            if case .italic(let prev) = segments.last {
+                                segments[segments.count - 1] = .italic(prev + rawPiece)
+                            } else {
+                                segments.append(.italic(rawPiece))
+                            }
+                            return
+                        }
 
                         let isExplicitBold: Bool = {
                             if let marked = attrs[.segmentedBold] as? Bool {
                                 return marked
                             }
-                            guard existingKind == .body || existingKind == .bullet,
+                            guard existingKind == .body || existingKind == .bullet || existingKind == .ordered || existingKind == .blockquote,
                                   let font = attrs[.font] as? UIFont else { return false }
                             // Only treat unmarked bold font as bold if this run isn't from a merged heading
                             if let runKind = attrs[.segmentedLineKind] as? String,
@@ -638,7 +700,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             case .heading1: heading = .h1
             case .heading2: heading = .h2
             case .heading3: heading = .h3
-            case .body, .bullet: heading = .body
+            case .body, .bullet, .ordered, .blockquote: heading = .body
             }
             parent.onActiveStateChanged(SegmentedProseActiveState(
                 heading: heading,
@@ -703,17 +765,46 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         .segmentedBulletPrefix: true,
                         .segmentedBulletIndent: line.bulletIndent
                     ]))
+                case .ordered:
+                    let indentDepth = line.bulletIndent.reduce(0) { $0 + ($1 == "\t" ? 2 : 1) } / 2
+                    let extraIndent = CGFloat(min(indentDepth, 4)) * 18
+                    paragraph.paragraphSpacing = 5
+                    paragraph.firstLineHeadIndent = extraIndent
+                    paragraph.headIndent = 26 + extraIndent
+                    baseFont = bodyFont
+                    let marker = line.sourcePrefix?.trimmingCharacters(in: .whitespaces) ?? "1."
+                    output.append(NSAttributedString(string: "\(marker) ", attributes: [
+                        .font: bodyFont,
+                        .foregroundColor: UIColor.secondaryLabel,
+                        .paragraphStyle: paragraph,
+                        .segmentedLineKind: kindValue,
+                        .segmentedBulletPrefix: true,
+                        .segmentedBulletIndent: line.bulletIndent
+                    ]))
+                case .blockquote:
+                    paragraph.paragraphSpacing = 5
+                    paragraph.firstLineHeadIndent = 14
+                    paragraph.headIndent = 14
+                    let italicDescriptor = bodyFont.fontDescriptor.withSymbolicTraits(.traitItalic) ?? bodyFont.fontDescriptor
+                    baseFont = UIFont(descriptor: italicDescriptor, size: bodyFont.pointSize)
                 case .body:
                     paragraph.paragraphSpacing = 4
                     baseFont = bodyFont
                 }
+
+                let defaultTextColor: UIColor = line.kind == .blockquote ? .secondaryLabel : .label
+                let italicFont: UIFont = {
+                    let desc = bodyFont.fontDescriptor.withSymbolicTraits(.traitItalic) ?? bodyFont.fontDescriptor
+                    return UIFont(descriptor: desc, size: bodyFont.pointSize)
+                }()
+                let codeFont = UIFont.monospacedSystemFont(ofSize: max(12, bodyFont.pointSize - 1.5), weight: .regular)
 
                 for seg in line.segments {
                     switch seg {
                     case .text(let s):
                         let attr = NSMutableAttributedString(string: s, attributes: [
                             .font: baseFont,
-                            .foregroundColor: UIColor.label,
+                            .foregroundColor: defaultTextColor,
                             .paragraphStyle: paragraph,
                             .segmentedLineKind: kindValue,
                             .segmentedBulletIndent: line.bulletIndent
@@ -722,15 +813,53 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         output.append(attr)
 
                     case .bold(let s):
+                        let isBodyLike = line.kind == .body || line.kind == .bullet || line.kind == .ordered || line.kind == .blockquote
                         let attr = NSMutableAttributedString(string: s, attributes: [
-                            .font: line.kind == .body || line.kind == .bullet ? boldFont : baseFont,
-                            .foregroundColor: UIColor.label,
+                            .font: isBodyLike ? boldFont : baseFont,
+                            .foregroundColor: defaultTextColor,
                             .paragraphStyle: paragraph,
                             .segmentedLineKind: kindValue,
                             .segmentedBulletIndent: line.bulletIndent,
                             .segmentedBold: true
                         ])
                         applyTagStyling(to: attr)
+                        output.append(attr)
+
+                    case .italic(let s):
+                        let attr = NSMutableAttributedString(string: s, attributes: [
+                            .font: italicFont,
+                            .foregroundColor: defaultTextColor,
+                            .paragraphStyle: paragraph,
+                            .segmentedLineKind: kindValue,
+                            .segmentedBulletIndent: line.bulletIndent,
+                            .segmentedItalic: true
+                        ])
+                        applyTagStyling(to: attr)
+                        output.append(attr)
+
+                    case .code(let s):
+                        let attr = NSMutableAttributedString(string: s, attributes: [
+                            .font: codeFont,
+                            .foregroundColor: UIColor.label,
+                            .backgroundColor: UIColor.secondarySystemFill,
+                            .paragraphStyle: paragraph,
+                            .segmentedLineKind: kindValue,
+                            .segmentedBulletIndent: line.bulletIndent,
+                            .segmentedCode: true
+                        ])
+                        output.append(attr)
+
+                    case .strikethrough(let s):
+                        let attr = NSMutableAttributedString(string: s, attributes: [
+                            .font: baseFont,
+                            .foregroundColor: UIColor.secondaryLabel,
+                            .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                            .strikethroughColor: UIColor.secondaryLabel,
+                            .paragraphStyle: paragraph,
+                            .segmentedLineKind: kindValue,
+                            .segmentedBulletIndent: line.bulletIndent,
+                            .segmentedStrikethrough: true
+                        ])
                         output.append(attr)
 
                     case .link(let target, let fallbackLabel, let explicitAlias, let usesWikilink):
@@ -757,6 +886,22 @@ struct SegmentedProseTextView: UIViewRepresentable {
                             .segmentedBulletIndent: line.bulletIndent
                         ], range: NSRange(location: 0, length: pillAttr.length))
                         output.append(pillAttr)
+
+                        // Render subtle linked-note description preview below standalone bullet links
+                        if line.kind == .bullet,
+                           line.segments.count == 1,
+                           let preview = WorkspaceIndex.checklistPreview(for: resolved, itemTitle: displayTitle),
+                           !preview.isEmpty {
+                            let previewAttr = NSAttributedString(string: "\u{2028}\(preview)", attributes: [
+                                .font: UIFont.preferredFont(forTextStyle: .subheadline),
+                                .foregroundColor: UIColor.secondaryLabel,
+                                .paragraphStyle: paragraph,
+                                .segmentedLineKind: kindValue,
+                                .segmentedBulletIndent: line.bulletIndent,
+                                .segmentedLinkPreview: true
+                            ])
+                            output.append(previewAttr)
+                        }
                     }
                 }
 
@@ -803,6 +948,13 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 UIAction(title: "Body") { [weak self] _ in self?.perform(action: .setHeading(.body)) }
             ])
             let aaButton = UIBarButtonItem(title: "Aa", menu: headingMenu)
+            let boldButton = UIBarButtonItem(
+                image: UIImage(systemName: "bold"),
+                style: .plain,
+                target: self,
+                action: #selector(toolbarToggleBold)
+            )
+            boldButton.accessibilityLabel = "Bold"
             let checklistButton = UIBarButtonItem(
                 image: UIImage(systemName: "checklist"),
                 style: .plain,
@@ -834,8 +986,13 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 action: #selector(toolbarDismissKeyboard)
             )
 
-            toolbar.items = [aaButton, checklistButton, bulletButton, pageButton, photoButton, spacer, doneButton]
+            toolbar.items = [aaButton, boldButton, checklistButton, bulletButton, pageButton, photoButton, spacer, doneButton]
             return toolbar
+        }
+
+        @objc private func toolbarToggleBold() {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            perform(action: .toggleBold)
         }
 
         @objc private func toolbarToggleChecklist() {
@@ -953,6 +1110,17 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         ]
                         isApplyingInternalEdit = false
                     }
+                }
+                // Keep caret out of read-only bullet link preview runs
+                if sel.location < textView.attributedText.length,
+                   textView.attributedText.attribute(.segmentedLinkPreview, at: sel.location, effectiveRange: nil) as? Bool == true {
+                    var clamped = sel.location
+                    while clamped > 0 && textView.attributedText.attribute(.segmentedLinkPreview, at: clamped - 1, effectiveRange: nil) as? Bool == true {
+                        clamped -= 1
+                    }
+                    isApplyingInternalEdit = true
+                    textView.selectedRange = NSRange(location: clamped, length: 0)
+                    isApplyingInternalEdit = false
                 }
             }
             if textView.isFirstResponder, let offsets = offsetMap() {
@@ -1115,6 +1283,32 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 renderAttributedText(preservingSelection: true)
                 syncUp()
                 reportActiveState()
+
+            case .toggleBold:
+                let sel = tv.selectedRange
+                let bodyFont = UIFont.preferredFont(forTextStyle: .body)
+                let boldFont = UIFont.boldSystemFont(ofSize: bodyFont.pointSize)
+                if sel.length > 0, sel.location + sel.length <= tv.attributedText.length {
+                    let mutable = NSMutableAttributedString(attributedString: tv.attributedText)
+                    var allBold = true
+                    mutable.enumerateAttribute(.segmentedBold, in: sel, options: []) { val, _, _ in
+                        if val as? Bool != true { allBold = false }
+                    }
+                    let nextBold = !allBold
+                    mutable.addAttribute(.segmentedBold, value: nextBold, range: sel)
+                    mutable.addAttribute(.font, value: nextBold ? boldFont : bodyFont, range: sel)
+                    isApplyingInternalEdit = true
+                    tv.attributedText = mutable
+                    tv.selectedRange = sel
+                    isApplyingInternalEdit = false
+                    lines = extractLinesFromTextView(tv)
+                    syncUp()
+                    reportActiveState()
+                } else {
+                    let isCurrentlyBold = (tv.typingAttributes[.segmentedBold] as? Bool) == true
+                    tv.typingAttributes[.segmentedBold] = !isCurrentlyBold
+                    tv.typingAttributes[.font] = !isCurrentlyBold ? boldFont : bodyFont
+                }
 
             case .toggleBullet:
                 lines[idx].sourcePrefix = nil

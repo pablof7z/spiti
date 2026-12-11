@@ -326,4 +326,85 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertNil(item2?.children)
         XCTAssertNil(WorkspaceSidebarTree.node(forNotePath: "path1/list/item2/item2-1.md", in: tree))
     }
+
+    // MARK: - Auto-Sort, Inline Styles, Bold Action, Mentions, and Bullet Previews
+
+    func testChecklistAutoSortMovesCheckedItemWithChildrenToBottom() throws {
+        let body = """
+        # Errands
+
+        - [ ] First task
+          - [ ] Subtask A
+        - [ ] Second task
+        """
+        let doc = SegmentedDocumentCodec.parse(body)
+        guard case .checklist(_, let items) = doc.blocks.first, let firstID = items.first?.id else {
+            return XCTFail("Expected checklist block")
+        }
+        let sorted = try XCTUnwrap(
+            SegmentedDocumentCodec.togglingAndSortingChecklist(in: body, persistedDocument: doc, itemID: firstID)
+        )
+        XCTAssertEqual(
+            sorted,
+            """
+            # Errands
+
+            - [ ] Second task
+            - [x] First task
+              - [ ] Subtask A
+            """
+        )
+    }
+
+    func testInlineItalicCodeStrikethroughBlockquoteAndOrderedListRoundTrip() {
+        let original = "Check *italic*, `code`, and ~~old~~\n> Quoted thought\n1. First step\n2. Second step"
+        let (tv, coord, getMD) = makeProseHarness(initialMarkdown: original)
+        XCTAssertFalse(tv.attributedText.string.contains("*italic*"))
+        XCTAssertFalse(tv.attributedText.string.contains("`code`"))
+        XCTAssertFalse(tv.attributedText.string.contains("~~old~~"))
+        XCTAssertFalse(tv.attributedText.string.contains("> "))
+        coord.textViewDidChange(tv)
+        XCTAssertEqual(getMD(), original)
+    }
+
+    func testBoldToolbarActionTogglesBoldOnSelection() {
+        let (tv, coord, getMD) = makeProseHarness(initialMarkdown: "Hello world")
+        tv.selectedRange = NSRange(location: 6, length: 5)
+        withExtendedLifetime(tv) {
+            coord.perform(action: .toggleBold)
+        }
+        XCTAssertEqual(getMD(), "Hello **world**")
+        tv.selectedRange = NSRange(location: 6, length: 5)
+        withExtendedLifetime(tv) {
+            coord.perform(action: .toggleBold)
+        }
+        XCTAssertEqual(getMD(), "Hello world")
+    }
+
+    func testExtractingMemberMentionStripsMentionAndMatchesMember() throws {
+        let member = HouseholdMember(id: UUID(), name: "user1", detail: nil, active: true)
+        let roster = HouseholdRoster(currentMemberID: member.id, members: [member])
+        let extracted = try XCTUnwrap(
+            SegmentedDocumentCodec.extractingMemberMention(from: "Pick up #clothes @user1", roster: roster)
+        )
+        XCTAssertEqual(extracted.cleanedText, "Pick up #clothes")
+        XCTAssertEqual(extracted.member.id, member.id)
+    }
+
+    func testBulletLinkRendersPreviewWithoutLeakingIntoSavedMarkdown() throws {
+        let index = WorkspaceIndex.build(
+            paths: ["projects/spiti.md"],
+            textForPath: { _ in "# Spiti\n\nCollaborative household notes app\n" },
+            modifiedAtForPath: { _ in .distantPast }
+        )
+        let linked = try XCTUnwrap(index.entries.first)
+        let original = "- [[projects/spiti.md]]"
+        let (tv, coord, getMD) = makeProseHarness(
+            initialMarkdown: original,
+            resolveLinkedEntry: { $0 == "projects/spiti.md" ? linked : nil }
+        )
+        XCTAssertTrue(tv.attributedText.string.contains("Collaborative household notes app"))
+        coord.textViewDidChange(tv)
+        XCTAssertEqual(getMD(), original)
+    }
 }

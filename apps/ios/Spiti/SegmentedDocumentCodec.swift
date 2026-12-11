@@ -671,4 +671,48 @@ enum SegmentedDocumentCodec {
         guard target == nil || to != nil else { return nil }
         return MarkdownBlocks.editChecklistBranch(in: persistedBody, blocks: blocks, from: from, to: to)
     }
+
+    /// Toggles a checklist item and auto-sorts completed items (with their nested children) to the bottom of the list.
+    static func togglingAndSortingChecklist(
+        in persistedBody: String,
+        persistedDocument: SegmentedDocument,
+        itemID: UUID
+    ) -> String? {
+        guard let source = sourceChecklistBlock(
+            in: persistedBody,
+            persistedDocument: persistedDocument,
+            itemID: itemID
+        ) else { return nil }
+        return MarkdownBlocks.toggleAndSortChecklist(in: persistedBody, atLineLocation: source.rawRange.location)?.body
+    }
+
+    /// Extracts an `@member` mention matching a household roster member from a todo title,
+    /// returning the cleaned title (with the `@mention` removed) and the matched member.
+    static func extractingMemberMention(
+        from text: String,
+        roster: HouseholdRoster?
+    ) -> (cleanedText: String, member: HouseholdMember)? {
+        guard let roster, !roster.members.isEmpty, text.contains("@") else { return nil }
+        let ns = text as NSString
+        let pattern = #"(?:^|\s)@([^\s@#]+)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        for match in matches.reversed() {
+            guard match.numberOfRanges >= 2 else { continue }
+            let token = ns.substring(with: match.range(at: 1))
+                .trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)]}"))
+            guard !token.isEmpty else { continue }
+            if let member = roster.members.first(where: {
+                $0.name.caseInsensitiveCompare(token) == .orderedSame
+                || $0.name.split(separator: " ").first.map({ String($0).caseInsensitiveCompare(token) == .orderedSame }) == true
+            }) {
+                let fullRange = match.range
+                let stripped = ns.replacingCharacters(in: fullRange, with: "")
+                    .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return (stripped, member)
+            }
+        }
+        return nil
+    }
 }

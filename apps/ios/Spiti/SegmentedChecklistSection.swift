@@ -19,6 +19,7 @@ struct SegmentedChecklistSection: View {
 
     let displayTitleForItem: (SegmentedChecklistItem) -> String
     let dueDateForItem: (SegmentedChecklistItem) -> Date?
+    let assignedMemberForItem: (SegmentedChecklistItem) -> String?
     let previewForItem: (SegmentedChecklistItem) -> String?
     let onToggle: (UUID) -> Void
     let onTitleChange: (UUID, String) -> Void
@@ -44,12 +45,14 @@ struct SegmentedChecklistSection: View {
                 let isFocused = focusedItemID == item.id && isEditable
                 let title = displayTitleForItem(item)
                 let due = dueDateForItem(item)
+                let assignedMember = assignedMemberForItem(item)
                 let preview = previewForItem(item)
 
                 SegmentedChecklistRow(
                     item: item,
                     displayTitle: title,
                     dueDate: due,
+                    assignedMember: assignedMember,
                     preview: preview,
                     accent: accent,
                     isEditable: isEditable,
@@ -172,6 +175,7 @@ private struct SegmentedChecklistRow: View {
     let item: SegmentedChecklistItem
     let displayTitle: String
     let dueDate: Date?
+    let assignedMember: String?
     let preview: String?
     let accent: Color
     let isEditable: Bool
@@ -254,11 +258,20 @@ private struct SegmentedChecklistRow: View {
                             .lineLimit(1)
                     }
 
-                    if let dueText = dueDisplayText {
-                        Label(dueText, systemImage: "calendar")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(isOverdueOrToday ? .red : .secondary)
-                            .padding(.top, 1)
+                    if dueDisplayText != nil || assignedMember != nil {
+                        HStack(spacing: 10) {
+                            if let dueText = dueDisplayText {
+                                Label(dueText, systemImage: "calendar")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(isOverdueOrToday ? .red : .secondary)
+                            }
+                            if let assignedMember {
+                                Label(assignedMember, systemImage: "person")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.top, 1)
                     }
 
                     if isFocused {
@@ -588,7 +601,13 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
             attrs[.strikethroughColor] = UIColor.secondaryLabel
         }
         let sel = tf.selectedTextRange
-        tf.attributedText = NSAttributedString(string: text, attributes: attrs)
+        let styled = NSMutableAttributedString(string: text, attributes: attrs)
+        if !isChecked {
+            for span in WorkspaceHashtags.spans(in: text) {
+                styled.addAttribute(.foregroundColor, value: HashtagColor.foreground(for: span.tag), range: span.range)
+            }
+        }
+        tf.attributedText = styled
         if tf.isFirstResponder, let sel {
             tf.selectedTextRange = sel
         }

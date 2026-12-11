@@ -151,6 +151,15 @@ final class SegmentedEditorSession {
         return NoteDocument(store.text(for: childPath)).dueDate
     }
 
+    func assignedMemberName(for item: SegmentedChecklistItem) -> String? {
+        guard let store, let childPath = resolvedChildPath(for: item), store.exists(childPath),
+              let assignedRef = NoteDocument(store.text(for: childPath)).assignedTo else { return nil }
+        if let member = store.roster?.member(for: assignedRef) {
+            return member.name
+        }
+        return HouseholdMember.fallbackName(for: assignedRef)
+    }
+
     func notePreview(for item: SegmentedChecklistItem) -> String? {
         guard let target = item.linkTarget else { return nil }
         let linked = store?.index.checklistLinkedNote(target, from: path)
@@ -190,7 +199,8 @@ final class SegmentedEditorSession {
         blockIndex: Int,
         itemID: UUID,
         initialNote: String? = nil,
-        dueISODate: String? = nil
+        dueISODate: String? = nil,
+        assignedToReference: String? = nil
     ) -> String? {
         guard let store,
               blockIndex < parsed.blocks.count,
@@ -198,7 +208,7 @@ final class SegmentedEditorSession {
               let item = items.first(where: { $0.id == itemID }) else { return nil }
 
         if let existing = resolvedChildPath(for: item), store.exists(existing) { return existing }
-        guard initialNote != nil || dueISODate != nil,
+        guard initialNote != nil || dueISODate != nil || assignedToReference != nil,
               let block = sourceChecklistBlock(for: itemID), block.linkTarget == nil else { return nil }
         let parent = NoteDocument(store.text(for: path))
         guard !parent.isLocked, parent.body.utf16.elementsEqual(persistedBody.utf16) else { return nil }
@@ -212,6 +222,9 @@ final class SegmentedEditorSession {
         if let dueISODate, let updated = try? NoteDocument(source).settingDueDate(dueISODate) {
             source = updated
         }
+        if let assignedToReference, let updated = try? NoteDocument(source).settingPerson(.assignedTo, reference: assignedToReference) {
+            source = updated
+        }
         store.promotePendingSubNote(parentPath: path, block: block, targetPath: childPath, initialText: source)
         if store.didFailSave(childPath) {
             onOpenLinkedTarget?(WorkspacePath.relativeLink(from: path, to: childPath), false)
@@ -221,10 +234,39 @@ final class SegmentedEditorSession {
         return childPath
     }
 
+    func commitMentionAssignmentIfNeeded(blockIndex: Int, itemID: UUID) {
+        guard isEditable,
+              let store,
+              let roster = store.roster,
+              blockIndex < parsed.blocks.count,
+              case .checklist(_, let items) = parsed.blocks[blockIndex],
+              let item = items.first(where: { $0.id == itemID }) else { return }
+
+        let currentTitle = displayTitle(for: item)
+        guard let extracted = SegmentedDocumentCodec.extractingMemberMention(from: currentTitle, roster: roster),
+              !extracted.cleanedText.isEmpty else { return }
+
+        // First strip @mention from the item title and persist so the companion file gets the clean title
+        updateItemTitle(blockIndex: blockIndex, itemID: itemID, newTitle: extracted.cleanedText)
+        let ref = extracted.member.reference(in: roster)
+        guard let childPath = ensureLinkedChildPath(blockIndex: blockIndex, itemID: itemID, assignedToReference: ref),
+              store.exists(childPath) else { return }
+
+        let currentSource = store.text(for: childPath)
+        if let updated = try? NoteDocument(currentSource).settingPerson(.assignedTo, reference: ref),
+           updated != currentSource {
+            store.edit(childPath, text: updated)
+        }
+    }
+
     func commitQuickNoteIfNeeded() {
         guard let store,
               let itemID = focusedItemID,
-              let blockIdx = blockIndex(containing: itemID),
+              let blockIdx = blockIndex(containing: itemID) else { return }
+
+        commitMentionAssignmentIfNeeded(blockIndex: blockIdx, itemID: itemID)
+
+        guard blockIdx < parsed.blocks.count,
               case .checklist(_, let items) = parsed.blocks[blockIdx],
               let item = items.first(where: { $0.id == itemID }) else { return }
 
@@ -664,8 +706,18 @@ final class SegmentedEditorSession {
     }
 
     func toggleItem(blockIndex: Int, itemID: UUID) {
-        guard interactionMode.allowsChecklistToggle, parsed.blocks.indices.contains(blockIndex),
-              case .checklist(let id, var items) = parsed.blocks[blockIndex],
+        guard interactionMode.allowsChecklistToggle, parsed.blocks.indices.contains(blockIndex) else { return }
+        if let sorted = SegmentedDocumentCodec.togglingAndSortingChecklist(
+            in: persistedBody,
+            persistedDocument: persistedDocument,
+            itemID: itemID
+        ), onEdit?(persistedBody, sorted) == true {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                loadFromBody(sorted)
+            }
+            return
+        }
+        guard case .checklist(let id, var items) = parsed.blocks[blockIndex],
               let index = items.firstIndex(where: { $0.id == itemID }) else { return }
         items[index].isChecked.toggle()
         parsed.blocks[blockIndex] = .checklist(id: id, items: items)

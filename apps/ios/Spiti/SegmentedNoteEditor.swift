@@ -285,6 +285,7 @@ struct SegmentedNoteEditor: View {
                                     ),
                                     displayTitleForItem: { session.displayTitle(for: $0) },
                                     dueDateForItem: { session.dueDate(for: $0) },
+                                    assignedMemberForItem: { session.assignedMemberName(for: $0) },
                                     previewForItem: { session.notePreview(for: $0) },
                                     onToggle: { session.toggleItem(blockIndex: blockIndex, itemID: $0) },
                                     onTitleChange: { session.updateItemTitle(blockIndex: blockIndex, itemID: $0, newTitle: $1) },
@@ -509,6 +510,17 @@ struct SegmentedNoteEditor: View {
             Text("Aa")
         }
         .accessibilityLabel("Text Style")
+
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if session.focusedProseID != nil {
+                session.proseAction = .toggleBold
+            }
+        } label: {
+            Image(systemName: "bold")
+        }
+        .accessibilityLabel("Bold")
+        .disabled(session.isInChecklist || session.focusedProseID == nil)
 
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
