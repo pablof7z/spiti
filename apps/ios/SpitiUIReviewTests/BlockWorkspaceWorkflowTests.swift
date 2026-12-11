@@ -704,6 +704,64 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testLinkedNoteDescriptionsAndHashtags() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "linked-note-rendering"
+        app.launch()
+
+        let editor = app.textViews["Note text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        let kitchen = app.links["Kitchen"].firstMatch
+        XCTAssertTrue(kitchen.waitForExistence(timeout: 5))
+        let short = app.staticTexts.matching(identifier: "linked-short-description").matching(
+            NSPredicate(format: "label == %@", "Paint samples")
+        ).firstMatch
+        let long = app.staticTexts.matching(identifier: "linked-description").matching(
+            NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Compare matte finishes.", "Keep the oak trim.")
+        ).firstMatch
+        XCTAssertTrue(short.waitForExistence(timeout: 5))
+        capture("Linked descriptions and deterministic hashtags", in: app)
+        XCTAssertTrue(long.exists, app.debugDescription)
+        XCTAssertGreaterThan(long.frame.minY, kitchen.frame.minY)
+        XCTAssertGreaterThan(long.frame.minY, short.frame.minY)
+        XCTAssertLessThanOrEqual(long.frame.maxY, app.links["Guest room"].firstMatch.frame.minY)
+
+        for _ in 0..<4 where !editor.frame.insetBy(dx: 0, dy: 66).contains(long.frame) {
+            editor.swipeUp(velocity: .slow)
+        }
+        capture("Description layout and surrounding bullets", in: app)
+        kitchen.tap()
+        let openedKitchen = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "Kitchen details"), object: editor
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [openedKitchen], timeout: 5), .completed, app.debugDescription)
+        let home = app.descendants(matching: .any).matching(identifier: "sidebar-home").firstMatch
+        if home.isHittable {
+            home.tap()
+        } else {
+            let back = app.buttons["nav-back-button"]
+            XCTAssertTrue(back.waitForExistence(timeout: 5))
+            back.tap()
+        }
+        XCTAssertTrue(short.waitForExistence(timeout: 5))
+
+        XCTAssertTrue(app.links["#hashtag1"].firstMatch.exists)
+        XCTAssertTrue(app.links["#hashtag2"].firstMatch.exists)
+        XCTAssertTrue(app.links["#status/needs-decision"].firstMatch.exists)
+        let tag = app.links["#status/plan"].firstMatch
+        for _ in 0..<4 where !tag.isHittable {
+            if tag.frame.midY < editor.frame.midY { editor.swipeDown() }
+            else { editor.swipeUp() }
+        }
+        XCTAssertTrue(tag.isHittable, app.debugDescription)
+        capture("Repeated hashtags in note text", in: app)
+        tag.tap()
+        XCTAssertTrue(app.buttons["search-active-tag-status/plan"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testInlinePhotoFitsAndOpensFullScreen() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

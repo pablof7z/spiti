@@ -18,7 +18,7 @@
 		117D919F0D11FFFC2A688D94 /* WorkspacePathTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D47F9621C399B843FD6E5D33 /* WorkspacePathTests.swift */; };
 		11FDBD769C1CA4F39904BEFF /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = FB4724FEE78E22030243E13F /* PrivacyInfo.xcprivacy */; };
 		14C624E56CC99DF366DCA24B /* InviteViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBC3E3CC8981A1040FA60017 /* InviteViews.swift */; };
-		152A78290E0333F9303A0B96 /* NotesPeer in Frameworks */ = {isa = PBXBuildFile; productRef = 56359749C7CBA6D24AD18AAE /* NotesPeer */; };
+		152A78290E0333F9303A0B96 /* Yams in Frameworks */ = {isa = PBXBuildFile; productRef = 99BEE0AAC9495E55830F8CEB /* Yams */; };
 		1EAEF36EAED4FCF9D9E01B13 /* CalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5B1AB2F247C3B28BE6778B0 /* CalendarView.swift */; };
 		22433899835E7DB021D38D8C /* WorkspaceSidebarTreeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC9A3EE6041A70658A777829 /* WorkspaceSidebarTreeTests.swift */; };
 		23387480221673B4343E379C /* NotePropertiesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02DA3FF0D701EC584D6D19F0 /* NotePropertiesView.swift */; };
@@ -78,6 +78,7 @@
 		CB9158AFA8A35F02CD7A81AB /* TodosModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FCB61FFC5E93E2CBB5D9570 /* TodosModel.swift */; };
 		CCEDBFA7BA9E684EF6824147 /* WorkspaceSidebarTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC964C31A092D3A0F101F2D /* WorkspaceSidebarTree.swift */; };
 		D5DF8EF44A2D499110CAFDCF /* WorkspaceSidebarOutlineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C77D483BA0A62B9FFDC561C5 /* WorkspaceSidebarOutlineView.swift */; };
+		DA8B8A6FA2EC15E86CD545DF /* NotesPeer in Frameworks */ = {isa = PBXBuildFile; productRef = 56359749C7CBA6D24AD18AAE /* NotesPeer */; };
 		E2F1FC3C2A6CF0DCDC50F15B /* UserProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C301CAAA69359B6FC344414 /* UserProfile.swift */; };
 		E45A73BA3272DEC020D4FF10 /* ContactImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EB15F8CA0BAC9EEA187EDAC /* ContactImporter.swift */; };
 		E4701F03A6D62D068134A20D /* MarkdownEditorControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FFF57B35D879F4BF453EF9F /* MarkdownEditorControls.swift */; };
@@ -212,7 +213,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				152A78290E0333F9303A0B96 /* NotesPeer in Frameworks */,
+				152A78290E0333F9303A0B96 /* Yams in Frameworks */,
+				DA8B8A6FA2EC15E86CD545DF /* NotesPeer in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -368,6 +370,7 @@
 			);
 			name = Spiti;
 			packageProductDependencies = (
+				99BEE0AAC9495E55830F8CEB /* Yams */,
 				56359749C7CBA6D24AD18AAE /* NotesPeer */,
 			);
 			productName = Spiti;
@@ -442,6 +445,7 @@
 			mainGroup = F1DA17987238F8A671595F9C;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				DE345B0362FF46AD0E449764 /* XCRemoteSwiftPackageReference "Yams" */,
 				3C1BE83C831BB429041C28E0 /* XCLocalSwiftPackageReference "../../build/notes-peer/NotesPeer" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -881,6 +885,17 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		DE345B0362FF46AD0E449764 /* XCRemoteSwiftPackageReference "Yams" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/jpsim/Yams.git";
+			requirement = {
+				kind = exactVersion;
+				version = 6.2.2;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		150F9A4FD15FC9EF85C4AA4E /* NotesPeer */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -889,6 +904,11 @@
 		56359749C7CBA6D24AD18AAE /* NotesPeer */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = NotesPeer;
+		};
+		99BEE0AAC9495E55830F8CEB /* Yams */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = DE345B0362FF46AD0E449764 /* XCRemoteSwiftPackageReference "Yams" */;
+			productName = Yams;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

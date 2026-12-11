@@ -3,6 +3,31 @@ import XCTest
 @testable import Spiti
 
 final class NoteDocumentTests: XCTestCase {
+    func testLinkedDescriptionsReadOpensidianFrontmatter() {
+        let document = NoteDocument("""
+        ---
+        short-description: 'Calm & quiet'
+        description: |-
+          First **line**.
+          Second line.
+        nested:
+          short-description: Ignore this
+        ---
+        # Kitchen
+        """)
+        XCTAssertEqual(document.linkedDescriptions.short, "Calm & quiet")
+        XCTAssertEqual(document.linkedDescriptions.long, "First **line**.\nSecond line.")
+    }
+
+    func testLinkedDescriptionsOmitInvalidAndNonStringValues() {
+        XCTAssertNil(NoteDocument("---\nshort-description: true\n---").linkedDescriptions.short)
+        XCTAssertNil(NoteDocument("---\ndescription: [one, two]\n---").linkedDescriptions.long)
+        XCTAssertNil(NoteDocument("---\ndescription: [unterminated\n---").linkedDescriptions.long)
+        XCTAssertNil(NoteDocument("---\ndescription: \"  \"\n---").linkedDescriptions.long)
+        XCTAssertNil(NoteDocument("---\nshort-desc: Different key\n---").linkedDescriptions.short)
+        XCTAssertNil(NoteDocument("# Heading\ndescription: Body text").linkedDescriptions.long)
+    }
+
     func testPinAndEmojiPreserveOtherPropertiesAndMarkdown() throws {
         let original = "---\r\ndue: 2027-01-15\r\n# keep this comment\r\n---\r\n# Plan\r\n- [ ] Call\r\n"
         let pinned = try NoteDocument(original).settingPinned(true)

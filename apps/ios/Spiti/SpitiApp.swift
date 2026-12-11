@@ -24,6 +24,7 @@ private enum UIReviewScenario: String {
     case changesShowcase = "changes-showcase"
     case calendarShowcase = "calendar-showcase"
     case noteImageDisplay = "note-image-display"
+    case linkedNoteRendering = "linked-note-rendering"
     case multiHouseholdShowcase = "multi-household-showcase"
     case agentShowcase = "agent-showcase"
 }
@@ -532,6 +533,7 @@ struct SpitiApp: App {
                 || scenario == .changesShowcase
                 || scenario == .calendarShowcase
                 || scenario == .noteImageDisplay
+                || scenario == .linkedNoteRendering
                 || scenario == .agentShowcase,
                store.groupName == nil,
                let notes = store.notes {
@@ -694,6 +696,35 @@ struct SpitiApp: App {
                 # Maria Garcia
 
                 Fixed the kitchen sink quickly. #plumber #home
+                """)
+            }
+            if reviewScenario == .linkedNoteRendering, store.paths.isEmpty {
+                store.edit("README.md", text: """
+                # Renovation
+
+                #hashtag1 #hashtag2 #hashtag1
+                #status/plan #status/needs-decision
+
+                - [[rooms/kitchen.md|Kitchen]]
+                - [Guest room](rooms/guest.md)
+                - [[rooms/missing.md|Missing note]]
+
+                Back hall
+                """)
+                store.edit("rooms/kitchen.md", text: """
+                ---
+                short-description: Paint samples
+                description: |-
+                  Compare matte finishes.
+                  Keep the oak trim.
+                ---
+                # Kitchen details
+                """)
+                store.edit("rooms/guest.md", text: """
+                ---
+                short-description: 'Measure the window'
+                ---
+                # Guest room details
                 """)
             }
             if reviewScenario == .noteImageDisplay, store.paths.isEmpty {

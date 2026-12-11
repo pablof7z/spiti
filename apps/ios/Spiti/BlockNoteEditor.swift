@@ -21,7 +21,7 @@ struct BlockNoteEditor: UIViewControllerRepresentable {
     let localCollaboratorColor: UIColor
     let directoryCards: [WorkspaceEntrySummary]
     let linkIcons: [String: String]
-    var linkedChecklistNote: ((String) -> WorkspaceEntrySummary?)? = nil
+    var linkedListNote: ((String) -> WorkspaceEntrySummary?)? = nil
     var workspaceRevisionTick: Int = 0
     var pageIcon: String? = nil
     var showsProperties: Bool = false
@@ -127,8 +127,8 @@ final class BlockNoteEditorController: UIViewController,
     private var lastContentSizeCategory: UIContentSizeCategory?
     private var directoryCards: [WorkspaceEntrySummary] = []
     private var linkIcons: [String: String] = [:]
-    private var linkedChecklistNote: ((String) -> WorkspaceEntrySummary?)?
-    private var checklistPreviewLabels: [Int: UILabel] = [:]
+    private var linkedListNote: ((String) -> WorkspaceEntrySummary?)?
+    private var linkedPreviewLabels: [UILabel] = []
     private var workspaceRevisionTick = 0
     private var pageIcon: String?
     private var showsProperties = false
@@ -817,8 +817,7 @@ final class BlockNoteEditorController: UIViewController,
         let widgetWidthChanged = !widgetHostingControllers.isEmpty && abs(textView.bounds.width - lastWidgetMeasureWidth) > 2
         let propertiesWidthChanged = (propertiesHostingController != nil || propertiesSummaryHostingController != nil)
             && abs(textView.bounds.width - lastPropertiesMeasureWidth) > 2
-        let previewWidthChanged = !checklistPreviewLabels.isEmpty
-            && abs(textView.bounds.width - checklistPreviewLayoutWidth) > 0.5
+        let previewWidthChanged = presentation.needsLinkedPreviewLayout(in: textView)
         let categoryChanged = lastContentSizeCategory != textView.traitCollection.preferredContentSizeCategory
         if insetChanged || widgetWidthChanged || propertiesWidthChanged || previewWidthChanged || categoryChanged || presentation.needsImageLayout(in: textView) {
             if insetChanged {
@@ -846,7 +845,7 @@ final class BlockNoteEditorController: UIViewController,
                 isReadOnly: isReadOnly
             )
             layoutTitleIconAndProperties()
-            layoutChecklistPreviews()
+            layoutLinkedPreviews()
             layoutEmbeddedWidgetViews()
             markerOverlay.setNeedsDisplay()
         }
@@ -881,7 +880,7 @@ final class BlockNoteEditorController: UIViewController,
         let linksChanged = self.linkIcons != parent.linkIcons
         let workspacePresentationChanged = self.workspaceRevisionTick != parent.workspaceRevisionTick
             && (!widgetHostingControllers.isEmpty || blocks.contains {
-                $0.isChecklist && !$0.isExternalLink && $0.linkTarget != nil
+                $0.isListItem && !$0.isExternalLink && $0.linkTarget != nil
             })
         let headerChanged = self.pageIcon != parent.pageIcon
             || self.showsProperties != parent.showsProperties
@@ -913,7 +912,7 @@ final class BlockNoteEditorController: UIViewController,
         self.liveHighlights = parent.liveHighlights
         self.directoryCards = parent.directoryCards
         self.linkIcons = parent.linkIcons
-        self.linkedChecklistNote = parent.linkedChecklistNote
+        self.linkedListNote = parent.linkedListNote
         self.imageProvider = parent.imageProvider
         self.widgetContentProvider = parent.widgetContentProvider
         self.onEdit = parent.onEdit
@@ -1182,7 +1181,7 @@ final class BlockNoteEditorController: UIViewController,
         textView.layoutManager.ensureLayout(for: textView.textContainer)
         let used = textView.layoutManager.usedRect(for: textView.textContainer)
         let usedBottomY = used.maxY + textView.textContainerInset.top
-        let previewsBottom = checklistPreviewLabels.values.map { $0.frame.maxY }.max() ?? 0
+        let previewsBottom = linkedPreviewLabels.map { $0.frame.maxY }.max() ?? 0
         var textBottomY = max(usedBottomY, previewsBottom, 88)
         if let propsView = propertiesHostingController?.view, shouldShowPropertiesPanel {
             let propsInTextView = propertiesOverlayContainer.convert(propsView.frame, to: textView)
@@ -1357,14 +1356,18 @@ final class BlockNoteEditorController: UIViewController,
         let focusedLine = (isOutlineMode || isReadOnly) ? nil : currentFocusedListLine()
         let titleIndent = computedTitleLeadingIndent()
         let titleSpacing = computedTitleBottomSpacing()
-        var previewText: [Int: String] = [:]
-        if !isOutlineMode, let linkedChecklistNote {
-            for block in blocks where block.isChecklist && !block.isExternalLink {
-                guard let target = block.linkTarget else { continue }
-                previewText[block.rawRange.location] = WorkspaceIndex.checklistPreview(
-                    for: linkedChecklistNote(target),
-                    itemTitle: WorkspaceTodoExtractor.cleanDisplayText(from: block.displayText)
-                )
+        var previews: [Int: MarkdownPresentation.LinkedPreview] = [:]
+        if !isOutlineMode, let linkedListNote {
+            for block in blocks where block.isListItem && !block.isExternalLink {
+                guard let target = block.linkTarget, let note = linkedListNote(target) else { continue }
+                let fallback = block.isChecklist && note.description == nil
+                    ? WorkspaceIndex.checklistPreview(for: note, itemTitle: WorkspaceTodoExtractor.cleanDisplayText(from: block.displayText))
+                    : nil
+                if note.shortDescription != nil || note.description != nil || fallback != nil {
+                    previews[block.rawRange.location] = .init(
+                        short: note.shortDescription, description: note.description, checklistFallback: fallback
+                    )
+                }
             }
         }
         presentation.update(
@@ -1372,7 +1375,7 @@ final class BlockNoteEditorController: UIViewController,
             sourcePath: path,
             focusedListLine: focusedLine,
             iconsByPath: linkIcons,
-            checklistPreviewText: previewText,
+            linkedPreviews: previews,
             assetTick: assetRevisionTick,
             imageProvider: imageProvider,
             isOutlineMode: isOutlineMode,
@@ -1390,7 +1393,7 @@ final class BlockNoteEditorController: UIViewController,
                 sourcePath: path,
                 focusedListLine: verifiedFocusedLine,
                 iconsByPath: linkIcons,
-                checklistPreviewText: previewText,
+                linkedPreviews: previews,
                 assetTick: assetRevisionTick,
                 imageProvider: imageProvider,
                 isOutlineMode: isOutlineMode,
@@ -1415,47 +1418,33 @@ final class BlockNoteEditorController: UIViewController,
             isReadOnly: isReadOnly
         )
         layoutTitleIconAndProperties()
-        layoutChecklistPreviews()
+        layoutLinkedPreviews()
         layoutEmbeddedWidgetViews()
         markerOverlay.setNeedsDisplay()
         keyboard.updateActiveFormats(presentation.document.activeFormats(at: textView.selectedRange))
     }
 
-    private var checklistPreviewLayoutWidth: CGFloat = 0
-
-    private func layoutChecklistPreviews() {
-        let layout = textView.layoutManager
-        layout.ensureLayout(for: textView.textContainer)
-        checklistPreviewLayoutWidth = textView.bounds.width
-        let inset = textView.textContainerInset
-        let font = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: textView.traitCollection)
-        let bodyFont = UIFont.preferredFont(forTextStyle: .body, compatibleWith: textView.traitCollection)
-        let padding = textView.textContainer.lineFragmentPadding
-        var active = Set<Int>()
-        for preview in presentation.checklistPreviews where preview.line.length > 0 {
-            let location = preview.line.location
-            let glyph = layout.glyphIndexForCharacter(at: NSMaxRange(preview.line) - 1)
-            guard glyph < layout.numberOfGlyphs else { continue }
-            let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-            let baseline = line.minY + layout.location(forGlyphAt: glyph).y
-            let x = inset.left + padding + preview.inset
-            let frame = CGRect(x: x, y: ceil(baseline - bodyFont.descender + inset.top + 3),
-                               width: max(1, textView.bounds.width - x - inset.right - padding),
-                               height: preview.height)
-            let label = checklistPreviewLabels[location] ?? UILabel()
-            label.font = font
-            label.numberOfLines = 2
-            label.textColor = .secondaryLabel
-            label.lineBreakMode = .byTruncatingTail
-            label.text = preview.text
-            label.accessibilityIdentifier = "checklist-linked-preview"
-            label.frame = frame
-            if label.superview == nil { textView.addSubview(label) }
-            checklistPreviewLabels[location] = label
-            active.insert(location)
+    private func layoutLinkedPreviews() {
+        let details = presentation.linkedPreviewLabels
+        while linkedPreviewLabels.count > details.count {
+            linkedPreviewLabels.removeLast().removeFromSuperview()
         }
-        for key in Set(checklistPreviewLabels.keys).subtracting(active) {
-            checklistPreviewLabels.removeValue(forKey: key)?.removeFromSuperview()
+        for (index, detail) in details.enumerated() {
+            if index == linkedPreviewLabels.count {
+                let label = UILabel()
+                label.textColor = .secondaryLabel
+                label.isUserInteractionEnabled = false
+                label.isAccessibilityElement = true
+                linkedPreviewLabels.append(label)
+                textView.addSubview(label)
+            }
+            let label = linkedPreviewLabels[index]
+            label.font = UIFont.preferredFont(forTextStyle: detail.kind.textStyle, compatibleWith: textView.traitCollection)
+            label.numberOfLines = detail.kind == .checklistFallback ? 2 : 0
+            label.lineBreakMode = detail.kind == .checklistFallback ? .byTruncatingTail : .byWordWrapping
+            label.text = detail.text
+            label.accessibilityIdentifier = detail.kind.rawValue
+            label.frame = detail.frame.offsetBy(dx: 0, dy: textView.textContainerInset.top)
         }
     }
 

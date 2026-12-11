@@ -67,6 +67,15 @@ final class Spec010FeatureTests: XCTestCase {
         XCTAssertEqual(tags, ["plumber", "home-repair", "urgent"])
     }
 
+    func testHashtagsKeepTheFullNonWhitespaceSuffix() {
+        let body = "#status/plan #status/needs-decision\t#status/PLAN\n#status/review.v2"
+        let spans = WorkspaceHashtags.spans(in: body)
+        XCTAssertEqual(spans.map { (body as NSString).substring(with: $0.range) },
+                       ["#status/plan", "#status/needs-decision", "#status/PLAN", "#status/review.v2"])
+        XCTAssertEqual(WorkspaceHashtags.extract(from: body),
+                       ["status/plan", "status/needs-decision", "status/review.v2"])
+    }
+
     func testChecklistAutoSortMovesCheckedToBottomAndPreservesChildren() {
         let body = """
         Shopping

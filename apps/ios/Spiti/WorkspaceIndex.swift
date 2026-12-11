@@ -24,6 +24,8 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     let icon: String?
     let isPinned: Bool
     var checklistPreview: String?
+    var shortDescription: String?
+    var description: String?
 
     var id: String { path }
 
@@ -49,8 +51,9 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
 
 enum WorkspaceHashtags {
     private static let regex = try! NSRegularExpression(
-        pattern: #"(?:^|[\s(\[{,:;])(#([A-Za-z0-9][\p{L}\p{N}_-]{0,39}))"#
+        pattern: #"(^|[\s(\[{,:;])(#([\p{L}\p{N}][^\s]*))"#
     )
+    private static let enclosingDelimiters: [String: String] = ["(": ")", "[": "]", "{": "}"]
     private static let codeSpanRegex = try! NSRegularExpression(pattern: #"`[^`\r\n]+`"#)
     private static let linkURLRegex = try! NSRegularExpression(pattern: #"\]\([^)\r\n]+\)"#)
     private static let bareURLRegex = try! NSRegularExpression(pattern: #"https?://\S+"#, options: .caseInsensitive)
@@ -66,9 +69,14 @@ enum WorkspaceHashtags {
 
         var results: [(NSRange, String)] = []
         for match in regex.matches(in: body, range: full) {
-            let hashRange = match.range(at: 1)
-            let nameRange = match.range(at: 2)
-            guard hashRange.location != NSNotFound, nameRange.location != NSNotFound else { continue }
+            var hashRange = match.range(at: 2)
+            var nameRange = match.range(at: 3)
+            let opening = ns.substring(with: match.range(at: 1))
+            if let closing = enclosingDelimiters[opening],
+               ns.substring(with: nameRange).hasSuffix(closing) {
+                hashRange.length -= 1
+                nameRange.length -= 1
+            }
             if excluded.contains(where: { NSIntersectionRange($0, hashRange).length > 0 }) {
                 continue
             }
@@ -209,6 +217,9 @@ struct WorkspaceIndex {
                 icon: document.icon,
                 isPinned: document.isPinned
             )
+            let descriptions = document.linkedDescriptions
+            summary.shortDescription = descriptions.short
+            summary.description = descriptions.long
             let pageMetadata = WorkspacePageFilterMetadata.extract(summary: summary, document: document)
             let previewBody = pageMetadata.blocks.filter { !$0.isChecklist }.map(\.rawText).joined(separator: "\n")
             let explicitTitle: String?
