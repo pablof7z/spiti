@@ -198,11 +198,11 @@ struct TodosView: View {
                         ForEach(section.recentlyCompletedRows) { row in
                             todoRow(row, in: section, isRecentlyCompleted: true)
                         }
-                        if sectionEditable {
+                        if sectionEditable && quickAddPagePath == section.page.pagePath {
                             quickAddRow(for: section)
                         }
                     } header: {
-                        pageSectionHeader(section)
+                        pageSectionHeader(section, editable: sectionEditable)
                     }
                 }
             }
@@ -246,7 +246,7 @@ struct TodosView: View {
             }
         }
         .id(activeScope.rootPath)
-        .listStyle(.plain)
+        .listStyle(.insetGrouped)
         .environment(\.editMode, $editMode)
         .alert("Checklist changed", isPresented: $staleAction) {
             Button("OK", role: .cancel) {}
@@ -389,87 +389,77 @@ struct TodosView: View {
 
     // MARK: - Page Sections & Todo Rows
 
-    private func pageSectionHeader(_ section: WorkspaceTodoOutline.Section) -> some View {
+    private func pageSectionHeader(_ section: WorkspaceTodoOutline.Section, editable: Bool) -> some View {
         let group = section.page
         let count = section.openCount
         let breadcrumb = activeScope.relativeBreadcrumb(for: group.pagePath, in: store.index)
-        return Button {
-            onOpenPage(group.pagePath)
-        } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                if let breadcrumb {
-                    Text(breadcrumb)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(HighContrastTint.secondaryText)
-                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                        .truncationMode(.head)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                HStack(spacing: 8) {
-                    if !typeSize.isAccessibilitySize {
-                        if let emoji = group.icon {
-                            Text(emoji)
-                                .font(.body)
-                                .accessibilityHidden(true)
-                        } else {
-                            Image(systemName: group.isContact ? "person.crop.circle" : "doc.text")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(Color.spitiAccent)
-                                .accessibilityHidden(true)
-                        }
-                    }
-
-                    Text(group.title)
-                        .font(.headline)
-                        .foregroundStyle(Color(.label))
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Spacer(minLength: 8)
-
-                    if !typeSize.isAccessibilitySize {
-                        Text("\(count)")
+        let dueLabel = group.dueLabel()
+        return HStack(alignment: .center, spacing: 8) {
+            Button {
+                onOpenPage(group.pagePath)
+            } label: {
+                HStack(spacing: 6) {
+                    if let emoji = group.icon {
+                        Text(emoji)
                             .font(.subheadline)
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                            .fixedSize(horizontal: true, vertical: true)
                             .accessibilityHidden(true)
                     }
-
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(HighContrastTint.secondaryText)
-                        .accessibilityHidden(true)
-                }
-
-                let completed = "\(section.completedCount) completed"
-                let meta = typeSize.isAccessibilitySize
-                    ? [completed]
-                    : pageMetadataParts(for: group, omittingDirectory: breadcrumb != nil || !activeScope.isHome) + [completed]
-                if !meta.isEmpty || group.dueLabel() != nil {
-                    let dueLabel = group.dueLabel()
-                    let metaLayout = typeSize.isAccessibilitySize
-                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
-                        : AnyLayout(HStackLayout(spacing: 8))
-                    metaLayout {
-                        pageMetadataContent(due: dueLabel, meta: meta)
+                    if let breadcrumb {
+                        Text("\(breadcrumb) ›")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Text(group.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let dueLabel {
+                        Text("· \(dueLabel.text)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(
+                                dueLabel.isOverdue
+                                    ? HighContrastTint.overdueText
+                                    : (dueLabel.isToday ? HighContrastTint.todayText : .secondary)
+                            )
+                            .lineLimit(1)
                     }
                 }
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .padding(.vertical, 6)
-            .padding(.horizontal, 16)
-            .background(Color(.systemBackground))
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityValue("\(count) open, \(section.completedCount) completed")
+            .accessibilityHint("Opens page")
+            .accessibilityIdentifier("todos-page-header-\(group.pagePath)")
+
+            Spacer(minLength: 8)
+
+            Text("\(count)")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .accessibilityHidden(true)
+
+            if editable {
+                Button {
+                    quickAddText = ""
+                    quickAddPagePath = group.pagePath
+                    quickAddFocusedPath = group.pagePath
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.spitiAccent)
+                        .frame(minWidth: 28, minHeight: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add todo to \(group.title)")
+                .accessibilityIdentifier("todos-quick-add-\(group.pagePath)")
+            }
         }
-        .buttonStyle(.plain)
         .textCase(nil)
-        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-        .accessibilityAddTraits(.isHeader)
-        .accessibilityValue("\(count) open, \(section.completedCount) completed")
-        .accessibilityHint("Opens page")
-        .accessibilityIdentifier("todos-page-header-\(group.pagePath)")
     }
 
     @ViewBuilder
@@ -667,30 +657,14 @@ struct TodosView: View {
         let rowID = item.isChecked ? "completed-\(item.occurrenceIndex)" : "\(item.occurrenceIndex)"
         let sourceTitle = store.index.entry(forPath: item.pagePath)?.title ?? section.page.title
 
-        #if targetEnvironment(macCatalyst)
-        let checkboxSize: CGFloat = 26
-        let rowSpacing: CGFloat = 4
-        let textVerticalPadding: CGFloat = 5
-        let rowMinHeight: CGFloat = 28
-        let checkboxFont: Font = .body
-        let rowInsets = EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 14)
-        #else
-        let checkboxSize: CGFloat = 44
-        let rowSpacing: CGFloat = 6
-        let textVerticalPadding: CGFloat = 12
-        let rowMinHeight: CGFloat = 44
-        let checkboxFont: Font = .title3
-        let rowInsets = EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 10)
-        #endif
-
-        return HStack(alignment: .top, spacing: rowSpacing) {
+        return HStack(alignment: .center, spacing: 10) {
             Button {
                 editBranch(item, action: .toggle, source: source)
             } label: {
                 Image(systemName: item.isChecked ? "checkmark.circle.fill" : "circle")
-                    .font(checkboxFont)
-                    .foregroundStyle(item.isChecked ? HighContrastTint.accent : HighContrastTint.secondaryText)
-                    .frame(minWidth: checkboxSize, minHeight: checkboxSize)
+                    .font(.title3)
+                    .foregroundStyle(item.isChecked ? Color.spitiAccent : Color(.tertiaryLabel))
+                    .frame(minWidth: 28, minHeight: 28)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -701,32 +675,38 @@ struct TodosView: View {
             Button {
                 openTodoRow(row)
             } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    todoItemText(for: item)
-                        .font(.body)
-                        .foregroundStyle(item.isChecked ? HighContrastTint.secondaryText : .primary)
-                        .strikethrough(item.isChecked)
-                    if let preview {
-                        Text(preview)
-                            .font(.subheadline)
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                            .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        todoItemText(for: item)
+                            .font(.body)
+                            .foregroundStyle(item.isChecked ? .secondary : .primary)
+                            .strikethrough(item.isChecked)
+                        if let preview {
+                            Text(preview)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if row.linkedNote != nil {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
                     }
                 }
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, textVerticalPadding)
-                .frame(maxWidth: .infinity, minHeight: rowMinHeight, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityValue(row.parentTitle.map { "Child of \($0)" } ?? "")
             .accessibilityHint("Opens \(row.linkedNote?.title ?? sourceTitle)")
             .accessibilityIdentifier("todo-row-\(item.pagePath)-\(rowID)")
-
         }
         .padding(.leading, cappedIndent)
-        .listRowInsets(rowInsets)
+        .padding(.vertical, 2)
         .deleteDisabled(true)
         .moveDisabled(isRecentlyCompleted || !editable || siblings.count < 2)
         .swipeActions(edge: .leading, allowsFullSwipe: false) {

@@ -37,12 +37,14 @@ type ActiveProcess = {
   sessionId: string;
   child: ChildProcessWithoutNullStreams;
   lineBuffer: string;
+  stderrTail: string;
   idleTimer: ReturnType<typeof setTimeout> | null;
   activeTurn: {
     turnId: string;
     assistantText: string;
     editedPaths: Set<string>;
     aborted: boolean;
+    errorMessage?: string;
     resolve: (result: TurnCompletion) => void;
   } | null;
   pendingResponses: Map<string, { resolve: (ok: boolean, error?: string) => void }>;
@@ -56,13 +58,43 @@ export type PiSpawnOptions = {
 
 function buildSystemPrompt(group: GroupConfig, spitiBin: string): string {
   return [
-    `You are the shared household assistant for the Spiti+ group "${group.name}".`,
-    `The household Markdown workspace is synced in your current working directory (${group.markdownDir}).`,
-    `IMPORTANT: Never write or delete workspace Markdown files directly with bash/write/edit tools.`,
-    `Always use the \`${spitiBin}\` CLI (\`${spitiBin} list --json\`, \`${spitiBin} read <path> --json\`, \`${spitiBin} edit --json\` or \`${spitiBin} edit <path> --replace-file ... | --append ... | --create --content-file ...\`) for all document edits.`,
-    `Using \`${spitiBin} edit\` ensures live collaborator presence, cursor visibility, safe 3-way conflict merging, lock: true protection, and session attribution in Spiti+ Changes.`,
-    `Never edit .household.json or locked notes (lock: true).`,
+    `You are the shared assistant for the Spiti+ workspace "${group.name}".`,
+    `The synced Markdown workspace is in your current working directory (${group.markdownDir}).`,
+    `Be concise, direct, and genuinely useful: when asked to find information, summarize, organize, add todos, update contacts, or create/edit notes, inspect the relevant workspace notes first and take action.`,
+    ``,
+    `Workspace rules:`,
+    `- You may read/search files in the workspace with read/grep/find/ls or \`${spitiBin} list --json\` / \`${spitiBin} read <path> --json\`.`,
+    `- NEVER write, modify, or delete workspace Markdown files directly with shell redirection or file-write commands.`,
+    `- ALWAYS make every note creation or edit through the \`${spitiBin}\` CLI (SPITI_PEER_SOCKET is already set in your environment):`,
+    `  * List notes: \`${spitiBin} list --json\``,
+    `  * Read a note: \`${spitiBin} read <path> --json\``,
+    `  * Append text: \`${spitiBin} edit <path> --append "- [ ] New task\\n"\``,
+    `  * Replace a note: write new content to a temp file in /tmp, then run \`${spitiBin} edit <path> --replace-file /tmp/note.md\``,
+    `  * Create a note: write content to a temp file in /tmp, then run \`${spitiBin} edit <path> --create --content-file /tmp/note.md\``,
+    `- Using \`${spitiBin} edit\` ensures live sync to iPhone/Mac, safe 3-way conflict merging, lock protection, and attribution in Spiti+ Changes.`,
+    `- Never edit \`.household.json\` or any note whose YAML frontmatter contains \`lock: true\`.`,
+    ``,
+    `Spiti+ Markdown conventions:`,
+    `- Titled notes start with an explicit \`# Title\` H1 heading on the first line (after optional YAML frontmatter \`---\`).`,
+    `- Todos are Markdown checklists (\`- [ ] ...\`).`,
+    `- Calendar items use YAML frontmatter \`date: YYYY-MM-DD\`, \`due: YYYY-MM-DD\`, or \`date-range: ...\`.`,
+    `- Contacts use YAML frontmatter \`type: contact\` with optional \`role\`, \`phone\`, \`email\`.`,
+    `- After editing or creating notes, briefly state what you changed and mention the note path(s).`,
   ].join('\n');
+}
+
+function unwrapToolResultText(result: unknown): string {
+  if (typeof result === 'string') return result;
+  if (!result || typeof result !== 'object') return '';
+  const obj = result as { content?: unknown };
+  if (Array.isArray(obj.content)) {
+    const texts = obj.content
+      .filter((b): b is { type?: string; text?: string } => Boolean(b && typeof b === 'object'))
+      .filter((b) => typeof b.text === 'string')
+      .map((b) => b.text as string);
+    if (texts.length > 0) return texts.join('\n');
+  }
+  return JSON.stringify(result);
 }
 
 function extractEditedPathsFromToolResult(toolName: string, text: string): string[] {
@@ -240,6 +272,13 @@ export class PiSessionManager {
 
     const args = [
       '--mode', 'rpc',
+      '--no-extensions',
+      '--no-mcp',
+      '--no-skills',
+      '--no-prompt-templates',
+      '--no-themes',
+      '--no-context-files',
+      '--exclude-tools', 'write,edit',
       '--session', session.pi_session_path,
       '--session-dir', group.sessionsDir,
       '--append-system-prompt', buildSystemPrompt(group, this.options.spitiBin),
@@ -260,10 +299,16 @@ export class PiSessionManager {
       sessionId: session.id,
       child,
       lineBuffer: '',
+      stderrTail: '',
       idleTimer: null,
       activeTurn: null,
       pendingResponses: new Map(),
     };
+
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      proc.stderrTail = (proc.stderrTail + chunk).slice(-1200);
+    });
 
     // Strict LF-only JSONL framing per Pi RPC protocol (never use Node readline!).
     child.stdout.setEncoding('utf8');
@@ -294,13 +339,18 @@ export class PiSessionManager {
         const status = turn.aborted ? 'stopped' : 'failed';
         const edited = [...turn.editedPaths];
         this.store.finishTurn(turn.turnId, status, edited, status === 'failed' ? 'pi_process_exited' : null);
+        const errDetail = proc.stderrTail.trim().split('\n').slice(-2).join(' ').slice(0, 240);
         this.emit(
           session.id,
           turn.turnId,
           status === 'stopped' ? 'turn_stopped' : 'turn_failed',
           status === 'stopped'
             ? { turn_id: turn.turnId }
-            : { turn_id: turn.turnId, error_code: 'pi_process_exited', message: 'Agent process exited unexpectedly.' },
+            : {
+                turn_id: turn.turnId,
+                error_code: 'pi_process_exited',
+                message: errDetail ? `Agent exited: ${errDetail}` : 'Agent process exited unexpectedly.',
+              },
         );
         turn.resolve({ turnId: turn.turnId, status, assistantText: turn.assistantText, editedPaths: edited, errorCode: status === 'failed' ? 'pi_process_exited' : undefined });
       }
@@ -362,11 +412,7 @@ export class PiSessionManager {
       const toolName = typeof msg.toolName === 'string' ? msg.toolName : 'tool';
       const toolCallId = typeof msg.toolCallId === 'string' ? msg.toolCallId : `act-${Date.now()}`;
       const isError = msg.isError === true;
-      const resultText = typeof msg.result === 'string'
-        ? msg.result
-        : msg.result && typeof msg.result === 'object'
-          ? JSON.stringify(msg.result)
-          : '';
+      const resultText = unwrapToolResultText(msg.result);
       const editedPaths = extractEditedPathsFromToolResult(toolName, resultText);
       for (const path of editedPaths) {
         active.editedPaths.add(path);
@@ -387,12 +433,40 @@ export class PiSessionManager {
       return;
     }
 
+    if (msg.type === 'message_end' && msg.message && typeof msg.message === 'object') {
+      const m = msg.message as Record<string, unknown>;
+      if (m.role === 'assistant' && m.stopReason === 'error' && typeof m.errorMessage === 'string') {
+        active.errorMessage = m.errorMessage;
+      }
+      return;
+    }
+
     if (msg.type === 'agent_end' || msg.type === 'turn_end') {
       if (msg.type === 'turn_end' && msg.hasToolCalls === true) {
         return;
       }
       if (msg.type === 'turn_end') {
         // Wait for agent_end unless no agent_end arrives; mock/simple RPC servers emit agent_end.
+        return;
+      }
+      if (active.errorMessage && !active.assistantText.trim()) {
+        proc.activeTurn = null;
+        const edited = [...active.editedPaths];
+        this.store.finishTurn(active.turnId, 'failed', edited, 'model_error');
+        this.store.updateSession(proc.sessionId, { status: 'idle' });
+        this.emit(proc.sessionId, active.turnId, 'turn_failed', {
+          turn_id: active.turnId,
+          error_code: 'model_error',
+          message: active.errorMessage,
+        });
+        this.scheduleIdle(proc);
+        active.resolve({
+          turnId: active.turnId,
+          status: 'failed',
+          assistantText: '',
+          editedPaths: edited,
+          errorCode: 'model_error',
+        });
         return;
       }
       this.completeActiveTurn(proc);

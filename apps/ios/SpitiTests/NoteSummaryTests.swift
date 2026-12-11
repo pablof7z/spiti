@@ -99,6 +99,14 @@ final class NoteSummaryTests: XCTestCase {
             "Compare Kitchen Remodel with Maria garcia"
         )
         XCTAssertEqual(
+            NoteSummary.plainLine(from: #"- [ ] \[\[2026-12-08/need-to-book-tickets-for-nosara|Need to book tickets for Nosara\]\]"#),
+            "Need to book tickets for Nosara"
+        )
+        let parsedWiki = MarkdownBlocks.parseItemLink(#"\[\[2026-12-08/need-to-book-tickets-for-nosara|Need to book tickets for Nosara\]\]"#)
+        XCTAssertEqual(parsedWiki.label, "Need to book tickets for Nosara")
+        XCTAssertEqual(parsedWiki.target, "2026-12-08/need-to-book-tickets-for-nosara.md")
+        XCTAssertFalse(parsedWiki.isExternal)
+        XCTAssertEqual(
             NoteSummary.plainLine(from: "Reference [Ferry schedule][ferry] and <https://example.com> or <mailto:alex@example.com>"),
             "Reference Ferry schedule and https://example.com or alex@example.com"
         )

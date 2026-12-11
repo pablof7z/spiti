@@ -122,15 +122,14 @@ struct ContactsTabView: View {
                             ContentUnavailableView.search(text: searchSummary)
                                 .listRowBackground(Color.clear)
                         } else {
-                            Section {
-                                ForEach(contacts) { contact in
-                                    Button {
-                                        navPath.append(.file(path: contact.path, autoFocus: false))
-                                    } label: {
-                                        ContactListRow(contact: contact)
+                            ForEach(Self.groupedByInitial(contacts), id: \.letter) { section in
+                                Section(section.letter) {
+                                    ForEach(section.contacts) { contact in
+                                        NavigationLink(value: WorkspaceDestination.file(path: contact.path, autoFocus: false)) {
+                                            ContactListRow(contact: contact)
+                                        }
+                                        .accessibilityIdentifier("contact-row-\(contact.path)")
                                     }
-                                    .buttonStyle(.plain)
-                                    .accessibilityIdentifier("contact-row-\(contact.path)")
                                 }
                             }
                         }
@@ -268,6 +267,28 @@ struct ContactsTabView: View {
             )
         }
     }
+
+    private static func groupedByInitial(_ contacts: [WorkspaceEntrySummary]) -> [(letter: String, contacts: [WorkspaceEntrySummary])] {
+        let sorted = contacts.sorted {
+            $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+        }
+        var buckets: [String: [WorkspaceEntrySummary]] = [:]
+        var order: [String] = []
+        for contact in sorted {
+            let trimmed = contact.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key: String
+            if let first = trimmed.first, first.isLetter {
+                key = String(first).folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current).uppercased()
+            } else {
+                key = "#"
+            }
+            if buckets[key] == nil {
+                order.append(key)
+            }
+            buckets[key, default: []].append(contact)
+        }
+        return order.map { ($0, buckets[$0] ?? []) }
+    }
 }
 
 private struct ContactListRow: View {
@@ -276,44 +297,36 @@ private struct ContactListRow: View {
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             if let icon = contact.icon {
-                Text(icon).font(.title2).frame(width: 40, height: 40).accessibilityHidden(true)
+                Text(icon)
+                    .font(.title3)
+                    .frame(width: 34, height: 34)
+                    .accessibilityHidden(true)
             } else {
-                ContactAvatarBadge(name: contact.title, size: 40)
+                ContactAvatarBadge(name: contact.title, size: 34)
             }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(contact.title)
-                    .font(.body.weight(.semibold))
+                    .font(.body.weight(.medium))
                     .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
                 if let detail = contactDetailLine {
                     Text(detail)
                         .font(.subheadline)
-                        .foregroundStyle(HighContrastTint.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if !contact.tags.isEmpty {
-                    Text(HashtagColor.attributedList(Array(contact.tags.prefix(4))))
-                        .font(.caption.weight(.medium))
-                        .fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
-            Spacer(minLength: 8)
-            Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
         }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
+        .padding(.vertical, 2)
     }
 
     private var contactDetailLine: String? {
         let parts = [contact.role, contact.phone, contact.email].compactMap { value -> String? in
-            guard let value, !value.isEmpty else { return nil }
-            return value
+            guard let value else { return nil }
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
         }
-        if !parts.isEmpty { return parts.joined(separator: " · ") }
-        return contact.preview
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 

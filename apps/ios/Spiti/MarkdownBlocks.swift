@@ -56,6 +56,7 @@ enum MarkdownBlocks {
     private static let orderedRegex = try! NSRegularExpression(pattern: #"^([ \t]*)(\d+)([.)])([ \t]+)(.*)$"#)
     private static let markdownLinkFullRegex = try! NSRegularExpression(pattern: #"^\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)$"#)
     private static let bareFileLinkFullRegex = try! NSRegularExpression(pattern: #"^\[([^\[\]\r\n]+\.md)\]$"#, options: .caseInsensitive)
+    private static let wikilinkFullRegex = try! NSRegularExpression(pattern: #"^\\?\[\\?\[([^\[\]\r\n]+?)\\?\]\\?\]$"#)
     private static let anyMarkdownLinkRegex = try! NSRegularExpression(pattern: #"\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)"#)
     private static let anyBareFileLinkRegex = try! NSRegularExpression(pattern: #"(?<!\])\[([^\[\]\r\n]+\.md)\](?!\()"#, options: .caseInsensitive)
 
@@ -297,6 +298,29 @@ enum MarkdownBlocks {
         if let match = bareFileLinkFullRegex.firstMatch(in: trimmed, range: range) {
             let target = ns.substring(with: match.range(at: 1))
             return (WorkspacePath.displayName(for: target), target, false)
+        }
+
+        if let match = wikilinkFullRegex.firstMatch(in: trimmed, range: range) {
+            let inner = ns.substring(with: match.range(at: 1))
+            let parts = inner.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+            let rawTarget = String(parts[0])
+                .split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first
+                .map(String.init)?
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            let target: String
+            if rawTarget.lowercased().hasSuffix(".md") {
+                target = rawTarget
+            } else {
+                target = "\(rawTarget).md"
+            }
+            let label: String
+            if parts.count == 2 {
+                let explicitLabel = String(parts[1]).trimmingCharacters(in: .whitespaces)
+                label = explicitLabel.isEmpty ? WorkspacePath.displayName(for: target) : explicitLabel
+            } else {
+                label = WorkspacePath.displayName(for: target)
+            }
+            return (label, rawTarget.isEmpty ? nil : target, false)
         }
 
         return (content, nil, false)

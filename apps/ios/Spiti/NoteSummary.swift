@@ -117,7 +117,7 @@ struct NoteSummary: Equatable {
         pattern: #"\[((?:\\.|[^\[\]\r\n])+)\]\[[^\[\]\r\n]*\]"#
     )
     private static let wikilinkPattern = try! NSRegularExpression(
-        pattern: #"\[\[([^\[\]\r\n]+)\]\]"#
+        pattern: #"\\?\[\\?\[([^\[\]\r\n]+?)\\?\]\\?\]"#
     )
     private static let bareFileLinkPattern = try! NSRegularExpression(
         pattern: #"(?<!\])\[([^\[\]\r\n]+\.md)\](?!\()"#,

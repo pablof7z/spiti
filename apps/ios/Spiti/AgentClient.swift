@@ -167,7 +167,7 @@ struct AgentSSEParser {
 }
 
 final class HTTPAAgentClient: AgentBackend {
-    static let defaultBaseURL = URL(string: "https://agent.f7z.io")!
+    static let defaultBaseURL = URL(string: "https://notes.f7z.io/agent")!
 
     private let baseURL: URL
     private let signer: AgentAuthSigner
@@ -225,11 +225,19 @@ final class HTTPAAgentClient: AgentBackend {
         case 401, 403:
             throw AgentClientError.unauthorized
         case 404:
-            if let err = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               (err["error"] as? String) == "group_not_configured" {
-                throw AgentClientError.groupNotConfigured
+            if let err = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let code = err["error"] as? String
+                if code == "group_not_configured" {
+                    throw AgentClientError.groupNotConfigured
+                }
+                if code == "session_not_found" {
+                    throw AgentClientError.serverError(404, "Session not found.")
+                }
+                if let msg = err["message"] as? String, !msg.isEmpty {
+                    throw AgentClientError.serverError(404, msg)
+                }
             }
-            throw AgentClientError.serverError(404, "Session not found.")
+            throw AgentClientError.serverError(404, "Household agent endpoint isn’t reachable right now.")
         case 423:
             throw AgentClientError.paused
         default:
