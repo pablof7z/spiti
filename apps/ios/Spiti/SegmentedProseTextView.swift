@@ -26,6 +26,7 @@ private extension NSAttributedString.Key {
     static let segmentedLineKind = NSAttributedString.Key("SpitiSegmentedLineKind")
     static let segmentedBulletPrefix = NSAttributedString.Key("SpitiSegmentedBulletPrefix")
     static let segmentedBulletIndent = NSAttributedString.Key("SpitiSegmentedBulletIndent")
+    static let segmentedSourcePrefix = NSAttributedString.Key("SpitiSegmentedSourcePrefix")
     static let segmentedBold = NSAttributedString.Key("SpitiSegmentedBold")
 }
 
@@ -110,6 +111,7 @@ private enum SegmentedInlineSegment: Equatable {
 private struct SegmentedProseLine {
     var kind: SegmentedProseLineKind
     var bulletIndent: String = ""
+    var sourcePrefix: String? = nil
     var segments: [SegmentedInlineSegment]
 
     var plainTextForExport: String {
@@ -143,6 +145,7 @@ private struct SegmentedProseLine {
 private final class BackspaceAwareTextView: UITextView {
     var onDeleteAtStart: (() -> Bool)?
     var onPasteImage: ((UIImage) -> Void)?
+    var onPasteText: ((String) -> Bool)?
 
     override func deleteBackward() {
         if selectedRange.location == 0 && selectedRange.length == 0 {
@@ -167,6 +170,7 @@ private final class BackspaceAwareTextView: UITextView {
             onPasteImage?(image)
             return
         }
+        if isEditable, let text = UIPasteboard.general.string, onPasteText?(text) == true { return }
         super.paste(sender)
     }
 }
@@ -215,6 +219,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
         tv.onPasteImage = { [weak coord = context.coordinator] image in
             coord?.parent.onPasteImage(image)
+        }
+
+        tv.onPasteText = { [weak coordinator = context.coordinator] text in
+            coordinator?.pasteURL(text) ?? false
         }
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
@@ -315,6 +323,50 @@ struct SegmentedProseTextView: UIViewRepresentable {
             return offsets
         }
 
+        func pasteURL(_ text: String) -> Bool {
+            guard let tv = textView, tv.markedTextRange == nil, let offsets = offsetMap() else { return false }
+            let selection = tv.selectedRange
+            let lower = offsets.sourceOffset(selection.location)
+            let upper = offsets.sourceOffset(NSMaxRange(selection))
+            let sourceSelection = NSRange(location: lower, length: upper - lower)
+            switch SmartURLPaste.decidePaste(in: NoteMarkdown(lastSyncedMarkdown), selection: sourceSelection, pastedText: text) {
+            case .passthrough:
+                return false
+            case .wrapSelection(let edit):
+                applyMarkdownEdit(edit)
+            case .insertBareURL(let edit, let range, let url):
+                applyMarkdownEdit(edit)
+                if SmartURLPaste.isPublicFetchableURL(url) {
+                    Task { [weak self] in
+                        guard let title = await URLTitleFetcher.fetchTitle(for: url),
+                              let self, self.parent.isEditable, let tv = self.textView,
+                              tv.window != nil, tv.markedTextRange == nil,
+                              let offsets = self.offsetMap() else { return }
+                        let selection = tv.selectedRange
+                        let lower = offsets.sourceOffset(selection.location)
+                        let upper = offsets.sourceOffset(NSMaxRange(selection))
+                        guard let upgrade = SmartURLPaste.upgradeBareURLEdit(
+                            in: self.lastSyncedMarkdown, originalURL: url.absoluteString, preferredRange: range,
+                            title: title, currentSelection: NSRange(location: lower, length: upper - lower)
+                        ) else { return }
+                        self.applyMarkdownEdit(upgrade)
+                    }
+                }
+            }
+            return true
+        }
+
+        private func applyMarkdownEdit(_ edit: MarkdownEdit) {
+            let updated = (lastSyncedMarkdown as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
+            loadMarkdown(updated)
+            if let offsets = offsetMap(), let tv = textView {
+                let lower = offsets.displayOffset(edit.selection.location)
+                let upper = offsets.displayOffset(NSMaxRange(edit.selection))
+                tv.selectedRange = NSRange(location: lower, length: upper - lower)
+            }
+            parent.markdown = updated
+        }
+
         func placeRequestedCaret() {
             guard let tv = textView else { return }
             let displayOffset = parent.requestedSourceOffset.flatMap { offsetMap()?.displayOffset($0) }
@@ -387,25 +439,33 @@ struct SegmentedProseTextView: UIViewRepresentable {
             if md.isEmpty {
                 return [SegmentedProseLine(kind: .body, segments: [])]
             }
+            let literals = MarkdownBlocks.parse(md).filter { $0.kind == .codeBlock }.map(\.rawRange)
+            var offset = 0
             return md.components(separatedBy: "\n").map { raw in
+                let location = offset
+                offset += raw.utf16.count + 1
+                if literals.contains(where: { NSLocationInRange(location, $0) }) {
+                    return SegmentedProseLine(kind: .body, segments: [.text(raw)])
+                }
                 let leading = String(raw.prefix(while: { $0 == " " || $0 == "\t" }))
                 let rest = String(raw.dropFirst(leading.count))
-                if rest.hasPrefix("### ") {
-                    return SegmentedProseLine(kind: .heading3, segments: parseInlineSegments(String(rest.dropFirst(4))))
-                } else if rest.hasPrefix("## ") {
-                    return SegmentedProseLine(kind: .heading2, segments: parseInlineSegments(String(rest.dropFirst(3))))
-                } else if rest.hasPrefix("# ") {
-                    return SegmentedProseLine(kind: .heading1, segments: parseInlineSegments(String(rest.dropFirst(2))))
-                } else if rest.hasPrefix("* ") || rest.hasPrefix("- ") {
+                for (prefix, kind): (String, SegmentedProseLineKind) in [
+                    ("### ", .heading3), ("## ", .heading2), ("# ", .heading1),
+                    ("* ", .bullet), ("- ", .bullet), ("+ ", .bullet)
+                ] where rest.hasPrefix(prefix) {
                     return SegmentedProseLine(
-                        kind: .bullet,
-                        bulletIndent: leading,
-                        segments: parseInlineSegments(String(rest.dropFirst(2)))
+                        kind: kind, bulletIndent: kind == .bullet ? leading : "", sourcePrefix: leading + prefix,
+                        segments: parseInlineSegments(String(rest.dropFirst(prefix.count)))
                     )
-                } else {
-                    return SegmentedProseLine(kind: .body, segments: parseInlineSegments(raw))
                 }
+                return SegmentedProseLine(kind: .body, segments: parseInlineSegments(raw))
             }
+        }
+
+        private func isLiteralLine(_ index: Int) -> Bool {
+            let markdown = serialize(lines)
+            let offset = markdown.components(separatedBy: "\n").prefix(index).reduce(0) { $0 + $1.utf16.count + 1 }
+            return MarkdownBlocks.parse(markdown).contains { $0.kind == .codeBlock && NSLocationInRange(offset, $0.rawRange) }
         }
 
         private func parseInlineSegments(_ text: String) -> [SegmentedInlineSegment] {
@@ -458,6 +518,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private func serialize(_ list: [SegmentedProseLine]) -> String {
             list.map { line -> String in
                 let body = line.markdownBodyForExport
+                if let prefix = line.sourcePrefix, line.kind != .body { return prefix + body }
                 switch line.kind {
                 case .heading1: return "# \(body)"
                 case .heading2: return "## \(body)"
@@ -483,17 +544,20 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 // Determine line kind from the paragraph's own attributed metadata first
                 var detectedKind: SegmentedProseLineKind?
                 var detectedIndent: String = ""
+                var sourcePrefix: String?
                 if paraLen > 0 {
                     if let rawKind = attr.attribute(.segmentedLineKind, at: offset, effectiveRange: nil) as? String,
                        let parsedKind = SegmentedProseLineKind(rawValue: rawKind) {
                         detectedKind = parsedKind
                     }
+                    sourcePrefix = attr.attribute(.segmentedSourcePrefix, at: offset, effectiveRange: nil) as? String
                     if let indent = attr.attribute(.segmentedBulletIndent, at: offset, effectiveRange: nil) as? String {
                         detectedIndent = indent
                     }
                 } else if rawParagraphs.count == lines.count && idx < lines.count {
                     detectedKind = lines[idx].kind
                     detectedIndent = lines[idx].bulletIndent
+                    sourcePrefix = lines[idx].sourcePrefix
                 }
                 let existingKind = detectedKind ?? .body
 
@@ -549,7 +613,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     }
                 }
 
-                extracted.append(SegmentedProseLine(kind: existingKind, bulletIndent: detectedIndent, segments: segments))
+                extracted.append(SegmentedProseLine(kind: existingKind, bulletIndent: detectedIndent, sourcePrefix: sourcePrefix, segments: segments))
                 offset += paraLen + 1
             }
 
@@ -596,6 +660,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let h3Font = UIFont.systemFont(ofSize: bodyFont.pointSize + 2, weight: .semibold)
 
             for (idx, line) in lines.enumerated() {
+                let start = output.length
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.lineSpacing = 4
 
@@ -694,6 +759,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     }
                 }
 
+                if let prefix = line.sourcePrefix, output.length > start {
+                    output.addAttribute(.segmentedSourcePrefix, value: prefix, range: NSRange(location: start, length: output.length - start))
+                }
                 if idx < lines.count - 1 {
                     output.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont]))
                 }
@@ -905,9 +973,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            guard textView.markedTextRange == nil else { return true }
             if text == "\n" {
                 let idx = lineIndex(forCharOffset: range.location, in: textView.attributedText.string)
-                guard idx < lines.count else { return true }
+                guard idx < lines.count, !isLiteralLine(idx) else { return true }
 
                 let currentKind = lines[idx].kind
 
@@ -966,12 +1035,12 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
-            guard !isApplyingInternalEdit else { return }
+            guard !isApplyingInternalEdit, textView.markedTextRange == nil else { return }
             lines = extractLinesFromTextView(textView)
 
             // Check live Markdown typing triggers on the current line
             let idx = min(lineIndex(forCharOffset: textView.selectedRange.location, in: textView.attributedText.string), max(0, lines.count - 1))
-            if idx < lines.count,
+            if idx < lines.count, !isLiteralLine(idx),
                lines[idx].segments.count == 1,
                case .text(let raw) = lines[idx].segments[0] {
                 let trimmed = raw.trimmingCharacters(in: .whitespaces)
@@ -986,6 +1055,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
                 if raw.hasPrefix("### ") {
                     lines[idx].kind = .heading3
+                    lines[idx].sourcePrefix = nil
                     lines[idx].segments = [.text(String(raw.dropFirst(4)))]
                     renderAttributedText(preservingSelection: false, targetCursorLocation: lineStartOffset(forLine: idx) + (String(raw.dropFirst(4)) as NSString).length)
                     syncUp()
@@ -993,6 +1063,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     return
                 } else if raw.hasPrefix("## ") {
                     lines[idx].kind = .heading2
+                    lines[idx].sourcePrefix = nil
                     lines[idx].segments = [.text(String(raw.dropFirst(3)))]
                     renderAttributedText(preservingSelection: false, targetCursorLocation: lineStartOffset(forLine: idx) + (String(raw.dropFirst(3)) as NSString).length)
                     syncUp()
@@ -1000,6 +1071,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     return
                 } else if raw.hasPrefix("# ") {
                     lines[idx].kind = .heading1
+                    lines[idx].sourcePrefix = nil
                     lines[idx].segments = [.text(String(raw.dropFirst(2)))]
                     renderAttributedText(preservingSelection: false, targetCursorLocation: lineStartOffset(forLine: idx) + (String(raw.dropFirst(2)) as NSString).length)
                     syncUp()
@@ -1007,6 +1079,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     return
                 } else if raw.hasPrefix("* ") || raw.hasPrefix("- ") {
                     lines[idx].kind = .bullet
+                    lines[idx].sourcePrefix = nil
                     lines[idx].segments = [.text(String(raw.dropFirst(2)))]
                     renderAttributedText(preservingSelection: false, targetCursorLocation: lineStartOffset(forLine: idx) + 3 + (String(raw.dropFirst(2)) as NSString).length)
                     syncUp()
@@ -1024,13 +1097,14 @@ struct SegmentedProseTextView: UIViewRepresentable {
         func perform(action: SegmentedProseAction) {
             guard let tv = textView else { return }
             let idx = min(lineIndex(forCharOffset: tv.selectedRange.location, in: tv.attributedText.string), max(0, lines.count - 1))
-            guard idx < lines.count else { return }
+            guard idx < lines.count, !isLiteralLine(idx), tv.markedTextRange == nil else { return }
 
             switch action {
             case .none:
                 break
 
             case .setHeading(let level):
+                lines[idx].sourcePrefix = nil
                 switch level {
                 case .h1: lines[idx].kind = lines[idx].kind == .heading1 ? .body : .heading1
                 case .h2: lines[idx].kind = lines[idx].kind == .heading2 ? .body : .heading2
@@ -1042,6 +1116,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 reportActiveState()
 
             case .toggleBullet:
+                lines[idx].sourcePrefix = nil
                 let wasBullet = lines[idx].kind == .bullet
                 lines[idx].kind = wasBullet ? .body : .bullet
                 let lineStart = lineStartOffset(forLine: idx)

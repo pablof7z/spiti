@@ -274,6 +274,7 @@ struct SegmentedNoteEditor: View {
                                 parentPath: path,
                                 accent: accent,
                                 isEditable: isEditable,
+                                allowsToggle: interactionMode.allowsChecklistToggle,
                                 focusedItemID: focusedItemID,
                                 itemFocusTokens: itemFocusTokens,
                                 activeField: $activeField,
@@ -575,8 +576,8 @@ struct SegmentedNoteEditor: View {
         persistedDocument = parsed
     }
 
-    private func persist() {
-        guard isEditable else { return }
+    private func persist(allowReading: Bool = false) {
+        guard isEditable || (allowReading && interactionMode.allowsChecklistToggle) else { return }
         let updated = SegmentedDocumentCodec.applyingChanges(from: persistedDocument, to: parsed, in: persistedBody)
         guard updated != persistedBody else { return }
         guard onEdit(persistedBody, updated) else { return }
@@ -1156,11 +1157,12 @@ struct SegmentedNoteEditor: View {
     }
 
     private func toggleItem(blockIndex: Int, itemID: UUID) {
-        guard isEditable else { return }
-        mutateChecklist(blockIndex: blockIndex) { items in
-            guard let idx = items.firstIndex(where: { $0.id == itemID }) else { return }
-            items[idx].isChecked.toggle()
-        }
+        guard interactionMode.allowsChecklistToggle, parsed.blocks.indices.contains(blockIndex),
+              case .checklist(let id, var items) = parsed.blocks[blockIndex],
+              let index = items.firstIndex(where: { $0.id == itemID }) else { return }
+        items[index].isChecked.toggle()
+        parsed.blocks[blockIndex] = .checklist(id: id, items: items)
+        persist(allowReading: true)
     }
 
     private func updateItemTitle(blockIndex: Int, itemID: UUID, newTitle: String) {
@@ -1232,28 +1234,27 @@ struct SegmentedNoteEditor: View {
     }
 
     private func reorderItem(blockIndex: Int, draggedID: UUID, targetID: UUID) {
-        guard draggedID != targetID, isEditable else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-            mutateChecklist(blockIndex: blockIndex) { items in
-                guard let from = items.firstIndex(where: { $0.id == draggedID }),
-                      let to = items.firstIndex(where: { $0.id == targetID }) else { return }
-                let moved = items.remove(at: from)
-                items.insert(moved, at: to)
-            }
-        }
+        guard draggedID != targetID, isEditable,
+              let source = sourceChecklistBlock(for: draggedID),
+              let target = sourceChecklistBlock(for: targetID) else { return }
+        applyChecklistBranchEdit(from: source, to: target)
     }
 
     private func deleteItem(blockIndex: Int, itemID: UUID) {
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-            mutateChecklist(blockIndex: blockIndex) { items in
-                items.removeAll { $0.id == itemID }
-            }
-            if focusedItemID == itemID {
-                focusedItemID = nil
-                activeField = nil
-            }
+        guard isEditable, let source = sourceChecklistBlock(for: itemID) else { return }
+        applyChecklistBranchEdit(from: source, to: nil)
+    }
+
+    private func applyChecklistBranchEdit(from source: MarkdownBlock, to target: MarkdownBlock?) {
+        let blocks = MarkdownBlocks.parse(persistedBody)
+        guard let from = blocks.firstIndex(of: source) else { return }
+        let to = target.flatMap { blocks.firstIndex(of: $0) }
+        guard target == nil || to != nil,
+              let updated = MarkdownBlocks.editChecklistBranch(in: persistedBody, blocks: blocks, from: from, to: to),
+              onEdit(persistedBody, updated) else { return }
+        loadFromBody(updated)
+        if let focusedItemID, blockIndex(containing: focusedItemID) == nil {
+            dismissEditing()
         }
     }
 
@@ -1298,6 +1299,7 @@ private struct SegmentedChecklistSection: View {
     let parentPath: String
     let accent: Color
     let isEditable: Bool
+    let allowsToggle: Bool
     let focusedItemID: UUID?
     let itemFocusTokens: [UUID: Int]
     @FocusState.Binding var activeField: SegmentedNoteEditor.ActiveField?
@@ -1341,6 +1343,7 @@ private struct SegmentedChecklistSection: View {
                     preview: preview,
                     accent: accent,
                     isEditable: isEditable,
+                    allowsToggle: allowsToggle,
                     isFocused: isFocused,
                     focusToken: itemFocusTokens[item.id] ?? 0,
                     activeField: $activeField,
@@ -1384,13 +1387,15 @@ private struct SegmentedChecklistSection: View {
                     return true
                 }
                 .contextMenu {
-                    Button {
-                        onOpenItemPage(item.id)
-                    } label: {
-                        Label("Details", systemImage: "info.circle")
+                    if isEditable || item.linkTarget != nil {
+                        Button {
+                            onOpenItemPage(item.id)
+                        } label: {
+                            Label("Details", systemImage: "info.circle")
+                        }
                     }
 
-                    if isEditable {
+                    if allowsToggle {
                         Button {
                             onToggle(item.id)
                         } label: {
@@ -1399,7 +1404,9 @@ private struct SegmentedChecklistSection: View {
                                 systemImage: item.isChecked ? "circle" : "checkmark.circle"
                             )
                         }
+                    }
 
+                    if isEditable {
                         Menu {
                             Button("Today") { onSetDueDate(item.id, Date()) }
                             Button("Tomorrow") {
@@ -1458,6 +1465,7 @@ private struct SegmentedChecklistRow: View {
     let preview: String?
     let accent: Color
     let isEditable: Bool
+    let allowsToggle: Bool
     let isFocused: Bool
     let focusToken: Int
     @FocusState.Binding var activeField: SegmentedNoteEditor.ActiveField?
@@ -1504,7 +1512,7 @@ private struct SegmentedChecklistRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 4) {
-                SegmentedCircularCheckbox(isChecked: item.isChecked, tint: accent, isEnabled: isEditable, action: onToggle)
+                SegmentedCircularCheckbox(isChecked: item.isChecked, tint: accent, isEnabled: allowsToggle, action: onToggle)
                     .padding(.top, 2)
 
                 VStack(alignment: .leading, spacing: 4) {
