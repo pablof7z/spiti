@@ -85,6 +85,52 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(SegmentedDocumentCodec.extractLeadNoteText(from: updated), "Shop at Trader Joe's")
     }
 
+    func testTitleAndChecklistEditsPreserveUntouchedMarkdown() throws {
+        let body = "# Kitchen\n\n* [X] [[paint.md|Paint walls]]\n      - [ ] Child\n\n```markdown\n- [X] Example\n```"
+        let original = SegmentedDocumentCodec.parse(body)
+        var renamed = original
+        renamed.title = "Dining room"
+        XCTAssertEqual(
+            SegmentedDocumentCodec.applyingChanges(from: original, to: renamed, in: body),
+            body.replacingOccurrences(of: "# Kitchen", with: "# Dining room")
+        )
+        var toggled = original
+        guard case .checklist(let id, var items) = original.blocks.first else { return XCTFail("Missing checklist") }
+        items[0].isChecked = false
+        toggled.blocks[0] = .checklist(id: id, items: items)
+        XCTAssertEqual(
+            SegmentedDocumentCodec.applyingChanges(from: original, to: toggled, in: body),
+            body.replacingOccurrences(of: "* [X]", with: "* [ ]")
+        )
+    }
+
+    func testWidgetEditPreservesTitleAndRebasesAcrossAnIndependentEdit() throws {
+        let fence = "```recent\nlimit: 5\n```"
+        let original = "# Kitchen 🫖\n\n" + fence + "\n\nKeep this.\n"
+        guard case .widget(_, let block, _) = SegmentedDocumentCodec.parse(original).blocks.first else {
+            return XCTFail("Missing widget")
+        }
+        let target = try XCTUnwrap(EmbeddedWidgetEditTarget(block: block, body: original))
+        let replacement = fence.replacingOccurrences(of: "5", with: "10")
+        let current = original.replacingOccurrences(of: "Kitchen", with: "The kitchen")
+        XCTAssertEqual(target.updating(current, replacement: replacement), current.replacingOccurrences(of: fence, with: replacement))
+        XCTAssertNil(target.updating(current.replacingOccurrences(of: "5", with: "8"), replacement: replacement))
+        XCTAssertNil(target.updating(current + fence, replacement: replacement))
+    }
+
+    func testQuickNoteBlurPreservesPeerEditAndOnlyChangesLeadText() {
+        let current = "# Paint\n\nBlue\n\n* [X] [[brush.md|Big brush]]\n\nKeep this."
+        XCTAssertEqual(SegmentedDocumentCodec.leadNoteEdit(
+            in: current, baseline: "White", draft: "White", titleFallback: "Paint"
+        ), .unchanged)
+        XCTAssertEqual(SegmentedDocumentCodec.leadNoteEdit(
+            in: current, baseline: "White", draft: "Green", titleFallback: "Paint"
+        ), .conflicting)
+        XCTAssertEqual(SegmentedDocumentCodec.leadNoteEdit(
+            in: current, baseline: "Blue", draft: "Green", titleFallback: "Paint"
+        ), .replace(current.replacingOccurrences(of: "Blue", with: "Green")))
+    }
+
     // MARK: - SegmentedProseTextView Editing & Serialization
 
     private func makeProseHarness(

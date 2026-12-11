@@ -8,6 +8,10 @@ struct SegmentedNoteEditor: View {
     let interactionMode: EditorInteractionMode
     let autoFocus: Bool
     let focusTitleTrigger: Int
+    let focusEditorTrigger: Int
+    let pendingSelectionRange: NSRange?
+    let liveMarkers: [LiveCollaboratorMarker]
+    let liveHighlights: [AuthoredRange]
     var focusLastItemTrigger: Int = 0
     let pendingInsertToken: Int
     let pendingInsertText: String?
@@ -27,25 +31,39 @@ struct SegmentedNoteEditor: View {
     let imageProvider: (String) -> UIImage?
     let widgetContentProvider: (EmbeddedWidgetBlock, Bool) -> EmbeddedWidgetContent
 
-    let onEdit: (String) -> Void
+    let onEdit: (_ original: String, _ updated: String) -> Bool
     let onOpenLinkedTarget: (String, Bool) -> Void
+    let onOpenPendingSubNote: (MarkdownBlock) -> Void
     let onOpenTag: (String) -> Void
     let onOpenWidgetEntry: (String) -> Void
     let onToggleWidgetTodo: (EmbeddedWidgetTodoRow) -> Void
     let onConfigureWidget: (EmbeddedWidgetBlock) -> Void
+    let onEditWidgetSource: (EmbeddedWidgetBlock, String) -> Void
     let onTapImage: (String, String) -> Void
     let onInsertPhoto: () -> Void
     let onDismissKeyboard: () -> Void
     let onFocusChange: (Bool) -> Void
+    let onSelectionChange: (Range<Int>?) -> Void
 
     @State private var parsed = SegmentedDocument(title: "", hasLeadingTitle: true, blocks: [])
+    @State private var persistedBody = ""
+    @State private var persistedDocument = SegmentedDocument(title: "", hasLeadingTitle: false, blocks: [])
     @State private var focusedItemID: UUID?
     @State private var focusedProseID: UUID?
     @State private var proseAction: SegmentedProseAction = .none
     @State private var proseActiveState = SegmentedProseActiveState()
+    @State private var proseFocusOffset: Int?
     @State private var proseFocusTokens: [UUID: Int] = [:]
     @State private var itemFocusTokens: [UUID: Int] = [:]
     @State private var quickNoteDraft: String = ""
+    @State private var quickNoteBaseline: QuickNoteBaseline?
+    private struct QuickNoteBaseline {
+        let itemID: UUID
+        let childPath: String?
+        let text: String
+    }
+    @State private var quickNoteConflicts: [UUID: String] = [:]
+    @State private var showsQuickNoteConflict = false
     @State private var duePickerItemID: UUID?
     @State private var duePickerDate: Date = Date()
     @State private var lastInsertToken: Int = 0
@@ -60,7 +78,7 @@ struct SegmentedNoteEditor: View {
     }
 
     private var isEditable: Bool {
-        interactionMode != .locked
+        interactionMode.allowsTextEditing
     }
 
     private var accent: Color {
@@ -117,23 +135,14 @@ struct SegmentedNoteEditor: View {
                             .accessibilityLabel("Add page icon")
                         }
 
-                        TextField("Title", text: $parsed.title, axis: .vertical)
+                        TextField("Title", text: Binding(
+                            get: { parsed.title },
+                            set: updateTitle
+                        ), axis: .vertical)
                             .font(.system(.largeTitle, design: .default, weight: .bold))
                             .foregroundStyle(.primary)
                             .disabled(!isEditable)
                             .focused($activeField, equals: .title)
-                            .onChange(of: parsed.title) { _, newValue in
-                                if let newlineIdx = newValue.firstIndex(of: "\n") {
-                                    let cleanTitle = String(newValue[..<newlineIdx])
-                                    let remainder = String(newValue[newValue.index(after: newlineIdx)...])
-                                    parsed.title = cleanTitle
-                                    parsed.hasLeadingTitle = true
-                                    jumpFromTitleIntoBody(carrying: remainder)
-                                    return
-                                }
-                                parsed.hasLeadingTitle = true
-                                persist()
-                            }
                             .accessibilityIdentifier("segmented-note-title")
                     }
                     .padding(.horizontal, 20)
@@ -171,15 +180,15 @@ struct SegmentedNoteEditor: View {
                             SegmentedProseTextView(
                                 markdown: Binding(
                                     get: {
-                                        if blockIndex < parsed.blocks.count,
-                                           case .prose(_, let current) = parsed.blocks[blockIndex] {
+                                        if let currentBlock = parsed.blocks.first(where: { $0.id == blockID }),
+                                           case .prose(_, let current) = currentBlock {
                                             return current
                                         }
                                         return text
                                     },
                                     set: { newValue in
-                                        guard blockIndex < parsed.blocks.count else { return }
-                                        parsed.blocks[blockIndex] = .prose(id: blockID, text: newValue)
+                                        guard let index = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return }
+                                        parsed.blocks[index] = .prose(id: blockID, text: newValue)
                                         persist()
                                     }
                                 ),
@@ -246,6 +255,13 @@ struct SegmentedNoteEditor: View {
                                 onDismissKeyboard: dismissEditing,
                                 onBackspaceAtStart: {
                                     handleProseBackspaceAtStart(blockIndex: blockIndex)
+                                },
+                                liveMarkers: markers(for: blockID),
+                                liveHighlights: highlights(for: blockID),
+                                requestedSourceOffset: focusedProseID == blockID ? proseFocusOffset : nil,
+                                onSourceSelection: { selection in
+                                    guard focusedProseID == blockID, let span = sourceRange(for: blockID) else { return }
+                                    onSelectionChange(selection.map { ($0.lowerBound + span.location)..<($0.upperBound + span.location) })
                                 }
                             )
                             .padding(.horizontal, 16)
@@ -315,14 +331,14 @@ struct SegmentedNoteEditor: View {
                             )
                             .id(blockID)
 
-                        case .widget(_, let widgetBlock, _):
+                        case .widget(_, let widgetBlock, let rawFence):
                             EmbeddedWidgetCardView(
                                 block: widgetBlock,
                                 content: widgetContentProvider(widgetBlock, hasPinnedWidget),
                                 onSelectEntry: onOpenWidgetEntry,
                                 onToggleTodo: isEditable ? onToggleWidgetTodo : nil,
                                 onConfigure: isEditable ? { onConfigureWidget(widgetBlock) } : nil,
-                                onEditSource: nil
+                                onEditSource: isEditable ? { onEditWidgetSource(widgetBlock, rawFence) } : nil
                             )
                             .padding(.horizontal, 16)
                             .padding(.vertical, 4)
@@ -383,23 +399,17 @@ struct SegmentedNoteEditor: View {
             .onChange(of: focusLastItemTrigger) { _, newVal in
                 guard newVal != lastFocusLastItemTrigger, isEditable else { return }
                 lastFocusLastItemTrigger = newVal
-                let currentSerialized = SegmentedDocumentCodec.serialize(parsed)
-                if currentSerialized != bodyText {
+                if persistedBody != bodyText {
                     loadFromBody(bodyText)
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    if let lastChecklist = parsed.blocks.last(where: {
-                        if case .checklist(_, let items) = $0 { return !items.isEmpty }
-                        return false
-                    }), case .checklist(_, let items) = lastChecklist, let lastItem = items.last {
-                        activateChecklistFocus(itemID: lastItem.id, proxy: proxy)
-                        focusChecklistItem(lastItem.id)
-                    } else if let lastProse = parsed.blocks.last(where: {
-                        if case .prose = $0 { return true }
-                        return false
-                    }) {
-                        focusProseBlock(lastProse.id)
-                    }
+                focusPendingSelection(proxy: proxy)
+            }
+            .onChange(of: focusEditorTrigger) { _, _ in
+                guard isEditable else { return }
+                if let firstProse = parsed.blocks.first(where: { if case .prose = $0 { return true }; return false }) {
+                    focusProseBlock(firstProse.id)
+                } else {
+                    handleBottomCanvasTap()
                 }
             }
             // Guarantees focusing ANY existing checklist item (tap, Tab, Return) opens the Reminders focus card!
@@ -469,9 +479,13 @@ struct SegmentedNoteEditor: View {
         .onDisappear {
             commitQuickNoteIfNeeded()
         }
+        .alert("Quick note changed elsewhere", isPresented: $showsQuickNoteConflict) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Your text is still in the quick-note field. Copy it before leaving this note.")
+        }
         .onChange(of: bodyText) { _, newValue in
-            let currentSerialized = SegmentedDocumentCodec.serialize(parsed)
-            if currentSerialized != newValue {
+            if persistedBody != newValue {
                 loadFromBody(newValue)
             }
         }
@@ -557,11 +571,29 @@ struct SegmentedNoteEditor: View {
 
     private func loadFromBody(_ text: String) {
         parsed = SegmentedDocumentCodec.parse(text, preservingIDsFrom: parsed.blocks)
+        persistedBody = text
+        persistedDocument = parsed
     }
 
     private func persist() {
         guard isEditable else { return }
-        onEdit(SegmentedDocumentCodec.serialize(parsed))
+        let updated = SegmentedDocumentCodec.applyingChanges(from: persistedDocument, to: parsed, in: persistedBody)
+        guard updated != persistedBody else { return }
+        guard onEdit(persistedBody, updated) else { return }
+        persistedBody = updated
+        persistedDocument = SegmentedDocumentCodec.parse(updated, preservingIDsFrom: parsed.blocks)
+    }
+
+    private func updateTitle(_ value: String) {
+        guard isEditable else { return }
+        let lines = value.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        parsed.title = lines.first.map(String.init) ?? ""
+        parsed.hasLeadingTitle = true
+        if lines.count > 1 {
+            jumpFromTitleIntoBody(carrying: String(lines[1]))
+        } else {
+            persist()
+        }
     }
 
     private func insertExternalSnippet(_ snippet: String) {
@@ -604,9 +636,6 @@ struct SegmentedNoteEditor: View {
     }
 
     private func displayTitle(for item: SegmentedChecklistItem) -> String {
-        if focusedItemID == item.id {
-            return item.title
-        }
         if let target = item.linkTarget,
            let linked = store.index.checklistLinkedNote(target, from: path) {
             return linked.title
@@ -647,26 +676,46 @@ struct SegmentedNoteEditor: View {
         return WorkspacePath.relativeLink(from: path, to: childPath)
     }
 
+    private func sourceChecklistBlock(for itemID: UUID) -> MarkdownBlock? {
+        let projection = SegmentedDocumentCodec.parse(persistedBody, preservingIDsFrom: persistedDocument.blocks)
+        for (index, block) in projection.blocks.enumerated() {
+            guard case .checklist(_, let items) = block,
+                  let row = items.firstIndex(where: { $0.id == itemID }) else { continue }
+            let range = projection.blockRanges[index]
+            let lines = (persistedBody as NSString).substring(with: range).components(separatedBy: "\n")
+            let offset = range.location + lines.prefix(row).reduce(0) { $0 + $1.utf16.count + 1 }
+            return MarkdownBlocks.parse(persistedBody).first { $0.rawRange.location == offset && $0.isChecklist }
+        }
+        return nil
+    }
+
     private func ensureLinkedChildPath(blockIndex: Int, itemID: UUID, initialNote: String? = nil, dueISODate: String? = nil) -> String? {
         guard blockIndex < parsed.blocks.count,
-              case .checklist(let id, var items) = parsed.blocks[blockIndex],
-              let idx = items.firstIndex(where: { $0.id == itemID }) else { return nil }
+              case .checklist(_, let items) = parsed.blocks[blockIndex],
+              let item = items.first(where: { $0.id == itemID }) else { return nil }
 
-        if let existing = resolvedChildPath(for: items[idx]), store.exists(existing) {
-            return existing
+        if let existing = resolvedChildPath(for: item), store.exists(existing) { return existing }
+        guard initialNote != nil || dueISODate != nil,
+              let block = sourceChecklistBlock(for: itemID), block.linkTarget == nil else { return nil }
+        let parent = NoteDocument(store.text(for: path))
+        guard !parent.isLocked, parent.body.utf16.elementsEqual(persistedBody.utf16) else { return nil }
+        let draft = PendingSubNote(parentPath: path, block: block)
+        guard !draft.title.isEmpty else { return nil }
+        let childPath = store.proposedSubNotePath(for: draft)
+        var source = draft.initialBody
+        if let initialNote {
+            source += "\n\(initialNote)\n"
         }
-
-        let itemTitle = items[idx].title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !itemTitle.isEmpty,
-              let relLink = createCompanionPage(title: itemTitle, initialNote: initialNote, dueISODate: dueISODate) else {
+        if let dueISODate, let updated = try? NoteDocument(source).settingDueDate(dueISODate) {
+            source = updated
+        }
+        store.promotePendingSubNote(parentPath: path, block: block, targetPath: childPath, initialText: source)
+        if store.didFailSave(childPath) {
+            onOpenLinkedTarget(WorkspacePath.relativeLink(from: path, to: childPath), false)
             return nil
         }
-
-        items[idx].linkTarget = relLink
-        items[idx].usesWikilink = true
-        parsed.blocks[blockIndex] = .checklist(id: id, items: items)
-        persist()
-        return WorkspacePath.resolveLink(relLink, from: path)
+        loadFromBody(NoteDocument(store.text(for: path)).body)
+        return childPath
     }
 
     private func commitQuickNoteIfNeeded() {
@@ -675,20 +724,33 @@ struct SegmentedNoteEditor: View {
               case .checklist(_, let items) = parsed.blocks[blockIdx],
               let item = items.first(where: { $0.id == itemID }) else { return }
 
+        guard let baseline = quickNoteBaseline, baseline.itemID == itemID else { return }
         let trimmedNote = quickNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedNote != baseline.text else { return }
+        let childPath = resolvedChildPath(for: item)
+        guard baseline.childPath == childPath else {
+            quickNoteConflicts[itemID] = trimmedNote
+            showsQuickNoteConflict = true
+            return
+        }
 
-        if let existingChild = resolvedChildPath(for: item), store.exists(existingChild) {
-            let currentSource = store.text(for: existingChild)
-            let existingLead = SegmentedDocumentCodec.extractLeadNoteText(from: currentSource)
-            guard existingLead != trimmedNote else { return }
-            let updated = SegmentedDocumentCodec.updatingLeadNoteText(
-                in: currentSource,
-                titleFallback: displayTitle(for: item),
-                noteText: trimmedNote
-            )
-            store.edit(existingChild, text: updated)
-        } else if !trimmedNote.isEmpty {
-            _ = ensureLinkedChildPath(blockIndex: blockIdx, itemID: itemID, initialNote: trimmedNote)
+        if let childPath, store.exists(childPath) {
+            switch SegmentedDocumentCodec.leadNoteEdit(
+                in: store.text(for: childPath), baseline: baseline.text, draft: trimmedNote, titleFallback: displayTitle(for: item)
+            ) {
+            case .conflicting:
+                quickNoteConflicts[itemID] = trimmedNote
+                showsQuickNoteConflict = true
+                return
+            case .unchanged:
+                break
+            case .replace(let updated):
+                store.edit(childPath, text: updated)
+            }
+            quickNoteBaseline = QuickNoteBaseline(itemID: itemID, childPath: childPath, text: trimmedNote)
+            quickNoteConflicts.removeValue(forKey: itemID)
+        } else if let createdPath = ensureLinkedChildPath(blockIndex: blockIdx, itemID: itemID, initialNote: trimmedNote) {
+            quickNoteBaseline = QuickNoteBaseline(itemID: itemID, childPath: createdPath, text: trimmedNote)
         }
     }
 
@@ -712,32 +774,76 @@ struct SegmentedNoteEditor: View {
                 onHideProperties()
             }
         }
-        if let blockIdx = blockIndex(containing: itemID),
-           case .checklist(let id, var items) = parsed.blocks[blockIdx],
-           let idx = items.firstIndex(where: { $0.id == itemID }),
-           let target = items[idx].linkTarget,
-           let linked = store.index.checklistLinkedNote(target, from: path),
-           !linked.title.isEmpty {
-            items[idx].title = linked.title
-            parsed.blocks[blockIdx] = .checklist(id: id, items: items)
-        }
+        let entering = focusedItemID != itemID || quickNoteBaseline?.itemID != itemID
         withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
             focusedItemID = itemID
             focusedProseID = nil
         }
-        if let blockIdx = blockIndex(containing: itemID),
-           case .checklist(_, let items) = parsed.blocks[blockIdx],
-           let item = items.first(where: { $0.id == itemID }),
-           let childPath = resolvedChildPath(for: item),
-           store.exists(childPath) {
-            quickNoteDraft = SegmentedDocumentCodec.extractLeadNoteText(from: store.text(for: childPath))
-        } else {
-            quickNoteDraft = ""
+        if entering {
+            var childPath: String?
+            if let blockIdx = blockIndex(containing: itemID),
+               case .checklist(_, let items) = parsed.blocks[blockIdx],
+               let item = items.first(where: { $0.id == itemID }) {
+                childPath = resolvedChildPath(for: item)
+            }
+            let baseline = childPath.map { SegmentedDocumentCodec.extractLeadNoteText(from: store.text(for: $0)) } ?? ""
+            quickNoteBaseline = QuickNoteBaseline(itemID: itemID, childPath: childPath, text: baseline)
+            quickNoteDraft = quickNoteConflicts[itemID] ?? baseline
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
             withAnimation(.easeOut(duration: 0.25)) {
                 proxy.scrollTo(itemID, anchor: .center)
             }
+        }
+    }
+
+    private func sourceRange(for blockID: UUID) -> NSRange? {
+        guard let index = persistedDocument.blocks.firstIndex(where: { $0.id == blockID }),
+              persistedDocument.blockRanges.indices.contains(index) else { return nil }
+        return persistedDocument.blockRanges[index]
+    }
+
+    private func markers(for blockID: UUID) -> [LiveCollaboratorMarker] {
+        guard !liveMarkers.isEmpty, let source = sourceRange(for: blockID) else { return [] }
+        return liveMarkers.compactMap { marker in
+            guard marker.range.lowerBound >= source.location, marker.range.lowerBound <= NSMaxRange(source) else { return nil }
+            return LiveCollaboratorMarker(
+                endpoint: marker.endpoint, name: marker.name, editing: marker.editing,
+                range: (marker.range.lowerBound - source.location)..<(min(NSMaxRange(source), marker.range.upperBound) - source.location),
+                showNameUntil: marker.showNameUntil
+            )
+        }
+    }
+
+    private func highlights(for blockID: UUID) -> [AuthoredRange] {
+        guard !liveHighlights.isEmpty, let source = sourceRange(for: blockID) else { return [] }
+        return liveHighlights.compactMap { highlight in
+            let lower = max(source.location, highlight.range.lowerBound)
+            let upper = min(NSMaxRange(source), highlight.range.upperBound)
+            guard lower < upper else { return nil }
+            return AuthoredRange(author: highlight.author, range: (lower - source.location)..<(upper - source.location))
+        }
+    }
+
+    private func focusPendingSelection(proxy: ScrollViewProxy) {
+        guard let selection = pendingSelectionRange,
+              let index = parsed.blockRanges.firstIndex(where: {
+                  selection.location >= $0.location && selection.location <= NSMaxRange($0)
+              }) else { return }
+        let range = parsed.blockRanges[index]
+        switch parsed.blocks[index] {
+        case .checklist(_, let items):
+            let prefix = (persistedBody as NSString).substring(with: NSRange(
+                location: range.location, length: selection.location - range.location
+            ))
+            let line = prefix.components(separatedBy: "\n").count - 1
+            guard items.indices.contains(line) else { return }
+            activateChecklistFocus(itemID: items[line].id, proxy: proxy)
+            focusChecklistItem(items[line].id)
+        case .prose(let id, _):
+            focusProseBlock(id, at: selection.location - range.location)
+        case .widget, .image:
+            break
         }
     }
 
@@ -757,7 +863,8 @@ struct SegmentedNoteEditor: View {
         }
     }
 
-    private func focusProseBlock(_ blockID: UUID) {
+    private func focusProseBlock(_ blockID: UUID, at offset: Int? = nil) {
+        proseFocusOffset = offset
         focusedItemID = nil
         activeField = nil
         focusedProseID = blockID
@@ -1026,6 +1133,7 @@ struct SegmentedNoteEditor: View {
             parsed.blocks.replaceSubrange(blockIndex...blockIndex, with: replacement)
             focusedProseID = nil
             focusedItemID = newItem.id
+            quickNoteBaseline = QuickNoteBaseline(itemID: newItem.id, childPath: nil, text: "")
             quickNoteDraft = ""
             activeField = .checklistItem(newItem.id)
             itemFocusTokens[newItem.id, default: 0] += 1
@@ -1094,6 +1202,7 @@ struct SegmentedNoteEditor: View {
             items.insert(next, at: idx + 1)
             parsed.blocks[blockIndex] = .checklist(id: id, items: items)
             focusedItemID = next.id
+            quickNoteBaseline = QuickNoteBaseline(itemID: next.id, childPath: nil, text: "")
             quickNoteDraft = ""
             activeField = .checklistItem(next.id)
             itemFocusTokens[next.id, default: 0] += 1
@@ -1160,15 +1269,9 @@ struct SegmentedNoteEditor: View {
             return
         }
 
-        guard let childPath = ensureLinkedChildPath(
-            blockIndex: blockIndex,
-            itemID: itemID,
-            initialNote: quickNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : quickNoteDraft
-        ) else { return }
-
-        let relLink = WorkspacePath.relativeLink(from: path, to: childPath)
+        guard isEditable, let block = sourceChecklistBlock(for: itemID) else { return }
         dismissEditing()
-        onOpenLinkedTarget(relLink, false)
+        onOpenPendingSubNote(block)
     }
 
     private func appendNewItem(blockIndex: Int) {
@@ -1179,6 +1282,7 @@ struct SegmentedNoteEditor: View {
                 items.append(newItem)
             }
             focusedItemID = newItem.id
+            quickNoteBaseline = QuickNoteBaseline(itemID: newItem.id, childPath: nil, text: "")
             quickNoteDraft = ""
             activeField = .checklistItem(newItem.id)
             itemFocusTokens[newItem.id, default: 0] += 1

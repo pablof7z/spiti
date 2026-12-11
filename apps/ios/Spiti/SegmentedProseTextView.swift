@@ -189,6 +189,11 @@ struct SegmentedProseTextView: UIViewRepresentable {
     let onPasteImage: (UIImage) -> Void
     let onDismissKeyboard: () -> Void
     let onBackspaceAtStart: () -> Bool
+    var liveMarkers: [LiveCollaboratorMarker] = []
+    var liveHighlights: [AuthoredRange] = []
+    var requestedSourceOffset: Int? = nil
+    var onSourceSelection: (Range<Int>?) -> Void = { _ in }
+
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -221,6 +226,11 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.inputAccessoryView = context.coordinator.makeNativeKeyboardToolbar()
         #endif
 
+        let overlay = CollaboratorMarkerOverlay(textView: tv)
+        overlay.frame = tv.bounds
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        tv.addSubview(overlay)
+        context.coordinator.markerOverlay = overlay
         context.coordinator.textView = tv
         context.coordinator.lastFocusToken = requestFocusToken
         context.coordinator.lastRevisionTick = workspaceRevisionTick
@@ -228,8 +238,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         if requestFocusToken > 0 && isEditable {
             DispatchQueue.main.async {
                 tv.becomeFirstResponder()
-                let end = tv.attributedText.length
-                tv.selectedRange = NSRange(location: end, length: 0)
+                context.coordinator.placeRequestedCaret()
             }
         }
         return tv
@@ -255,11 +264,12 @@ struct SegmentedProseTextView: UIViewRepresentable {
             if isEditable {
                 DispatchQueue.main.async {
                     uiView.becomeFirstResponder()
-                    let end = uiView.attributedText.length
-                    uiView.selectedRange = NSRange(location: end, length: 0)
+                    context.coordinator.placeRequestedCaret()
                 }
             }
         }
+
+        context.coordinator.updatePresence()
 
         if actionTrigger != .none {
             let act = actionTrigger
@@ -292,6 +302,43 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         init(_ parent: SegmentedProseTextView) {
             self.parent = parent
+        }
+
+        weak var markerOverlay: CollaboratorMarkerOverlay?
+        private var offsets: ProseOffsetMap?
+
+        private func offsetMap() -> ProseOffsetMap? {
+            guard let rendered = textView?.attributedText?.string else { return nil }
+            if offsets?.source != lastSyncedMarkdown || offsets?.rendered != rendered {
+                offsets = ProseOffsetMap(source: lastSyncedMarkdown, rendered: rendered)
+            }
+            return offsets
+        }
+
+        func placeRequestedCaret() {
+            guard let tv = textView else { return }
+            let displayOffset = parent.requestedSourceOffset.flatMap { offsetMap()?.displayOffset($0) }
+            tv.selectedRange = NSRange(location: displayOffset ?? tv.attributedText.length, length: 0)
+        }
+
+        func updatePresence() {
+            guard let markerOverlay else { return }
+            guard !parent.liveMarkers.isEmpty || !parent.liveHighlights.isEmpty, let offsets = offsetMap() else {
+                markerOverlay.update(markers: [], highlights: [])
+                return
+            }
+            func displayRange(_ range: Range<Int>) -> Range<Int> {
+                offsets.displayOffset(range.lowerBound)..<offsets.displayOffset(range.upperBound)
+            }
+            markerOverlay.update(
+                markers: parent.liveMarkers.map {
+                    LiveCollaboratorMarker(endpoint: $0.endpoint, name: $0.name, editing: $0.editing,
+                                           range: displayRange($0.range), showNameUntil: $0.showNameUntil)
+                },
+                highlights: parent.liveHighlights.map {
+                    AuthoredRange(author: $0.author, range: displayRange($0.range))
+                }
+            )
         }
 
         // MARK: - Parse & Serialize (True Inline Pills + Bold + Headings + Bullets)
@@ -818,6 +865,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         func textViewDidEndEditing(_ textView: UITextView) {
             parent.onFocusChanged(false)
+            parent.onSourceSelection(nil)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
@@ -837,6 +885,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         isApplyingInternalEdit = false
                     }
                 }
+            }
+            if textView.isFirstResponder, let offsets = offsetMap() {
+                let current = textView.selectedRange
+                parent.onSourceSelection(offsets.sourceOffset(current.location)..<offsets.sourceOffset(NSMaxRange(current)))
             }
             reportActiveState()
         }
@@ -1057,4 +1109,51 @@ struct SegmentedProseTextView: UIViewRepresentable {
             }
         }
     }
+}
+
+/// Maps UITextView positions to the Markdown it displays, including hidden formatting and inline attachments.
+private struct ProseOffsetMap {
+    let source: String
+    let rendered: String
+    private let toSource: [Int]
+    private let toDisplay: [Int]
+
+    init(source: String, rendered: String) {
+        self.source = source
+        self.rendered = rendered
+        let raw = Array(source.utf16)
+        let display = Array(rendered.utf16)
+        let difference = display.difference(from: raw)
+        var removed: Set<Int> = []
+        var inserted: Set<Int> = []
+        for change in difference {
+            switch change {
+            case .remove(let offset, _, _): removed.insert(offset)
+            case .insert(let offset, _, _): inserted.insert(offset)
+            }
+        }
+        var toSource = Array(repeating: raw.count, count: display.count + 1)
+        var toDisplay = Array(repeating: display.count, count: raw.count + 1)
+        var i = 0
+        var j = 0
+        while i < raw.count || j < display.count {
+            if removed.contains(i) {
+                toDisplay[i] = j
+                i += 1
+            } else if inserted.contains(j) {
+                toSource[j] = i
+                j += 1
+            } else {
+                toSource[j] = i
+                toDisplay[i] = j
+                i += 1
+                j += 1
+            }
+        }
+        self.toSource = toSource
+        self.toDisplay = toDisplay
+    }
+
+    func displayOffset(_ offset: Int) -> Int { toDisplay[max(0, min(offset, toDisplay.count - 1))] }
+    func sourceOffset(_ offset: Int) -> Int { toSource[max(0, min(offset, toSource.count - 1))] }
 }

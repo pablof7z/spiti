@@ -51,6 +51,7 @@ struct SegmentedDocument: Equatable {
     var title: String
     var hasLeadingTitle: Bool
     var blocks: [SegmentedBlock]
+    var blockRanges: [NSRange] = []
 }
 
 enum SegmentedDocumentCodec {
@@ -65,73 +66,71 @@ enum SegmentedDocumentCodec {
         var startIndex = 0
 
         for (idx, line) in rawLines.enumerated() {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
             if trimmed == "#" || trimmed.hasPrefix("# ") {
                 title = trimmed == "#" ? "" : String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
                 hasLeadingTitle = true
                 startIndex = idx + 1
-                while startIndex < rawLines.count && rawLines[startIndex].trimmingCharacters(in: .whitespaces).isEmpty {
+                while startIndex < rawLines.count && rawLines[startIndex].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     startIndex += 1
                 }
             }
             break
         }
 
-        // Parse embedded widgets with their exact source ranges
-        let bodyRemainder = startIndex < rawLines.count
-            ? rawLines[startIndex...].joined(separator: "\n")
-            : ""
-        let widgets = EmbeddedWidgetParser.parse(bodyRemainder)
-        let nsBody = bodyRemainder as NSString
-
-        // Split bodyRemainder into segments around widget ranges
-        var segments: [(isWidget: Bool, text: String, widget: EmbeddedWidgetBlock?)] = []
-        var cursor = 0
-        for widget in widgets.sorted(by: { $0.fullRange.location < $1.fullRange.location }) {
+        let nsBody = body as NSString
+        let bodyStart = rawLines.prefix(startIndex).reduce(0) { $0 + $1.utf16.count + 1 }
+        let widgets = EmbeddedWidgetParser.parse(body)
+        var segments: [(offset: Int, text: String, widget: EmbeddedWidgetBlock?)] = []
+        var cursor = min(bodyStart, nsBody.length)
+        for widget in widgets where widget.fullRange.location >= cursor {
             let start = widget.fullRange.location
-            let end = widget.fullRange.location + widget.fullRange.length
-            guard start >= cursor, end <= nsBody.length else { continue }
             if start > cursor {
-                let before = nsBody.substring(with: NSRange(location: cursor, length: start - cursor))
-                segments.append((false, before, nil))
+                segments.append((cursor, nsBody.substring(with: NSRange(location: cursor, length: start - cursor)), nil))
             }
-            let rawFence = nsBody.substring(with: widget.fullRange)
-            segments.append((true, rawFence, widget))
-            cursor = end
+            segments.append((start, nsBody.substring(with: widget.fullRange), widget))
+            cursor = NSMaxRange(widget.fullRange)
         }
         if cursor < nsBody.length {
-            segments.append((false, nsBody.substring(from: cursor), nil))
+            segments.append((cursor, nsBody.substring(from: cursor), nil))
         }
 
         var blocks: [SegmentedBlock] = []
+        var blockRanges: [NSRange] = []
 
         for segment in segments {
-            if segment.isWidget, let widget = segment.widget {
+            if let widget = segment.widget {
                 blocks.append(.widget(block: widget, rawFence: segment.text))
+                blockRanges.append(widget.fullRange)
                 continue
             }
 
             let lines = segment.text.components(separatedBy: "\n")
-            var proseBuffer: [String] = []
+            var lineOffset = segment.offset
+            var proseBuffer: [(text: String, range: NSRange)] = []
+            var checklistRanges: [NSRange] = []
             var checklistBuffer: [SegmentedChecklistItem] = []
 
             func flushProse() {
-                while proseBuffer.first?.trimmingCharacters(in: .whitespaces).isEmpty == true {
+                while proseBuffer.first?.text.trimmingCharacters(in: .whitespaces).isEmpty == true {
                     proseBuffer.removeFirst()
                 }
-                while proseBuffer.last?.trimmingCharacters(in: .whitespaces).isEmpty == true {
+                while proseBuffer.last?.text.trimmingCharacters(in: .whitespaces).isEmpty == true {
                     proseBuffer.removeLast()
                 }
-                if !proseBuffer.isEmpty {
-                    blocks.append(.prose(text: proseBuffer.joined(separator: "\n")))
+                if let first = proseBuffer.first, let last = proseBuffer.last {
+                    blocks.append(.prose(text: proseBuffer.map(\.text).joined(separator: "\n")))
+                    blockRanges.append(NSUnionRange(first.range, last.range))
                     proseBuffer.removeAll()
                 }
             }
 
             func flushChecklist() {
-                if !checklistBuffer.isEmpty {
+                if let first = checklistRanges.first, let last = checklistRanges.last {
                     blocks.append(.checklist(items: checklistBuffer))
+                    blockRanges.append(NSUnionRange(first, last))
+                    checklistRanges.removeAll()
                     checklistBuffer.removeAll()
                 }
             }
@@ -139,9 +138,11 @@ enum SegmentedDocumentCodec {
             var activeFence: (marker: Character, count: Int)? = nil
 
             for line in lines {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                let range = NSRange(location: lineOffset, length: line.utf16.count)
+                lineOffset += range.length + 1
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
                 if let fence = activeFence {
-                    proseBuffer.append(line)
+                    proseBuffer.append((line, range))
                     if isClosingFence(trimmed, marker: fence.marker, minCount: fence.count) {
                         activeFence = nil
                     }
@@ -150,19 +151,21 @@ enum SegmentedDocumentCodec {
                 if let opened = openingFence(trimmed) {
                     flushChecklist()
                     activeFence = opened
-                    proseBuffer.append(line)
+                    proseBuffer.append((line, range))
                     continue
                 }
                 if let item = parseChecklistLine(line) {
                     flushProse()
                     checklistBuffer.append(item)
+                    checklistRanges.append(range)
                 } else if let img = parseStandaloneImageLine(line) {
                     flushChecklist()
                     flushProse()
                     blocks.append(.image(alt: img.alt, target: img.target))
+                    blockRanges.append(range)
                 } else {
                     flushChecklist()
-                    proseBuffer.append(line)
+                    proseBuffer.append((line, range))
                 }
             }
 
@@ -173,7 +176,113 @@ enum SegmentedDocumentCodec {
         let reconciledBlocks = existingBlocks.isEmpty
             ? blocks
             : reconcileIDs(from: existingBlocks, into: blocks)
-        return SegmentedDocument(title: title, hasLeadingTitle: hasLeadingTitle, blocks: reconciledBlocks)
+        return SegmentedDocument(title: title, hasLeadingTitle: hasLeadingTitle, blocks: reconciledBlocks, blockRanges: blockRanges)
+    }
+
+    /// Projects local changes onto the source spans owned by the previous canvas.
+    static func applyingChanges(
+        from previous: SegmentedDocument,
+        to edited: SegmentedDocument,
+        in body: String
+    ) -> String {
+        let source = body as NSString
+        let projection = parse(body, preservingIDsFrom: previous.blocks)
+        let old = projection.blocks
+        let new = edited.blocks.filter { markdown(for: $0) != "" }
+        let ranges = projection.blockRanges
+        let removed = Set(new.map(\.id).difference(from: old.map(\.id)).removals.compactMap { change -> UUID? in
+            guard case .remove(_, let id, _) = change else { return nil }
+            return id
+        })
+        let oldByID = Dictionary(uniqueKeysWithValues: old.indices.map { (old[$0].id, $0) })
+        let result = NSMutableString(string: body)
+
+        func render(_ block: SegmentedBlock) -> String {
+            guard let index = oldByID[block.id] else { return markdown(for: block) }
+            let raw = source.substring(with: ranges[index])
+            if old[index] == block { return raw }
+            if case .checklist(_, let oldItems) = old[index],
+               case .checklist(_, let items) = block {
+                let lines = raw.components(separatedBy: "\n")
+                let oldLines = Dictionary(uniqueKeysWithValues: zip(oldItems.map(\.id), zip(oldItems, lines)))
+                return items.map { item in
+                    guard let (before, line) = oldLines[item.id] else { return item.toMarkdownLine() }
+                    return updatingChecklistLine(line, from: before, to: item)
+                }.joined(separator: "\n")
+            }
+            return markdown(for: block)
+        }
+
+        // Stable blocks delimit independent replacements. Apply from the end so earlier ranges stay valid.
+        let anchors = new.enumerated().compactMap { index, block -> (Int, Int)? in
+            guard !removed.contains(block.id), let oldIndex = oldByID[block.id] else { return nil }
+            return (oldIndex, index)
+        }
+        let boundaries = [(-1, -1)] + anchors + [(old.count, new.count)]
+        for index in (1..<boundaries.count).reversed() {
+            let (leftOld, leftNew) = boundaries[index - 1]
+            let (rightOld, rightNew) = boundaries[index]
+            let inserted = new[(leftNew + 1)..<rightNew].map(render).joined(separator: "\n\n")
+            if leftOld + 1 < rightOld {
+                let first = ranges[leftOld + 1]
+                let last = ranges[rightOld - 1]
+                var span = NSUnionRange(first, last)
+                if inserted.isEmpty, rightOld < old.count {
+                    span.length = ranges[rightOld].location - span.location
+                }
+                result.replaceCharacters(in: span, with: inserted)
+            } else if !inserted.isEmpty {
+                if rightOld < old.count {
+                    result.insert(inserted + "\n\n", at: ranges[rightOld].location)
+                } else if leftOld >= 0 {
+                    result.insert("\n\n" + inserted, at: NSMaxRange(ranges[leftOld]))
+                } else {
+                    let separator = body.isEmpty || body.hasSuffix("\n\n") ? "" : body.hasSuffix("\n") ? "\n" : "\n\n"
+                    result.append(separator + inserted + "\n")
+                }
+            }
+            if leftOld >= 0, old[leftOld] != new[leftNew] {
+                result.replaceCharacters(in: ranges[leftOld], with: render(new[leftNew]))
+            }
+        }
+        let updated = result as String
+        guard edited.title != previous.title || edited.hasLeadingTitle != previous.hasLeadingTitle else { return updated }
+        return updatingLeadingTitle(inBody: updated, to: edited.title)
+    }
+
+    private static func markdown(for block: SegmentedBlock) -> String {
+        switch block {
+        case .prose(_, let text): return text
+        case .checklist(_, let items): return items.map { $0.toMarkdownLine() }.joined(separator: "\n")
+        case .widget(_, _, let rawFence): return rawFence
+        case .image(_, let alt, let target): return "![\(alt)](\(target))"
+        }
+    }
+
+    private static func updatingChecklistLine(
+        _ line: String,
+        from before: SegmentedChecklistItem,
+        to after: SegmentedChecklistItem
+    ) -> String {
+        if before == after { return line }
+        var result = line
+        if before.title != after.title || before.linkTarget != after.linkTarget ||
+            before.usesWikilink != after.usesWikilink || before.wikilinkAlias != after.wikilinkAlias {
+            let oldIndent = line.prefix { $0 == " " || $0 == "\t" }
+            let prefix = line.dropFirst(oldIndent.count).prefix(5)
+            let newContent = after.toMarkdownLine().dropFirst(after.indentLevel * 2 + 6)
+            result = String(oldIndent) + prefix + " " + newContent
+        }
+        if before.isChecked != after.isChecked {
+            let indent = result.prefix { $0 == " " || $0 == "\t" }
+            let mark = result.index(result.startIndex, offsetBy: indent.count + 3)
+            result.replaceSubrange(mark...mark, with: after.isChecked ? "x" : " ")
+        }
+        if before.indentLevel != after.indentLevel {
+            let content = result.drop(while: { $0 == " " || $0 == "\t" })
+            result = String(repeating: "  ", count: after.indentLevel) + content
+        }
+        return result
     }
 
     private static func openingFence(_ trimmed: String) -> (marker: Character, count: Int)? {
@@ -398,7 +507,7 @@ enum SegmentedDocumentCodec {
     }
 
     private static func parseStandaloneImageLine(_ line: String) -> (alt: String, target: String)? {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         let ns = trimmed as NSString
         guard let match = standaloneImageRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)),
               match.numberOfRanges == 3 else {
@@ -412,68 +521,94 @@ enum SegmentedDocumentCodec {
     /// Updates or inserts the leading `# H1` title in a note's raw source (preserving YAML frontmatter).
     static func updatingLeadingTitle(in source: String, to newTitle: String) -> String {
         let doc = NoteDocument(source)
-        let cleanTitle = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lines = doc.body.components(separatedBy: "\n")
-        var updatedLines = lines
-        if let firstNonEmpty = lines.firstIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
-            let trimmed = lines[firstNonEmpty].trimmingCharacters(in: .whitespaces)
-            if trimmed == "#" || trimmed.hasPrefix("# ") {
-                updatedLines[firstNonEmpty] = "# \(cleanTitle)"
-            } else {
-                updatedLines.insert(contentsOf: ["# \(cleanTitle)", ""], at: firstNonEmpty)
+        return doc.replacingBody(with: updatingLeadingTitle(inBody: doc.body, to: newTitle))
+    }
+
+    private static func updatingLeadingTitle(inBody body: String, to newTitle: String) -> String {
+        let text = body as NSString
+        let title = "# \(newTitle.trimmingCharacters(in: .whitespacesAndNewlines))"
+        let newline = body.contains("\r\n") ? "\r\n" : "\n"
+        var offset = 0
+        while offset < text.length {
+            var end = 0
+            var contentsEnd = 0
+            text.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: offset, length: 0))
+            let range = NSRange(location: offset, length: contentsEnd - offset)
+            let line = text.substring(with: range).trimmingCharacters(in: .whitespaces)
+            if line == "#" || line.hasPrefix("# ") {
+                return text.replacingCharacters(in: range, with: title + (end == text.length && end == contentsEnd ? newline : ""))
             }
-        } else {
-            updatedLines = ["# \(cleanTitle)", ""]
+            if !line.isEmpty {
+                return text.replacingCharacters(in: NSRange(location: offset, length: 0), with: title + newline + newline)
+            }
+            offset = end
         }
-        return doc.replacingBody(with: updatedLines.joined(separator: "\n"))
+        let separator = body.isEmpty || body.hasSuffix(newline) ? "" : newline
+        return body + separator + title + newline
     }
 
-    /// Extracts the first prose note paragraph immediately below the `# H1` title (for the Reminders focus card's `Add Note` field).
+    private static func leadNoteRange(in document: SegmentedDocument) -> NSRange? {
+        guard case .prose(_, let text) = document.blocks.first,
+              let span = document.blockRanges.first else { return nil }
+        var offset = span.location
+        for line in text.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Structural Markdown remains part of the child note.
+            if openingFence(trimmed) != nil { return nil }
+            if !trimmed.isEmpty, !trimmed.hasPrefix("#") {
+                return NSRange(location: offset, length: line.utf16.count)
+            }
+            offset += line.utf16.count + 1
+        }
+        return nil
+    }
+
     static func extractLeadNoteText(from source: String) -> String {
-        let doc = NoteDocument(source)
-        let parsed = parse(doc.body)
-        guard case .prose(_, let text) = parsed.blocks.first else {
-            return ""
-        }
-        let firstLine = text
-            .components(separatedBy: "\n")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first { !$0.isEmpty && !$0.hasPrefix("#") }
-        return firstLine ?? ""
+        let body = NoteDocument(source).body
+        guard let range = leadNoteRange(in: parse(body)) else { return "" }
+        return (body as NSString).substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Replaces or inserts the lead note text right below the `# H1` title (preserving frontmatter, checklists, and trailing prose).
+    enum LeadNoteEdit: Equatable {
+        case unchanged
+        case conflicting
+        case replace(String)
+    }
+
+    static func leadNoteEdit(
+        in source: String, baseline: String, draft: String, titleFallback: String
+    ) -> LeadNoteEdit {
+        let proposed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard proposed != baseline else { return .unchanged }
+        let current = extractLeadNoteText(from: source)
+        guard proposed != current else { return .unchanged }
+        guard current == baseline else { return .conflicting }
+        return .replace(updatingLeadNoteText(in: source, titleFallback: titleFallback, noteText: proposed))
+    }
+
     static func updatingLeadNoteText(in source: String, titleFallback: String, noteText: String) -> String {
         let doc = NoteDocument(source)
-        var parsed = parse(doc.body)
-        if parsed.title.isEmpty {
-            parsed.title = titleFallback
-            parsed.hasLeadingTitle = true
-        }
-        let trimmedNote = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if case .prose(let id, let existing) = parsed.blocks.first {
-            var lines = existing.components(separatedBy: "\n")
-            if let firstBodyLine = lines.firstIndex(where: {
-                let t = $0.trimmingCharacters(in: .whitespaces)
-                return !t.isEmpty && !t.hasPrefix("#")
-            }) {
-                if trimmedNote.isEmpty {
-                    lines.remove(at: firstBodyLine)
-                } else {
-                    lines[firstBodyLine] = trimmedNote
-                }
-                let joined = lines.joined(separator: "\n").trimmingCharacters(in: .newlines)
-                if joined.isEmpty {
-                    parsed.blocks.removeFirst()
-                } else {
-                    parsed.blocks[0] = .prose(id: id, text: joined)
-                }
-            } else if !trimmedNote.isEmpty {
-                parsed.blocks.insert(.prose(text: trimmedNote), at: 0)
+        let trimmed = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let original = parse(doc.body)
+        let body = original.hasLeadingTitle || trimmed.isEmpty
+            ? doc.body
+            : updatingLeadingTitle(inBody: doc.body, to: titleFallback)
+        let projection = parse(body)
+        let text = body as NSString
+        if let range = leadNoteRange(in: projection) {
+            var replacementRange = range
+            if trimmed.isEmpty {
+                replacementRange = text.lineRange(for: range)
             }
-        } else if !trimmedNote.isEmpty {
-            parsed.blocks.insert(.prose(text: trimmedNote), at: 0)
+            return doc.replacingBody(with: text.replacingCharacters(in: replacementRange, with: trimmed))
         }
-        return doc.replacingBody(with: serialize(parsed))
+        guard !trimmed.isEmpty else { return source }
+        if let location = projection.blockRanges.first?.location {
+            return doc.replacingBody(with: text.replacingCharacters(
+                in: NSRange(location: location, length: 0), with: trimmed + "\n\n"
+            ))
+        }
+        let separator = body.isEmpty || body.hasSuffix("\n\n") ? "" : body.hasSuffix("\n") ? "\n" : "\n\n"
+        return doc.replacingBody(with: body + separator + trimmed + "\n")
     }
 }
