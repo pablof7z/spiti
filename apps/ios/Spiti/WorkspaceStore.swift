@@ -16,6 +16,7 @@ struct WorkspaceSearchResult: Equatable, Identifiable, Hashable {
 final class WorkspaceStore: ObservableObject {
     @Published private(set) var paths: [String] = []
     @Published private(set) var revisionTick = 0
+    private(set) var sidebarRevisionTick = 0
     @Published private(set) var assetRevisionTick = 0
     @Published private(set) var displayName = ""
     @Published private(set) var avatarData: Data?
@@ -30,6 +31,7 @@ final class WorkspaceStore: ObservableObject {
     let markdownFolderURL: URL
     let cacheNamespace: String
     let profileStore: UserProfileStore
+    let quickOpenHistory: QuickOpenHistoryStore
     @Published private(set) var folderUnavailable = false
     private let seenStore: SeenChangeStore
     private var latestNoteFingerprints: [String: SeenNoteFingerprint] = [:]
@@ -84,6 +86,7 @@ final class WorkspaceStore: ObservableObject {
         self.cacheNamespace = cacheNamespace
             ?? folder?.url.standardizedFileURL.path
             ?? directory.standardizedFileURL.path
+        self.quickOpenHistory = QuickOpenHistoryStore(namespace: self.cacheNamespace)
         self.notes = try LocalNotes.openWithFolder(
             statePath: directory.appendingPathComponent("workspace.sqlite").path,
             folderPath: markdownFolderURL.path
@@ -308,6 +311,7 @@ final class WorkspaceStore: ObservableObject {
             if paths.count != files.count || paths.contains(where: { files[$0] == nil }) {
                 paths = files.keys.sorted()
             }
+            sidebarRevisionTick += 1
             revisionTick += 1
         }
     }
@@ -333,11 +337,11 @@ final class WorkspaceStore: ObservableObject {
     }
 
     var sidebarTree: [WorkspaceSidebarNode] {
-        if cachedSidebarTick != revisionTick {
+        if cachedSidebarTick != sidebarRevisionTick {
             cachedSidebarTree = WorkspaceSidebarTree.build(
                 from: index.entries, textForPath: { self.text(for: $0) }
             )
-            cachedSidebarTick = revisionTick
+            cachedSidebarTick = sidebarRevisionTick
         }
         return cachedSidebarTree
     }
@@ -665,25 +669,43 @@ final class WorkspaceStore: ObservableObject {
             unseenPaths = nextUnseen
         }
         paths = markdown.keys.sorted()
+        sidebarRevisionTick += 1
         revisionTick += 1
         didSave?()
     }
 
     private func didFail(_ error: Error, path: String, draft: String) {
         failedDrafts[path] = draft
+        sidebarRevisionTick += 1
         revisionTick += 1
     }
 
     private func didWrite(_ updates: [String: String]) {
         let now = Date()
+        var sidebarChanged = false
         for (path, text) in updates {
+            let previousText = failedDrafts[path] ?? markdown[path]
+            if !sidebarChanged {
+                if previousText == nil {
+                    sidebarChanged = true
+                } else if WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: previousText)
+                    != WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: text) {
+                    sidebarChanged = true
+                }
+            }
             markdown[path] = text
             modifiedAtByPath[path] = now
             failedDrafts.removeValue(forKey: path)
             failedLinkSaves.removeValue(forKey: path)
             if !pendingPaths.contains(path) { pendingPaths.insert(path) }
         }
-        if paths.count != markdown.count { paths = markdown.keys.sorted() }
+        if paths.count != markdown.count {
+            paths = markdown.keys.sorted()
+            sidebarChanged = true
+        }
+        if sidebarChanged {
+            sidebarRevisionTick += 1
+        }
         revisionTick += 1
         didSave?()
     }
@@ -705,6 +727,22 @@ final class WorkspaceStore: ObservableObject {
         }
         edit(candidate, text: initial)
         return candidate
+    }
+
+    @discardableResult
+    func createNote(atPath rawPath: String) -> String? {
+        guard let normalized = WorkspacePath.normalize(rawPath) else { return nil }
+        if let existing = paths.first(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
+            return existing
+        }
+        let title = QuickOpenPathFormatting.initialTitle(forNotePath: normalized)
+        var initial = title.isEmpty ? "" : "# \(title)\n"
+        if let creator = roster?.currentMember,
+           let withCreator = try? NoteDocument(initial).settingPerson(.createdBy, reference: creator.reference) {
+            initial = withCreator
+        }
+        edit(normalized, text: initial)
+        return normalized
     }
 
     @discardableResult
@@ -1029,6 +1067,7 @@ final class WorkspaceStore: ObservableObject {
                 unseenPaths = nextUnseen
             }
         }
+        sidebarRevisionTick += 1
         revisionTick += 1
         didSave?()
         return WorkspaceMoveResult(primaryNewPath: primaryNewPath, pathMapping: pathMapping)
@@ -1198,16 +1237,7 @@ final class WorkspaceStore: ObservableObject {
     static func starterHomeMarkdown(groupName: String?) -> String {
         let heading = groupName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = (heading?.isEmpty == false) ? heading! : "Home"
-        return """
-        # \(title)
-
-        ```pinned
-        ```
-
-        ```recent
-        limit: 10
-        ```
-        """
+        return "# \(title)\n"
     }
 
     func seedStarterHomeIfEmpty(groupName: String?) {

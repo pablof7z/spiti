@@ -9,7 +9,6 @@ enum EditorInteractionMode: Equatable {
     var allowsDocumentEditing: Bool { self == .editing }
     var allowsChecklistEditing: Bool { self != .locked }
     var allowsMetadataEditing: Bool { self == .editing }
-    var allowsWidgetEditing: Bool { self == .editing }
 }
 
 struct SegmentedNoteEditor: View {
@@ -41,16 +40,11 @@ struct SegmentedNoteEditor: View {
     let onHideProperties: () -> Void
     let onPropertyChange: (NotePropertiesView.Change) throws -> Void
     let imageProvider: (String) -> UIImage?
-    let widgetContentProvider: (EmbeddedWidgetBlock, Bool) -> EmbeddedWidgetContent
 
     let onEdit: (_ original: String, _ updated: String) -> Bool
     let onOpenLinkedTarget: (String, Bool) -> Void
     let onOpenPendingSubNote: (MarkdownBlock) -> Void
     let onOpenTag: (String) -> Void
-    let onOpenWidgetEntry: (String) -> Void
-    let onToggleWidgetTodo: (EmbeddedWidgetTodoRow) -> Void
-    let onConfigureWidget: (EmbeddedWidgetBlock) -> Void
-    let onEditWidgetSource: (EmbeddedWidgetBlock, String) -> Void
     let onTapImage: (String, String) -> Void
     let onInsertPhoto: () -> Void
     let onDismissKeyboard: () -> Void
@@ -180,7 +174,7 @@ struct SegmentedNoteEditor: View {
                             }
                         }
 
-                        // Alternating Rich Prose, Native Checklist, Widget, and Image Blocks
+                        // Alternating Rich Prose, Native Checklist, and Image Blocks
                         ForEach(Array(session.parsed.blocks.enumerated()), id: \.element.id) { blockIndex, block in
                             switch block {
                             case .prose(let blockID, let text):
@@ -228,6 +222,7 @@ struct SegmentedNoteEditor: View {
                                                 }
                                             }
                                         } else if session.focusedProseID == blockID {
+                                            session.flushPendingPersist()
                                             session.focusedProseID = nil
                                             if activeField == nil && session.focusedItemID == nil {
                                                 onFocusChange(false)
@@ -236,7 +231,7 @@ struct SegmentedNoteEditor: View {
                                     },
                                     onActiveStateChanged: { state in
                                         if session.focusedProseID == blockID {
-                                            session.proseActiveState = state
+                                            session.updateProseActiveState(state)
                                         }
                                     },
                                     onOpenLink: { target in
@@ -324,18 +319,6 @@ struct SegmentedNoteEditor: View {
                                     onAddNew: { session.appendNewItem(blockIndex: blockIndex) }
                                 )
                                 .id(blockID)
-
-                            case .widget(_, let widgetBlock, let rawFence):
-                                EmbeddedWidgetCardView(
-                                    block: widgetBlock,
-                                    content: widgetContentProvider(widgetBlock, session.hasPinnedWidget),
-                                    onSelectEntry: onOpenWidgetEntry,
-                                    onToggleTodo: interactionMode.allowsChecklistEditing ? onToggleWidgetTodo : nil,
-                                    onConfigure: interactionMode.allowsWidgetEditing ? { onConfigureWidget(widgetBlock) } : nil,
-                                    onEditSource: interactionMode.allowsWidgetEditing ? { onEditWidgetSource(widgetBlock, rawFence) } : nil
-                                )
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 4)
 
                             case .image(_, let alt, let target):
                                 if let uiImage = imageProvider(target) {
@@ -430,6 +413,7 @@ struct SegmentedNoteEditor: View {
                         }
                         onFocusChange(true)
                     case nil:
+                        session.flushPendingPersist()
                         if session.focusedProseID == nil {
                             session.commitQuickNoteIfNeeded()
                             session.pruneEmptyChecklistItems(keeping: nil)
@@ -439,37 +423,7 @@ struct SegmentedNoteEditor: View {
                 }
             }
         }
-        #if targetEnvironment(macCatalyst)
-        .toolbarRole(.editor)
-        #endif
-        .toolbar {
-            #if targetEnvironment(macCatalyst)
-            if allowsDocumentEditing {
-                ToolbarItemGroup(placement: .secondaryAction) {
-                    editingToolbarControls
-                }
-            }
-            #else
-            ToolbarItemGroup(placement: .keyboard) {
-                if allowsDocumentEditing {
-                    editingToolbarControls
-                    Spacer()
-                    Button("Done") {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        session.dismissEditing()
-                    }
-                    .fontWeight(.semibold)
-                } else if interactionMode.allowsChecklistEditing {
-                    Spacer()
-                    Button("Done") {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        session.dismissEditing()
-                    }
-                    .fontWeight(.semibold)
-                }
-            }
-            #endif
-        }
+        .modifier(SegmentedEditorToolbarModifier(session: session, onInsertPhoto: onInsertPhoto))
         .onAppear {
             syncSessionContext()
             session.loadFromBody(bodyText)
@@ -488,6 +442,7 @@ struct SegmentedNoteEditor: View {
             }
         }
         .onDisappear {
+            session.flushPendingPersist()
             session.commitQuickNoteIfNeeded()
             session.pruneEmptyChecklistItems(keeping: nil)
         }
@@ -515,32 +470,75 @@ struct SegmentedNoteEditor: View {
             session.insertExternalSnippet(inserted)
         }
     }
+}
 
-    // MARK: - Native System Editing Toolbar
+// MARK: - Isolated Native System Editing Toolbar
+
+/// Observes only `session.toolbarState` so typing in prose blocks does not
+/// re-evaluate the toolbar or trigger Mac Catalyst `NSToolbar` / `NSMenu` rebuilds.
+private struct SegmentedEditorToolbarModifier: ViewModifier {
+    let session: SegmentedEditorSession
+    let onInsertPhoto: () -> Void
+
+    func body(content: Content) -> some View {
+        let state = session.toolbarState
+        content
+            #if targetEnvironment(macCatalyst)
+            .toolbarRole(.editor)
+            #endif
+            .toolbar {
+                #if targetEnvironment(macCatalyst)
+                if state.allowsDocumentEditing {
+                    ToolbarItemGroup(placement: .secondaryAction) {
+                        editingToolbarControls(state: state)
+                    }
+                }
+                #else
+                ToolbarItemGroup(placement: .keyboard) {
+                    if state.allowsDocumentEditing {
+                        editingToolbarControls(state: state)
+                        Spacer()
+                        Button("Done") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            session.dismissEditing()
+                        }
+                        .fontWeight(.semibold)
+                    } else if state.allowsChecklistEditing {
+                        Spacer()
+                        Button("Done") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            session.dismissEditing()
+                        }
+                        .fontWeight(.semibold)
+                    }
+                }
+                #endif
+            }
+    }
 
     @ViewBuilder
-    private var editingToolbarControls: some View {
+    private func editingToolbarControls(state: SegmentedToolbarState) -> some View {
         Menu {
             Button {
                 session.applyHeading(.h1)
             } label: {
-                Label("Heading 1", systemImage: session.proseActiveState.heading == .h1 && !session.isInChecklist ? "checkmark" : "")
+                Label("Heading 1", systemImage: state.heading == .h1 && !state.isInChecklist ? "checkmark" : "")
             }
             Button {
                 session.applyHeading(.h2)
             } label: {
-                Label("Heading 2", systemImage: session.proseActiveState.heading == .h2 && !session.isInChecklist ? "checkmark" : "")
+                Label("Heading 2", systemImage: state.heading == .h2 && !state.isInChecklist ? "checkmark" : "")
             }
             Button {
                 session.applyHeading(.h3)
             } label: {
-                Label("Heading 3", systemImage: session.proseActiveState.heading == .h3 && !session.isInChecklist ? "checkmark" : "")
+                Label("Heading 3", systemImage: state.heading == .h3 && !state.isInChecklist ? "checkmark" : "")
             }
             Divider()
             Button {
                 session.applyHeading(.body)
             } label: {
-                Label("Body", systemImage: session.proseActiveState.heading == .body && !session.isInChecklist ? "checkmark" : "")
+                Label("Body", systemImage: state.heading == .body && !state.isInChecklist ? "checkmark" : "")
             }
         } label: {
             Text("Aa")
@@ -556,15 +554,15 @@ struct SegmentedNoteEditor: View {
             Image(systemName: "bold")
         }
         .accessibilityLabel("Bold")
-        .disabled(session.isInChecklist || session.focusedProseID == nil)
+        .disabled(!state.canFormatProse)
 
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             session.toggleChecklistMode()
         } label: {
-            Image(systemName: session.isInChecklist ? "checklist.checked" : "checklist")
+            Image(systemName: state.isInChecklist ? "checklist.checked" : "checklist")
         }
-        .accessibilityLabel(session.isInChecklist ? "Turn off checklist" : "Turn on checklist")
+        .accessibilityLabel(state.isInChecklist ? "Turn off checklist" : "Turn on checklist")
 
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()

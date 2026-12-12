@@ -316,7 +316,7 @@ final class NoteMarkdownTests: XCTestCase {
         }
     }
 
-    func testBackspaceOnBoldItalicHeadingsAndWidgetsNeverBreaksMarkdown() throws {
+    func testBackspaceOnBoldItalicAndHeadingsNeverBreaksMarkdown() throws {
         // Bold: backspace at end deletes last char; trailing whitespace hoists outside `**`; empty removes `**`.
         let bold = "Hello **big a**!"
         let boldEnd = "Hello **big a**".utf16.count
@@ -371,27 +371,6 @@ final class NoteMarkdownTests: XCTestCase {
             )
         )
         XCTAssertEqual(applying(editHeading, to: heading), "Day to day")
-
-        // Rendered embedded widget: backspace on the line immediately after deletes the whole widget block.
-        let withWidget = "# Home\n```recent\nlimit: 10\n```\n"
-        let widgets = EmbeddedWidgetParser.parse(withWidget)
-        XCTAssertEqual(widgets.count, 1)
-        let ctx = NoteMarkdown.DeletionContext(
-            renderedWidgetRanges: [
-                NoteMarkdown.DeletionContext.WidgetRange(fullRange: widgets[0].fullRange, lineRange: widgets[0].lineRange)
-            ],
-            hiddenProseIndentRanges: []
-        )
-        let widgetEnd = withWidget.utf16.count
-        let editWidget = try XCTUnwrap(
-            NoteMarkdown(withWidget).editForChange(
-                in: NSRange(location: widgetEnd - 1, length: 1),
-                replacementText: "",
-                currentSelection: NSRange(location: widgetEnd, length: 0),
-                context: ctx
-            )
-        )
-        XCTAssertEqual(applying(editWidget, to: withWidget), "# Home\n")
 
         // Return at visual end of bold advances past `**` so Return never splits bold syntax.
         let boldLine = "**Title**"

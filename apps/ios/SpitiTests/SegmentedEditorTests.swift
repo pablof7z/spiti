@@ -104,20 +104,6 @@ final class SegmentedEditorTests: XCTestCase {
         )
     }
 
-    func testWidgetEditPreservesTitleAndRebasesAcrossAnIndependentEdit() throws {
-        let fence = "```recent\nlimit: 5\n```"
-        let original = "# Kitchen 🫖\n\n" + fence + "\n\nKeep this.\n"
-        guard case .widget(_, let block, _) = SegmentedDocumentCodec.parse(original).blocks.first else {
-            return XCTFail("Missing widget")
-        }
-        let target = try XCTUnwrap(EmbeddedWidgetEditTarget(block: block, body: original))
-        let replacement = fence.replacingOccurrences(of: "5", with: "10")
-        let current = original.replacingOccurrences(of: "Kitchen", with: "The kitchen")
-        XCTAssertEqual(target.updating(current, replacement: replacement), current.replacingOccurrences(of: fence, with: replacement))
-        XCTAssertNil(target.updating(current.replacingOccurrences(of: "5", with: "8"), replacement: replacement))
-        XCTAssertNil(target.updating(current + fence, replacement: replacement))
-    }
-
     func testQuickNoteBlurPreservesPeerEditAndOnlyChangesLeadText() {
         let current = "# Paint\n\nBlue\n\n* [X] [[brush.md|Big brush]]\n\nKeep this."
         XCTAssertEqual(SegmentedDocumentCodec.leadNoteEdit(
@@ -135,7 +121,9 @@ final class SegmentedEditorTests: XCTestCase {
 
     private func makeProseHarness(
         initialMarkdown: String,
+        isEditable: Bool = true,
         resolveLinkedEntry: @escaping (String) -> WorkspaceEntrySummary? = { _ in nil },
+        onOpenLink: @escaping (String) -> Void = { _ in },
         onOpenTag: @escaping (String) -> Void = { _ in },
         onSpawnChecklist: @escaping (String, String, String) -> Void = { _, _, _ in }
     ) -> (UITextView, SegmentedProseTextView.Coordinator, () -> String) {
@@ -144,14 +132,14 @@ final class SegmentedEditorTests: XCTestCase {
         let view = SegmentedProseTextView(
             markdown: Binding(get: { md }, set: { md = $0 }),
             actionTrigger: Binding(get: { action }, set: { action = $0 }),
-            isEditable: true,
+            isEditable: isEditable,
             accentUIColor: .systemBlue,
             requestFocusToken: 0,
             workspaceRevisionTick: 0,
             resolveLinkedEntry: resolveLinkedEntry,
             onFocusChanged: { _ in },
             onActiveStateChanged: { _ in },
-            onOpenLink: { _ in },
+            onOpenLink: onOpenLink,
             onOpenTag: onOpenTag,
             onPromoteLine: { _ in nil },
             onSpawnChecklist: onSpawnChecklist,
@@ -162,8 +150,11 @@ final class SegmentedEditorTests: XCTestCase {
         )
         let coord = view.makeCoordinator()
         let tv = UITextView()
+        tv.isEditable = isEditable
+        tv.linkTextAttributes = [:]
         tv.delegate = coord
         coord.textView = tv
+        coord.lastIsEditable = isEditable
         coord.loadMarkdown(initialMarkdown)
         return (tv, coord, { md })
     }
@@ -286,6 +277,39 @@ final class SegmentedEditorTests: XCTestCase {
         }
     }
 
+    func testReadOnlyHashtagsRenderAsLinkBackedPillAttachmentsAndRoundTrip() {
+        var openedTags: [String] = []
+        var openedLinks: [String] = []
+        let original = "- [[plans/spec.md|Spec 019]] #status/plan #status/needs-decision"
+        let (tv, coord, getMD) = makeProseHarness(
+            initialMarkdown: original,
+            isEditable: false,
+            onOpenLink: { openedLinks.append($0) },
+            onOpenTag: { openedTags.append($0) }
+        )
+        let attr = tv.attributedText!
+        var attachmentCount = 0
+        var linkSchemes: [String] = []
+        attr.enumerateAttributes(in: NSRange(location: 0, length: attr.length), options: []) { attrs, _, _ in
+            if let attachment = attrs[.attachment] as? NSTextAttachment {
+                XCTAssertNotNil(attachment.image, "Expected rendered pill image for inline attachment")
+                attachmentCount += 1
+            }
+            if let url = attrs[.link] as? URL, let scheme = url.scheme {
+                linkSchemes.append(scheme)
+            }
+        }
+        // 1 link pill + 2 hashtag pills
+        XCTAssertEqual(attachmentCount, 3)
+        XCTAssertEqual(linkSchemes, ["spiti-link", "spiti-tag", "spiti-tag"])
+
+        // Round-trip serialization preserves both link and hashtags verbatim
+        coord.textViewDidChange(tv)
+        XCTAssertEqual(getMD(), original)
+        XCTAssertTrue(openedLinks.isEmpty)
+        XCTAssertTrue(openedTags.isEmpty)
+    }
+
     // MARK: - Sidebar Tree Hides Leaf Todo Item Files
 
     func testSidebarTreeHidesLeafTodoItemsButShowsItemsWithSubItems() {
@@ -391,19 +415,38 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(extracted.member.id, member.id)
     }
 
-    func testBulletLinkRendersPreviewWithoutLeakingIntoSavedMarkdown() throws {
+    func testBulletLinkRendersFrontmatterDescriptionsOnlyWithoutLeakingIntoSavedMarkdown() throws {
+        let files: [String: String] = [
+            "projects/spiti.md": """
+            ---
+            short-description: Household notes
+            description: |
+              Local-first workspace
+              with Nostr sync
+            ---
+            # Spiti
+
+            Body line should not appear under a bullet link
+            """,
+            "journal/2026-10.md": "# 2026-10\n\n- [[2026-10-29]]\n- [[2026-10-28]]\n"
+        ]
         let index = WorkspaceIndex.build(
-            paths: ["projects/spiti.md"],
-            textForPath: { _ in "# Spiti\n\nCollaborative household notes app\n" },
+            paths: Array(files.keys),
+            textForPath: { files[$0] ?? "" },
             modifiedAtForPath: { _ in .distantPast }
         )
-        let linked = try XCTUnwrap(index.entries.first)
-        let original = "- [[projects/spiti.md]]"
+        let original = "- [[projects/spiti.md]]\n- [[journal/2026-10.md]]"
         let (tv, coord, getMD) = makeProseHarness(
             initialMarkdown: original,
-            resolveLinkedEntry: { $0 == "projects/spiti.md" ? linked : nil }
+            resolveLinkedEntry: { index.entry(forPath: $0) }
         )
-        XCTAssertTrue(tv.attributedText.string.contains("Collaborative household notes app"))
+        let rendered = tv.attributedText.string
+        XCTAssertTrue(rendered.contains("Household notes"))
+        XCTAssertTrue(rendered.contains("Local-first workspace\u{2028}with Nostr sync"))
+        XCTAssertFalse(rendered.contains("Body line should not appear"))
+        XCTAssertFalse(rendered.contains("2026-10-29"))
+        XCTAssertFalse(rendered.contains("2026-10-28"))
+
         coord.textViewDidChange(tv)
         XCTAssertEqual(getMD(), original)
     }
@@ -456,17 +499,14 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertFalse(EditorInteractionMode.locked.allowsDocumentEditing)
         XCTAssertFalse(EditorInteractionMode.locked.allowsChecklistEditing)
         XCTAssertFalse(EditorInteractionMode.locked.allowsMetadataEditing)
-        XCTAssertFalse(EditorInteractionMode.locked.allowsWidgetEditing)
 
         XCTAssertFalse(EditorInteractionMode.reading.allowsDocumentEditing)
         XCTAssertTrue(EditorInteractionMode.reading.allowsChecklistEditing)
         XCTAssertFalse(EditorInteractionMode.reading.allowsMetadataEditing)
-        XCTAssertFalse(EditorInteractionMode.reading.allowsWidgetEditing)
 
         XCTAssertTrue(EditorInteractionMode.editing.allowsDocumentEditing)
         XCTAssertTrue(EditorInteractionMode.editing.allowsChecklistEditing)
         XCTAssertTrue(EditorInteractionMode.editing.allowsMetadataEditing)
-        XCTAssertTrue(EditorInteractionMode.editing.allowsWidgetEditing)
     }
 
     func testReadingModeBlocksDocumentEditsAndAllowsFullChecklistMutations() throws {
@@ -527,6 +567,7 @@ final class SegmentedEditorTests: XCTestCase {
         let breadID = state.items[1].id
 
         session.updateItemTitle(blockIndex: state.index, itemID: breadID, newTitle: "Sourdough")
+        session.flushPendingPersist()
         XCTAssertTrue(currentBody.contains("- [ ] Sourdough"))
 
         session.handleChecklistReturn(blockIndex: state.index, itemID: breadID)
@@ -646,5 +687,126 @@ final class SegmentedEditorTests: XCTestCase {
 
         let plainAppend = NoteMarkdown.appendItems([""], toLastListIn: "# Notes\n\nPlain text", defaultKind: .bullet)
         XCTAssertFalse(SegmentedDocumentCodec.isChecklistSelection(plainAppend.selection, in: plainAppend.markdown))
+    }
+
+    func testBulletLinkDescriptionsUseFrontmatterOnlyWhileChecklistKeepsBodyPreview() {
+        let files: [String: String] = [
+            "journal/2026-10.md": "# 2026-10\n\n- [[2026-10-29]]\n- [[2026-10-28]]\n",
+            "projects/kitchen.md": """
+            ---
+            short-description: Tile options
+            description: |
+              Compare porcelain samples
+              and confirm grout color.
+            ---
+            # Kitchen
+
+            Body line that should not replace description.
+            """
+        ]
+        let index = WorkspaceIndex.build(
+            paths: Array(files.keys),
+            textForPath: { files[$0] ?? "" },
+            modifiedAtForPath: { _ in Date(timeIntervalSince1970: 0) }
+        )
+
+        let monthEntry = index.entry(forPath: "journal/2026-10.md")
+        let monthBulletDescriptions = SegmentedProseTextView.bulletLinkDescriptions(for: monthEntry)
+        XCTAssertNil(monthBulletDescriptions.short)
+        XCTAssertNil(monthBulletDescriptions.long)
+        // Checklist items keep their body preview fallback unchanged.
+        XCTAssertNotNil(WorkspaceIndex.checklistPreview(for: monthEntry, itemTitle: "2026-10"))
+
+        let kitchenEntry = index.entry(forPath: "projects/kitchen.md")
+        let kitchenBulletDescriptions = SegmentedProseTextView.bulletLinkDescriptions(for: kitchenEntry)
+        XCTAssertEqual(kitchenBulletDescriptions.short, "Tile options")
+        XCTAssertEqual(
+            kitchenBulletDescriptions.long,
+            "Compare porcelain samples\u{2028}and confirm grout color."
+        )
+    }
+
+    @MainActor
+    func testSessionCoalescesRapidProseEditsAndFlushesDeterministically() async throws {
+        let session = SegmentedEditorSession()
+        session.persistDebounceNanoseconds = 60_000_000
+        var savedEdits: [(String, String)] = []
+        session.onEdit = { original, updated in
+            savedEdits.append((original, updated))
+            return true
+        }
+        session.loadFromBody("# Notes\n\nHello")
+        guard case .prose(let proseID, _) = session.parsed.blocks.first else {
+            return XCTFail("Expected leading prose block")
+        }
+
+        // Rapid keystrokes coalesce without invoking onEdit synchronously.
+        session.updateProse(blockID: proseID, text: "Hello w")
+        session.updateProse(blockID: proseID, text: "Hello wo")
+        session.updateProse(blockID: proseID, text: "Hello world")
+        XCTAssertTrue(session.hasPendingPersist)
+        XCTAssertEqual(savedEdits.count, 0)
+
+        // Explicit flush persists immediately as a single edit.
+        session.flushPendingPersist()
+        XCTAssertFalse(session.hasPendingPersist)
+        XCTAssertEqual(savedEdits.count, 1)
+        XCTAssertEqual(savedEdits.first?.1, "# Notes\n\nHello world")
+
+        // A second burst flushes automatically after the debounce interval.
+        session.updateProse(blockID: proseID, text: "Hello world!")
+        XCTAssertEqual(savedEdits.count, 1)
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(savedEdits.count, 2)
+        XCTAssertEqual(savedEdits.last?.1, "# Notes\n\nHello world!")
+        XCTAssertFalse(session.hasPendingPersist)
+    }
+
+    @MainActor
+    func testToolbarStateTracksOnlyMeaningfulChanges() {
+        let session = SegmentedEditorSession()
+        let proseID = UUID()
+        let itemID = UUID()
+        XCTAssertEqual(session.toolbarState.heading, .body)
+        XCTAssertFalse(session.toolbarState.canFormatProse)
+
+        session.focusedProseID = proseID
+        XCTAssertTrue(session.toolbarState.canFormatProse)
+        XCTAssertFalse(session.toolbarState.isInChecklist)
+
+        session.updateProseActiveState(SegmentedProseActiveState(heading: .h2, isBullet: false, hasSelection: false))
+        XCTAssertEqual(session.toolbarState.heading, .h2)
+
+        session.focusedItemID = itemID
+        XCTAssertTrue(session.toolbarState.isInChecklist)
+        XCTAssertFalse(session.toolbarState.canFormatProse)
+    }
+
+    @MainActor
+    func testSidebarRevisionTickSkipsPlainBodyEditsAndBumpsOnStructuralChanges() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = try WorkspaceStore(rootDirectory: tempDir)
+        store.edit("projects/kitchen.md", text: "# Kitchen\n\nInitial note.")
+        let initialSidebarTick = store.sidebarRevisionTick
+        let initialTree = store.sidebarTree
+
+        // Plain body prose edit should NOT bump sidebarRevisionTick.
+        store.edit("projects/kitchen.md", text: "# Kitchen\n\nInitial note with more prose typed.")
+        XCTAssertEqual(store.sidebarRevisionTick, initialSidebarTick)
+        XCTAssertEqual(store.sidebarTree, initialTree)
+
+        // Changing the title MUST bump sidebarRevisionTick and update the sidebar tree.
+        store.edit("projects/kitchen.md", text: "# Kitchen Remodel\n\nInitial note with more prose typed.")
+        XCTAssertGreaterThan(store.sidebarRevisionTick, initialSidebarTick)
+        XCTAssertEqual(WorkspaceSidebarTree.node(forNotePath: "projects/kitchen.md", in: store.sidebarTree)?.title, "Kitchen Remodel")
+
+        // Changing the frontmatter icon MUST bump sidebarRevisionTick.
+        let afterTitleTick = store.sidebarRevisionTick
+        store.edit("projects/kitchen.md", text: "---\nicon: 🍳\n---\n# Kitchen Remodel\n\nInitial note with more prose typed.")
+        XCTAssertGreaterThan(store.sidebarRevisionTick, afterTitleTick)
+        XCTAssertEqual(WorkspaceSidebarTree.node(forNotePath: "projects/kitchen.md", in: store.sidebarTree)?.icon, "🍳")
     }
 }

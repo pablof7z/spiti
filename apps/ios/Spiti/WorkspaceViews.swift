@@ -102,6 +102,7 @@ struct WorkspaceRootView: View {
     @State private var isNavigatingSidebarHistory = false
     @State private var pendingAutoFocusPath: String?
     @State private var showingSettings = false
+    @State private var showingQuickOpen = false
     @State private var searchQuery = ""
     @State private var searchSelectedTags: Set<String> = []
     @State private var pendingSearchFocus = false
@@ -236,6 +237,9 @@ struct WorkspaceRootView: View {
         }
         .onChange(of: sidebarSelection) { _, newValue in
             guard let newValue else { return }
+            if let notePath = newValue.activeNotePath {
+                store.quickOpenHistory.recordOpen(path: notePath)
+            }
             recordSidebarHistoryIfNeeded(newValue)
             syncCompactState(from: newValue)
         }
@@ -245,6 +249,9 @@ struct WorkspaceRootView: View {
             }
         }
         .focusedSceneValue(\.workspaceActions, WorkspaceCommandActions(
+            openQuickSwitcher: {
+                showingQuickOpen = true
+            },
             showHome: {
                 if usesSidebarNavigation {
                     splitDetailNavPath = []
@@ -327,6 +334,29 @@ struct WorkspaceRootView: View {
                 createGroup: createGroup,
                 joinGroup: joinGroup,
                 unlink: unlink
+            )
+        }
+        .sheet(isPresented: $showingQuickOpen) {
+            QuickOpenView(
+                store: store,
+                historyStore: store.quickOpenHistory,
+                activeFolder: activeQuickOpenFolder,
+                onOpenNote: { path in
+                    showingQuickOpen = false
+                    openEntry(path)
+                },
+                onCreateNote: { path in
+                    showingQuickOpen = false
+                    if let created = store.createNote(atPath: path) {
+                        openCreatedEntry(created)
+                    }
+                },
+                onTogglePin: { path, isPinned in
+                    if let updated = try? NoteDocument(store.text(for: path)).settingPinned(isPinned) {
+                        store.edit(path, text: updated)
+                    }
+                },
+                onDismiss: { showingQuickOpen = false }
             )
         }
     }
@@ -582,10 +612,21 @@ struct WorkspaceRootView: View {
         }
     }
 
+    private var activeQuickOpenFolder: String? {
+        if usesSidebarNavigation {
+            guard let path = (sidebarSelection ?? .home).activeNotePath else { return nil }
+            let dir = WorkspacePath.parentDirectory(of: path)
+            return dir.isEmpty ? nil : dir
+        }
+        let dir = WorkspacePath.parentDirectory(of: effectiveCompactScope.rootPath)
+        return dir.isEmpty ? nil : dir
+    }
+
     private func openEntry(_ selectedPath: String) {
         if usesSidebarNavigation {
             pendingAutoFocusPath = nil
             if store.index.isContact(path: selectedPath) {
+                store.quickOpenHistory.recordOpen(path: selectedPath)
                 contactsNavPath = [.file(path: selectedPath, autoFocus: false)]
                 navigateSidebar(to: .contacts)
             } else if selectedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
@@ -596,6 +637,7 @@ struct WorkspaceRootView: View {
             }
             return
         }
+        store.quickOpenHistory.recordOpen(path: selectedPath)
         if store.index.isContact(path: selectedPath) {
             contactsNavPath = [.file(path: selectedPath, autoFocus: false)]
             selectedTab = .contacts
@@ -604,6 +646,26 @@ struct WorkspaceRootView: View {
         activeScopePath = WorkspacePath.rootReadme
         let trail = WorkspacePath.navigationTrail(to: selectedPath, existingPaths: Set(store.paths))
         homeNavPath = trail.map { .file(path: $0, autoFocus: false) }
+        selectedTab = .home
+    }
+
+    private func openCreatedEntry(_ createdPath: String) {
+        if usesSidebarNavigation {
+            pendingAutoFocusPath = createdPath
+            if createdPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+                splitDetailNavPath = []
+                navigateSidebar(to: .home)
+            } else {
+                navigateSidebar(to: .note(path: createdPath))
+            }
+            return
+        }
+        store.quickOpenHistory.recordOpen(path: createdPath)
+        activeScopePath = WorkspacePath.rootReadme
+        let trail = WorkspacePath.navigationTrail(to: createdPath, existingPaths: Set(store.paths))
+        homeNavPath = trail.enumerated().map { index, path in
+            .file(path: path, autoFocus: index == trail.count - 1)
+        }
         selectedTab = .home
     }
 
@@ -868,9 +930,6 @@ struct WorkspaceDocumentScreen: View {
     @State private var pendingInsertToken = 0
     @State private var pendingInsertText: String?
     @State private var lightboxItem: PhotoLightboxItem?
-    @State private var configuringWidget: EmbeddedWidgetEditTarget?
-    @State private var editingWidgetSource: EmbeddedWidgetEditTarget?
-    @State private var widgetSourceDraft = ""
 
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle
@@ -1158,28 +1217,6 @@ struct WorkspaceDocumentScreen: View {
                                 }
                                 .accessibilityIdentifier("note-changes")
                             }
-                            if !isContact && !isLocked {
-                                Menu {
-                                    Button {
-                                        insertSnippet(EmbeddedWidgetKind.pinned.defaultSnippet)
-                                    } label: {
-                                        Label("Pinned Widget", systemImage: "pin")
-                                    }
-                                    Button {
-                                        insertSnippet(EmbeddedWidgetKind.recent.defaultSnippet)
-                                    } label: {
-                                        Label("Recent Widget", systemImage: "clock")
-                                    }
-                                    Button {
-                                        insertSnippet(EmbeddedWidgetKind.due.defaultSnippet)
-                                    } label: {
-                                        Label("Due Soon Widget", systemImage: "calendar")
-                                    }
-                                } label: {
-                                    Label("Insert", systemImage: "plus.square.on.square")
-                                }
-                                .accessibilityIdentifier("note-insert-menu")
-                            }
                             if hasSavedDocument && !isLocked {
                                 Divider()
                                 Button(role: .destructive) { confirmsDelete = true } label: {
@@ -1259,35 +1296,6 @@ struct WorkspaceDocumentScreen: View {
         #endif
         .fullScreenCover(item: $lightboxItem) { item in
             PhotoLightboxView(image: store.image(for: item.assetPath), title: item.alt)
-        }
-        .sheet(item: $editingWidgetSource) { target in
-            NavigationStack {
-                TextEditor(text: $widgetSourceDraft)
-                    .font(.body.monospaced())
-                    .accessibilityLabel("Widget source")
-                    .navigationTitle("Widget Source")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") { editingWidgetSource = nil }
-                        }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") {
-                                applyWidgetSourceUpdate(target: target, replacement: widgetSourceDraft)
-                                editingWidgetSource = nil
-                            }
-                        }
-                    }
-            }
-        }
-        .sheet(item: $configuringWidget) { target in
-            RecentWidgetConfigSheet(
-                block: target.block,
-                availableTags: store.index.allTags,
-                roster: store.roster
-            ) { updatedConfig in
-                applyWidgetConfigUpdate(target: target, config: updatedConfig)
-            }
         }
         .onAppear {
             reconcileUnlinkedDescendants()
@@ -1387,7 +1395,7 @@ struct WorkspaceDocumentScreen: View {
             showsProperties: !isDraft && showsProperties && (!isLocked || isContact),
             canShowProperties: !isDraft,
             propertiesSource: document.propertiesSource,
-            workspacePropertyKeys: store.index.allPropertyKeys,
+            workspacePropertyKeys: (!isDraft && showsProperties && (!isLocked || isContact)) ? store.index.allPropertyKeys : [],
             roster: store.roster,
             isContact: isContact,
             pageIcon: document.icon,
@@ -1406,15 +1414,6 @@ struct WorkspaceDocumentScreen: View {
                 try saveMetadata(change.applying(to: currentSource), at: activePath)
             },
             imageProvider: { store.image(for: $0) },
-            widgetContentProvider: { block, hasPinned in
-                EmbeddedWidgetEvaluator.content(
-                    for: block,
-                    in: store.index,
-                    roster: store.roster,
-                    hostingPath: activePath,
-                    documentHasPinnedWidget: hasPinned
-                )
-            },
             onEdit: { original, body in
                 let latest = NoteDocument(currentSource)
                 guard !latest.isLocked, !hasSavedDocument || store.exists(effectivePath) else { return false }
@@ -1429,28 +1428,6 @@ struct WorkspaceDocumentScreen: View {
             onOpenLinkedTarget: handleOpenLinkedTarget,
             onOpenPendingSubNote: handleCreateOrOpenSubNote,
             onOpenTag: onOpenTagSearch,
-            onOpenWidgetEntry: { targetPath in
-                onNavigate(.file(path: targetPath, autoFocus: false))
-            },
-            onToggleWidgetTodo: { row in
-                _ = store.setTodoChecked(
-                    pagePath: row.pagePath,
-                    lineLocation: row.item.lineLocation,
-                    expectedRawLine: row.item.rawLineText,
-                    displayText: row.item.displayText,
-                    checked: true
-                )
-            },
-            onConfigureWidget: { block in
-                guard !isLocked else { return }
-                configuringWidget = EmbeddedWidgetEditTarget(block: block, body: NoteDocument(currentSource).body)
-            },
-            onEditWidgetSource: { block, fence in
-                if let target = EmbeddedWidgetEditTarget(block: block, body: NoteDocument(currentSource).body) {
-                    widgetSourceDraft = fence
-                    editingWidgetSource = target
-                }
-            },
             onTapImage: { assetPath, alt in
                 lightboxItem = PhotoLightboxItem(assetPath: assetPath, alt: alt)
             },
@@ -1495,8 +1472,6 @@ struct WorkspaceDocumentScreen: View {
         }
         let doc = NoteDocument(store.text(for: targetPath))
         guard !doc.isLocked, !doc.isContact else { return }
-        let suppressesRootCards = isRoot && EmbeddedWidgetParser.containsRecentWidget(in: doc.body)
-        guard !suppressesRootCards else { return }
 
         reconciledUnlinkedPath = targetPath
         let unlinked = store.index.directoryCards(forDocumentPath: targetPath, excludingLinkedInBody: doc.body)
@@ -1559,25 +1534,6 @@ struct WorkspaceDocumentScreen: View {
     private func performNoteAction(_ action: () throws -> Void) {
         do { try action() }
         catch { noteActionIssue = error.localizedDescription }
-    }
-
-    private func insertSnippet(_ snippet: String) {
-        isEditing = true
-        pendingInsertText = snippet
-        pendingInsertToken += 1
-    }
-
-    private func applyWidgetConfigUpdate(target: EmbeddedWidgetEditTarget, config: EmbeddedWidgetConfig) {
-        applyWidgetSourceUpdate(target: target, replacement: config.serializedMarkdown(kind: target.block.kind))
-    }
-
-    private func applyWidgetSourceUpdate(target: EmbeddedWidgetEditTarget, replacement: String) {
-        let doc = NoteDocument(currentSource)
-        guard !doc.isLocked, let updated = target.updating(doc.body, replacement: replacement) else {
-            noteActionIssue = "This widget changed while its settings were open. Open its settings again to retry."
-            return
-        }
-        handleBodyEdit(updated)
     }
 
     private func attachImage(_ image: UIImage) {

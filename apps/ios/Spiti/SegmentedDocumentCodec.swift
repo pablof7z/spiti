@@ -34,14 +34,12 @@ struct SegmentedChecklistItem: Identifiable, Equatable, Hashable {
 enum SegmentedBlock: Identifiable, Equatable {
     case prose(id: UUID = UUID(), text: String)
     case checklist(id: UUID = UUID(), items: [SegmentedChecklistItem])
-    case widget(id: UUID = UUID(), block: EmbeddedWidgetBlock, rawFence: String)
     case image(id: UUID = UUID(), alt: String, target: String)
 
     var id: UUID {
         switch self {
         case .prose(let id, _): return id
         case .checklist(let id, _): return id
-        case .widget(let id, _, _): return id
         case .image(let id, _, _): return id
         }
     }
@@ -80,31 +78,15 @@ enum SegmentedDocumentCodec {
         }
 
         let nsBody = body as NSString
-        let bodyStart = rawLines.prefix(startIndex).reduce(0) { $0 + $1.utf16.count + 1 }
-        let widgets = EmbeddedWidgetParser.parse(body)
-        var segments: [(offset: Int, text: String, widget: EmbeddedWidgetBlock?)] = []
-        var cursor = min(bodyStart, nsBody.length)
-        for widget in widgets where widget.fullRange.location >= cursor {
-            let start = widget.fullRange.location
-            if start > cursor {
-                segments.append((cursor, nsBody.substring(with: NSRange(location: cursor, length: start - cursor)), nil))
-            }
-            segments.append((start, nsBody.substring(with: widget.fullRange), widget))
-            cursor = NSMaxRange(widget.fullRange)
-        }
-        if cursor < nsBody.length {
-            segments.append((cursor, nsBody.substring(from: cursor), nil))
-        }
+        let bodyStart = min(rawLines.prefix(startIndex).reduce(0) { $0 + $1.utf16.count + 1 }, nsBody.length)
+        let segments: [(offset: Int, text: String)] = bodyStart < nsBody.length
+            ? [(bodyStart, nsBody.substring(from: bodyStart))]
+            : []
 
         var blocks: [SegmentedBlock] = []
         var blockRanges: [NSRange] = []
 
         for segment in segments {
-            if let widget = segment.widget {
-                blocks.append(.widget(block: widget, rawFence: segment.text))
-                blockRanges.append(widget.fullRange)
-                continue
-            }
 
             let lines = segment.text.components(separatedBy: "\n")
             var lineOffset = segment.offset
@@ -269,7 +251,6 @@ enum SegmentedDocumentCodec {
         switch block {
         case .prose(_, let text): return text
         case .checklist(_, let items): return items.map { $0.toMarkdownLine() }.joined(separator: "\n")
-        case .widget(_, _, let rawFence): return rawFence
         case .image(_, let alt, let target): return "![\(alt)](\(target))"
         }
     }
@@ -319,19 +300,17 @@ enum SegmentedDocumentCodec {
     }
 
     static func reconcileIDs(from oldBlocks: [SegmentedBlock], into newBlocks: [SegmentedBlock]) -> [SegmentedBlock] {
-        enum Kind { case prose, checklist, widget, image }
+        enum Kind { case prose, checklist, image }
         func kind(of block: SegmentedBlock) -> Kind {
             switch block {
             case .prose: return .prose
             case .checklist: return .checklist
-            case .widget: return .widget
             case .image: return .image
             }
         }
         func sameContent(_ a: SegmentedBlock, _ b: SegmentedBlock) -> Bool {
             switch (a, b) {
             case (.prose(_, let t1), .prose(_, let t2)): return t1 == t2
-            case (.widget(_, _, let f1), .widget(_, _, let f2)): return f1 == f2
             case (.image(_, let a1, let t1), .image(_, let a2, let t2)): return a1 == a2 && t1 == t2
             case (.checklist(_, let i1), .checklist(_, let i2)):
                 return i1.map(\.title) == i2.map(\.title) && i1.map(\.linkTarget) == i2.map(\.linkTarget)
@@ -369,8 +348,6 @@ enum SegmentedDocumentCodec {
                 return .prose(id: id, text: text)
             case (.checklist(let id, let oldItems), .checklist(_, let newItems)):
                 return .checklist(id: id, items: reconcileChecklistItems(from: oldItems, into: newItems))
-            case (.widget(let id, _, _), .widget(_, let block, let rawFence)):
-                return .widget(id: id, block: block, rawFence: rawFence)
             case (.image(let id, _, _), .image(_, let alt, let target)):
                 return .image(id: id, alt: alt, target: target)
             default:
@@ -422,11 +399,6 @@ enum SegmentedDocumentCodec {
             case .checklist(_, let items):
                 if !items.isEmpty {
                     sections.append(items.map { $0.toMarkdownLine() }.joined(separator: "\n"))
-                }
-            case .widget(_, _, let rawFence):
-                let trimmed = rawFence.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    sections.append(trimmed)
                 }
             case .image(_, let alt, let target):
                 sections.append("![\(alt)](\(target))")
