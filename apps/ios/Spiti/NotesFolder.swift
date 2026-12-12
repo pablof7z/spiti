@@ -47,7 +47,7 @@ final class FolderWatcher: @unchecked Sendable {
     private let debounceInterval: TimeInterval
     private let onChange: @MainActor @Sendable () -> Void
     private let queue = DispatchQueue(label: "spiti.folder-watcher", qos: .utility)
-    private let maxWatchedDescriptors = 256
+    private let maxWatchedDescriptors = 48
 
     private var sources: [String: DispatchSourceFileSystemObject] = [:]
     private var debounceWorkItem: DispatchWorkItem?
@@ -131,7 +131,7 @@ final class FolderWatcher: @unchecked Sendable {
                 let path = item.standardizedFileURL.path
                 if values.isDirectory == true {
                     directories.append(path)
-                } else if values.isRegularFile == true, item.pathExtension.lowercased() == "md" {
+                } else if values.isRegularFile == true {
                     markdownFiles.append(path)
                 }
             }

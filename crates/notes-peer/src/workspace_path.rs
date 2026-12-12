@@ -62,13 +62,10 @@ impl AssetPath {
     pub fn parse(path: &str) -> Result<Self> {
         validate_portable_path(path)?;
         ensure!(
-            path.rsplit_once('.').is_some_and(|(_, ext)| {
-                matches!(
-                    ext.to_ascii_lowercase().as_str(),
-                    "jpg" | "jpeg" | "png" | "webp" | "heic"
-                )
-            }),
-            "asset path must name a supported image file"
+            !path
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md")),
+            "asset path must not name a Markdown file"
         );
         Ok(Self(path.to_owned()))
     }

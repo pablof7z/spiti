@@ -13,9 +13,10 @@ use rustix::{
 };
 use uuid::Uuid;
 
-use crate::workspace_path::WorkspacePath;
+use crate::workspace_path::{AssetPath, WorkspacePath};
 
 const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
+const MAX_ASSET_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 pub struct MarkdownRoot {
     directory: File,
@@ -94,6 +95,52 @@ impl MarkdownRoot {
         Ok(paths)
     }
 
+    pub fn list_assets(&self) -> Result<BTreeSet<String>> {
+        let mut paths = BTreeSet::new();
+        list_asset_files(&self.directory, "", &mut paths)?;
+        Ok(paths)
+    }
+
+    pub fn read_bytes(&self, path: &AssetPath) -> Result<Option<Vec<u8>>> {
+        match self.parent_str(path.as_str(), false) {
+            Ok((parent, name)) => read_file_bytes(&parent, name),
+            Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn project_bytes(
+        &self,
+        id: Uuid,
+        path: &AssetPath,
+        expected: Option<Hash>,
+        bytes: &[u8],
+    ) -> Result<ProjectionOutcome> {
+        let (parent, name) = self.parent_str(path.as_str(), true)?;
+        project_bytes_file(&parent, name, id, expected, bytes, MAX_ASSET_FILE_BYTES)
+    }
+
+    pub fn remove_asset_if_unmodified(&self, path: &AssetPath, expected: Hash) -> Result<bool> {
+        let (parent, name) = match self.parent_str(path.as_str(), false) {
+            Ok(parts) => parts,
+            Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        match fingerprint_bytes(&parent, name)? {
+            None => Ok(true),
+            Some(current) if current == expected => {
+                match fs::unlinkat(&parent, name, fs::AtFlags::empty()) {
+                    Ok(()) | Err(Errno::NOENT) => {
+                        parent.sync_all()?;
+                        Ok(true)
+                    }
+                    Err(error) => Err(error.into()),
+                }
+            }
+            Some(_) => Ok(false),
+        }
+    }
+
     /// The caller records a stable job ID and previous fingerprint before
     /// attempting projection. Retrying that job after a restart is safe.
     pub fn project(
@@ -117,10 +164,11 @@ impl MarkdownRoot {
     }
 
     fn parent<'a>(&self, path: &'a WorkspacePath, create: bool) -> Result<(File, &'a str)> {
-        let (directories, name) = path
-            .as_str()
-            .rsplit_once('/')
-            .unwrap_or(("", path.as_str()));
+        self.parent_str(path.as_str(), create)
+    }
+
+    fn parent_str<'a>(&self, raw: &'a str, create: bool) -> Result<(File, &'a str)> {
+        let (directories, name) = raw.rsplit_once('/').unwrap_or(("", raw));
         let mut current = self.directory.try_clone()?;
         for component in directories
             .split('/')
@@ -151,14 +199,29 @@ fn project_file(
     expected: Option<Hash>,
     markdown: &str,
 ) -> Result<ProjectionOutcome> {
-    ensure!(
-        markdown.len() <= MAX_MARKDOWN_BYTES,
-        "file exceeds the workspace limit"
-    );
+    project_bytes_file(
+        parent,
+        name,
+        id,
+        expected,
+        markdown.as_bytes(),
+        MAX_MARKDOWN_BYTES,
+    )
+}
+
+fn project_bytes_file(
+    parent: &File,
+    name: &str,
+    id: Uuid,
+    expected: Option<Hash>,
+    bytes: &[u8],
+    max_bytes: usize,
+) -> Result<ProjectionOutcome> {
+    ensure!(bytes.len() <= max_bytes, "file exceeds the workspace limit");
     let sibling = staged_name(id);
-    let desired = blake3::hash(markdown.as_bytes());
-    let current = fingerprint(parent, name)?;
-    let displaced = fingerprint(parent, &sibling)?;
+    let desired = blake3::hash(bytes);
+    let current = fingerprint_bytes(parent, name)?;
+    let displaced = fingerprint_bytes(parent, &sibling)?;
 
     if current == Some(desired) {
         let fd = fs::openat(
@@ -185,7 +248,7 @@ fn project_file(
             Mode::RUSR | Mode::WUSR,
         )?;
         let mut staged = File::from(fd);
-        staged.write_all(markdown.as_bytes())?;
+        staged.write_all(bytes)?;
         staged.sync_all()?;
         parent.sync_all()?;
     }
@@ -201,7 +264,7 @@ fn project_file(
         Err(error) => return Err(error.into()),
     }
     parent.sync_all()?;
-    let displaced = fingerprint(parent, &sibling)?;
+    let displaced = fingerprint_bytes(parent, &sibling)?;
     finish_projection(parent, sibling, displaced, expected, desired)
 }
 
@@ -244,6 +307,41 @@ fn list_markdown(directory: &File, prefix: &str, paths: &mut BTreeSet<String>) -
     Ok(())
 }
 
+fn list_asset_files(directory: &File, prefix: &str, paths: &mut BTreeSet<String>) -> Result<()> {
+    for entry in fs::Dir::read_from(directory)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = format!("{prefix}{name}");
+        if path.len() > 1024 {
+            continue;
+        }
+        let stat = match fs::statat(directory, name, fs::AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        match fs::FileType::from_raw_mode(stat.st_mode) {
+            fs::FileType::Directory => {
+                match fs::openat(directory, name, directory_flags(), Mode::empty()) {
+                    Ok(fd) => list_asset_files(&File::from(fd), &format!("{path}/"), paths)?,
+                    Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            fs::FileType::RegularFile if AssetPath::parse(&path).is_ok() => {
+                paths.insert(path);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn directory_flags() -> OFlags {
     OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
@@ -274,8 +372,38 @@ fn read_file(directory: &File, name: &str) -> Result<Option<String>> {
     Ok(Some(markdown))
 }
 
+fn read_file_bytes(directory: &File, name: &str) -> Result<Option<Vec<u8>>> {
+    let fd = match fs::openat(
+        directory,
+        name,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let file = File::from(fd);
+    ensure!(
+        file.metadata()?.is_file(),
+        "workspace entry is not a regular file"
+    );
+    let mut bytes = Vec::new();
+    file.take((MAX_ASSET_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= MAX_ASSET_FILE_BYTES,
+        "File exceeds the workspace limit"
+    );
+    Ok(Some(bytes))
+}
+
 fn fingerprint(directory: &File, name: &str) -> Result<Option<Hash>> {
     Ok(read_file(directory, name)?.map(|markdown| blake3::hash(markdown.as_bytes())))
+}
+
+fn fingerprint_bytes(directory: &File, name: &str) -> Result<Option<Hash>> {
+    Ok(read_file_bytes(directory, name)?.map(|bytes| blake3::hash(&bytes)))
 }
 
 fn finish_projection(

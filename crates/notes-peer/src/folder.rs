@@ -1,15 +1,15 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail, ensure};
-use loro::{ExportMode, VersionVector};
+use loro::{ExportMode, LoroValue, VersionVector};
 use uuid::Uuid;
 
 use crate::{
     checkpoint::{CheckpointStore, FileProjection, RoomCheckpoint, RoomStore},
     group::{PEOPLE_ROOM, People, PeopleFile},
     markdown::{MarkdownRoot, ProjectionOutcome},
-    workspace::{CATALOG_ROOM, Catalog},
-    workspace_path::WorkspacePath,
+    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog},
+    workspace_path::{AssetPath, WorkspacePath},
 };
 
 pub struct FolderProjection<'a> {
@@ -59,6 +59,220 @@ impl<'a> FolderProjection<'a> {
                 }
             }
         }
+        changed |= self.reconcile_assets()?;
+        Ok(changed)
+    }
+
+    /// Reconciles all non-Markdown workspace files between disk and `ASSETS_ROOM`.
+    pub fn reconcile_assets(&mut self) -> Result<bool> {
+        let mut changed = false;
+        let mut catalog_doc = self.store.load(ASSETS_ROOM)?;
+        let catalog = AssetsCatalog::load(&catalog_doc.document)?;
+        let active_claims = catalog.claims();
+
+        for entry in catalog.tombstoned_entries() {
+            if active_claims.contains_key(&entry.path.comparison_key()) {
+                continue;
+            }
+            let room = format!("asset/{}", entry.document);
+            if let Some(mut job) = self.store.projection(&room)?
+                && let Some(expected_hex) = job.expected.as_deref()
+            {
+                let expected = blake3::Hash::from_hex(expected_hex)?;
+                if self.files.remove_asset_if_unmodified(&entry.path, expected)? {
+                    job.expected = None;
+                    job.pending = false;
+                    self.store.save_with_projection(&[], Some(&job))?;
+                    changed = true;
+                }
+            }
+        }
+
+        let mut paths = self.files.list_assets()?;
+        paths.extend(
+            catalog
+                .entries()
+                .map(|entry| entry.path.as_str().to_owned()),
+        );
+
+        for raw_path in paths {
+            let Ok(path) = AssetPath::parse(&raw_path) else {
+                continue;
+            };
+            let disk = match self.files.read_bytes(&path) {
+                Ok(bytes) => bytes,
+                Err(_) => continue,
+            };
+            let current_catalog = AssetsCatalog::load(&catalog_doc.document)?;
+            let existing = current_catalog
+                .entries()
+                .find(|e| e.path.comparison_key() == path.comparison_key());
+
+            match (disk, existing) {
+                (Some(disk_bytes), None) => {
+                    if disk_bytes.is_empty() {
+                        continue;
+                    }
+                    let id = Uuid::new_v4();
+                    current_catalog.insert(&catalog_doc.document, id, &path)?;
+                    let room = format!("asset/{id}");
+                    let checkpoint = self.store.load(&room)?;
+                    checkpoint
+                        .document
+                        .get_map("asset")
+                        .insert("data", LoroValue::from(disk_bytes.clone()))?;
+                    checkpoint.document.commit();
+                    let hash = blake3::hash(&disk_bytes).to_hex().to_string();
+                    let job = FileProjection {
+                        room: room.clone(),
+                        path: path.as_str().to_owned(),
+                        job: Uuid::new_v4(),
+                        expected: Some(hash),
+                        expected_version: Vec::new(),
+                        pending: false,
+                    };
+                    self.store.save_with_projection(
+                        &[(room.as_str(), &checkpoint), (ASSETS_ROOM, &catalog_doc)],
+                        Some(&job),
+                    )?;
+                    changed = true;
+                }
+                (Some(disk_bytes), Some(entry)) => {
+                    let room = format!("asset/{}", entry.document);
+                    let checkpoint = self.store.load(&room)?;
+                    let crdt_bytes = match checkpoint.document.get_map("asset").get("data") {
+                        Some(loro::ValueOrContainer::Value(LoroValue::Binary(data))) => {
+                            Some(data.as_slice().to_vec())
+                        }
+                        _ => None,
+                    };
+                    let disk_hash = blake3::hash(&disk_bytes);
+                    let existing_job = self.store.projection(&room)?;
+                    let expected_hash = existing_job
+                        .as_ref()
+                        .and_then(|j| j.expected.as_deref())
+                        .and_then(|hex| blake3::Hash::from_hex(hex).ok());
+
+                    if crdt_bytes.as_deref() == Some(disk_bytes.as_slice()) {
+                        if expected_hash != Some(disk_hash) {
+                            let job = FileProjection {
+                                room: room.clone(),
+                                path: entry.path.as_str().to_owned(),
+                                job: existing_job.map(|j| j.job).unwrap_or_else(Uuid::new_v4),
+                                expected: Some(disk_hash.to_hex().to_string()),
+                                expected_version: Vec::new(),
+                                pending: false,
+                            };
+                            self.store.save_with_projection(&[], Some(&job))?;
+                        }
+                        continue;
+                    }
+
+                    if expected_hash == Some(disk_hash) {
+                        // Disk matches last projection, so CRDT changed remotely -> project CRDT to disk
+                        if let Some(remote_bytes) = crdt_bytes {
+                            let job_id = existing_job.map(|j| j.job).unwrap_or_else(Uuid::new_v4);
+                            if matches!(
+                                self.files.project_bytes(
+                                    job_id,
+                                    &entry.path,
+                                    expected_hash,
+                                    &remote_bytes,
+                                )?,
+                                ProjectionOutcome::Complete
+                            ) {
+                                let remote_hash = blake3::hash(&remote_bytes).to_hex().to_string();
+                                let job = FileProjection {
+                                    room: room.clone(),
+                                    path: entry.path.as_str().to_owned(),
+                                    job: job_id,
+                                    expected: Some(remote_hash),
+                                    expected_version: Vec::new(),
+                                    pending: false,
+                                };
+                                self.store.save_with_projection(&[], Some(&job))?;
+                                changed = true;
+                            }
+                        }
+                    } else if !disk_bytes.is_empty() {
+                        // Disk changed locally -> save disk bytes to CRDT
+                        checkpoint
+                            .document
+                            .get_map("asset")
+                            .insert("data", LoroValue::from(disk_bytes.clone()))?;
+                        checkpoint.document.commit();
+                        let job = FileProjection {
+                            room: room.clone(),
+                            path: entry.path.as_str().to_owned(),
+                            job: existing_job.map(|j| j.job).unwrap_or_else(Uuid::new_v4),
+                            expected: Some(disk_hash.to_hex().to_string()),
+                            expected_version: Vec::new(),
+                            pending: false,
+                        };
+                        self.store
+                            .save_with_projection(&[(room.as_str(), &checkpoint)], Some(&job))?;
+                        changed = true;
+                    }
+                }
+                (None, Some(entry)) => {
+                    let room = format!("asset/{}", entry.document);
+                    let checkpoint = self.store.load(&room)?;
+                    let crdt_bytes = match checkpoint.document.get_map("asset").get("data") {
+                        Some(loro::ValueOrContainer::Value(LoroValue::Binary(data))) => {
+                            Some(data.as_slice().to_vec())
+                        }
+                        _ => None,
+                    };
+                    let existing_job = self.store.projection(&room)?;
+                    let expected_hash = existing_job
+                        .as_ref()
+                        .and_then(|j| j.expected.as_deref())
+                        .and_then(|hex| blake3::Hash::from_hex(hex).ok());
+
+                    if let Some(remote_bytes) = crdt_bytes {
+                        let remote_hash = blake3::hash(&remote_bytes);
+                        if expected_hash == Some(remote_hash) {
+                            // Previously projected to disk, now deleted on disk -> tombstone in CRDT
+                            current_catalog.tombstone(&catalog_doc.document, entry.document)?;
+                            let job = FileProjection {
+                                room: room.clone(),
+                                path: entry.path.as_str().to_owned(),
+                                job: existing_job.map(|j| j.job).unwrap_or_else(Uuid::new_v4),
+                                expected: None,
+                                expected_version: Vec::new(),
+                                pending: false,
+                            };
+                            self.store.save_with_projection(
+                                &[(ASSETS_ROOM, &catalog_doc)],
+                                Some(&job),
+                            )?;
+                            changed = true;
+                        } else {
+                            // Remote asset not yet on disk -> project to disk
+                            let job_id = existing_job.map(|j| j.job).unwrap_or_else(Uuid::new_v4);
+                            if matches!(
+                                self.files.project_bytes(job_id, &entry.path, None, &remote_bytes)?,
+                                ProjectionOutcome::Complete
+                            ) {
+                                let job = FileProjection {
+                                    room: room.clone(),
+                                    path: entry.path.as_str().to_owned(),
+                                    job: job_id,
+                                    expected: Some(remote_hash.to_hex().to_string()),
+                                    expected_version: Vec::new(),
+                                    pending: false,
+                                };
+                                self.store.save_with_projection(&[], Some(&job))?;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                (None, None) => {}
+            }
+            catalog_doc = self.store.load(ASSETS_ROOM)?;
+        }
+
         Ok(changed)
     }
 

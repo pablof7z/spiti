@@ -202,10 +202,27 @@ impl AssetsCatalog {
         Ok(())
     }
 
+    pub fn tombstone(&self, document: &LoroDoc, id: Uuid) -> Result<()> {
+        ensure!(self.paths.contains_key(&id), "unknown asset ID");
+        document.get_map(TOMBSTONES).insert(&id.to_string(), true)?;
+        document.commit();
+        Ok(())
+    }
+
     pub fn entries(&self) -> impl Iterator<Item = AssetEntry> + '_ {
         self.paths
             .iter()
             .filter(|(id, _)| !self.tombstones.contains(id))
+            .map(|(id, path)| AssetEntry {
+                document: *id,
+                path: path.clone(),
+            })
+    }
+
+    pub fn tombstoned_entries(&self) -> impl Iterator<Item = AssetEntry> + '_ {
+        self.paths
+            .iter()
+            .filter(|(id, _)| self.tombstones.contains(id))
             .map(|(id, path)| AssetEntry {
                 document: *id,
                 path: path.clone(),

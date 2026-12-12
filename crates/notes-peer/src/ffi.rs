@@ -21,7 +21,7 @@ use crate::{
     workspace_path::{AssetPath, WorkspacePath},
 };
 
-const MAX_ASSET_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_ASSET_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum WorkspaceError {
