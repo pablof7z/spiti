@@ -192,7 +192,52 @@ struct SpitiApp: App {
     @State private var folderError: String?
     @State private var groupRegistry = GroupRegistry()
     @State private var activeLocation: WorkspaceLocation = .legacyRoot
-    private let bookmarkKey = "notes-folder-bookmark"
+    private let legacyBookmarkKey = "notes-folder-bookmark"
+
+    private func bookmarkKey(for location: WorkspaceLocation) -> String {
+        "notes-folder-bookmark.\(location.storageIdentifier)"
+    }
+
+    private func bookmarkData(for location: WorkspaceLocation) -> Data? {
+        let scopedKey = bookmarkKey(for: location)
+        if let scoped = preferences.data(forKey: scopedKey) {
+            return scoped
+        }
+        if location == .legacyRoot, let legacy = preferences.data(forKey: legacyBookmarkKey) {
+            preferences.set(legacy, forKey: scopedKey)
+            preferences.removeObject(forKey: legacyBookmarkKey)
+            return legacy
+        }
+        return nil
+    }
+
+    private func setBookmark(_ data: Data?, for location: WorkspaceLocation) {
+        let scopedKey = bookmarkKey(for: location)
+        if let data {
+            preferences.set(data, forKey: scopedKey)
+        } else {
+            preferences.removeObject(forKey: scopedKey)
+        }
+        if location == .legacyRoot {
+            preferences.removeObject(forKey: legacyBookmarkKey)
+        }
+    }
+
+    private func resolveFolder(for location: WorkspaceLocation) throws -> NotesFolder? {
+        guard let data = bookmarkData(for: location) else { return nil }
+        var stale = false
+        let url = try URL(
+            resolvingBookmarkData: data,
+            options: [.withoutUI],
+            relativeTo: nil,
+            bookmarkDataIsStale: &stale
+        )
+        let folder = try NotesFolder(url: url)
+        if stale, let updated = try? folder.bookmark() {
+            setBookmark(updated, for: location)
+        }
+        return folder
+    }
 
     private var preferences: UserDefaults {
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
@@ -294,7 +339,7 @@ struct SpitiApp: App {
             )
             .id(ObjectIdentifier(sync))
         case .failed:
-            let hasFolder = preferences.data(forKey: bookmarkKey) != nil
+            let hasFolder = bookmarkData(for: activeLocation) != nil
             ContentUnavailableView {
                 Label(hasFolder ? "Notes folder unavailable" : "Notes unavailable",
                       systemImage: "exclamationmark.triangle")
@@ -438,24 +483,19 @@ struct SpitiApp: App {
         folderError = nil
         do {
             groupRegistry = (try? registryStore.load()) ?? GroupRegistry()
-            let data = preferences.data(forKey: bookmarkKey)
-            var stale = false
-            let folder = try data.map {
-                let url = try URL(resolvingBookmarkData: $0, options: [.withoutUI],
-                                  relativeTo: nil, bookmarkDataIsStale: &stale)
-                return try NotesFolder(url: url)
-            }
             var location = try selectedLocation()
+            activeLocation = location
+            let folder = try resolveFolder(for: location)
             #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
             if folder == nil, reviewScenario == .multiHouseholdShowcase, groupRegistry.groups.isEmpty {
                 location = try seedMultiHouseholdReviewShowcase()
+                activeLocation = location
             }
             #endif
-            activeLocation = location
             let store = try makeStore(folder: folder, location: location)
             store.reconcileProfileWithGroupRoster()
             attachMetadataObserver(to: store, location: location)
-            if folder == nil, let groupID = store.groupID, let groupName = store.groupName {
+            if let groupID = store.groupID, let groupName = store.groupName {
                 let existingDate = groupRegistry.entry(forLocation: location)?.lastActiveAt ?? Date()
                 syncRegistryMetadata(
                     location: location,
@@ -464,9 +504,6 @@ struct SpitiApp: App {
                     memberCount: store.roster?.choices.count ?? 0,
                     activatedAt: existingDate
                 )
-            }
-            if stale, let folder, let updated = try? folder.bookmark() {
-                preferences.set(updated, forKey: bookmarkKey)
             }
             activate(makeCoordinator(store: store, location: location))
         } catch {
@@ -485,7 +522,7 @@ struct SpitiApp: App {
         let store = try makeStore(folder: folder, location: location)
         store.reconcileProfileWithGroupRoster()
         attachMetadataObserver(to: store, location: location)
-        preferences.set(bookmark, forKey: bookmarkKey)
+        setBookmark(bookmark, for: location)
         WorkspaceMedia.clearAllCache()
         activate(makeCoordinator(store: store, location: location))
     }
@@ -535,8 +572,8 @@ struct SpitiApp: App {
                 || scenario == .noteImageDisplay
                 || scenario == .linkedNoteRendering
                 || scenario == .agentShowcase,
-               store.groupName == nil,
-               let notes = store.notes {
+               store.groupName == nil {
+                let notes = store.notes
                 try? store.setDisplayName("Alex")
                 try? notes.createGroup(name: "Household", displayName: "Alex", localFixture: true)
                 if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_AVATAR"] == "1",
@@ -558,7 +595,7 @@ struct SpitiApp: App {
 
                 - [Kitchen](projects/kitchen.md)
                 """)
-                try? store.notes?.saveNoteWithAgentSession(
+                try? store.notes.saveNoteWithAgentSession(
                     path: "projects/kitchen.md",
                     markdown: "# Kitchen\n\n- [ ] Compare porcelain vs ceramic tiles\n- Matte porcelain 60x60 (€34/m²)\n",
                     sessionId: "11111111-1111-1111-1111-111111111111",
@@ -1046,7 +1083,6 @@ struct SpitiApp: App {
 
     private func activeWorkspace(_ coordinator: WorkspaceSyncCoordinator, location: WorkspaceLocation) throws {
         try writeSelectedLocation(location)
-        preferences.removeObject(forKey: bookmarkKey)
         activeLocation = location
         WorkspaceMedia.clearAllCache()
         activate(coordinator)
@@ -1089,7 +1125,7 @@ struct SpitiApp: App {
             if sync.store.hasUnsavedDrafts {
                 throw GroupSwitchError.unsavedDraft
             }
-            if entry.location == activeLocation && sync.store.folder == nil {
+            if entry.location == activeLocation {
                 return
             }
             current = sync
@@ -1102,8 +1138,10 @@ struct SpitiApp: App {
         }
         await current?.stopSharing()
         do {
+            let folder = try? resolveFolder(for: entry.location)
             let store = try WorkspaceStore(
                 rootDirectory: directory,
+                folder: folder,
                 cacheNamespace: entry.location.storageIdentifier,
                 profileStore: profileStore
             )
@@ -1171,7 +1209,7 @@ struct SpitiApp: App {
         if let info = inspectInvite(token: invite.token),
            let groupID = UUID(uuidString: info.groupId),
            let existing = groupRegistry.entry(forGroupID: groupID) {
-            if existing.location == activeLocation && current.store.folder == nil {
+            if existing.location == activeLocation {
                 throw GroupSwitchError.alreadyInGroup(existing.name)
             }
             try await switchGroup(to: existing)
@@ -1233,8 +1271,10 @@ struct SpitiApp: App {
 
             if let fallback = nextRegistry.fallbackEntry(excluding: unlinkingLocation) {
                 let fallbackDir = fallback.location.directory(in: storageDirectory)
+                let fallbackFolder = try? resolveFolder(for: fallback.location)
                 let fallbackStore = try WorkspaceStore(
                     rootDirectory: fallbackDir,
+                    folder: fallbackFolder,
                     cacheNamespace: fallback.location.storageIdentifier,
                     profileStore: profileStore
                 )
@@ -1278,11 +1318,11 @@ struct SpitiApp: App {
             profileStore: profileStore
         )
         try athensStore.setProfile(displayName: "Alex", avatarData: sampleAvatar)
-        try athensStore.notes?.createGroup(name: "Athens Home", displayName: "Alex", localFixture: true)
+        try athensStore.notes.createGroup(name: "Athens Home", displayName: "Alex", localFixture: true)
         if let sampleAvatar {
-            try? athensStore.notes?.setAvatar(bytes: sampleAvatar)
+            try? athensStore.notes.setAvatar(bytes: sampleAvatar)
         }
-        _ = try? athensStore.notes?.issueInvite(name: "Casey")
+        _ = try? athensStore.notes.issueInvite(name: "Casey")
         try athensStore.reload()
         if let photo = Self.makeEdgeMarkedPhotoJPEG(size: CGSize(width: 320, height: 240)) {
             try? athensStore.saveAsset(path: "assets/shared-photo.jpg", data: photo)
@@ -1302,9 +1342,9 @@ struct SpitiApp: App {
             cacheNamespace: cabinLocation.storageIdentifier,
             profileStore: profileStore
         )
-        try cabinStore.notes?.createGroup(name: "Island Cabin", displayName: "Alex", localFixture: true)
+        try cabinStore.notes.createGroup(name: "Island Cabin", displayName: "Alex", localFixture: true)
         if let sampleAvatar {
-            try? cabinStore.notes?.setAvatar(bytes: sampleAvatar)
+            try? cabinStore.notes.setAvatar(bytes: sampleAvatar)
         }
         try cabinStore.reload()
         if let photo = Self.makeSamplePhotoJPEG() {
@@ -1429,7 +1469,7 @@ private struct SpitiRoot: View {
     }
 
     private func configureAgentStore() {
-        let groupID = (try? sync.store.notes?.groupId()).flatMap(UUID.init(uuidString:))
+        let groupID = (try? sync.store.notes.groupId()).flatMap(UUID.init(uuidString:))
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"] == "agent-showcase",
            let gid = groupID ?? UUID(uuidString: "550e8400-e293-41d4-a716-446655440000") {
@@ -1441,7 +1481,7 @@ private struct SpitiRoot: View {
         agentStore.configure(
             groupID: groupID,
             peer: sync.store.notes,
-            isLocalFolderOnly: sync.store.folder != nil,
+            isLocalFolderOnly: false,
             cacheDirectory: cacheDir
         )
     }
@@ -1559,7 +1599,7 @@ private struct SpitiRoot: View {
         if let info,
            let groupID = UUID(uuidString: info.groupId),
            let existing = joinedGroups.first(where: { $0.groupID == groupID }) {
-            if existing.location == activeGroupLocation && sync.store.folder == nil {
+            if existing.location == activeGroupLocation {
                 message = "You’re already in “\(existing.name)”."
             } else {
                 pendingExternalSwitch = existing

@@ -475,7 +475,7 @@ final class SegmentedEditorTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: dir)
         try store.setDisplayName("Alex")
-        try store.notes?.createGroup(name: "Household", displayName: "Alex", localFixture: true)
+        try store.notes.createGroup(name: "Household", displayName: "Alex", localFixture: true)
         try store.reload()
 
         let initialBody = "# Errands\n\nIntro prose\n\n- [ ] Milk\n- [ ] Bread\n"

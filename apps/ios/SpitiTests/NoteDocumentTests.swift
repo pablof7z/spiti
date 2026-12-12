@@ -377,7 +377,7 @@ final class NoteDocumentTests: XCTestCase {
         try store.setDisplayName("  Pablo  ")
         XCTAssertEqual(store.currentMemberReference, "Pablo")
 
-        try store.notes?.createGroup(name: "Household", displayName: "Pablo", localFixture: true)
+        try store.notes.createGroup(name: "Household", displayName: "Pablo", localFixture: true)
         try store.reload()
         let current = try XCTUnwrap(store.roster?.currentMember)
         let roster = try XCTUnwrap(store.roster)

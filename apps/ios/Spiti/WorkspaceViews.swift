@@ -1682,25 +1682,22 @@ struct WorkspaceDocumentScreen: View {
     }
 
     private var saveFailureBanner: some View {
-        let fileConflict = activePath.map { store.hasFileConflict($0) } ?? false
         let showDetailLine = !(typeSize.isAccessibilitySize && isEditorFocused)
         let message = VStack(alignment: .leading, spacing: 4) {
             Label("Couldn’t save changes", systemImage: "exclamationmark.triangle.fill")
                 .font(typeSize.isAccessibilitySize ? .footnote.weight(.semibold) : .subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
-            if showDetailLine || fileConflict {
-                Text(fileConflict
-                     ? "This file changed outside Spiti+. Save your edits in a copy."
-                     : "Your text is still here. Retry to save it to this device.")
+            if showDetailLine {
+                Text("Your text is still here. Retry to save it to this device.")
                     .font(.footnote)
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        let retryButton = Button(fileConflict ? "Save a copy" : "Retry") {
+        let retryButton = Button("Retry") {
             guard let activePath else { return }
-            if fileConflict { store.saveDraftCopy(activePath) } else { store.retrySave(activePath) }
+            store.retrySave(activePath)
         }
         .buttonStyle(.borderedProminent)
         .tint(HighContrastTint.accent)

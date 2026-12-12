@@ -34,7 +34,7 @@ final class NotesPeerTests: XCTestCase {
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try WorkspaceStore(rootDirectory: directory)
-        let notes = try XCTUnwrap(store.notes)
+        let notes = store.notes
         try notes.createGroup(name: "Sync status review", displayName: "Alex", localFixture: true)
         try store.reload()
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: true)

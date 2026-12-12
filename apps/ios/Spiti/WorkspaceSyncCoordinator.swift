@@ -57,6 +57,9 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         store.didReloadFromRemote = { [weak self] previous, updated in
             self?.handleRemoteReload(previous: previous, updated: updated)
         }
+        store.didReconcileExternalEdit = { [weak self] in
+            self?.store.notes.nudgeSync()
+        }
     }
 
     var canIssueInvite: Bool {
@@ -64,7 +67,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     var canRenameGroup: Bool {
-        sharingEnabled && isLinked && status != .approvalRequired && store.notes != nil
+        sharingEnabled && isLinked && status != .approvalRequired
     }
 
     var isLinked: Bool {
@@ -85,7 +88,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     func createGroup(name: String, displayName: String) throws {
-        guard let notes = store.notes else { throw WorkspaceError.Save }
+        let notes = store.notes
         try store.setDisplayName(displayName)
         try notes.createGroup(name: name, displayName: store.displayName, localFixture: localFixture)
         if let avatarData = store.avatarData {
@@ -95,7 +98,8 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     func enroll(_ invite: NotesInvite) async throws {
-        guard sharingEnabled, let notes = store.notes else { throw WorkspaceError.InvalidInvite }
+        guard sharingEnabled else { throw WorkspaceError.InvalidInvite }
+        let notes = store.notes
         try await notes.enroll(token: invite.token, localFixture: localFixture)
         try store.reload()
         store.reconcileProfileWithGroupRoster()
@@ -103,8 +107,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     func issueInvite(name: String) throws -> URL {
-        guard let notes = store.notes else { throw WorkspaceError.ApprovalRequired }
-        let invite = try NotesInvite(token: notes.issueInvite(name: name))
+        let invite = try NotesInvite(token: store.notes.issueInvite(name: name))
         try store.reload()
         return invite.link
     }
@@ -121,9 +124,9 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         if let avatarData, avatarData.isEmpty || avatarData.count > UserProfile.maxAvatarBytes {
             throw UserProfileError.invalidAvatar
         }
-        if isLinked, let notes = store.notes {
-            try notes.setDisplayName(name: trimmed)
-            try notes.setAvatar(bytes: avatarData)
+        if isLinked {
+            try store.notes.setDisplayName(name: trimmed)
+            try store.notes.setAvatar(bytes: avatarData)
         }
         try store.setProfile(displayName: trimmed, avatarData: avatarData)
         if isLinked {
@@ -138,10 +141,10 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         guard !trimmed.isEmpty, trimmed.utf8.count <= NotesInvite.maxNameUTF8Bytes else {
             throw CocoaError(.validationMissingMandatoryProperty)
         }
-        guard canRenameGroup, let notes = store.notes else {
+        guard canRenameGroup else {
             throw WorkspaceError.ApprovalRequired
         }
-        try notes.renameGroup(name: trimmed)
+        try store.notes.renameGroup(name: trimmed)
         try store.reload()
     }
 
@@ -153,7 +156,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
             let notes = store.notes
             pausing = Task {
                 await previous?.value
-                await notes?.pause()
+                await notes.pause()
             }
         }
         restart()
@@ -181,7 +184,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     func updateLocalSelection(_ selection: Range<Int>?, for path: String) {
         guard openPath == path, selectionRange != selection else { return }
         selectionRange = selection
-        store.notes?.updatePresenceSelection(
+        store.notes.updatePresenceSelection(
             start: selection.map { UInt32(clamping: $0.lowerBound) },
             end: selection.map { UInt32(clamping: $0.upperBound) }
         )
@@ -211,7 +214,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     private func refreshActivity() {
         let start = selectionRange.map { UInt32(clamping: $0.lowerBound) }
         let end = selectionRange.map { UInt32(clamping: $0.upperBound) }
-        store.notes?.setOpenNote(
+        store.notes.setOpenNote(
             path: active ? openPath : nil,
             name: store.displayName,
             editing: editing,
@@ -302,12 +305,13 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         presenceUpdates?.cancel()
         download.clear()
         refreshActivity()
-        guard sharingEnabled, active, let notes = store.notes, store.roster?.currentMember != nil else {
+        guard sharingEnabled, active, store.roster?.currentMember != nil else {
             collaborators = []
             liveMarkers = []
             lastPeerSelection.removeAll()
             return
         }
+        let notes = store.notes
         let previousPause = pausing
         presenceUpdates = Task { [weak self] in
             await previousPause?.value
@@ -358,7 +362,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 let snapshot = notes.syncSnapshot()
                 if snapshot.dataRevision != lastDataRevision {
                     lastDataRevision = snapshot.dataRevision
-                    try? self.store.reload()
+                    self.store.reconcileFolder(forceReload: true, notifyExternalEdit: false)
                     self.refreshActivity()
                 }
                 if self.applySyncSnapshot(snapshot) {

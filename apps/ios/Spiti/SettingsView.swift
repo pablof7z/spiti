@@ -85,7 +85,7 @@ struct SettingsView: View {
                     Section {
                         if !joinedGroups.isEmpty {
                             ForEach(joinedGroups) { entry in
-                                let isActive = (entry.location == activeGroupLocation) && (store.folder == nil)
+                                let isActive = entry.location == activeGroupLocation
                                 if isActive {
                                     let activeName = store.groupName ?? entry.name
                                     let activeCount = memberCount > 0 ? memberCount : entry.memberCount
@@ -279,7 +279,7 @@ struct SettingsView: View {
         if let info = inspectInvite(token: invite.token),
            let groupID = UUID(uuidString: info.groupId),
            let existing = joinedGroups.first(where: { $0.groupID == groupID }) {
-            if existing.location == activeGroupLocation && store.folder == nil {
+            if existing.location == activeGroupLocation {
                 groupActionError = "You’re already in “\(existing.name)”."
                 return false
             }
@@ -720,7 +720,7 @@ struct GroupSettingsView: View {
         self.unlink = unlink
         self.onUnlinked = onUnlinked
         _draftGroupName = State(initialValue: store.groupName ?? "")
-        if let rawID = try? store.notes?.groupId(), let groupID = UUID(uuidString: rawID) {
+        if let rawID = try? store.notes.groupId(), let groupID = UUID(uuidString: rawID) {
             _draftAgentEndpoint = State(initialValue: AgentEndpointPreferences.url(for: groupID).absoluteString)
         }
     }
@@ -824,7 +824,7 @@ struct GroupSettingsView: View {
                 .accessibilityIdentifier("group-members-row")
             }
 
-            if let rawID = try? store.notes?.groupId(), let groupID = UUID(uuidString: rawID) {
+            if let rawID = try? store.notes.groupId(), let groupID = UUID(uuidString: rawID) {
                 Section {
                     HStack {
                         Text("Status")

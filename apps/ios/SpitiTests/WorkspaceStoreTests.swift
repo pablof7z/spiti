@@ -3,7 +3,29 @@ import XCTest
 
 @MainActor
 final class WorkspaceStoreTests: XCTestCase {
-    func testFolderSoftDeleteRetainsContentsAndLeavesChildNotes() throws {
+    func testDefaultWorkspaceWritesRealMarkdownFilesOutsideStateDB() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("README.md", text: "# Home\nHello world")
+        store.edit("projects/kitchen.md", text: "# Kitchen\n- [ ] Order tiles")
+
+        let notesDir = root.appendingPathComponent("notes", isDirectory: true)
+        XCTAssertEqual(store.markdownFolderURL.standardizedFileURL, notesDir.standardizedFileURL)
+        XCTAssertEqual(
+            try String(contentsOf: notesDir.appendingPathComponent("README.md"), encoding: .utf8),
+            "# Home\nHello world"
+        )
+        XCTAssertEqual(
+            try String(contentsOf: notesDir.appendingPathComponent("projects/kitchen.md"), encoding: .utf8),
+            "# Kitchen\n- [ ] Order tiles"
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("workspace.sqlite").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: notesDir.appendingPathComponent("workspace.sqlite").path))
+    }
+
+    func testFolderSoftDeleteRemovesMarkdownFileAndLeavesChildNotes() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let folderURL = root.appendingPathComponent("Notes")
         try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
@@ -16,10 +38,12 @@ final class WorkspaceStoreTests: XCTestCase {
         try store.softDelete("parent.md")
         try store.reload()
         XCTAssertEqual(store.paths, ["parent/child.md"])
-        let recovery = folderURL.appendingPathComponent(".spiti-trash")
-        let deletions = try FileManager.default.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil)
-        let archived = try XCTUnwrap(deletions.first).appendingPathComponent("parent.md")
-        XCTAssertEqual(try String(contentsOf: archived, encoding: .utf8), "# Parent")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folderURL.appendingPathComponent("parent.md").path))
+        XCTAssertEqual(
+            try String(contentsOf: folderURL.appendingPathComponent("parent/child.md"), encoding: .utf8),
+            "# Child"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folderURL.appendingPathComponent("workspace.sqlite").path))
     }
 
     func testWorkspaceSearchToleratesOneTypoAndRanksLiteralMatchesFirst() {
@@ -88,10 +112,11 @@ final class WorkspaceStoreTests: XCTestCase {
         checkIndex()
     }
 
-    func testExistingFolderReadsAndWritesMarkdownInPlace() throws {
+    func testExistingFolderReadsAndWritesMarkdownInPlaceWithSyncSupport() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let appStorage = root.appendingPathComponent("private")
+        let customState = root.appendingPathComponent("custom-state")
         let folderURL = root.appendingPathComponent("Existing folder")
         let nested = folderURL.appendingPathComponent("Trips")
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
@@ -103,54 +128,113 @@ final class WorkspaceStoreTests: XCTestCase {
         let privateStore = try WorkspaceStore(rootDirectory: appStorage)
         try privateStore.setDisplayName("Alex")
         privateStore.edit("private.md", text: "App storage note")
+
         let folder = try NotesFolder(url: folderURL, requiresSecurityAccess: false)
-        let store = try WorkspaceStore(rootDirectory: appStorage, folder: folder)
+        let store = try WorkspaceStore(
+            rootDirectory: customState,
+            folder: folder,
+            profileStore: privateStore.profileStore
+        )
         XCTAssertEqual(store.displayName, "Alex")
         XCTAssertEqual(store.text(for: "README.md"), "Home\n* packing")
         XCTAssertEqual(store.text(for: "trips/athens.md"), "First plan")
         XCTAssertFalse(store.exists("private.md"))
 
+        // Custom folders retain full LocalNotes group & sync capability without polluting the folder.
+        try store.notes.createGroup(name: "Custom Group", displayName: "Alex", localFixture: true)
+        try store.reload()
+        XCTAssertEqual(store.groupName, "Custom Group")
+        XCTAssertTrue(store.supportsChangeHistory)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folderURL.appendingPathComponent("workspace.sqlite").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: customState.appendingPathComponent("workspace.sqlite").path))
+
         let packing = MarkdownBlocks.parse(store.text(for: "README.md"))[1]
         store.promotePendingSubNote(parentPath: "README.md", block: packing,
                                     targetPath: "packing.md", initialText: "Pack bags")
         XCTAssertEqual(try String(contentsOf: readme, encoding: .utf8), "Home\n* [packing](packing.md)")
-        XCTAssertEqual(try String(contentsOf: folderURL.appendingPathComponent("packing.md"), encoding: .utf8),
-                       "Pack bags")
-        XCTAssertFalse(store.hasPendingChanges)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: folderURL.appendingPathComponent("workspace.sqlite").path))
+        let packingOnDisk = try String(contentsOf: folderURL.appendingPathComponent("packing.md"), encoding: .utf8)
+        XCTAssertEqual(NoteDocument(packingOnDisk).body, "Pack bags")
+        XCTAssertTrue(packingOnDisk.contains("Created by"))
 
         try Data("Updated elsewhere".utf8).write(to: trip, options: .atomic)
         store.refreshFolder()
         XCTAssertEqual(store.search("Updated elsewhere").map(\.path), ["Trips/Athens.md"])
-        let reopened = try WorkspaceStore(rootDirectory: appStorage, folder: folder)
-        XCTAssertEqual(reopened.text(for: "packing.md"), "Pack bags")
+        let reopened = try WorkspaceStore(
+            rootDirectory: customState,
+            folder: folder,
+            profileStore: privateStore.profileStore
+        )
+        XCTAssertEqual(NoteDocument(reopened.text(for: "packing.md")).body, "Pack bags")
         XCTAssertEqual(try WorkspaceStore(rootDirectory: appStorage).text(for: "private.md"), "App storage note")
     }
 
-    func testFolderConflictKeepsBothEditsAndSkipsSymlinks() throws {
+    func testLiveExternalEditsTriggerFolderWatcherAutomatically() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folderURL = root.appendingPathComponent("watched-notes")
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        let readme = folderURL.appendingPathComponent("README.md")
+        try Data("# Initial\nLine 1\n".utf8).write(to: readme)
+
+        let folder = try NotesFolder(url: folderURL, requiresSecurityAccess: false)
+        let store = try WorkspaceStore(rootDirectory: root.appendingPathComponent("state"), folder: folder)
+        XCTAssertEqual(store.text(for: "README.md"), "# Initial\nLine 1\n")
+
+        var reconcileCount = 0
+        store.didReconcileExternalEdit = {
+            reconcileCount += 1
+        }
+
+        // Allow initial FolderWatcher setup to register descriptors.
+        try await Task.sleep(for: .milliseconds(100))
+
+        // 1. Atomic external edit (as performed by vim/VS Code/macOS editors)
+        try Data("# Initial\nEdited externally\n".utf8).write(to: readme, options: .atomic)
+
+        let deadline1 = Date().addingTimeInterval(3.0)
+        while store.text(for: "README.md") != "# Initial\nEdited externally\n", Date() < deadline1 {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(store.text(for: "README.md"), "# Initial\nEdited externally\n")
+        XCTAssertGreaterThanOrEqual(reconcileCount, 1)
+
+        // 2. Newly created subdirectory + nested .md file
+        let nestedDir = folderURL.appendingPathComponent("projects", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        let nestedFile = nestedDir.appendingPathComponent("kitchen.md")
+        try Data("# Kitchen\n- [ ] Order tiles\n".utf8).write(to: nestedFile, options: .atomic)
+
+        let deadline2 = Date().addingTimeInterval(3.0)
+        while store.text(for: "projects/kitchen.md") != "# Kitchen\n- [ ] Order tiles\n", Date() < deadline2 {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(store.text(for: "projects/kitchen.md"), "# Kitchen\n- [ ] Order tiles\n")
+    }
+
+    func testConcurrentExternalAndInAppEditsMergeViaCRDTAndSkipSymlinks() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let folderURL = root.appendingPathComponent("notes")
         try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
         let note = folderURL.appendingPathComponent("README.md")
-        try Data("Before".utf8).write(to: note)
+        try Data("Title\n\nBody\n".utf8).write(to: note)
         let link = folderURL.appendingPathComponent("outside")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
+
         let folder = try NotesFolder(url: folderURL, requiresSecurityAccess: false)
         let store = try WorkspaceStore(rootDirectory: root.appendingPathComponent("private"), folder: folder)
         XCTAssertEqual(store.paths, ["README.md"])
 
-        try Data("Outside edit".utf8).write(to: note, options: .atomic)
-        store.edit("README.md", text: "My draft")
-        XCTAssertTrue(store.hasFileConflict("README.md"))
-        store.refreshFolder()
-        store.retrySave("README.md")
-        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), "Outside edit")
-        XCTAssertEqual(store.text(for: "README.md"), "My draft")
-        store.saveDraftCopy("README.md")
-        XCTAssertFalse(store.hasUnsavedDrafts)
-        XCTAssertEqual(store.text(for: "README.md"), "Outside edit")
-        XCTAssertEqual(store.text(for: "readme-copy.md"), "My draft")
+        // Concurrent external edit + in-app edit merges via CRDT instead of failing.
+        try Data("Title\n\nBody\nFrom external editor\n".utf8).write(to: note, options: .atomic)
+        store.edit("README.md", text: "Title (app)\n\nBody\n")
+        XCTAssertFalse(store.didFailSave("README.md"))
+        let merged = store.text(for: "README.md")
+        XCTAssertTrue(merged.contains("Title (app)"), "Merged text should retain in-app edit: \(merged)")
+        XCTAssertTrue(merged.contains("From external editor"), "Merged text should retain external edit: \(merged)")
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), merged)
+
+        // Symlink outside the folder cannot be written through.
         store.edit("outside/escape.md", text: "Keep inside")
         XCTAssertTrue(store.didFailSave("outside/escape.md"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("escape.md").path))

@@ -67,7 +67,7 @@ final class NoteChangesTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: dir)
         try store.setDisplayName("Alex")
-        try store.notes?.createGroup(name: "Household", displayName: "Alex", localFixture: true)
+        try store.notes.createGroup(name: "Household", displayName: "Alex", localFixture: true)
         try store.reload()
 
         store.edit("README.md", text: "# Home\nOriginal line")
@@ -98,16 +98,16 @@ final class NoteChangesTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: dir)
         try store.setDisplayName("Agent")
-        try store.notes?.createGroup(name: "Household", displayName: "Agent", localFixture: true)
+        try store.notes.createGroup(name: "Household", displayName: "Agent", localFixture: true)
         try store.reload()
 
-        try store.notes?.saveNoteWithAgentSession(
+        try store.notes.saveNoteWithAgentSession(
             path: "projects/kitchen.md",
             markdown: "# Kitchen\n- Porcelain tiles\n",
             sessionId: "sess-1",
             sessionTitle: "Kitchen tile research"
         )
-        try store.notes?.saveNoteWithAgentSession(
+        try store.notes.saveNoteWithAgentSession(
             path: "projects/kitchen.md",
             markdown: "# Kitchen\n- Porcelain tiles\n- Schedule plumber\n",
             sessionId: "sess-2",

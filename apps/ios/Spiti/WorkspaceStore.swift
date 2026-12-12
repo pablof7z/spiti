@@ -24,17 +24,18 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var groupName: String?
     @Published private(set) var pendingPaths: Set<String> = []
 
-    let notes: LocalNotes?
+    let notes: LocalNotes
     let folder: NotesFolder?
+    let markdownFolderURL: URL
     let cacheNamespace: String
     let profileStore: UserProfileStore
     @Published private(set) var folderUnavailable = false
     private let beforeSave: ((String) throws -> Void)?
+    private var folderWatcher: FolderWatcher?
     private var markdown: [String: String] = [:]
     private var modifiedAtByPath: [String: Date] = [:]
     private var cachedAssets: [String: Data] = [:]
     private var failedDrafts: [String: String] = [:]
-    private var fileConflicts: Set<String> = []
     private var failedLinkSaves: [String: (String) -> Void] = [:]
     private var indexPages = WorkspaceIndex.PageCache()
     private var cachedIndexTick = -1
@@ -50,6 +51,7 @@ final class WorkspaceStore: ObservableObject {
     var didSave: (() -> Void)?
     var didReloadFromRemote: (([String: String], [String: String]) -> Void)?
     var didUpdateGroupMetadata: ((UUID, String, Int) -> Void)?
+    var didReconcileExternalEdit: (() -> Void)?
 
     init(
         rootDirectory: URL,
@@ -64,33 +66,38 @@ final class WorkspaceStore: ObservableObject {
         var resources = URLResourceValues()
         resources.isExcludedFromBackup = true
         try directory.setResourceValues(resources)
+        if let folder {
+            try folder.validateAccessible()
+        }
+        let markdownFolderURL = folder?.url ?? directory.appendingPathComponent("notes", isDirectory: true)
         let resolvedProfileStore = profileStore ?? UserProfileStore(storageDirectory: directory)
         self.profileStore = resolvedProfileStore
         self.folder = folder
+        self.markdownFolderURL = markdownFolderURL
         self.cacheNamespace = cacheNamespace
             ?? folder?.url.standardizedFileURL.path
             ?? directory.standardizedFileURL.path
-        self.notes = try folder == nil ? LocalNotes.open(path: directory.appendingPathComponent("workspace.sqlite").path) : nil
+        self.notes = try LocalNotes.openWithFolder(
+            statePath: directory.appendingPathComponent("workspace.sqlite").path,
+            folderPath: markdownFolderURL.path
+        )
         self.beforeSave = beforeSave
         let migratedProfile = resolvedProfileStore.migrateLegacyDisplayNameIfNeeded(from: directory)
         self.displayName = migratedProfile.displayName
         self.avatarData = migratedProfile.avatarData
         try reload()
+        let watcher = FolderWatcher(rootURL: markdownFolderURL) { [weak self] in
+            self?.reconcileFolder()
+        }
+        self.folderWatcher = watcher
+        watcher.start()
+    }
+
+    deinit {
+        folderWatcher?.stop()
     }
 
     func reload() throws {
-        if let folder {
-            let result = try folder.readWithMetadata()
-            var files = result.files
-            var dates = result.modifiedAt
-            for path in failedDrafts.keys {
-                files[path] = markdown[path]
-                if dates[path] == nil { dates[path] = modifiedAtByPath[path] ?? Date() }
-            }
-            updateFiles(files, modifiedAt: dates)
-            return
-        }
-        guard let notes else { return }
         let saved = try notes.notes()
         let previous = markdown
         let files = Dictionary(saved.map { ($0.path, $0.markdown) }, uniquingKeysWith: { first, _ in first })
@@ -158,9 +165,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func copyNotesForOfflineUse(to local: WorkspaceStore) throws {
-        guard let notes, let localNotes = local.notes else {
-            throw WorkspaceError.Save
-        }
+        let localNotes = local.notes
         let drafts = failedDrafts
         let saved = try notes.notes()
         for note in saved {
@@ -183,10 +188,22 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func refreshFolder() {
-        guard folder != nil else { return }
+        reconcileFolder(forceReload: false, notifyExternalEdit: true)
+    }
+
+    func reconcileFolder(forceReload: Bool = false, notifyExternalEdit: Bool = true) {
         do {
-            try reload()
+            if let folder {
+                try folder.validateAccessible()
+            }
+            let changed = try notes.reconcileFolder()
             folderUnavailable = false
+            if changed || forceReload {
+                try reload()
+            }
+            if changed && notifyExternalEdit {
+                didReconcileExternalEdit?()
+            }
         } catch {
             folderUnavailable = true
         }
@@ -242,11 +259,7 @@ final class WorkspaceStore: ObservableObject {
         guard let path = WorkspacePath.normalizeAsset(rawPath) else {
             throw WorkspaceError.Save
         }
-        if let folder {
-            try folder.writeAsset(data, to: path)
-        } else {
-            try notes?.saveAsset(path: path, bytes: data)
-        }
+        try notes.saveAsset(path: path, bytes: data)
         cachedAssets[path] = data
         if let image = UIImage(data: data) {
             WorkspaceMedia.storeCachedImage(image, for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: path))
@@ -258,12 +271,7 @@ final class WorkspaceStore: ObservableObject {
     func assetData(for rawPath: String) -> Data? {
         guard let path = WorkspacePath.normalizeAsset(rawPath) else { return nil }
         if let cached = cachedAssets[path] { return cached }
-        let loaded: Data?
-        if let folder {
-            loaded = try? folder.readAsset(at: path)
-        } else {
-            loaded = try? notes?.readAsset(path: path)
-        }
+        let loaded = try? notes.readAsset(path: path)
         if let loaded {
             cachedAssets[path] = loaded
         }
@@ -299,7 +307,7 @@ final class WorkspaceStore: ObservableObject {
 
     private func notePath(_ rawPath: String) -> String? {
         guard let path = WorkspacePath.normalize(rawPath) else { return nil }
-        guard folder != nil, markdown[path] == nil, failedDrafts[path] == nil else { return path }
+        guard markdown[path] == nil, failedDrafts[path] == nil else { return path }
         return paths.first { $0.caseInsensitiveCompare(path) == .orderedSame } ?? path
     }
 
@@ -328,11 +336,6 @@ final class WorkspaceStore: ObservableObject {
     }
 
     var hasUnsavedDrafts: Bool { !failedDrafts.isEmpty }
-
-    func hasFileConflict(_ rawPath: String) -> Bool {
-        guard let path = notePath(rawPath) else { return false }
-        return fileConflicts.contains(path)
-    }
 
     func setDisplayName(_ name: String) throws {
         try profileStore.saveDisplayName(name)
@@ -363,7 +366,7 @@ final class WorkspaceStore: ObservableObject {
     /// otherwise adopts this group's current member identity as the initial unified profile.
     func reconcileProfileWithGroupRoster() {
         reloadProfile()
-        guard let notes, groupName != nil, let currentMember = roster?.currentMember else { return }
+        guard groupName != nil, let currentMember = roster?.currentMember else { return }
         if !displayName.isEmpty {
             var updatedGroup = false
             if currentMember.name != displayName {
@@ -407,11 +410,7 @@ final class WorkspaceStore: ObservableObject {
     #endif
 
     var supportsChangeHistory: Bool {
-        if notes != nil { return true }
-        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
-        if !reviewChangesOverrides.isEmpty { return true }
-        #endif
-        return false
+        true
     }
 
     func noteChanges(for rawPath: String) -> [NoteChangeEntry] {
@@ -421,7 +420,7 @@ final class WorkspaceStore: ObservableObject {
             return overridden
         }
         #endif
-        guard let notes, let rawChanges = try? notes.noteChanges(path: path) else { return [] }
+        guard let rawChanges = try? notes.noteChanges(path: path) else { return [] }
         return rawChanges.enumerated().map { index, item in
             NoteChangeEntry.from(
                 peerChange: item,
@@ -436,11 +435,8 @@ final class WorkspaceStore: ObservableObject {
         guard let path = notePath(rawPath) else { return }
         try beforeSave?(restored)
         let previousText = markdown[path]
-        if let notes {
-            try notes.restoreNote(path: path, markdown: restored)
-        } else if let folder {
-            try folder.write(restored, to: path, replacing: previousText)
-        }
+        try notes.restoreNote(path: path, markdown: restored)
+        let savedText = resolvedSavedText(for: path, fallback: restored)
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         if var existing = reviewChangesOverrides[path] {
             let previous = existing.first?.markdown ?? previousText
@@ -482,7 +478,7 @@ final class WorkspaceStore: ObservableObject {
             reviewChangesOverrides[path] = existing
         }
         #endif
-        didWrite([path: restored])
+        didWrite([path: savedText])
     }
 
     func edit(_ rawPath: String, text newText: String) {
@@ -495,15 +491,17 @@ final class WorkspaceStore: ObservableObject {
         }
         do {
             try beforeSave?(newText)
-            if let folder {
-                try folder.write(newText, to: path, replacing: markdown[path])
-            } else {
-                try notes?.saveNote(path: path, markdown: newText)
-            }
-            didWrite([path: newText])
+            try notes.saveNote(path: path, markdown: newText)
+            let savedText = resolvedSavedText(for: path, fallback: newText)
+            didWrite([path: savedText])
         } catch {
             didFail(error, path: path, draft: newText)
         }
+    }
+
+    private func resolvedSavedText(for path: String, fallback: String) -> String {
+        let fileURL = markdownFolderURL.appendingPathComponent(path, isDirectory: false)
+        return (try? String(contentsOf: fileURL, encoding: .utf8)) ?? fallback
     }
 
     func softDelete(_ rawPath: String) throws {
@@ -522,14 +520,8 @@ final class WorkspaceStore: ObservableObject {
         }
         guard !resolved.isEmpty else { return }
 
-        if let folder {
-            for item in resolved {
-                try folder.moveToTrash(item.path, matching: item.saved)
-            }
-        } else if let notes {
-            // Catalog tombstones remove the live paths and retain the original document checkpoints.
-            try notes.applyWorkspaceChanges(writes: [], deletes: resolved.map(\.path))
-        }
+        // Catalog tombstones remove the live paths and retain the original document checkpoints.
+        try notes.applyWorkspaceChanges(writes: [], deletes: resolved.map(\.path))
         for item in resolved {
             markdown.removeValue(forKey: item.path)
             modifiedAtByPath.removeValue(forKey: item.path)
@@ -542,7 +534,6 @@ final class WorkspaceStore: ObservableObject {
 
     private func didFail(_ error: Error, path: String, draft: String) {
         failedDrafts[path] = draft
-        if case NotesFolderError.changedOnDisk = error { fileConflicts.insert(path) }
         revisionTick += 1
     }
 
@@ -553,8 +544,7 @@ final class WorkspaceStore: ObservableObject {
             modifiedAtByPath[path] = now
             failedDrafts.removeValue(forKey: path)
             failedLinkSaves.removeValue(forKey: path)
-            fileConflicts.remove(path)
-            if notes != nil, !pendingPaths.contains(path) { pendingPaths.insert(path) }
+            if !pendingPaths.contains(path) { pendingPaths.insert(path) }
         }
         if paths.count != markdown.count { paths = markdown.keys.sorted() }
         revisionTick += 1
@@ -565,24 +555,6 @@ final class WorkspaceStore: ObservableObject {
         guard let path = notePath(rawPath),
               let draft = failedDrafts[path] else { return }
         edit(path, text: draft)
-    }
-
-    func saveDraftCopy(_ rawPath: String) {
-        guard let folder, let path = notePath(rawPath),
-              let draft = failedDrafts[path] else { return }
-        let directory = WorkspacePath.parentDirectory(of: path)
-        let stem = String(path.split(separator: "/").last?.dropLast(3) ?? "note")
-        let copy = availablePath(inDirectory: directory, slug: WorkspacePath.slugify(stem + " copy"))
-        do {
-            try folder.write(draft, to: copy, replacing: nil)
-            didWrite([copy: draft])
-            failedDrafts.removeValue(forKey: path)
-            failedLinkSaves.removeValue(forKey: path)
-            fileConflicts.remove(path)
-            refreshFolder()
-        } catch {
-            didFail(error, path: path, draft: draft)
-        }
     }
 
     @discardableResult
@@ -748,15 +720,12 @@ final class WorkspaceStore: ObservableObject {
         let updatedParent = parentDoc.replacingBody(with: updatedBody)
         do {
             try beforeSave?(childContent)
-            if let folder {
-                try folder.write(childContent, to: targetPath, replacing: markdown[targetPath])
-                didWrite([targetPath: childContent])
-                try folder.write(updatedParent, to: parentPath, replacing: markdown[parentPath])
-            } else {
-                try notes?.saveLinkedNote(parent: parentPath, parentMarkdown: updatedParent,
-                                          child: targetPath, childMarkdown: childContent)
-            }
-            didWrite([targetPath: childContent, parentPath: updatedParent])
+            try notes.saveLinkedNote(parent: parentPath, parentMarkdown: updatedParent,
+                                     child: targetPath, childMarkdown: childContent)
+            didWrite([
+                targetPath: resolvedSavedText(for: targetPath, fallback: childContent),
+                parentPath: resolvedSavedText(for: parentPath, fallback: updatedParent),
+            ])
         } catch {
             didFail(error, path: targetPath, draft: childContent)
             failedLinkSaves[targetPath] = { [weak self] draft in
@@ -868,17 +837,8 @@ final class WorkspaceStore: ObservableObject {
         }
 
         do {
-            if let folder {
-                for (path, content) in writes {
-                    try folder.write(content, to: path, replacing: markdown[path])
-                }
-                for oldPath in deletes {
-                    try folder.delete(oldPath)
-                }
-            } else if let notes {
-                let peerWrites = writes.map { PeerNoteWrite(path: $0.key, markdown: $0.value) }
-                try notes.applyWorkspaceChanges(writes: peerWrites, deletes: deletes)
-            }
+            let peerWrites = writes.map { PeerNoteWrite(path: $0.key, markdown: $0.value) }
+            try notes.applyWorkspaceChanges(writes: peerWrites, deletes: deletes)
         } catch {
             return nil
         }
@@ -889,16 +849,14 @@ final class WorkspaceStore: ObservableObject {
             modifiedAtByPath.removeValue(forKey: oldPath)
             failedDrafts.removeValue(forKey: oldPath)
             failedLinkSaves.removeValue(forKey: oldPath)
-            fileConflicts.remove(oldPath)
             pendingPaths.remove(oldPath)
         }
         for (path, content) in writes {
-            markdown[path] = content
+            markdown[path] = resolvedSavedText(for: path, fallback: content)
             modifiedAtByPath[path] = now
             failedDrafts.removeValue(forKey: path)
             failedLinkSaves.removeValue(forKey: path)
-            fileConflicts.remove(path)
-            if notes != nil { pendingPaths.insert(path) }
+            pendingPaths.insert(path)
         }
         paths = markdown.keys.sorted()
         revisionTick += 1

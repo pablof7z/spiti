@@ -344,7 +344,7 @@ final class TodosTests: XCTestCase {
         let edit = try XCTUnwrap(store.editTodoBranch(item, expectedSource: initial))
         XCTAssertTrue(store.didFailSave(path))
 
-        let notes = try XCTUnwrap(store.notes)
+        let notes = store.notes
         let newer = initial + "\n- [ ] Peer update"
         try notes.saveNote(path: path, markdown: newer)
         try store.reload()

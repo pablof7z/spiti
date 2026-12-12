@@ -1,23 +1,21 @@
+import Darwin
 import Foundation
 
 enum NotesFolderError: LocalizedError {
-    case unavailable, unsavedDraft, changedOnDisk
+    case unavailable, unsavedDraft
 
     var errorDescription: String? {
         switch self {
         case .unavailable: "Couldn’t open this folder. Choose a folder you can edit."
         case .unsavedDraft: "Retry saving your unsaved note before switching folders."
-        case .changedOnDisk: "This file changed outside Spiti+."
         }
     }
 }
 
-/// Keeps the system's access grant for as long as this folder is open.
+/// Keeps the system's security-scoped access grant for as long as a custom folder is open.
 final class NotesFolder {
     let url: URL
     private let hasSecurityAccess: Bool
-    private var fileURLs: [String: URL] = [:]
-    private let manager = FileManager.default
 
     init(url: URL, requiresSecurityAccess: Bool = true) throws {
         self.url = url
@@ -34,192 +32,161 @@ final class NotesFolder {
         try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
     }
 
-    struct ReadResult {
-        let files: [String: String]
-        let modifiedAt: [String: Date]
+    func validateAccessible() throws {
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
+        guard values?.isDirectory == true, FileManager.default.isWritableFile(atPath: url.path) else {
+            throw NotesFolderError.unavailable
+        }
+    }
+}
+
+/// Watches a Markdown workspace folder (root, non-hidden subdirectories, and `.md` files)
+/// for external edits and debounces bursts before invoking `onChange` on the main actor.
+final class FolderWatcher: @unchecked Sendable {
+    private let rootURL: URL
+    private let debounceInterval: TimeInterval
+    private let onChange: @MainActor @Sendable () -> Void
+    private let queue = DispatchQueue(label: "spiti.folder-watcher", qos: .utility)
+    private let maxWatchedDescriptors = 256
+
+    private var sources: [String: DispatchSourceFileSystemObject] = [:]
+    private var debounceWorkItem: DispatchWorkItem?
+    private var isStopped = false
+
+    init(
+        rootURL: URL,
+        debounceInterval: TimeInterval = 0.15,
+        onChange: @escaping @MainActor @Sendable () -> Void
+    ) {
+        self.rootURL = rootURL.standardizedFileURL
+        self.debounceInterval = debounceInterval
+        self.onChange = onChange
     }
 
-    func read() throws -> [String: String] {
-        try readWithMetadata().files
+    deinit {
+        debounceWorkItem?.cancel()
+        for source in sources.values {
+            source.cancel()
+        }
+        sources.removeAll()
     }
 
-    func readWithMetadata() throws -> ReadResult {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
-        let entries: [String: (url: URL, modifiedAt: Date)] = try coordinatedRead(url) { root in
-            guard try root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
-                  manager.isWritableFile(atPath: root.path) else { throw NotesFolderError.unavailable }
-            var enumerationError: Error?
-            guard let enumerator = manager.enumerator(
-                at: root,
-                includingPropertiesForKeys: Array(keys),
-                options: [.skipsHiddenFiles, .skipsPackageDescendants],
-                errorHandler: { _, error in
-                    enumerationError = error
-                    return false
-                }
-            ) else { throw NotesFolderError.unavailable }
+    func start() {
+        queue.async { [weak self] in
+            guard let self, !self.isStopped else { return }
+            self.syncWatchers()
+        }
+    }
 
-            let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-            var files: [String: (URL, Date)] = [:]
-            for case let file as URL in enumerator {
-                let resources = try file.resourceValues(forKeys: keys)
-                if resources.isSymbolicLink == true {
+    func stop() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.isStopped = true
+            self.debounceWorkItem?.cancel()
+            self.debounceWorkItem = nil
+            for source in self.sources.values {
+                source.cancel()
+            }
+            self.sources.removeAll()
+        }
+    }
+
+    private func syncWatchers() {
+        guard !isStopped else { return }
+        let desiredPaths = collectWatchPaths()
+
+        for (path, source) in sources where !desiredPaths.contains(path) {
+            source.cancel()
+            sources.removeValue(forKey: path)
+        }
+
+        for path in desiredPaths where sources[path] == nil {
+            if let source = makeSource(for: path) {
+                sources[path] = source
+            }
+        }
+    }
+
+    private func collectWatchPaths() -> Set<String> {
+        let manager = FileManager.default
+        var directories: [String] = []
+        var markdownFiles: [String] = []
+
+        if manager.fileExists(atPath: rootURL.path) {
+            directories.append(rootURL.path)
+        }
+
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        if let enumerator = manager.enumerator(
+            at: rootURL,
+            includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) {
+            for case let item as URL in enumerator {
+                guard let values = try? item.resourceValues(forKeys: keys) else { continue }
+                if values.isSymbolicLink == true {
                     enumerator.skipDescendants()
                     continue
                 }
-                guard resources.isRegularFile == true, file.pathExtension.lowercased() == "md",
-                      file.path.hasPrefix(prefix),
-                      let path = WorkspacePath.normalize(String(file.path.dropFirst(prefix.count)))
-                else { continue }
-                files[path] = (file, resources.contentModificationDate ?? .distantPast)
-            }
-            if let enumerationError { throw enumerationError }
-            return files
-        }
-        var markdown: [String: String] = [:]
-        var modifiedAt: [String: Date] = [:]
-        var urls: [String: URL] = [:]
-        for (path, entry) in entries {
-            markdown[path] = try coordinatedRead(entry.url) { readable in
-                try validatePath(readable)
-                return try String(contentsOf: readable, encoding: .utf8)
-            }
-            modifiedAt[path] = entry.modifiedAt
-            urls[path] = entry.url
-        }
-        fileURLs = urls
-        return ReadResult(files: markdown, modifiedAt: modifiedAt)
-    }
-
-    func readAsset(at path: String) throws -> Data? {
-        guard let normalized = WorkspacePath.normalizeAsset(path) else { return nil }
-        let target = url.appendingPathComponent(normalized, isDirectory: false)
-        try validatePath(target)
-        guard manager.fileExists(atPath: target.path) else { return nil }
-        return try coordinatedRead(target) { readable in
-            try validatePath(readable)
-            return try Data(contentsOf: readable)
-        }
-    }
-
-    func writeAsset(_ data: Data, to path: String) throws {
-        guard let normalized = WorkspacePath.normalizeAsset(path) else { throw NotesFolderError.unavailable }
-        let destination = url.appendingPathComponent(normalized, isDirectory: false)
-        try validatePath(destination)
-        let parent = destination.deletingLastPathComponent()
-        if !manager.fileExists(atPath: parent.path) {
-            try manager.createDirectory(at: parent, withIntermediateDirectories: true)
-        }
-        var coordinationError: NSError?
-        var result: Result<Void, Error>?
-        NSFileCoordinator().coordinate(writingItemAt: destination, options: .forReplacing,
-                                       error: &coordinationError) { writable in
-            result = Result {
-                try self.validatePath(writable)
-                try data.write(to: writable, options: .atomic)
-            }
-        }
-        if let coordinationError { throw coordinationError }
-        guard let result else { throw NotesFolderError.unavailable }
-        try result.get()
-    }
-
-    func write(_ text: String, to path: String, replacing previous: String?) throws {
-        let destination = fileURLs[path] ?? url.appendingPathComponent(path, isDirectory: false)
-        try validatePath(destination)
-        let parent = destination.deletingLastPathComponent()
-        if !manager.fileExists(atPath: parent.path) {
-            try manager.createDirectory(at: parent, withIntermediateDirectories: true)
-        }
-        var coordinationError: NSError?
-        var result: Result<Void, Error>?
-        NSFileCoordinator().coordinate(writingItemAt: destination, options: .forReplacing,
-                                       error: &coordinationError) { writable in
-            result = Result {
-                try self.validatePath(writable)
-                if self.manager.fileExists(atPath: writable.path) {
-                    let current = try String(contentsOf: writable, encoding: .utf8)
-                    if current == text { return }
-                    guard current == previous else { throw NotesFolderError.changedOnDisk }
-                } else if previous != nil {
-                    throw NotesFolderError.changedOnDisk
-                }
-                try Data(text.utf8).write(to: writable, options: .atomic)
-            }
-        }
-        if let coordinationError { throw coordinationError }
-        guard let result else { throw NotesFolderError.unavailable }
-        try result.get()
-        fileURLs[path] = destination
-    }
-
-    func delete(_ path: String) throws {
-        let target = fileURLs[path] ?? url.appendingPathComponent(path, isDirectory: false)
-        try validatePath(target)
-        var coordinationError: NSError?
-        var result: Result<Void, Error>?
-        NSFileCoordinator().coordinate(writingItemAt: target, options: .forDeleting,
-                                       error: &coordinationError) { deletable in
-            result = Result {
-                try self.validatePath(deletable)
-                if self.manager.fileExists(atPath: deletable.path) {
-                    try self.manager.removeItem(at: deletable)
+                let path = item.standardizedFileURL.path
+                if values.isDirectory == true {
+                    directories.append(path)
+                } else if values.isRegularFile == true, item.pathExtension.lowercased() == "md" {
+                    markdownFiles.append(path)
                 }
             }
         }
-        if let coordinationError { throw coordinationError }
-        guard let result else { throw NotesFolderError.unavailable }
-        try result.get()
-        fileURLs.removeValue(forKey: path)
+
+        var selected = Set<String>()
+        for dir in directories {
+            guard selected.count < maxWatchedDescriptors else { break }
+            selected.insert(dir)
+        }
+        for file in markdownFiles {
+            guard selected.count < maxWatchedDescriptors else { break }
+            selected.insert(file)
+        }
+        return selected
     }
 
-    func moveToTrash(_ path: String, matching markdown: String) throws {
-        let target = fileURLs[path] ?? url.appendingPathComponent(path, isDirectory: false)
-        let recovery = url.appendingPathComponent(".spiti-trash/\(UUID().uuidString)/\(path)")
-        try validatePath(target)
-        try validatePath(recovery)
-
-        var coordinationError: NSError?
-        var result: Result<Void, Error>?
-        NSFileCoordinator().coordinate(writingItemAt: target, options: .forMoving,
-                                       error: &coordinationError) { movable in
-            result = Result {
-                try self.validatePath(movable)
-                guard try String(contentsOf: movable, encoding: .utf8) == markdown else {
-                    throw NotesFolderError.changedOnDisk
+    private func makeSource(for path: String) -> DispatchSourceFileSystemObject? {
+        let fd = open(path, O_EVTONLY)
+        guard fd >= 0 else { return nil }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .delete, .extend, .attrib],
+            queue: queue
+        )
+        source.setEventHandler { [weak self, weak source] in
+            guard let self else { return }
+            if let source, !source.data.intersection([.delete, .rename]).isEmpty {
+                if self.sources[path] === source {
+                    self.sources.removeValue(forKey: path)
                 }
-                try self.manager.createDirectory(at: recovery.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try self.manager.moveItem(at: movable, to: recovery)
+                source.cancel()
             }
+            self.scheduleChange()
         }
-        if let coordinationError { throw coordinationError }
-        guard let result else { throw NotesFolderError.unavailable }
-        try result.get()
-        fileURLs.removeValue(forKey: path)
+        source.setCancelHandler {
+            close(fd)
+        }
+        source.resume()
+        return source
     }
 
-    private func validatePath(_ file: URL) throws {
-        let root = url.standardizedFileURL.path
-        var item = file.standardizedFileURL
-        guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
-              item.path.hasPrefix(root == "/" ? root : root + "/")
-        else { throw NotesFolderError.unavailable }
-        while item.path != root {
-            if (try? item.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
-                throw NotesFolderError.unavailable
+    private func scheduleChange() {
+        guard !isStopped else { return }
+        debounceWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isStopped else { return }
+            self.debounceWorkItem = nil
+            self.syncWatchers()
+            let callback = self.onChange
+            Task { @MainActor in
+                callback()
             }
-            item.deleteLastPathComponent()
         }
-    }
-
-    private func coordinatedRead<Value>(_ url: URL, _ read: (URL) throws -> Value) throws -> Value {
-        var coordinationError: NSError?
-        var result: Result<Value, Error>?
-        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) {
-            readable in result = Result { try read(readable) }
-        }
-        if let coordinationError { throw coordinationError }
-        guard let result else { throw NotesFolderError.unavailable }
-        return try result.get()
+        debounceWorkItem = work
+        queue.asyncAfter(deadline: .now() + debounceInterval, execute: work)
     }
 }
