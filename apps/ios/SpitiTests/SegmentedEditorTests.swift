@@ -429,19 +429,38 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(extracted.member.id, member.id)
     }
 
-    func testBulletLinkRendersPreviewWithoutLeakingIntoSavedMarkdown() throws {
+    func testBulletLinkRendersFrontmatterDescriptionsOnlyWithoutLeakingIntoSavedMarkdown() throws {
+        let files: [String: String] = [
+            "projects/spiti.md": """
+            ---
+            short-description: Household notes
+            description: |
+              Local-first workspace
+              with Nostr sync
+            ---
+            # Spiti
+
+            Body line should not appear under a bullet link
+            """,
+            "journal/2026-10.md": "# 2026-10\n\n- [[2026-10-29]]\n- [[2026-10-28]]\n"
+        ]
         let index = WorkspaceIndex.build(
-            paths: ["projects/spiti.md"],
-            textForPath: { _ in "# Spiti\n\nCollaborative household notes app\n" },
+            paths: Array(files.keys),
+            textForPath: { files[$0] ?? "" },
             modifiedAtForPath: { _ in .distantPast }
         )
-        let linked = try XCTUnwrap(index.entries.first)
-        let original = "- [[projects/spiti.md]]"
+        let original = "- [[projects/spiti.md]]\n- [[journal/2026-10.md]]"
         let (tv, coord, getMD) = makeProseHarness(
             initialMarkdown: original,
-            resolveLinkedEntry: { $0 == "projects/spiti.md" ? linked : nil }
+            resolveLinkedEntry: { index.entry(forPath: $0) }
         )
-        XCTAssertTrue(tv.attributedText.string.contains("Collaborative household notes app"))
+        let rendered = tv.attributedText.string
+        XCTAssertTrue(rendered.contains("Household notes"))
+        XCTAssertTrue(rendered.contains("Local-first workspace\u{2028}with Nostr sync"))
+        XCTAssertFalse(rendered.contains("Body line should not appear"))
+        XCTAssertFalse(rendered.contains("2026-10-29"))
+        XCTAssertFalse(rendered.contains("2026-10-28"))
+
         coord.textViewDidChange(tv)
         XCTAssertEqual(getMD(), original)
     }
@@ -684,5 +703,42 @@ final class SegmentedEditorTests: XCTestCase {
 
         let plainAppend = NoteMarkdown.appendItems([""], toLastListIn: "# Notes\n\nPlain text", defaultKind: .bullet)
         XCTAssertFalse(SegmentedDocumentCodec.isChecklistSelection(plainAppend.selection, in: plainAppend.markdown))
+    }
+
+    func testBulletLinkDescriptionsUseFrontmatterOnlyWhileChecklistKeepsBodyPreview() {
+        let files: [String: String] = [
+            "journal/2026-10.md": "# 2026-10\n\n- [[2026-10-29]]\n- [[2026-10-28]]\n",
+            "projects/kitchen.md": """
+            ---
+            short-description: Tile options
+            description: |
+              Compare porcelain samples
+              and confirm grout color.
+            ---
+            # Kitchen
+
+            Body line that should not replace description.
+            """
+        ]
+        let index = WorkspaceIndex.build(
+            paths: Array(files.keys),
+            textForPath: { files[$0] ?? "" },
+            modifiedAtForPath: { _ in Date(timeIntervalSince1970: 0) }
+        )
+
+        let monthEntry = index.entry(forPath: "journal/2026-10.md")
+        let monthBulletDescriptions = SegmentedProseTextView.bulletLinkDescriptions(for: monthEntry)
+        XCTAssertNil(monthBulletDescriptions.short)
+        XCTAssertNil(monthBulletDescriptions.long)
+        // Checklist items keep their body preview fallback unchanged.
+        XCTAssertNotNil(WorkspaceIndex.checklistPreview(for: monthEntry, itemTitle: "2026-10"))
+
+        let kitchenEntry = index.entry(forPath: "projects/kitchen.md")
+        let kitchenBulletDescriptions = SegmentedProseTextView.bulletLinkDescriptions(for: kitchenEntry)
+        XCTAssertEqual(kitchenBulletDescriptions.short, "Tile options")
+        XCTAssertEqual(
+            kitchenBulletDescriptions.long,
+            "Compare porcelain samples\u{2028}and confirm grout color."
+        )
     }
 }

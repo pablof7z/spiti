@@ -346,6 +346,27 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var onSourceSelection: (Range<Int>?) -> Void = { _ in }
     var autocompleteItems: (SegmentedAutocompleteTrigger) -> [SegmentedAutocompleteItem] = { _ in [] }
 
+    static func bulletLinkDescriptions(for entry: WorkspaceEntrySummary?) -> (short: String?, long: String?) {
+        guard let entry else { return (nil, nil) }
+        let short = entry.shortDescription.flatMap { raw -> String? in
+            let normalized = raw
+                .replacingOccurrences(of: "\r\n", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return normalized.isEmpty ? nil : normalized
+        }
+        let long = entry.description.flatMap { raw -> String? in
+            let normalized = raw
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\r\n", with: "\u{2028}")
+                .replacingOccurrences(of: "\n", with: "\u{2028}")
+                .replacingOccurrences(of: "\r", with: "\u{2028}")
+            return normalized.isEmpty ? nil : normalized
+        }
+        return (short, long)
+    }
+
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -1203,20 +1224,31 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         ], range: NSRange(location: 0, length: pillAttr.length))
                         output.append(pillAttr)
 
-                        // Render subtle linked-note description preview below standalone bullet links
-                        if line.kind == .bullet,
-                           line.segments.count == 1,
-                           let preview = WorkspaceIndex.checklistPreview(for: resolved, itemTitle: displayTitle),
-                           !preview.isEmpty {
-                            let previewAttr = NSAttributedString(string: "\u{2028}\(preview)", attributes: [
-                                .font: UIFont.preferredFont(forTextStyle: .subheadline),
-                                .foregroundColor: UIColor.secondaryLabel,
-                                .paragraphStyle: paragraph,
-                                .segmentedLineKind: kindValue,
-                                .segmentedBulletIndent: line.bulletIndent,
-                                .segmentedLinkPreview: true
-                            ])
-                            output.append(previewAttr)
+                        // Render explicit frontmatter descriptions (short-description / description) for standalone bullet links
+                        if line.kind == .bullet, line.segments.count == 1 {
+                            let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: resolved)
+                            if let short = descriptions.short {
+                                let shortAttr = NSAttributedString(string: "  \(short)", attributes: [
+                                    .font: UIFont.preferredFont(forTextStyle: .footnote),
+                                    .foregroundColor: UIColor.secondaryLabel,
+                                    .paragraphStyle: paragraph,
+                                    .segmentedLineKind: kindValue,
+                                    .segmentedBulletIndent: line.bulletIndent,
+                                    .segmentedLinkPreview: true
+                                ])
+                                output.append(shortAttr)
+                            }
+                            if let long = descriptions.long {
+                                let longAttr = NSAttributedString(string: "\u{2028}\(long)", attributes: [
+                                    .font: UIFont.preferredFont(forTextStyle: .subheadline),
+                                    .foregroundColor: UIColor.secondaryLabel,
+                                    .paragraphStyle: paragraph,
+                                    .segmentedLineKind: kindValue,
+                                    .segmentedBulletIndent: line.bulletIndent,
+                                    .segmentedLinkPreview: true
+                                ])
+                                output.append(longAttr)
+                            }
                         }
                     }
                 }
