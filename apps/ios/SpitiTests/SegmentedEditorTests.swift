@@ -135,7 +135,9 @@ final class SegmentedEditorTests: XCTestCase {
 
     private func makeProseHarness(
         initialMarkdown: String,
+        isEditable: Bool = true,
         resolveLinkedEntry: @escaping (String) -> WorkspaceEntrySummary? = { _ in nil },
+        onOpenLink: @escaping (String) -> Void = { _ in },
         onOpenTag: @escaping (String) -> Void = { _ in },
         onSpawnChecklist: @escaping (String, String, String) -> Void = { _, _, _ in }
     ) -> (UITextView, SegmentedProseTextView.Coordinator, () -> String) {
@@ -144,14 +146,14 @@ final class SegmentedEditorTests: XCTestCase {
         let view = SegmentedProseTextView(
             markdown: Binding(get: { md }, set: { md = $0 }),
             actionTrigger: Binding(get: { action }, set: { action = $0 }),
-            isEditable: true,
+            isEditable: isEditable,
             accentUIColor: .systemBlue,
             requestFocusToken: 0,
             workspaceRevisionTick: 0,
             resolveLinkedEntry: resolveLinkedEntry,
             onFocusChanged: { _ in },
             onActiveStateChanged: { _ in },
-            onOpenLink: { _ in },
+            onOpenLink: onOpenLink,
             onOpenTag: onOpenTag,
             onPromoteLine: { _ in nil },
             onSpawnChecklist: onSpawnChecklist,
@@ -162,8 +164,11 @@ final class SegmentedEditorTests: XCTestCase {
         )
         let coord = view.makeCoordinator()
         let tv = UITextView()
+        tv.isEditable = isEditable
+        tv.linkTextAttributes = [:]
         tv.delegate = coord
         coord.textView = tv
+        coord.lastIsEditable = isEditable
         coord.loadMarkdown(initialMarkdown)
         return (tv, coord, { md })
     }
@@ -284,6 +289,39 @@ final class SegmentedEditorTests: XCTestCase {
         for (rawTag, color) in coloredTags {
             XCTAssertEqual(color, HashtagColor.foreground(for: rawTag), "Expected deterministic HashtagColor for \(rawTag)")
         }
+    }
+
+    func testReadOnlyHashtagsRenderAsLinkBackedPillAttachmentsAndRoundTrip() {
+        var openedTags: [String] = []
+        var openedLinks: [String] = []
+        let original = "- [[plans/spec.md|Spec 019]] #status/plan #status/needs-decision"
+        let (tv, coord, getMD) = makeProseHarness(
+            initialMarkdown: original,
+            isEditable: false,
+            onOpenLink: { openedLinks.append($0) },
+            onOpenTag: { openedTags.append($0) }
+        )
+        let attr = tv.attributedText!
+        var attachmentCount = 0
+        var linkSchemes: [String] = []
+        attr.enumerateAttributes(in: NSRange(location: 0, length: attr.length), options: []) { attrs, _, _ in
+            if let attachment = attrs[.attachment] as? NSTextAttachment {
+                XCTAssertNotNil(attachment.image, "Expected rendered pill image for inline attachment")
+                attachmentCount += 1
+            }
+            if let url = attrs[.link] as? URL, let scheme = url.scheme {
+                linkSchemes.append(scheme)
+            }
+        }
+        // 1 link pill + 2 hashtag pills
+        XCTAssertEqual(attachmentCount, 3)
+        XCTAssertEqual(linkSchemes, ["spiti-link", "spiti-tag", "spiti-tag"])
+
+        // Round-trip serialization preserves both link and hashtags verbatim
+        coord.textViewDidChange(tv)
+        XCTAssertEqual(getMD(), original)
+        XCTAssertTrue(openedLinks.isEmpty)
+        XCTAssertTrue(openedTags.isEmpty)
     }
 
     // MARK: - Sidebar Tree Hides Leaf Todo Item Files

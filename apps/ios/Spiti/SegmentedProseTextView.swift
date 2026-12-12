@@ -33,6 +33,52 @@ private extension NSAttributedString.Key {
     static let segmentedCode = NSAttributedString.Key("SpitiSegmentedCode")
     static let segmentedStrikethrough = NSAttributedString.Key("SpitiSegmentedStrikethrough")
     static let segmentedLinkPreview = NSAttributedString.Key("SpitiSegmentedLinkPreview")
+    static let segmentedHashtag = NSAttributedString.Key("SpitiSegmentedHashtag")
+    static let segmentedHashtagColor = NSAttributedString.Key("SpitiSegmentedHashtagColor")
+}
+
+// MARK: - Shared Inline Pill Renderer
+
+private enum SegmentedInlinePillRenderer {
+    static let horizontalPadding: CGFloat = 8
+    static let verticalPadding: CGFloat = 2.5
+    static let cornerRadius: CGFloat = 7
+    static let backgroundAlpha: CGFloat = 0.12
+
+    static func renderPill(
+        text: String,
+        icon: String?,
+        tint: UIColor,
+        traitCollection: UITraitCollection?
+    ) -> UIImage {
+        let resolvedTint = traitCollection.map { tint.resolvedColor(with: $0) } ?? tint
+        let labelText = icon.map { "\($0) \(text)" } ?? text
+        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize - 1, weight: .medium)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: resolvedTint
+        ]
+        let textSize = (labelText as NSString).size(withAttributes: attrs)
+        let size = CGSize(
+            width: ceil(textSize.width + horizontalPadding * 2),
+            height: ceil(textSize.height + verticalPadding * 2)
+        )
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { _ in
+            let rect = CGRect(origin: .zero, size: size)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: cornerRadius)
+            resolvedTint.withAlphaComponent(backgroundAlpha).setFill()
+            path.fill()
+
+            let textOrigin = CGPoint(x: horizontalPadding, y: (size.height - textSize.height) / 2.0)
+            (labelText as NSString).draw(at: textOrigin, withAttributes: attrs)
+        }
+    }
+
+    static func baselineYOffset(for imageSize: CGSize) -> CGFloat {
+        let bodyFont = UIFont.preferredFont(forTextStyle: .body)
+        return (bodyFont.capHeight - imageSize.height) / 2.0
+    }
 }
 
 // MARK: - Inline Link Pill Attachment
@@ -51,7 +97,8 @@ private final class SegmentedInlineLinkPillAttachment: NSTextAttachment {
         originalLabel: String? = nil,
         icon: String?,
         usesWikilink: Bool,
-        tintColor: UIColor
+        tintColor: UIColor,
+        traitCollection: UITraitCollection? = nil
     ) {
         self.target = target
         self.displayTitle = displayTitle
@@ -60,41 +107,91 @@ private final class SegmentedInlineLinkPillAttachment: NSTextAttachment {
         self.usesWikilink = usesWikilink
         super.init(data: nil, ofType: nil)
 
-        let rendered = Self.renderPill(title: displayTitle, icon: icon, tint: tintColor)
+        let rendered = SegmentedInlinePillRenderer.renderPill(
+            text: displayTitle,
+            icon: icon,
+            tint: tintColor,
+            traitCollection: traitCollection
+        )
         self.image = rendered
-        let bodyFont = UIFont.preferredFont(forTextStyle: .body)
-        // Align pill vertically with surrounding body text baseline
-        let yOffset = (bodyFont.capHeight - rendered.size.height) / 2.0
+        let yOffset = SegmentedInlinePillRenderer.baselineYOffset(for: rendered.size)
         self.bounds = CGRect(x: 0, y: yOffset, width: rendered.size.width, height: rendered.size.height)
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
+}
 
-    static func renderPill(title: String, icon: String?, tint: UIColor) -> UIImage {
-        let labelText = icon.map { "\($0) \(title)" } ?? title
-        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize - 1, weight: .medium)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: tint
-        ]
-        let textSize = (labelText as NSString).size(withAttributes: attrs)
-        let hPad: CGFloat = 8
-        let vPad: CGFloat = 2.5
-        let size = CGSize(
-            width: ceil(textSize.width + hPad * 2),
-            height: ceil(textSize.height + vPad * 2)
+// MARK: - Inline Hashtag Pill Attachment
+
+private final class SegmentedInlineTagPillAttachment: NSTextAttachment {
+    let tag: String
+    let rawText: String
+
+    init(
+        tag: String,
+        rawText: String,
+        tintColor: UIColor,
+        traitCollection: UITraitCollection? = nil
+    ) {
+        self.tag = tag
+        self.rawText = rawText
+        super.init(data: nil, ofType: nil)
+
+        let rendered = SegmentedInlinePillRenderer.renderPill(
+            text: rawText,
+            icon: nil,
+            tint: tintColor,
+            traitCollection: traitCollection
         )
-        let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.image { _ in
-            let rect = CGRect(origin: .zero, size: size)
-            let path = UIBezierPath(roundedRect: rect, cornerRadius: 7)
-            tint.withAlphaComponent(0.12).setFill()
-            path.fill()
+        self.image = rendered
+        let yOffset = SegmentedInlinePillRenderer.baselineYOffset(for: rendered.size)
+        self.bounds = CGRect(x: 0, y: yOffset, width: rendered.size.width, height: rendered.size.height)
+    }
 
-            let textOrigin = CGPoint(x: hPad, y: (size.height - textSize.height) / 2.0)
-            (labelText as NSString).draw(at: textOrigin, withAttributes: attrs)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+// MARK: - Hashtag Pill Background Layout Manager (Edit Mode)
+
+private final class HashtagPillLayoutManager: NSLayoutManager {
+    weak var ownerTextView: UITextView?
+
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+
+        guard let storage = textStorage, storage.length > 0 else { return }
+        let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        guard charRange.location != NSNotFound, charRange.length > 0 else { return }
+
+        let traits = ownerTextView?.traitCollection
+        storage.enumerateAttribute(.segmentedHashtagColor, in: charRange, options: []) { value, range, _ in
+            guard let color = value as? UIColor else { return }
+            let resolved = traits.map { color.resolvedColor(with: $0) } ?? color
+            let tagGlyphRange = self.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard tagGlyphRange.location != NSNotFound, tagGlyphRange.length > 0 else { return }
+
+            let font = (storage.attribute(.font, at: range.location, effectiveRange: nil) as? UIFont)
+                ?? UIFont.preferredFont(forTextStyle: .body)
+
+            self.enumerateLineFragments(forGlyphRange: tagGlyphRange) { lineRect, _, textContainer, lineGlyphRange, _ in
+                let clipped = NSIntersectionRange(tagGlyphRange, lineGlyphRange)
+                guard clipped.length > 0 else { return }
+                var rect = self.boundingRect(forGlyphRange: clipped, in: textContainer)
+                let targetHeight = ceil(font.lineHeight + SegmentedInlinePillRenderer.verticalPadding * 2)
+                let baselineY = lineRect.minY + self.location(forGlyphAt: clipped.location).y
+                let midY = baselineY - font.capHeight / 2.0
+                rect.origin.x += origin.x
+                rect.origin.y = origin.y + midY - targetHeight / 2.0
+                rect.size.height = targetHeight
+                let pillRect = rect.insetBy(dx: -3, dy: 0)
+
+                resolved.withAlphaComponent(SegmentedInlinePillRenderer.backgroundAlpha).setFill()
+                UIBezierPath(roundedRect: pillRect, cornerRadius: SegmentedInlinePillRenderer.cornerRadius).fill()
+            }
         }
     }
 }
@@ -163,6 +260,21 @@ private final class BackspaceAwareTextView: UITextView {
     var onAutocompleteMove: ((Int) -> Void)?
     var onAutocompleteAccept: (() -> Void)?
     var onAutocompleteDismiss: (() -> Void)?
+    var onAppearanceChanged: (() -> Void)?
+
+    convenience init() {
+        let storage = NSTextStorage()
+        let layoutManager = HashtagPillLayoutManager()
+        storage.addLayoutManager(layoutManager)
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        layoutManager.addTextContainer(container)
+        self.init(frame: .zero, textContainer: container)
+        layoutManager.ownerTextView = self
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.onAppearanceChanged?()
+        }
+    }
 
     override var keyCommands: [UIKeyCommand]? {
         guard isAutocompleteVisible?() == true else { return super.keyCommands }
@@ -250,6 +362,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.textColor = .label
         tv.adjustsFontForContentSizeCategory = true
         tv.tintColor = accentUIColor
+        tv.linkTextAttributes = [:]
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tv.onDeleteAtStart = { [weak coord = context.coordinator] in
             coord?.handleDeleteAtStart() ?? false
@@ -273,11 +386,17 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.onAutocompleteDismiss = { [weak coord = context.coordinator] in
             coord?.dismissAutocomplete()
         }
+        tv.onAppearanceChanged = { [weak coord = context.coordinator] in
+            coord?.handleAppearanceChanged()
+        }
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         tap.cancelsTouchesInView = false
         tap.delegate = context.coordinator
         tv.addGestureRecognizer(tap)
+        #if !targetEnvironment(macCatalyst)
+        tv.addInteraction(UIPointerInteraction(delegate: context.coordinator))
+        #endif
 
         #if !targetEnvironment(macCatalyst)
         tv.inputAccessoryView = context.coordinator.makeNativeKeyboardToolbar()
@@ -291,6 +410,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         context.coordinator.textView = tv
         context.coordinator.lastFocusToken = requestFocusToken
         context.coordinator.lastRevisionTick = workspaceRevisionTick
+        context.coordinator.lastIsEditable = isEditable
         context.coordinator.loadMarkdown(markdown)
         if requestFocusToken > 0 && isEditable {
             DispatchQueue.main.async {
@@ -314,11 +434,16 @@ struct SegmentedProseTextView: UIViewRepresentable {
         let isActivelyEditing = uiView.isFirstResponder
         let markdownChangedExternally = context.coordinator.lastSyncedMarkdown != markdown
         let revisionChangedWhileIdle = !isActivelyEditing && context.coordinator.lastRevisionTick != workspaceRevisionTick
+        let editabilityChanged = context.coordinator.lastIsEditable != isEditable
+        context.coordinator.lastIsEditable = isEditable
         if !context.coordinator.isApplyingInternalEdit && (markdownChangedExternally || revisionChangedWhileIdle) {
             context.coordinator.lastRevisionTick = workspaceRevisionTick
             context.coordinator.loadMarkdown(markdown, preservingCursor: isActivelyEditing)
         } else {
             context.coordinator.lastRevisionTick = workspaceRevisionTick
+            if editabilityChanged && !context.coordinator.isApplyingInternalEdit {
+                context.coordinator.renderAttributedText(preservingSelection: isActivelyEditing)
+            }
         }
 
         if requestFocusToken != context.coordinator.lastFocusToken {
@@ -348,11 +473,12 @@ struct SegmentedProseTextView: UIViewRepresentable {
         return CGSize(width: width, height: max(30, fitting.height))
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate, UIPointerInteractionDelegate {
         var parent: SegmentedProseTextView
         weak var textView: UITextView?
         private var lines: [SegmentedProseLine] = []
         var lastSyncedMarkdown: String = ""
+        var lastIsEditable: Bool = false
         var lastRevisionTick: Int = 0
         var isApplyingInternalEdit = false
         var lastFocusToken: Int = 0
@@ -420,11 +546,17 @@ struct SegmentedProseTextView: UIViewRepresentable {
             switch item.kind {
             case .tag(let tag):
                 let tagText = "#\(tag) "
+                let tagColor = HashtagColor.foreground(for: tag)
                 let attr = NSMutableAttributedString(string: tagText, attributes: [
                     .font: bodyFont,
                     .foregroundColor: UIColor.label
                 ])
-                attr.addAttribute(.foregroundColor, value: HashtagColor.foreground(for: tag), range: NSRange(location: 0, length: tag.utf16.count + 1))
+                let tagRange = NSRange(location: 0, length: tag.utf16.count + 1)
+                attr.addAttributes([
+                    .foregroundColor: tagColor,
+                    .segmentedHashtag: tag,
+                    .segmentedHashtagColor: tagColor
+                ], range: tagRange)
                 mutable.replaceCharacters(in: replaceRange, with: attr)
                 cursorAfter = replaceRange.location + attr.length
 
@@ -434,7 +566,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     displayTitle: title,
                     icon: icon,
                     usesWikilink: true,
-                    tintColor: parent.accentUIColor
+                    tintColor: parent.accentUIColor,
+                    traitCollection: tv.traitCollection
                 )
                 let replacement = NSMutableAttributedString(attachment: pill)
                 replacement.append(NSAttributedString(string: " ", attributes: [
@@ -454,7 +587,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     originalLabel: label,
                     icon: nil,
                     usesWikilink: false,
-                    tintColor: parent.accentUIColor
+                    tintColor: parent.accentUIColor,
+                    traitCollection: tv.traitCollection
                 )
                 let replacement = NSMutableAttributedString(attachment: pill)
                 replacement.append(NSAttributedString(string: " ", attributes: [
@@ -773,9 +907,14 @@ struct SegmentedProseTextView: UIViewRepresentable {
                             ))
                             return
                         }
-                        let rawPiece = fullString.substring(with: subRange)
-                            .replacingOccurrences(of: "\u{FFFC}", with: "")
-                            .replacingOccurrences(of: "\u{2028}", with: "")
+                        let rawPiece: String
+                        if let tagPill = attrs[.attachment] as? SegmentedInlineTagPillAttachment {
+                            rawPiece = tagPill.rawText
+                        } else {
+                            rawPiece = fullString.substring(with: subRange)
+                                .replacingOccurrences(of: "\u{FFFC}", with: "")
+                                .replacingOccurrences(of: "\u{2028}", with: "")
+                        }
                         guard !rawPiece.isEmpty else { return }
 
                         if attrs[.segmentedCode] as? Bool == true {
@@ -871,7 +1010,28 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         // MARK: - Rich Native Rendering
 
-        private func renderAttributedText(preservingSelection: Bool, targetCursorLocation: Int? = nil) {
+        func handleAppearanceChanged() {
+            guard let tv = textView, !isApplyingInternalEdit else { return }
+            renderAttributedText(preservingSelection: tv.isFirstResponder)
+        }
+
+        private static func linkURL(for target: String) -> URL {
+            var components = URLComponents()
+            components.scheme = "spiti-link"
+            components.host = "open"
+            components.queryItems = [URLQueryItem(name: "target", value: target)]
+            return components.url ?? URL(string: "spiti-link://open")!
+        }
+
+        private static func tagURL(for tag: String) -> URL {
+            var components = URLComponents()
+            components.scheme = "spiti-tag"
+            components.host = "open"
+            components.queryItems = [URLQueryItem(name: "tag", value: tag)]
+            return components.url ?? URL(string: "spiti-tag://open")!
+        }
+
+        func renderAttributedText(preservingSelection: Bool, targetCursorLocation: Int? = nil) {
             guard let tv = textView else { return }
             let saved = tv.selectedRange
             let output = NSMutableAttributedString()
@@ -962,40 +1122,34 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 for seg in line.segments {
                     switch seg {
                     case .text(let s):
-                        let attr = NSMutableAttributedString(string: s, attributes: [
+                        appendStyledText(s, attributes: [
                             .font: baseFont,
                             .foregroundColor: defaultTextColor,
                             .paragraphStyle: paragraph,
                             .segmentedLineKind: kindValue,
                             .segmentedBulletIndent: line.bulletIndent
-                        ])
-                        applyTagStyling(to: attr)
-                        output.append(attr)
+                        ], to: output, traitCollection: tv.traitCollection)
 
                     case .bold(let s):
                         let isBodyLike = line.kind == .body || line.kind == .bullet || line.kind == .ordered || line.kind == .blockquote
-                        let attr = NSMutableAttributedString(string: s, attributes: [
+                        appendStyledText(s, attributes: [
                             .font: isBodyLike ? boldFont : baseFont,
                             .foregroundColor: defaultTextColor,
                             .paragraphStyle: paragraph,
                             .segmentedLineKind: kindValue,
                             .segmentedBulletIndent: line.bulletIndent,
                             .segmentedBold: true
-                        ])
-                        applyTagStyling(to: attr)
-                        output.append(attr)
+                        ], to: output, traitCollection: tv.traitCollection)
 
                     case .italic(let s):
-                        let attr = NSMutableAttributedString(string: s, attributes: [
+                        appendStyledText(s, attributes: [
                             .font: italicFont,
                             .foregroundColor: defaultTextColor,
                             .paragraphStyle: paragraph,
                             .segmentedLineKind: kindValue,
                             .segmentedBulletIndent: line.bulletIndent,
                             .segmentedItalic: true
-                        ])
-                        applyTagStyling(to: attr)
-                        output.append(attr)
+                        ], to: output, traitCollection: tv.traitCollection)
 
                     case .code(let s):
                         let attr = NSMutableAttributedString(string: s, attributes: [
@@ -1037,13 +1191,15 @@ struct SegmentedProseTextView: UIViewRepresentable {
                             originalLabel: fallbackLabel,
                             icon: resolved?.icon,
                             usesWikilink: usesWikilink,
-                            tintColor: parent.accentUIColor
+                            tintColor: parent.accentUIColor,
+                            traitCollection: tv.traitCollection
                         )
                         let pillAttr = NSMutableAttributedString(attachment: pill)
                         pillAttr.addAttributes([
                             .paragraphStyle: paragraph,
                             .segmentedLineKind: kindValue,
-                            .segmentedBulletIndent: line.bulletIndent
+                            .segmentedBulletIndent: line.bulletIndent,
+                            .link: Self.linkURL(for: target)
                         ], range: NSRange(location: 0, length: pillAttr.length))
                         output.append(pillAttr)
 
@@ -1091,9 +1247,64 @@ struct SegmentedProseTextView: UIViewRepresentable {
             isApplyingInternalEdit = false
         }
 
+        private func appendStyledText(
+            _ text: String,
+            attributes: [NSAttributedString.Key: Any],
+            to output: NSMutableAttributedString,
+            traitCollection: UITraitCollection
+        ) {
+            guard !parent.isEditable else {
+                let attr = NSMutableAttributedString(string: text, attributes: attributes)
+                applyTagStyling(to: attr)
+                output.append(attr)
+                return
+            }
+
+            let spans = WorkspaceHashtags.spans(in: text)
+            guard !spans.isEmpty else {
+                output.append(NSAttributedString(string: text, attributes: attributes))
+                return
+            }
+
+            let ns = text as NSString
+            var cursor = 0
+            for span in spans {
+                if span.range.location > cursor {
+                    let prefix = ns.substring(with: NSRange(location: cursor, length: span.range.location - cursor))
+                    output.append(NSAttributedString(string: prefix, attributes: attributes))
+                }
+                let rawTag = ns.substring(with: span.range)
+                let tagColor = HashtagColor.foreground(for: span.tag)
+                let pill = SegmentedInlineTagPillAttachment(
+                    tag: span.tag,
+                    rawText: rawTag,
+                    tintColor: tagColor,
+                    traitCollection: traitCollection
+                )
+                let pillAttr = NSMutableAttributedString(attachment: pill)
+                var pillAttributes = attributes
+                pillAttributes.removeValue(forKey: .font)
+                pillAttributes.removeValue(forKey: .foregroundColor)
+                pillAttributes[.link] = Self.tagURL(for: span.tag)
+                pillAttributes[.segmentedHashtag] = span.tag
+                pillAttr.addAttributes(pillAttributes, range: NSRange(location: 0, length: pillAttr.length))
+                output.append(pillAttr)
+                cursor = NSMaxRange(span.range)
+            }
+            if cursor < ns.length {
+                let tail = ns.substring(from: cursor)
+                output.append(NSAttributedString(string: tail, attributes: attributes))
+            }
+        }
+
         private func applyTagStyling(to attr: NSMutableAttributedString) {
             for span in WorkspaceHashtags.spans(in: attr.string) {
-                attr.addAttribute(.foregroundColor, value: HashtagColor.foreground(for: span.tag), range: span.range)
+                let tagColor = HashtagColor.foreground(for: span.tag)
+                attr.addAttributes([
+                    .foregroundColor: tagColor,
+                    .segmentedHashtag: span.tag,
+                    .segmentedHashtagColor: tagColor
+                ], range: span.range)
             }
         }
 
@@ -1182,14 +1393,129 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
         #endif
 
-        // MARK: - Tap on Inline Link Pill or Tag
+        // MARK: - Tap, Link Activation & Hover Pointer on Inline Link Pill or Tag
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
             true
         }
 
+        func textView(
+            _ textView: UITextView,
+            primaryActionFor textItem: UITextItem,
+            defaultAction: UIAction
+        ) -> UIAction? {
+            guard case .link(let url) = textItem.content else { return defaultAction }
+            if url.scheme == "spiti-link" {
+                let target: String? = {
+                    if textItem.range.location < textView.attributedText.length,
+                       let pill = textView.attributedText.attribute(.attachment, at: textItem.range.location, effectiveRange: nil) as? SegmentedInlineLinkPillAttachment {
+                        return pill.target
+                    }
+                    return URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                        .queryItems?.first(where: { $0.name == "target" })?.value
+                }()
+                guard let target else { return nil }
+                return UIAction { [weak self, weak textView] _ in
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    DispatchQueue.main.async {
+                        textView?.resignFirstResponder()
+                        self?.parent.onOpenLink(target)
+                    }
+                }
+            }
+            if url.scheme == "spiti-tag" {
+                let tag: String? = {
+                    if textItem.range.location < textView.attributedText.length,
+                       let pill = textView.attributedText.attribute(.attachment, at: textItem.range.location, effectiveRange: nil) as? SegmentedInlineTagPillAttachment {
+                        return pill.tag
+                    }
+                    return URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                        .queryItems?.first(where: { $0.name == "tag" })?.value
+                }()
+                guard let tag else { return nil }
+                return UIAction { [weak self] _ in
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    DispatchQueue.main.async {
+                        self?.parent.onOpenTag(tag)
+                    }
+                }
+            }
+            return defaultAction
+        }
+
+        func textView(
+            _ textView: UITextView,
+            menuConfigurationFor textItem: UITextItem,
+            defaultMenu: UIMenu
+        ) -> UITextItem.MenuConfiguration? {
+            if case .link(let url) = textItem.content,
+               url.scheme == "spiti-link" || url.scheme == "spiti-tag" {
+                return nil
+            }
+            return UITextItem.MenuConfiguration(menu: defaultMenu)
+        }
+
+        func pointerInteraction(
+            _ interaction: UIPointerInteraction,
+            regionFor request: UIPointerRegionRequest,
+            defaultRegion: UIPointerRegion
+        ) -> UIPointerRegion? {
+            guard let tv = textView, let pillRect = interactivePillRect(at: request.location, in: tv) else {
+                return nil
+            }
+            return UIPointerRegion(rect: pillRect, identifier: "spiti-inline-pill" as NSString)
+        }
+
+        func pointerInteraction(
+            _ interaction: UIPointerInteraction,
+            styleFor region: UIPointerRegion
+        ) -> UIPointerStyle? {
+            UIPointerStyle(shape: .roundedRect(region.rect, radius: SegmentedInlinePillRenderer.cornerRadius))
+        }
+
+        private func interactivePillRect(at pointInView: CGPoint, in tv: UITextView) -> CGRect? {
+            guard tv.attributedText.length > 0 else { return nil }
+            let location = CGPoint(
+                x: pointInView.x - tv.textContainerInset.left,
+                y: pointInView.y - tv.textContainerInset.top
+            )
+            let charIndex = tv.layoutManager.characterIndex(
+                for: location,
+                in: tv.textContainer,
+                fractionOfDistanceBetweenInsertionPoints: nil
+            )
+            guard charIndex < tv.attributedText.length else { return nil }
+
+            for idx in [charIndex, max(0, charIndex - 1)] {
+                guard idx < tv.attributedText.length else { continue }
+                let attachment = tv.attributedText.attribute(.attachment, at: idx, effectiveRange: nil)
+                if attachment is SegmentedInlineLinkPillAttachment || attachment is SegmentedInlineTagPillAttachment {
+                    let glyphRange = tv.layoutManager.glyphRange(forCharacterRange: NSRange(location: idx, length: 1), actualCharacterRange: nil)
+                    let rect = tv.layoutManager.boundingRect(forGlyphRange: glyphRange, in: tv.textContainer)
+                    if rect.insetBy(dx: -4, dy: -4).contains(location) {
+                        return rect.offsetBy(dx: tv.textContainerInset.left, dy: tv.textContainerInset.top)
+                    }
+                }
+            }
+
+            if !tv.isEditable {
+                var effectiveRange = NSRange()
+                if tv.attributedText.attribute(.segmentedHashtag, at: charIndex, effectiveRange: &effectiveRange) != nil {
+                    let glyphRange = tv.layoutManager.glyphRange(forCharacterRange: effectiveRange, actualCharacterRange: nil)
+                    let rect = tv.layoutManager.boundingRect(forGlyphRange: glyphRange, in: tv.textContainer)
+                    if rect.insetBy(dx: -4, dy: -4).contains(location) {
+                        return rect.offsetBy(dx: tv.textContainerInset.left, dy: tv.textContainerInset.top)
+                    }
+                }
+            }
+
+            return nil
+        }
+
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let tv = textView else { return }
+            // In read-only mode, UITextViewDelegate primaryActionFor handles .link pills directly.
+            guard tv.isEditable else { return }
             var location = gesture.location(in: tv)
             location.x -= tv.textContainerInset.left
             location.y -= tv.textContainerInset.top
@@ -1201,7 +1527,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             )
             guard charIndex < tv.attributedText.length else { return }
 
-            // Tap directly on an inline link pill opens the linked note!
+            // Tap directly on an inline link pill while editing opens the linked note!
             for idx in [charIndex, max(0, charIndex - 1)] {
                 guard idx < tv.attributedText.length else { continue }
                 if let pill = tv.attributedText.attribute(.attachment, at: idx, effectiveRange: nil) as? SegmentedInlineLinkPillAttachment {
@@ -1213,17 +1539,6 @@ struct SegmentedProseTextView: UIViewRepresentable {
                             tv.resignFirstResponder()
                             self.parent.onOpenLink(pill.target)
                         }
-                        return
-                    }
-                }
-            }
-
-            // Tap on a #tag when not editing
-            if !tv.isFirstResponder {
-                let text = tv.attributedText.string
-                for span in WorkspaceHashtags.spans(in: text) {
-                    if NSLocationInRange(charIndex, span.range) {
-                        parent.onOpenTag(span.tag)
                         return
                     }
                 }
@@ -1518,7 +1833,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         displayTitle: selectedText,
                         icon: nil,
                         usesWikilink: true,
-                        tintColor: parent.accentUIColor
+                        tintColor: parent.accentUIColor,
+                        traitCollection: tv.traitCollection
                     )
                     let mutable = NSMutableAttributedString(attributedString: tv.attributedText)
                     mutable.replaceCharacters(in: sel, with: NSAttributedString(attachment: pill))
