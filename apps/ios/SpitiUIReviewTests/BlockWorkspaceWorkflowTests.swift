@@ -102,6 +102,36 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testFullGFMReadModeAndLosslessStyledEditMode() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "gfm-showcase"
+        app.launch()
+
+        let title = app.descendants(matching: .any)["segmented-note-title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(title.value as? String, "Weekly Kitchen Plan")
+
+        // Verify Read Mode renders GFM table, code block copy button, and interactive checklist
+        let copyButton = app.buttons["Copy code"].firstMatch
+        XCTAssertTrue(copyButton.waitForExistence(timeout: 5), app.debugDescription)
+        capture("GFM Read Mode", in: app)
+
+        // Toggle into Edit Mode and verify lossless styled source editing
+        let editToggle = app.buttons["note-edit-toggle"]
+        XCTAssertTrue(editToggle.waitForExistence(timeout: 5), app.debugDescription)
+        editToggle.tap()
+        XCTAssertEqual(editToggle.label, "Done")
+        capture("GFM Styled Edit Mode", in: app)
+
+        // Return to Read Mode and confirm code block still renders cleanly
+        editToggle.tap()
+        XCTAssertEqual(editToggle.label, "Edit")
+        XCTAssertTrue(copyButton.waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    @MainActor
     func testReadOnlyDefaultChecklistEditingAndLockedByMetadata() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

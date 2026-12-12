@@ -68,7 +68,9 @@ enum SegmentedDocumentCodec {
         for (idx, line) in rawLines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
-            if trimmed == "#" || trimmed.hasPrefix("# ") {
+            let leadingSpaces = line.prefix(while: { $0 == " " }).count
+            let isIndentedCode = line.hasPrefix("\t") || leadingSpaces >= 4
+            if !isIndentedCode && (trimmed == "#" || trimmed.hasPrefix("# ")) {
                 title = trimmed == "#" ? "" : String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
                 hasLeadingTitle = true
                 startIndex = idx + 1
@@ -136,8 +138,9 @@ enum SegmentedDocumentCodec {
             }
 
             var activeFence: (marker: Character, count: Int)? = nil
+            var previousLineWasBlank = true
 
-            for line in lines {
+            for (lineIndex, line) in lines.enumerated() {
                 let range = NSRange(location: lineOffset, length: line.utf16.count)
                 lineOffset += range.length + 1
                 let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -146,26 +149,34 @@ enum SegmentedDocumentCodec {
                     if isClosingFence(trimmed, marker: fence.marker, minCount: fence.count) {
                         activeFence = nil
                     }
+                    previousLineWasBlank = false
                     continue
                 }
-                if let opened = openingFence(trimmed) {
+                if let opened = openingFence(trimmed),
+                   hasMatchingClosingFence(in: lines, after: lineIndex, marker: opened.marker, minCount: opened.count) {
                     flushChecklist()
                     activeFence = opened
                     proseBuffer.append((line, range))
+                    previousLineWasBlank = false
                     continue
                 }
-                if let item = parseChecklistLine(line) {
+                let leadingSpaces = line.prefix(while: { $0 == " " }).count
+                let isIndentedCodeCandidate = checklistBuffer.isEmpty && (line.hasPrefix("\t") || leadingSpaces >= 4) && (previousLineWasBlank || !proseBuffer.isEmpty)
+                if !isIndentedCodeCandidate, let item = parseChecklistLine(line) {
                     flushProse()
                     checklistBuffer.append(item)
                     checklistRanges.append(range)
-                } else if let img = parseStandaloneImageLine(line) {
+                    previousLineWasBlank = false
+                } else if !isIndentedCodeCandidate, let img = parseStandaloneImageLine(line) {
                     flushChecklist()
                     flushProse()
                     blocks.append(.image(alt: img.alt, target: img.target))
                     blockRanges.append(range)
+                    previousLineWasBlank = false
                 } else {
                     flushChecklist()
                     proseBuffer.append((line, range))
+                    previousLineWasBlank = trimmed.isEmpty
                 }
             }
 
@@ -316,6 +327,22 @@ enum SegmentedDocumentCodec {
         let count = trimmed.prefix(while: { $0 == marker }).count
         guard count >= minCount else { return false }
         return trimmed.dropFirst(count).trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    private static func hasMatchingClosingFence(
+        in lines: [String],
+        after index: Int,
+        marker: Character,
+        minCount: Int
+    ) -> Bool {
+        guard index + 1 < lines.count else { return false }
+        for nextIndex in (index + 1)..<lines.count {
+            let trimmed = lines[nextIndex].trimmingCharacters(in: .whitespacesAndNewlines)
+            if isClosingFence(trimmed, marker: marker, minCount: minCount) {
+                return true
+            }
+        }
+        return false
     }
 
     static func reconcileIDs(from oldBlocks: [SegmentedBlock], into newBlocks: [SegmentedBlock]) -> [SegmentedBlock] {
@@ -565,17 +592,31 @@ enum SegmentedDocumentCodec {
     private static func leadNoteRange(in document: SegmentedDocument) -> NSRange? {
         guard case .prose(_, let text) = document.blocks.first,
               let span = document.blockRanges.first else { return nil }
+        let lines = text.components(separatedBy: "\n")
         var offset = span.location
-        for line in text.components(separatedBy: "\n") {
+        for (idx, line) in lines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             // Structural Markdown remains part of the child note.
             if openingFence(trimmed) != nil { return nil }
-            if !trimmed.isEmpty, !trimmed.hasPrefix("#") {
+            if !trimmed.isEmpty {
+                if trimmed.hasPrefix("#") || trimmed.hasPrefix("|") {
+                    return nil
+                }
+                if trimmed.contains("|"), idx + 1 < lines.count, isTableDelimiterRow(lines[idx + 1]) {
+                    return nil
+                }
                 return NSRange(location: offset, length: line.utf16.count)
             }
             offset += line.utf16.count + 1
         }
         return nil
+    }
+
+    private static func isTableDelimiterRow(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.contains("-") else { return false }
+        let allowed = CharacterSet(charactersIn: "|:- ")
+        return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
     }
 
     static func extractLeadNoteText(from source: String) -> String {

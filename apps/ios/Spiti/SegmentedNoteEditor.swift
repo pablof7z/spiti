@@ -184,97 +184,116 @@ struct SegmentedNoteEditor: View {
                         ForEach(Array(session.parsed.blocks.enumerated()), id: \.element.id) { blockIndex, block in
                             switch block {
                             case .prose(let blockID, let text):
-                                SegmentedProseTextView(
-                                    markdown: Binding(
-                                        get: {
-                                            if let currentBlock = session.parsed.blocks.first(where: { $0.id == blockID }),
-                                               case .prose(_, let current) = currentBlock {
-                                                return current
+                                if allowsDocumentEditing {
+                                    SegmentedProseTextView(
+                                        markdown: Binding(
+                                            get: {
+                                                if let currentBlock = session.parsed.blocks.first(where: { $0.id == blockID }),
+                                                   case .prose(_, let current) = currentBlock {
+                                                    return current
+                                                }
+                                                return text
+                                            },
+                                            set: { newValue in
+                                                session.updateProse(blockID: blockID, text: newValue)
                                             }
-                                            return text
+                                        ),
+                                        actionTrigger: Binding(
+                                            get: { session.focusedProseID == blockID ? session.proseAction : .none },
+                                            set: { newAction in
+                                                if session.focusedProseID == blockID { session.proseAction = newAction }
+                                            }
+                                        ),
+                                        isEditable: allowsDocumentEditing,
+                                        accentUIColor: UIColor(accent),
+                                        requestFocusToken: session.proseFocusTokens[blockID] ?? 0,
+                                        workspaceRevisionTick: store.revisionTick,
+                                        resolveLinkedEntry: { target in
+                                            store.index.checklistLinkedNote(target, from: path)
                                         },
-                                        set: { newValue in
-                                            session.updateProse(blockID: blockID, text: newValue)
-                                        }
-                                    ),
-                                    actionTrigger: Binding(
-                                        get: { session.focusedProseID == blockID ? session.proseAction : .none },
-                                        set: { newAction in
-                                            if session.focusedProseID == blockID { session.proseAction = newAction }
-                                        }
-                                    ),
-                                    isEditable: allowsDocumentEditing,
-                                    accentUIColor: UIColor(accent),
-                                    requestFocusToken: session.proseFocusTokens[blockID] ?? 0,
-                                    workspaceRevisionTick: store.revisionTick,
-                                    resolveLinkedEntry: { target in
-                                        store.index.checklistLinkedNote(target, from: path)
-                                    },
-                                    onFocusChanged: { focused in
-                                        if focused {
-                                            session.commitQuickNoteIfNeeded()
-                                            session.pruneEmptyChecklistItems(keeping: nil)
-                                            if showsProperties {
-                                                withAnimation(.easeOut(duration: 0.2)) {
-                                                    onHideProperties()
+                                        onFocusChanged: { focused in
+                                            if focused {
+                                                session.commitQuickNoteIfNeeded()
+                                                session.pruneEmptyChecklistItems(keeping: nil)
+                                                if showsProperties {
+                                                    withAnimation(.easeOut(duration: 0.2)) {
+                                                        onHideProperties()
+                                                    }
+                                                }
+                                                session.focusedProseID = blockID
+                                                session.focusedItemID = nil
+                                                onFocusChange(true)
+                                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                                                    withAnimation(.easeOut(duration: 0.25)) {
+                                                        proxy.scrollTo(blockID, anchor: .center)
+                                                    }
+                                                }
+                                            } else if session.focusedProseID == blockID {
+                                                session.focusedProseID = nil
+                                                if activeField == nil && session.focusedItemID == nil {
+                                                    onFocusChange(false)
                                                 }
                                             }
-                                            session.focusedProseID = blockID
-                                            session.focusedItemID = nil
-                                            onFocusChange(true)
-                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                                                withAnimation(.easeOut(duration: 0.25)) {
-                                                    proxy.scrollTo(blockID, anchor: .center)
-                                                }
+                                        },
+                                        onActiveStateChanged: { state in
+                                            if session.focusedProseID == blockID {
+                                                session.proseActiveState = state
                                             }
-                                        } else if session.focusedProseID == blockID {
-                                            session.focusedProseID = nil
-                                            if activeField == nil && session.focusedItemID == nil {
-                                                onFocusChange(false)
-                                            }
+                                        },
+                                        onOpenLink: { target in
+                                            onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
+                                        },
+                                        onOpenTag: onOpenTag,
+                                        onPromoteLine: { title in
+                                            session.createCompanionPage(title: title, initialNote: nil, dueISODate: nil)
+                                        },
+                                        onSpawnChecklist: { before, itemTitle, after in
+                                            session.spawnChecklistFromProse(
+                                                blockIndex: blockIndex,
+                                                before: before,
+                                                initialTitle: itemTitle,
+                                                after: after
+                                            )
+                                        },
+                                        onInsertPhoto: onInsertPhoto,
+                                        onPasteImage: { image in
+                                            session.pasteImage(image, afterBlockIndex: blockIndex)
+                                        },
+                                        onDismissKeyboard: { session.dismissEditing() },
+                                        onBackspaceAtStart: {
+                                            session.handleProseBackspaceAtStart(blockIndex: blockIndex)
+                                        },
+                                        liveMarkers: session.markers(for: blockID),
+                                        liveHighlights: session.highlights(for: blockID),
+                                        requestedSourceOffset: session.focusedProseID == blockID ? session.proseFocusOffset : nil,
+                                        onSourceSelection: { selection in
+                                            guard session.focusedProseID == blockID, let span = session.sourceRange(for: blockID) else { return }
+                                            onSelectionChange(selection.map { ($0.lowerBound + span.location)..<($0.upperBound + span.location) })
+                                        },
+                                        autocompleteItems: { trigger in
+                                            SegmentedAutocompleteItem.items(for: trigger, store: store, currentPath: path)
                                         }
-                                    },
-                                    onActiveStateChanged: { state in
-                                        if session.focusedProseID == blockID {
-                                            session.proseActiveState = state
-                                        }
-                                    },
-                                    onOpenLink: { target in
-                                        onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
-                                    },
-                                    onOpenTag: onOpenTag,
-                                    onPromoteLine: { title in
-                                        session.createCompanionPage(title: title, initialNote: nil, dueISODate: nil)
-                                    },
-                                    onSpawnChecklist: { before, itemTitle, after in
-                                        session.spawnChecklistFromProse(
-                                            blockIndex: blockIndex,
-                                            before: before,
-                                            initialTitle: itemTitle,
-                                            after: after
-                                        )
-                                    },
-                                    onInsertPhoto: onInsertPhoto,
-                                    onPasteImage: { image in
-                                        session.pasteImage(image, afterBlockIndex: blockIndex)
-                                    },
-                                    onDismissKeyboard: { session.dismissEditing() },
-                                    onBackspaceAtStart: {
-                                        session.handleProseBackspaceAtStart(blockIndex: blockIndex)
-                                    },
-                                    liveMarkers: session.markers(for: blockID),
-                                    liveHighlights: session.highlights(for: blockID),
-                                    requestedSourceOffset: session.focusedProseID == blockID ? session.proseFocusOffset : nil,
-                                    onSourceSelection: { selection in
-                                        guard session.focusedProseID == blockID, let span = session.sourceRange(for: blockID) else { return }
-                                        onSelectionChange(selection.map { ($0.lowerBound + span.location)..<($0.upperBound + span.location) })
-                                    },
-                                    autocompleteItems: { trigger in
-                                        SegmentedAutocompleteItem.items(for: trigger, store: store, currentPath: path)
-                                    }
-                                )
-                                .padding(.horizontal, 16)
-                                .id(blockID)
+                                    )
+                                    .padding(.horizontal, 16)
+                                    .id(blockID)
+                                } else {
+                                    MarkdownReadView(
+                                        markdown: text,
+                                        accentColor: accent,
+                                        workspaceRevisionTick: store.revisionTick,
+                                        liveMarkers: session.markers(for: blockID),
+                                        liveHighlights: session.highlights(for: blockID),
+                                        resolveLinkedEntry: { target in
+                                            store.index.checklistLinkedNote(target, from: path)
+                                        },
+                                        onOpenLink: { target in
+                                            onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
+                                        },
+                                        onOpenTag: onOpenTag
+                                    )
+                                    .padding(.horizontal, 20)
+                                    .id(blockID)
+                                }
 
                             case .checklist(let blockID, let items):
                                 SegmentedChecklistSection(
