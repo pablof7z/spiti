@@ -77,7 +77,7 @@ struct QuickOpenView: View {
                 onTogglePin: { togglePinOnSelectedItem() },
                 onCancel: onDismiss
             )
-            .frame(minHeight: 36)
+            .fixedSize(horizontal: false, vertical: true)
 
             if !query.isEmpty {
                 Button {
@@ -97,6 +97,7 @@ struct QuickOpenView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func resultsList(items: [QuickOpenItem], activeIndex: Int) -> some View {
@@ -130,8 +131,9 @@ struct QuickOpenView: View {
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.vertical, 8)
+                .padding(.vertical, 6)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onChange(of: activeIndex) { _, newIndex in
                 guard newIndex >= 0, newIndex < items.count else { return }
                 withAnimation(.easeOut(duration: 0.1)) {
@@ -288,8 +290,13 @@ private struct QuickOpenRowView: View {
             }
         }
         .padding(.horizontal, 12)
+        #if targetEnvironment(macCatalyst)
+        .padding(.vertical, 5)
+        .frame(minHeight: 36)
+        #else
         .padding(.vertical, 8)
         .frame(minHeight: 44)
+        #endif
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
@@ -413,6 +420,13 @@ private struct QuickOpenTextField: UIViewRepresentable {
             let end = uiView.endOfDocument
             uiView.selectedTextRange = uiView.textRange(from: end, to: end)
         }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: KeyCommandTextField, context: Context) -> CGSize? {
+        let width = proposal.width ?? uiView.intrinsicContentSize.width
+        let intrinsicHeight = uiView.sizeThatFits(CGSize(width: max(width, 1), height: .greatestFiniteMagnitude)).height
+        let height = max(28, ceil(intrinsicHeight))
+        return CGSize(width: width, height: height)
     }
 
     final class Coordinator: NSObject, UITextFieldDelegate {
