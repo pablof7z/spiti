@@ -17,15 +17,12 @@ struct OnboardingView: View {
                         Spacer(minLength: 24)
 
                         VStack(spacing: 14) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                    .fill(Color.accentColor)
-                                Image(systemName: "house.fill")
-                                    .font(.largeTitle.weight(.semibold))
-                                    .foregroundStyle(.white)
-                            }
-                            .frame(width: 76, height: 76)
-                            .accessibilityHidden(true)
+                            Image("AppLogo")
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: 76, height: 76)
+                                .accessibilityHidden(true)
 
                             VStack(spacing: 6) {
                                 Text("Spiti+")
