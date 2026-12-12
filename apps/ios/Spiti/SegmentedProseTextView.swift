@@ -304,6 +304,11 @@ struct SegmentedProseTextView: UIViewRepresentable {
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.parent = self
         uiView.isEditable = isEditable
+        if !isEditable && uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                uiView.resignFirstResponder()
+            }
+        }
         uiView.tintColor = accentUIColor
 
         let isActivelyEditing = uiView.isFirstResponder

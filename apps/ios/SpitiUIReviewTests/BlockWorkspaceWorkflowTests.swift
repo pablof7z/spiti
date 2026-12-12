@@ -77,7 +77,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertEqual(title.value as? String, "Household Home")
         let edit = app.buttons["note-edit-toggle"]
-        if edit.exists { edit.tap() }
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), app.debugDescription)
+        edit.tap()
         let configure = app.buttons["widget-configure-recent"]
         XCTAssertTrue(scrollToFind(configure, in: app, maxSwipes: 6), app.debugDescription)
         configure.tap()
@@ -98,6 +99,86 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertEqual(title.value as? String, "Household Home")
         XCTAssertTrue(scrollToFind(app.staticTexts["Recent plans"], in: app, maxSwipes: 6), app.debugDescription)
         capture("Saved widget after reopening the note", in: app)
+    }
+
+    @MainActor
+    func testReadOnlyDefaultChecklistEditingAndLockedByMetadata() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "checklist-quick-add"
+        app.launch()
+
+        let title = app.descendants(matching: .any)["segmented-note-title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(title.value as? String, "Household Home")
+
+        // 1. Opens in .reading mode with Edit toggle and non-editable title
+        let editToggle = app.buttons["note-edit-toggle"]
+        XCTAssertTrue(editToggle.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(editToggle.label, "Edit")
+        XCTAssertFalse(title.isEnabled)
+
+        // 2. Edit / Done toggle switches to .editing and back to .reading
+        editToggle.tap()
+        XCTAssertEqual(editToggle.label, "Done")
+        XCTAssertTrue(title.isEnabled)
+        editToggle.tap()
+        XCTAssertEqual(editToggle.label, "Edit")
+        XCTAssertFalse(title.isEnabled)
+
+        // 3. Todo item editing, Return-add, Return-on-empty dismiss, and toolbar [+] work in .reading mode without flipping to .editing
+        let addItem = app.buttons["new-note-button"]
+        XCTAssertTrue(addItem.waitForExistence(timeout: 5), app.debugDescription)
+        addItem.tap()
+        let todoField = app.textFields.matching(NSPredicate(format: "placeholderValue == %@ AND hasKeyboardFocus == true", "To-do")).firstMatch
+        XCTAssertTrue(todoField.waitForExistence(timeout: 5), app.debugDescription)
+        todoField.typeText("Buy umbrellas\n")
+        XCTAssertTrue(app.textFields.matching(NSPredicate(format: "value == %@", "Buy umbrellas")).firstMatch.waitForExistence(timeout: 5))
+        // Pressing Return on the newly spawned empty todo in .reading mode removes it and dismisses focus without creating prose
+        let emptyTodoAfterReturn = app.textFields.matching(NSPredicate(format: "placeholderValue == %@ AND hasKeyboardFocus == true", "To-do")).firstMatch
+        XCTAssertTrue(emptyTodoAfterReturn.waitForExistence(timeout: 5), app.debugDescription)
+        emptyTodoAfterReturn.typeText("\n")
+        XCTAssertTrue(emptyTodoAfterReturn.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(editToggle.label, "Edit")
+        capture("Read-only mode after editing checklist", in: app)
+
+        // Dismiss checklist keyboard if still visible on iOS
+        let doneButton = app.toolbars.buttons["Done"].firstMatch
+        if doneButton.exists && doneButton.isHittable {
+            doneButton.tap()
+        }
+
+        // 4. Locking records Locked by: Alex in summary bar, hides Edit / +, and disables checklist fields
+        let menu = app.buttons["note-actions"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let lockButton = app.buttons["Lock"].firstMatch
+        XCTAssertTrue(lockButton.waitForExistence(timeout: 5), app.debugDescription)
+        lockButton.tap()
+        _ = lockButton.waitForNonExistence(timeout: 3)
+
+        XCTAssertEqual(menu.value as? String, "Locked")
+        XCTAssertTrue(editToggle.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(addItem.waitForNonExistence(timeout: 5))
+        let umbrellasField = app.textFields.matching(NSPredicate(format: "value == %@", "Buy umbrellas")).firstMatch
+        XCTAssertTrue(umbrellasField.waitForExistence(timeout: 5))
+        XCTAssertFalse(umbrellasField.isEnabled)
+        let summary = app.descendants(matching: .any)["inline-properties-summary"].firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(summary.label.contains("Locked by: Alex"), "Expected Locked by: Alex in \(summary.label)")
+        capture("Locked note showing Locked by summary bar", in: app)
+
+        // 5. Unlocking removes Locked by and restores Edit / + and editable checklists
+        menu.tap()
+        let unlockButton = app.buttons["Unlock"].firstMatch
+        XCTAssertTrue(unlockButton.waitForExistence(timeout: 5))
+        unlockButton.tap()
+        _ = unlockButton.waitForNonExistence(timeout: 3)
+        XCTAssertTrue(editToggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(addItem.waitForExistence(timeout: 5))
+        XCTAssertTrue(umbrellasField.isEnabled)
+        XCTAssertTrue(summary.waitForNonExistence(timeout: 3))
     }
 
     @MainActor

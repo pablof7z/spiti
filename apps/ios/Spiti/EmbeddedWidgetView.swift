@@ -302,6 +302,7 @@ struct EmbeddedWidgetCardView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(onToggleTodo == nil)
             .accessibilityLabel("Complete \(row.item.displayText)")
             .accessibilityIdentifier("widget-todo-checkbox-\(row.id)")
 

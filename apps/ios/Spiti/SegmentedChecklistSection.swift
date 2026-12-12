@@ -8,8 +8,8 @@ struct SegmentedChecklistSection: View {
     let store: WorkspaceStore
     let parentPath: String
     let accent: Color
-    let isEditable: Bool
-    let allowsToggle: Bool
+    let allowsChecklistEditing: Bool
+    let allowsDocumentEditing: Bool
     let focusedItemID: UUID?
     let itemFocusTokens: [UUID: Int]
     @FocusState.Binding var activeField: SegmentedNoteEditor.ActiveField?
@@ -44,7 +44,7 @@ struct SegmentedChecklistSection: View {
     var body: some View {
         VStack(spacing: 4) {
             ForEach(items) { item in
-                let isFocused = focusedItemID == item.id && isEditable
+                let isFocused = focusedItemID == item.id && allowsChecklistEditing
                 let title = displayTitleForItem(item)
                 let due = dueDateForItem(item)
                 let assignedMember = assignedMemberForItem(item)
@@ -58,8 +58,8 @@ struct SegmentedChecklistSection: View {
                     rosterMembers: store.roster?.members ?? [],
                     preview: preview,
                     accent: accent,
-                    isEditable: isEditable,
-                    allowsToggle: allowsToggle,
+                    allowsChecklistEditing: allowsChecklistEditing,
+                    allowsDocumentEditing: allowsDocumentEditing,
                     isFocused: isFocused,
                     focusToken: itemFocusTokens[item.id] ?? 0,
                     activeField: $activeField,
@@ -87,25 +87,15 @@ struct SegmentedChecklistSection: View {
                     onOpenItemPage: { onOpenItemPage(item.id) }
                 )
                 .id(item.id)
-                .draggable(item.id.uuidString) {
-                    HStack(spacing: 10) {
-                        Image(systemName: item.isChecked ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(item.isChecked ? accent : .secondary)
-                        Text(title.isEmpty ? "Item" : title)
-                            .font(.body)
-                            .foregroundStyle(.primary)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .dropDestination(for: String.self) { dropped, _ in
-                    guard let raw = dropped.first, let draggedID = UUID(uuidString: raw) else { return false }
-                    onReorder(draggedID, item.id)
-                    return true
-                }
+                .modifier(ChecklistReorderModifier(
+                    item: item,
+                    title: title,
+                    accent: accent,
+                    isEnabled: allowsChecklistEditing,
+                    onReorder: onReorder
+                ))
                 .contextMenu {
-                    if isEditable || item.linkTarget != nil {
+                    if allowsChecklistEditing || item.linkTarget != nil {
                         Button {
                             onOpenItemPage(item.id)
                         } label: {
@@ -113,7 +103,7 @@ struct SegmentedChecklistSection: View {
                         }
                     }
 
-                    if allowsToggle {
+                    if allowsChecklistEditing {
                         Button {
                             onToggle(item.id)
                         } label: {
@@ -122,9 +112,7 @@ struct SegmentedChecklistSection: View {
                                 systemImage: item.isChecked ? "circle" : "checkmark.circle"
                             )
                         }
-                    }
 
-                    if isEditable {
                         Menu {
                             Button("Today") { onSetDueDate(item.id, Date()) }
                             Button("Tomorrow") {
@@ -176,6 +164,39 @@ struct SegmentedChecklistSection: View {
     }
 }
 
+private struct ChecklistReorderModifier: ViewModifier {
+    let item: SegmentedChecklistItem
+    let title: String
+    let accent: Color
+    let isEnabled: Bool
+    let onReorder: (UUID, UUID) -> Void
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content
+                .draggable(item.id.uuidString) {
+                    HStack(spacing: 10) {
+                        Image(systemName: item.isChecked ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(item.isChecked ? accent : .secondary)
+                        Text(title.isEmpty ? "Item" : title)
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .dropDestination(for: String.self) { dropped, _ in
+                    guard let raw = dropped.first, let draggedID = UUID(uuidString: raw) else { return false }
+                    onReorder(draggedID, item.id)
+                    return true
+                }
+        } else {
+            content
+        }
+    }
+}
+
 private struct SegmentedChecklistRow: View {
     let item: SegmentedChecklistItem
     let displayTitle: String
@@ -184,8 +205,8 @@ private struct SegmentedChecklistRow: View {
     let rosterMembers: [HouseholdMember]
     let preview: String?
     let accent: Color
-    let isEditable: Bool
-    let allowsToggle: Bool
+    let allowsChecklistEditing: Bool
+    let allowsDocumentEditing: Bool
     let isFocused: Bool
     let focusToken: Int
     @FocusState.Binding var activeField: SegmentedNoteEditor.ActiveField?
@@ -245,7 +266,7 @@ private struct SegmentedChecklistRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 4) {
-                SegmentedCircularCheckbox(isChecked: item.isChecked, tint: accent, isEnabled: allowsToggle, action: onToggle)
+                SegmentedCircularCheckbox(isChecked: item.isChecked, tint: accent, isEnabled: allowsChecklistEditing, action: onToggle)
                     .padding(.top, 2)
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -256,7 +277,8 @@ private struct SegmentedChecklistRow: View {
                         ),
                         placeholder: "To-do",
                         isChecked: item.isChecked,
-                        isEditable: isEditable,
+                        isEditable: allowsChecklistEditing,
+                        allowsDocumentEditing: allowsDocumentEditing,
                         focusToken: focusToken,
                         onBeginEditing: onFocus,
                         onReturn: onReturnKey,
@@ -269,6 +291,7 @@ private struct SegmentedChecklistRow: View {
                         onToolbarInsertPhoto: onToolbarInsertPhoto,
                         onToolbarDismiss: onToolbarDismiss
                     )
+                    .disabled(!allowsChecklistEditing)
                     .padding(.top, 10)
 
                     if let preview, !isFocused {
@@ -596,6 +619,7 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
     let placeholder: String
     let isChecked: Bool
     let isEditable: Bool
+    let allowsDocumentEditing: Bool
     let focusToken: Int
     let onBeginEditing: () -> Void
     let onReturn: () -> Void
@@ -622,6 +646,7 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
         tf.borderStyle = .none
         tf.backgroundColor = .clear
         tf.isEnabled = isEditable
+        tf.isUserInteractionEnabled = isEditable
         tf.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tf.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
         tf.onDeleteWhenEmpty = { [weak coord = context.coordinator] in
@@ -634,7 +659,7 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
             coord?.parent.onMoveFocus(1)
         }
         #if !targetEnvironment(macCatalyst)
-        tf.inputAccessoryView = context.coordinator.makeNativeKeyboardToolbar()
+        tf.inputAccessoryView = context.coordinator.makeNativeKeyboardToolbar(allowsDocumentEditing: allowsDocumentEditing)
         #endif
         context.coordinator.textField = tf
         context.coordinator.lastFocusToken = focusToken
@@ -654,6 +679,17 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
     func updateUIView(_ uiView: UITextField, context: Context) {
         context.coordinator.parent = self
         uiView.isEnabled = isEditable
+        uiView.isUserInteractionEnabled = isEditable
+        if !isEditable && uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                uiView.resignFirstResponder()
+            }
+        }
+        #if !targetEnvironment(macCatalyst)
+        if context.coordinator.lastAllowsDocumentEditing != allowsDocumentEditing {
+            context.coordinator.updateKeyboardToolbar(allowsDocumentEditing: allowsDocumentEditing)
+        }
+        #endif
         if !uiView.isFirstResponder && uiView.text != text {
             applyStyle(to: uiView)
         } else if context.coordinator.lastChecked != isChecked {
@@ -705,48 +741,28 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
         weak var textField: UITextField?
         var lastFocusToken: Int = 0
         var lastChecked: Bool = false
+        var lastAllowsDocumentEditing: Bool
+        weak var keyboardToolbar: UIToolbar?
 
         init(_ parent: ChecklistTitleTextField) {
             self.parent = parent
             self.lastChecked = parent.isChecked
+            self.lastAllowsDocumentEditing = parent.allowsDocumentEditing
         }
 
         #if !targetEnvironment(macCatalyst)
-        func makeNativeKeyboardToolbar() -> UIToolbar {
+        func makeNativeKeyboardToolbar(allowsDocumentEditing: Bool) -> UIToolbar {
             let toolbar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 390, height: 44))
             toolbar.sizeToFit()
+            self.keyboardToolbar = toolbar
+            updateKeyboardToolbar(allowsDocumentEditing: allowsDocumentEditing)
+            return toolbar
+        }
 
-            let headingMenu = UIMenu(title: "", children: [
-                UIAction(title: "Heading 1") { [weak self] _ in self?.parent.onToolbarHeading(.h1) },
-                UIAction(title: "Heading 2") { [weak self] _ in self?.parent.onToolbarHeading(.h2) },
-                UIAction(title: "Heading 3") { [weak self] _ in self?.parent.onToolbarHeading(.h3) },
-                UIAction(title: "Body") { [weak self] _ in self?.parent.onToolbarHeading(.body) }
-            ])
-            let aaButton = UIBarButtonItem(title: "Aa", menu: headingMenu)
-            let checklistButton = UIBarButtonItem(
-                image: UIImage(systemName: "checklist.checked"),
-                style: .plain,
-                target: self,
-                action: #selector(toolbarToggleChecklist)
-            )
-            let bulletButton = UIBarButtonItem(
-                image: UIImage(systemName: "list.bullet"),
-                style: .plain,
-                target: self,
-                action: #selector(toolbarToggleBullet)
-            )
-            let pageButton = UIBarButtonItem(
-                image: UIImage(systemName: "doc.badge.plus"),
-                style: .plain,
-                target: self,
-                action: #selector(toolbarCreatePage)
-            )
-            let photoButton = UIBarButtonItem(
-                image: UIImage(systemName: "photo"),
-                style: .plain,
-                target: self,
-                action: #selector(toolbarInsertPhoto)
-            )
+        func updateKeyboardToolbar(allowsDocumentEditing: Bool) {
+            lastAllowsDocumentEditing = allowsDocumentEditing
+            guard let toolbar = keyboardToolbar else { return }
+
             let spacer = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
             let doneButton = UIBarButtonItem(
                 barButtonSystemItem: .done,
@@ -754,8 +770,51 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
                 action: #selector(toolbarDismiss)
             )
 
-            toolbar.items = [aaButton, checklistButton, bulletButton, pageButton, photoButton, spacer, doneButton]
-            return toolbar
+            if allowsDocumentEditing {
+                let headingMenu = UIMenu(title: "", children: [
+                    UIAction(title: "Heading 1") { [weak self] _ in self?.parent.onToolbarHeading(.h1) },
+                    UIAction(title: "Heading 2") { [weak self] _ in self?.parent.onToolbarHeading(.h2) },
+                    UIAction(title: "Heading 3") { [weak self] _ in self?.parent.onToolbarHeading(.h3) },
+                    UIAction(title: "Body") { [weak self] _ in self?.parent.onToolbarHeading(.body) }
+                ])
+                let aaButton = UIBarButtonItem(title: "Aa", menu: headingMenu)
+                aaButton.accessibilityLabel = "Text Style"
+                let checklistButton = UIBarButtonItem(
+                    image: UIImage(systemName: "checklist.checked"),
+                    style: .plain,
+                    target: self,
+                    action: #selector(toolbarToggleChecklist)
+                )
+                checklistButton.accessibilityLabel = "Checklist"
+                let bulletButton = UIBarButtonItem(
+                    image: UIImage(systemName: "list.bullet"),
+                    style: .plain,
+                    target: self,
+                    action: #selector(toolbarToggleBullet)
+                )
+                bulletButton.accessibilityLabel = "Bullet List"
+                let pageButton = UIBarButtonItem(
+                    image: UIImage(systemName: "doc.badge.plus"),
+                    style: .plain,
+                    target: self,
+                    action: #selector(toolbarCreatePage)
+                )
+                pageButton.accessibilityLabel = "Create Page"
+                let photoButton = UIBarButtonItem(
+                    image: UIImage(systemName: "photo"),
+                    style: .plain,
+                    target: self,
+                    action: #selector(toolbarInsertPhoto)
+                )
+                photoButton.accessibilityLabel = "Insert Photo"
+                toolbar.items = [aaButton, checklistButton, bulletButton, pageButton, photoButton, spacer, doneButton]
+            } else {
+                toolbar.items = [spacer, doneButton]
+            }
+
+            if textField?.isFirstResponder == true {
+                textField?.reloadInputViews()
+            }
         }
 
         @objc private func toolbarToggleChecklist() {

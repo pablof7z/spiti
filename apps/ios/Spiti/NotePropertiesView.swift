@@ -94,6 +94,9 @@ enum NotePropertiesView {
 
     static func summaryItems(for document: NoteDocument, roster: HouseholdRoster?) -> [String] {
         var items: [String] = []
+        if document.isLocked, let lockedBy = document.lockedBy {
+            items.append("Locked by: \(personLabel(lockedBy, roster: roster))")
+        }
         if let createdBy = document.createdBy {
             items.append("Created by: \(personLabel(createdBy, roster: roster))")
         }
@@ -238,6 +241,8 @@ struct InlinePropertiesSummaryBar: View {
             if !summaryText.isEmpty {
                 if isReadOnly {
                     summaryLabel(summaryText)
+                        .accessibilityLabel("Properties: \(summaryText)")
+                        .accessibilityIdentifier("inline-properties-summary")
                 } else {
                     Button(action: onTap) {
                         summaryLabel(summaryText)
@@ -368,6 +373,7 @@ struct InlinePropertiesPanel: View {
     }
 
     private enum DisplayRow: Identifiable {
+        case lockedBy(String)
         case due
         case date
         case dateRange
@@ -376,6 +382,7 @@ struct InlinePropertiesPanel: View {
 
         var id: String {
             switch self {
+            case .lockedBy: return "builtin-locked-by"
             case .due: return "builtin-due"
             case .date: return "builtin-date"
             case .dateRange: return "builtin-date-range"
@@ -518,6 +525,9 @@ struct InlinePropertiesPanel: View {
 
     private func orderedRows(for document: NoteDocument) -> [DisplayRow] {
         var result: [DisplayRow] = []
+        if document.isLocked, let lockedBy = document.lockedBy {
+            result.append(.lockedBy(lockedBy))
+        }
         let custom = document.customProperties
 
         if isContact {
@@ -573,6 +583,19 @@ struct InlinePropertiesPanel: View {
     @ViewBuilder
     private func rowView(for row: DisplayRow, document: NoteDocument) -> some View {
         switch row {
+        case .lockedBy(let memberReference):
+            let label = NotePropertiesView.personLabel(memberReference, roster: roster)
+            propertyRowLayout(
+                key: propertyKeyLabel(title: "Locked by"),
+                value: Text(label)
+                    .font(.subheadline)
+                    .foregroundStyle(Color(.label))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading),
+                trailing: nil
+            )
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("property-locked-by")
         case .due:
             dueRow(document)
         case .date:

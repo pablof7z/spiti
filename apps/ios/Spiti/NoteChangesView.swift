@@ -581,6 +581,9 @@ struct NoteChangeDetailView: View {
         }
         if doc.isLocked {
             items.append(NoteDocument.Property(key: "Locked", value: "Yes"))
+            if let lockedBy = doc.lockedBy {
+                items.append(NoteDocument.Property(key: "Locked by", value: HouseholdMember.fallbackName(for: lockedBy)))
+            }
         }
         items.append(contentsOf: doc.customProperties)
         return items

@@ -442,6 +442,7 @@ struct WorkspaceSplitView: View {
                     onJumpToHierarchy: handleJumpToHierarchy,
                     onOpenTagSearch: { tag in onShowSearch(tag, false) },
                     onDraftCommitted: { createdPath in
+                        pendingAutoFocusPath = createdPath
                         onSelectHistoryTarget(.note(path: createdPath))
                     }
                 )

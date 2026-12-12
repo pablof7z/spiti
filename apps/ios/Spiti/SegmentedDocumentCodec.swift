@@ -179,6 +179,21 @@ enum SegmentedDocumentCodec {
         return SegmentedDocument(title: title, hasLeadingTitle: hasLeadingTitle, blocks: reconciledBlocks, blockRanges: blockRanges)
     }
 
+    /// Returns true if the given UTF-16 selection falls within a checklist block in the body.
+    static func isChecklistSelection(_ selection: NSRange, in body: String) -> Bool {
+        let doc = parse(body)
+        return doc.blockRanges.indices.contains { index in
+            let range = doc.blockRanges[index]
+            guard selection.location >= range.location && selection.location <= NSMaxRange(range) else {
+                return false
+            }
+            if case .checklist = doc.blocks[index] {
+                return true
+            }
+            return false
+        }
+    }
+
     /// Projects local changes onto the source spans owned by the previous canvas.
     static func applyingChanges(
         from previous: SegmentedDocument,

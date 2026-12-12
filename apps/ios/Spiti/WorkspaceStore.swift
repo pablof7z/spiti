@@ -203,6 +203,14 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
+    var currentMemberReference: String? {
+        if let roster, let current = roster.currentMember {
+            return current.reference(in: roster)
+        }
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     var index: WorkspaceIndex {
         if cachedIndexTick != revisionTick {
             cachedIndex = indexPages.build(
@@ -1017,6 +1025,7 @@ final class WorkspaceStore: ObservableObject {
         guard let path = notePath(rawPath), exists(path) || failedDrafts[path] != nil else { return nil }
         let source = text(for: path)
         let doc = NoteDocument(source)
+        guard !doc.isLocked else { return nil }
         let blocks = MarkdownBlocks.parse(doc.body)
         let expectedCurrentChecked = !targetChecked
 

@@ -449,4 +449,202 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertNil(SegmentedAutocompleteTrigger.detect(in: "##", caretLocation: 2))
         XCTAssertNil(SegmentedAutocompleteTrigger.detect(in: "test@example.com", caretLocation: 16))
     }
+
+    // MARK: - Spec 027: Interaction Modes & Read-Only Todo Editing
+
+    func testEditorInteractionModeCapabilities() {
+        XCTAssertFalse(EditorInteractionMode.locked.allowsDocumentEditing)
+        XCTAssertFalse(EditorInteractionMode.locked.allowsChecklistEditing)
+        XCTAssertFalse(EditorInteractionMode.locked.allowsMetadataEditing)
+        XCTAssertFalse(EditorInteractionMode.locked.allowsWidgetEditing)
+
+        XCTAssertFalse(EditorInteractionMode.reading.allowsDocumentEditing)
+        XCTAssertTrue(EditorInteractionMode.reading.allowsChecklistEditing)
+        XCTAssertFalse(EditorInteractionMode.reading.allowsMetadataEditing)
+        XCTAssertFalse(EditorInteractionMode.reading.allowsWidgetEditing)
+
+        XCTAssertTrue(EditorInteractionMode.editing.allowsDocumentEditing)
+        XCTAssertTrue(EditorInteractionMode.editing.allowsChecklistEditing)
+        XCTAssertTrue(EditorInteractionMode.editing.allowsMetadataEditing)
+        XCTAssertTrue(EditorInteractionMode.editing.allowsWidgetEditing)
+    }
+
+    func testReadingModeBlocksDocumentEditsAndAllowsFullChecklistMutations() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-reading-todo-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.setDisplayName("Alex")
+        try store.notes?.createGroup(name: "Household", displayName: "Alex", localFixture: true)
+        try store.reload()
+
+        let initialBody = "# Errands\n\nIntro prose\n\n- [ ] Milk\n- [ ] Bread\n"
+        store.edit("errands.md", text: initialBody)
+
+        let session = SegmentedEditorSession()
+        var currentBody = initialBody
+        var editCount = 0
+        var dismissCount = 0
+        var requestedFields: [SegmentedNoteEditor.ActiveField?] = []
+
+        session.store = store
+        session.path = "errands.md"
+        session.interactionMode = .reading
+        session.onEdit = { original, updated in
+            guard original == currentBody else { return false }
+            currentBody = updated
+            store.edit("errands.md", text: updated)
+            editCount += 1
+            return true
+        }
+        session.onDismissKeyboard = { dismissCount += 1 }
+        session.onRequestActiveField = { requestedFields.append($0) }
+        session.loadFromBody(initialBody)
+
+        // 1. Prose & title mutations are blocked in .reading mode
+        let proseID = try XCTUnwrap(session.parsed.blocks.first(where: { if case .prose = $0 { return true }; return false })?.id)
+        session.updateTitle("Renamed")
+        session.updateProse(blockID: proseID, text: "Modified prose")
+        session.applyHeading(.h1)
+        session.toggleChecklistMode()
+        session.insertExternalSnippet("Added paragraph")
+        session.handleBottomCanvasTap()
+        XCTAssertFalse(session.handleProseBackspaceAtStart(blockIndex: 0))
+        XCTAssertEqual(editCount, 0)
+        XCTAssertEqual(currentBody, initialBody)
+
+        func checklistState() throws -> (index: Int, items: [SegmentedChecklistItem]) {
+            let idx = try XCTUnwrap(session.parsed.blocks.firstIndex { if case .checklist = $0 { return true }; return false })
+            guard case .checklist(_, let items) = session.parsed.blocks[idx] else {
+                XCTFail("Missing checklist")
+                return (idx, [])
+            }
+            return (idx, items)
+        }
+
+        // 2. Checklist mutations work in .reading mode: update text, add via Return, delete empty via Return without prose breakout
+        var state = try checklistState()
+        let breadID = state.items[1].id
+
+        session.updateItemTitle(blockIndex: state.index, itemID: breadID, newTitle: "Sourdough")
+        XCTAssertTrue(currentBody.contains("- [ ] Sourdough"))
+
+        session.handleChecklistReturn(blockIndex: state.index, itemID: breadID)
+        state = try checklistState()
+        XCTAssertEqual(state.items.count, 3)
+        let newEmptyID = state.items[2].id
+        XCTAssertEqual(session.focusedItemID, newEmptyID)
+
+        // Pressing Return on an empty item in .reading mode removes it and dismisses focus without creating prose
+        session.handleChecklistReturn(blockIndex: state.index, itemID: newEmptyID)
+        XCTAssertEqual(dismissCount, 1)
+        XCTAssertNil(session.focusedItemID)
+        XCTAssertEqual(currentBody, "# Errands\n\nIntro prose\n\n- [ ] Milk\n- [ ] Sourdough\n")
+
+        // 3. Append via +, indent, reorder, toggle, due date, @mention, quick note, and delete in .reading mode
+        state = try checklistState()
+        session.appendNewItem(blockIndex: state.index)
+        state = try checklistState()
+        XCTAssertEqual(state.items.count, 3)
+        let appendedID = state.items[2].id
+        session.updateItemTitle(blockIndex: state.index, itemID: appendedID, newTitle: "Butter")
+        session.indentItem(blockIndex: state.index, itemID: appendedID, delta: 1)
+        XCTAssertTrue(currentBody.contains("  - [ ] Butter"))
+
+        // Reorder Milk below Sourdough (+ Butter branch)
+        let milkID = state.items[0].id
+        session.reorderItem(blockIndex: state.index, draggedID: milkID, targetID: breadID)
+        state = try checklistState()
+        XCTAssertEqual(state.items.map(\.title), ["Sourdough", "Butter", "Milk"])
+
+        // Quick note + due date + @mention assignment work in .reading mode
+        let sourdoughID = state.items[0].id
+        session.activateChecklistFocus(itemID: sourdoughID)
+        session.quickNoteDraft = "Bakery on corner"
+        session.commitQuickNoteIfNeeded()
+        currentBody = NoteDocument(store.text(for: "errands.md")).body
+        state = try checklistState()
+        let sourdoughChild = try XCTUnwrap(session.resolvedChildPath(for: try XCTUnwrap(state.items.first(where: { $0.id == sourdoughID }))))
+        XCTAssertTrue(store.text(for: sourdoughChild).contains("Bakery on corner"))
+
+        let dueDate = try XCTUnwrap(NoteDocument.parseISODate("2026-12-20"))
+        session.setDueDate(blockIndex: state.index, itemID: sourdoughID, date: dueDate)
+        XCTAssertEqual(NoteDocument(store.text(for: sourdoughChild)).dueDateString, "2026-12-20")
+
+        let currentMember = try XCTUnwrap(store.roster?.currentMember)
+        session.updateItemTitle(blockIndex: state.index, itemID: sourdoughID, newTitle: "Sourdough @Alex")
+        session.assignMentionedMember(currentMember, blockIndex: state.index, itemID: sourdoughID)
+        currentBody = NoteDocument(store.text(for: "errands.md")).body
+        XCTAssertNotNil(NoteDocument(store.text(for: sourdoughChild)).assignedTo)
+        XCTAssertEqual(NoteDocument(store.text(for: sourdoughChild)).body.components(separatedBy: "\n").first, "# Sourdough")
+
+        // Toggle item in .reading mode
+        state = try checklistState()
+        let toggleTargetID = state.items.last!.id
+        session.toggleItem(blockIndex: state.index, itemID: toggleTargetID)
+        XCTAssertTrue(currentBody.contains("- [x] Milk"))
+
+        // Move focus past start/end of checklist in .reading mode does not enter prose
+        state = try checklistState()
+        session.activateChecklistFocus(itemID: state.items[0].id)
+        session.moveChecklistFocus(blockIndex: state.index, itemID: state.items[0].id, delta: -1)
+        XCTAssertNil(session.focusedProseID)
+        XCTAssertNotEqual(requestedFields.last ?? nil, .title)
+
+        // Backspace on empty first checklist item in .reading mode removes it and dismisses focus instead of focusing prose
+        session.updateItemTitle(blockIndex: state.index, itemID: state.items[1].id, newTitle: "")
+        session.deleteItem(blockIndex: state.index, itemID: state.items[0].id)
+        state = try checklistState()
+        let firstEmptyID = state.items[0].id
+        let dismissBefore = dismissCount
+        session.handleChecklistBackspaceWhenEmpty(blockIndex: state.index, itemID: firstEmptyID)
+        XCTAssertEqual(dismissCount, dismissBefore + 1)
+        XCTAssertNil(session.focusedProseID)
+        XCTAssertFalse(currentBody.contains("Butter"))
+    }
+
+    func testLockedModeBlocksAllChecklistAndDocumentMutations() throws {
+        let initialBody = "# Locked List\n\n- [ ] Task A\n- [ ] Task B\n"
+        let session = SegmentedEditorSession()
+        var currentBody = initialBody
+        var editCount = 0
+
+        session.interactionMode = .locked
+        session.onEdit = { _, updated in
+            currentBody = updated
+            editCount += 1
+            return true
+        }
+        session.loadFromBody(initialBody)
+
+        let checklistIdx = 0
+        guard case .checklist(_, let items) = session.parsed.blocks[checklistIdx] else { return XCTFail("Missing checklist") }
+        let firstID = items[0].id
+        let secondID = items[1].id
+
+        session.updateTitle("New")
+        session.toggleItem(blockIndex: checklistIdx, itemID: firstID)
+        session.updateItemTitle(blockIndex: checklistIdx, itemID: firstID, newTitle: "Changed")
+        session.handleChecklistReturn(blockIndex: checklistIdx, itemID: firstID)
+        session.appendNewItem(blockIndex: checklistIdx)
+        session.indentItem(blockIndex: checklistIdx, itemID: firstID, delta: 1)
+        session.reorderItem(blockIndex: checklistIdx, draggedID: firstID, targetID: secondID)
+        session.deleteItem(blockIndex: checklistIdx, itemID: firstID)
+        session.handleChecklistBackspaceWhenEmpty(blockIndex: checklistIdx, itemID: firstID)
+        session.handleBottomCanvasTap()
+
+        XCTAssertEqual(editCount, 0)
+        XCTAssertEqual(currentBody, initialBody)
+    }
+
+    func testChecklistSelectionDetectionDistinguishesChecklistAndBulletLists() {
+        let checklistAppend = NoteMarkdown.appendItems([""], toLastListIn: "# List\n\n- [ ] One", defaultKind: .bullet)
+        XCTAssertTrue(SegmentedDocumentCodec.isChecklistSelection(checklistAppend.selection, in: checklistAppend.markdown))
+
+        let bulletAppend = NoteMarkdown.appendItems([""], toLastListIn: "# Notes\n\n- Bullet", defaultKind: .bullet)
+        XCTAssertFalse(SegmentedDocumentCodec.isChecklistSelection(bulletAppend.selection, in: bulletAppend.markdown))
+
+        let plainAppend = NoteMarkdown.appendItems([""], toLastListIn: "# Notes\n\nPlain text", defaultKind: .bullet)
+        XCTAssertFalse(SegmentedDocumentCodec.isChecklistSelection(plainAppend.selection, in: plainAppend.markdown))
+    }
 }

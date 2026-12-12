@@ -6,11 +6,10 @@ enum EditorInteractionMode: Equatable {
     case reading
     case editing
 
-    var allowsTextEditing: Bool { self == .editing }
-    var allowsChecklistToggle: Bool { self != .locked }
-    var allowsReordering: Bool { self == .editing }
+    var allowsDocumentEditing: Bool { self == .editing }
+    var allowsChecklistEditing: Bool { self != .locked }
+    var allowsMetadataEditing: Bool { self == .editing }
     var allowsWidgetEditing: Bool { self == .editing }
-    var allowsMetadataEditing: Bool { self != .locked }
 }
 
 struct SegmentedNoteEditor: View {
@@ -69,8 +68,8 @@ struct SegmentedNoteEditor: View {
         case quickNote(UUID)
     }
 
-    private var isEditable: Bool {
-        interactionMode.allowsTextEditing
+    private var allowsDocumentEditing: Bool {
+        interactionMode.allowsDocumentEditing
     }
 
     private var accent: Color {
@@ -104,15 +103,15 @@ struct SegmentedNoteEditor: View {
                         HStack(alignment: .center, spacing: 10) {
                             if let pageIcon, !pageIcon.isEmpty {
                                 Button {
-                                    if isEditable { onTapIcon() }
+                                    if interactionMode.allowsMetadataEditing { onTapIcon() }
                                 } label: {
                                     Text(pageIcon)
                                         .font(.system(size: 30))
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(!isEditable)
+                                .disabled(!interactionMode.allowsMetadataEditing)
                                 .accessibilityLabel("Change page icon")
-                            } else if showsProperties && isEditable {
+                            } else if showsProperties && interactionMode.allowsMetadataEditing {
                                 Button {
                                     onTapIcon()
                                 } label: {
@@ -136,7 +135,7 @@ struct SegmentedNoteEditor: View {
                             ), axis: .vertical)
                                 .font(.system(.largeTitle, design: .default, weight: .bold))
                                 .foregroundStyle(.primary)
-                                .disabled(!isEditable)
+                                .disabled(!allowsDocumentEditing)
                                 .focused($activeField, equals: .title)
                                 .accessibilityIdentifier("segmented-note-title")
                         }
@@ -150,7 +149,7 @@ struct SegmentedNoteEditor: View {
                                     source: propertiesSource,
                                     roster: roster,
                                     isContact: isContact,
-                                    isReadOnly: !isEditable,
+                                    isReadOnly: !interactionMode.allowsMetadataEditing,
                                     workspacePropertyKeys: workspacePropertyKeys,
                                     onChange: onPropertyChange,
                                     onHide: onHideProperties
@@ -161,7 +160,7 @@ struct SegmentedNoteEditor: View {
                                 InlinePropertiesSummaryBar(
                                     source: propertiesSource,
                                     roster: roster,
-                                    isReadOnly: !isEditable,
+                                    isReadOnly: !interactionMode.allowsMetadataEditing,
                                     onTap: onShowProperties
                                 )
                                 .padding(.horizontal, 20)
@@ -191,7 +190,7 @@ struct SegmentedNoteEditor: View {
                                             if session.focusedProseID == blockID { session.proseAction = newAction }
                                         }
                                     ),
-                                    isEditable: isEditable,
+                                    isEditable: allowsDocumentEditing,
                                     accentUIColor: UIColor(accent),
                                     requestFocusToken: session.proseFocusTokens[blockID] ?? 0,
                                     workspaceRevisionTick: store.revisionTick,
@@ -270,8 +269,8 @@ struct SegmentedNoteEditor: View {
                                     store: store,
                                     parentPath: path,
                                     accent: accent,
-                                    isEditable: isEditable,
-                                    allowsToggle: interactionMode.allowsChecklistToggle,
+                                    allowsChecklistEditing: interactionMode.allowsChecklistEditing,
+                                    allowsDocumentEditing: allowsDocumentEditing,
                                     focusedItemID: session.focusedItemID,
                                     itemFocusTokens: session.itemFocusTokens,
                                     activeField: $activeField,
@@ -318,9 +317,9 @@ struct SegmentedNoteEditor: View {
                                     block: widgetBlock,
                                     content: widgetContentProvider(widgetBlock, session.hasPinnedWidget),
                                     onSelectEntry: onOpenWidgetEntry,
-                                    onToggleTodo: isEditable ? onToggleWidgetTodo : nil,
-                                    onConfigure: isEditable ? { onConfigureWidget(widgetBlock) } : nil,
-                                    onEditSource: isEditable ? { onEditWidgetSource(widgetBlock, rawFence) } : nil
+                                    onToggleTodo: interactionMode.allowsChecklistEditing ? onToggleWidgetTodo : nil,
+                                    onConfigure: interactionMode.allowsWidgetEditing ? { onConfigureWidget(widgetBlock) } : nil,
+                                    onEditSource: interactionMode.allowsWidgetEditing ? { onEditWidgetSource(widgetBlock, rawFence) } : nil
                                 )
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 4)
@@ -368,9 +367,7 @@ struct SegmentedNoteEditor: View {
                             .frame(maxWidth: .infinity, minHeight: max(360, geo.size.height * 0.65))
                             .contentShape(Rectangle())
                             .onTapGesture {
-                                if isEditable {
-                                    session.handleBottomCanvasTap()
-                                }
+                                session.handleBottomCanvasTap()
                             }
                     }
                     .frame(maxWidth: 760, minHeight: geo.size.height, alignment: .topLeading)
@@ -379,7 +376,7 @@ struct SegmentedNoteEditor: View {
                 .scrollDismissesKeyboard(.interactively)
                 .background(Color(uiColor: .systemBackground))
                 .onChange(of: focusLastItemTrigger) { _, newVal in
-                    guard newVal != lastFocusLastItemTrigger, isEditable else { return }
+                    guard newVal != lastFocusLastItemTrigger, interactionMode.allowsChecklistEditing else { return }
                     lastFocusLastItemTrigger = newVal
                     if session.persistedBody != bodyText {
                         session.loadFromBody(bodyText)
@@ -387,7 +384,9 @@ struct SegmentedNoteEditor: View {
                     session.focusPendingSelection(pendingSelectionRange, proxy: proxy)
                 }
                 .onChange(of: focusEditorTrigger) { _, _ in
-                    guard isEditable else { return }
+                    guard allowsDocumentEditing else { return }
+                    session.commitQuickNoteIfNeeded()
+                    session.pruneEmptyChecklistItems(keeping: nil)
                     if let firstProse = session.parsed.blocks.first(where: { if case .prose = $0 { return true }; return false }) {
                         session.focusProseBlock(firstProse.id)
                     } else {
@@ -432,15 +431,22 @@ struct SegmentedNoteEditor: View {
         #endif
         .toolbar {
             #if targetEnvironment(macCatalyst)
-            if isEditable {
+            if allowsDocumentEditing {
                 ToolbarItemGroup(placement: .secondaryAction) {
                     editingToolbarControls
                 }
             }
             #else
             ToolbarItemGroup(placement: .keyboard) {
-                if isEditable {
+                if allowsDocumentEditing {
                     editingToolbarControls
+                    Spacer()
+                    Button("Done") {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        session.dismissEditing()
+                    }
+                    .fontWeight(.semibold)
+                } else if interactionMode.allowsChecklistEditing {
                     Spacer()
                     Button("Done") {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -457,10 +463,15 @@ struct SegmentedNoteEditor: View {
             lastInsertToken = pendingInsertToken
             lastFocusTitleTrigger = focusTitleTrigger
             lastFocusLastItemTrigger = focusLastItemTrigger
-            if autoFocus && isEditable {
+            if autoFocus && allowsDocumentEditing && session.parsed.blocks.isEmpty {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                     activeField = .title
                 }
+            }
+        }
+        .onChange(of: interactionMode) { oldMode, newMode in
+            if newMode == .locked || (oldMode == .editing && newMode == .reading) {
+                session.dismissEditing()
             }
         }
         .onDisappear {
@@ -481,7 +492,7 @@ struct SegmentedNoteEditor: View {
             }
         }
         .onChange(of: focusTitleTrigger) { _, newVal in
-            guard newVal != lastFocusTitleTrigger, isEditable else { return }
+            guard newVal != lastFocusTitleTrigger, allowsDocumentEditing else { return }
             lastFocusTitleTrigger = newVal
             activeField = .title
         }

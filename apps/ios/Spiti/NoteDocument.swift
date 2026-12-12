@@ -245,7 +245,7 @@ struct NoteDocument {
         }
 
         static func isReserved(_ key: String) -> Bool {
-            PersonField.contains(key: key) || ["due", "date", "date-range", "icon", "pinned", "lock"].contains(NoteDocument.normalizedKey(key))
+            PersonField.contains(key: key) || ["due", "date", "date-range", "icon", "pinned", "lock", "locked by"].contains(NoteDocument.normalizedKey(key))
         }
     }
 
@@ -421,6 +421,8 @@ struct NoteDocument {
             switch row.id {
             case "due", "pinned", "lock":
                 return false
+            case "locked by":
+                return lockedBy == nil
             case "date":
                 return calendarDateString == nil
             case "date-range":
@@ -447,6 +449,23 @@ struct NoteDocument {
     var isLocked: Bool {
         guard let row = rows.first(where: { $0.id == "lock" }) else { return false }
         return (row.value ?? Self.extractRawValue(from: row.line.text))?.lowercased() == "true"
+    }
+
+    var lockedBy: String? {
+        guard let row = rows.first(where: { $0.id == "locked by" }) else { return nil }
+        if let value = row.value {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        guard let raw = Self.extractRawValue(from: row.line.text) else { return nil }
+        let unquoted: String
+        if raw.count >= 2 && ((raw.first == "\"" && raw.last == "\"") || (raw.first == "'" && raw.last == "'")) {
+            unquoted = String(raw.dropFirst().dropLast())
+        } else {
+            unquoted = raw
+        }
+        let trimmed = unquoted.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     var noteType: String? {
@@ -498,10 +517,33 @@ struct NoteDocument {
                                              replacingKey: previous)
     }
 
-    func settingLocked(_ locked: Bool) throws -> String {
-        let previous = rows.first { $0.id == "lock" }?.key
-        return try changingRawScalarProperty(key: previous ?? "lock", rawValue: locked ? "true" : "false",
-                                             replacingKey: previous)
+    func settingLocked(_ locked: Bool, by memberReference: String? = nil) throws -> String {
+        let previousLockKey = rows.first { $0.id == "lock" }?.key
+        let afterLock = try changingRawScalarProperty(
+            key: previousLockKey ?? "lock",
+            rawValue: locked ? "true" : "false",
+            replacingKey: previousLockKey
+        )
+        let doc = NoteDocument(afterLock)
+        let previousLockedBy = doc.rows.first { $0.id == "locked by" }
+        let previousLockedByKey = previousLockedBy?.key
+        guard locked else {
+            guard let previousLockedByKey else { return afterLock }
+            return try doc.changingRawScalarProperty(key: previousLockedByKey, rawValue: nil, replacingKey: previousLockedByKey)
+        }
+        guard let trimmedRef = memberReference?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmedRef.isEmpty else {
+            return afterLock
+        }
+        let targetKey = previousLockedByKey ?? "locked by"
+        if Self.parseValue(trimmedRef) == trimmedRef {
+            return try doc.changingRawScalarProperty(key: targetKey, rawValue: trimmedRef, replacingKey: previousLockedByKey)
+        }
+        if let previousLockedBy, previousLockedBy.value == nil {
+            let cleared = try doc.changingRawScalarProperty(key: targetKey, rawValue: nil, replacingKey: previousLockedByKey)
+            return try NoteDocument(cleared).changingProperty(key: targetKey, value: trimmedRef, replacingKey: nil)
+        }
+        return try doc.changingProperty(key: targetKey, value: trimmedRef, replacingKey: previousLockedByKey)
     }
 
     /// Frontmatter `due: YYYY-MM-DD` (supports both unquoted `2026-12-10` and quoted `"2026-12-10"`).

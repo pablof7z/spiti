@@ -631,6 +631,11 @@ struct WorkspaceRootView: View {
     }
 
     private func navigateSidebar(to target: WorkspaceSidebarSelection) {
+        if case .note(let path) = target, path == pendingAutoFocusPath {
+            // Preserve auto-focus when promoting a newly committed draft to its file path.
+        } else {
+            pendingAutoFocusPath = nil
+        }
         sidebarSelection = target
     }
 
@@ -649,6 +654,7 @@ struct WorkspaceRootView: View {
 
     private func goBackInSidebar() {
         guard sidebarHistoryIndex > 0 else { return }
+        pendingAutoFocusPath = nil
         isNavigatingSidebarHistory = true
         sidebarHistoryIndex -= 1
         sidebarSelection = sidebarHistory[sidebarHistoryIndex]
@@ -657,6 +663,7 @@ struct WorkspaceRootView: View {
 
     private func goForwardInSidebar() {
         guard sidebarHistoryIndex < sidebarHistory.count - 1 else { return }
+        pendingAutoFocusPath = nil
         isNavigatingSidebarHistory = true
         sidebarHistoryIndex += 1
         sidebarSelection = sidebarHistory[sidebarHistoryIndex]
@@ -840,7 +847,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var focusEditorTrigger = 0
     @State private var pendingSelectionToken = 0
     @State private var pendingSelectionRange: NSRange?
-    @State private var isEditingOnCompact: Bool
+    @State private var isEditing: Bool
     @State private var reconciledUnlinkedPath: String?
     @State private var isEditorFocused = false
     @State private var showsProperties = false
@@ -911,15 +918,7 @@ struct WorkspaceDocumentScreen: View {
         _activePath = State(initialValue: isUnwrittenSubNote ? nil : path)
         _draftBody = State(initialValue: pendingSubNote?.initialBody ?? "")
         _showsProperties = State(initialValue: path.map { NoteDocument(store.text(for: $0)).isContact } ?? false)
-        _isEditingOnCompact = State(initialValue: autoFocus || path == nil || pendingSubNote != nil)
-    }
-
-    private var requiresExplicitEditMode: Bool {
-        #if targetEnvironment(macCatalyst)
-        false
-        #else
-        UIDevice.current.userInterfaceIdiom == .phone
-        #endif
+        _isEditing = State(initialValue: autoFocus || path == nil || isUnwrittenSubNote)
     }
 
     private var canCapturePhotoWithCamera: Bool {
@@ -1020,7 +1019,7 @@ struct WorkspaceDocumentScreen: View {
         }()
         let interactionMode: EditorInteractionMode = {
             if isLocked { return .locked }
-            if !requiresExplicitEditMode || isEditingOnCompact || isDraft {
+            if isEditing || isDraft {
                 return .editing
             }
             return .reading
@@ -1106,16 +1105,16 @@ struct WorkspaceDocumentScreen: View {
                     if !isDraft && !isLocked && !sync.collaborators.isEmpty {
                         peopleMenu
                     }
-                    if requiresExplicitEditMode && !isLocked && !isDraft {
-                        if isEditingOnCompact {
+                    if !isLocked && !isDraft {
+                        if isEditing {
                             Button("Done") {
-                                isEditingOnCompact = false
+                                isEditing = false
                             }
                             .fontWeight(.semibold)
                             .accessibilityIdentifier("note-edit-toggle")
                         } else {
                             Button {
-                                isEditingOnCompact = true
+                                isEditing = true
                                 focusEditorTrigger += 1
                             } label: {
                                 Label("Edit", systemImage: "pencil")
@@ -1138,9 +1137,13 @@ struct WorkspaceDocumentScreen: View {
                             Button {
                                 performNoteAction {
                                     let nextLocked = !isLocked
-                                    try saveMetadata(NoteDocument(currentSource).settingLocked(nextLocked), at: path)
+                                    let locker = nextLocked ? store.currentMemberReference : nil
+                                    try saveMetadata(NoteDocument(currentSource).settingLocked(nextLocked, by: locker), at: path)
                                     if nextLocked && !isContact {
                                         showsProperties = false
+                                    }
+                                    if nextLocked {
+                                        isEditing = false
                                     }
                                     lockToggleTrigger += 1
                                 }
@@ -1291,12 +1294,15 @@ struct WorkspaceDocumentScreen: View {
                 sync.showNote(activePath, editing: isEditorFocused)
             }
         }
-        .onChange(of: activePath) { _, newPath in
+        .onChange(of: activePath) { oldPath, newPath in
+            if oldPath != nil && oldPath != newPath {
+                isEditing = false
+            }
             reconcileUnlinkedDescendants(for: newPath)
         }
         .onChange(of: isLocked) { _, locked in
             if locked {
-                isEditingOnCompact = false
+                isEditing = false
             }
             guard let activePath else { return }
             if locked {
@@ -1305,11 +1311,14 @@ struct WorkspaceDocumentScreen: View {
                 sync.showNote(activePath, editing: isEditorFocused)
             }
         }
+        .onChange(of: isEditing) { _, editing in
+            if !editing && !isContact {
+                showsProperties = false
+            }
+        }
         .onDisappear {
             reconciledUnlinkedPath = nil
-            if requiresExplicitEditMode {
-                isEditingOnCompact = false
-            }
+            isEditing = false
             pendingDraftSaveTask?.cancel()
             if isDraft { commitDraftIfReady(force: true) }
             if let activePath {
@@ -1444,15 +1453,12 @@ struct WorkspaceDocumentScreen: View {
                 }
             },
             onDismissKeyboard: {
-                if requiresExplicitEditMode {
-                    isEditingOnCompact = false
+                if isEditing {
+                    isEditing = false
                 }
             },
             onFocusChange: { focused in
                 isEditorFocused = focused
-                if focused && requiresExplicitEditMode && !isLocked {
-                    isEditingOnCompact = true
-                }
                 if !focused && isDraft {
                     commitDraftIfReady(force: true)
                 }
@@ -1527,8 +1533,8 @@ struct WorkspaceDocumentScreen: View {
             store.edit(targetPath, text: updatedSource)
         }
         activePath = targetPath
-        if requiresExplicitEditMode {
-            isEditingOnCompact = true
+        if !SegmentedDocumentCodec.isChecklistSelection(result.selection, in: result.markdown) {
+            isEditing = true
         }
         pendingSelectionRange = result.selection
         pendingSelectionToken += 1
@@ -1545,9 +1551,7 @@ struct WorkspaceDocumentScreen: View {
     }
 
     private func insertSnippet(_ snippet: String) {
-        if requiresExplicitEditMode {
-            isEditingOnCompact = true
-        }
+        isEditing = true
         pendingInsertText = snippet
         pendingInsertToken += 1
     }
@@ -1585,9 +1589,7 @@ struct WorkspaceDocumentScreen: View {
             guard !content.isEmpty, content != prefilledTitle else { return }
             let target = store.proposedSubNotePath(for: pendingSubNote)
             activePath = target
-            if requiresExplicitEditMode {
-                isEditingOnCompact = true
-            }
+            isEditing = true
             store.promotePendingSubNote(
                 parentPath: pendingSubNote.parentPath,
                 block: pendingSubNote.block,
@@ -1648,9 +1650,7 @@ struct WorkspaceDocumentScreen: View {
             store.edit(created, text: current)
         }
         activePath = created
-        if requiresExplicitEditMode {
-            isEditingOnCompact = true
-        }
+        isEditing = true
         sync.showNote(created, editing: isEditorFocused)
         onDraftCommitted?(created)
     }

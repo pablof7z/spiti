@@ -287,4 +287,100 @@ final class NoteDocumentTests: XCTestCase {
         let clearedIcon = try document.settingIcon(nil)
         XCTAssertEqual(clearedIcon, "# Questions\n\n- Inbox\n")
     }
+
+    func testLockFrontmatterRecordsAndClearsLockedByMember() throws {
+        let plain = "# House Rules\n- [ ] Check gas valve\n"
+        let lockedByName = try NoteDocument(plain).settingLocked(true, by: "Pablo")
+        XCTAssertEqual(lockedByName, "---\nlock: true\nlocked by: Pablo\n---\n" + plain)
+        let docByName = NoteDocument(lockedByName)
+        XCTAssertTrue(docByName.isLocked)
+        XCTAssertEqual(docByName.lockedBy, "Pablo")
+        XCTAssertFalse(docByName.hasUnsupportedProperties)
+        XCTAssertTrue(docByName.customProperties.isEmpty)
+        XCTAssertThrowsError(try docByName.settingProperty(key: "locked by", value: "Other")) {
+            XCTAssertEqual($0 as? NoteDocument.EditError, .reservedKey)
+        }
+        XCTAssertThrowsError(try docByName.removingProperty(key: "Locked By")) {
+            XCTAssertEqual($0 as? NoteDocument.EditError, .reservedKey)
+        }
+
+        let unlocked = try docByName.settingLocked(false)
+        XCTAssertEqual(unlocked, "---\nlock: false\n---\n" + plain)
+        XCTAssertFalse(NoteDocument(unlocked).isLocked)
+        XCTAssertNil(NoteDocument(unlocked).lockedBy)
+
+        let memberRef = "[@Marina](household-member:5f922f49-763b-4b9b-99d5-3eb404136e84)"
+        let lockedByRef = try NoteDocument(plain).settingLocked(true, by: memberRef)
+        let docByRef = NoteDocument(lockedByRef)
+        XCTAssertTrue(docByRef.isLocked)
+        XCTAssertEqual(docByRef.lockedBy, memberRef)
+        XCTAssertFalse(docByRef.hasUnsupportedProperties)
+        XCTAssertTrue(docByRef.customProperties.isEmpty)
+        XCTAssertNil(NoteDocument(try docByRef.settingLocked(false)).lockedBy)
+
+        // Preserves existing key casing and reads case-insensitively
+        let existingCasing = "---\nLOCK: false\nLocked By:   Alex  \n---\n# Plan\n"
+        XCTAssertEqual(NoteDocument(existingCasing).lockedBy, "Alex")
+        let relocked = try NoteDocument(existingCasing).settingLocked(true, by: "Marina")
+        XCTAssertTrue(relocked.contains("LOCK: true"))
+        XCTAssertTrue(relocked.contains("Locked By: Marina"))
+        XCTAssertEqual(NoteDocument(relocked).lockedBy, "Marina")
+    }
+
+    func testSummaryItemsIncludeLockedByOnlyWhenLockedAndResolveRoster() throws {
+        let alexID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let alex = HouseholdMember(id: alexID, name: "Alex", detail: "Kitchen", active: true)
+        let formerID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+        let former = HouseholdMember(id: formerID, name: "Casey", detail: nil, active: false)
+        let roster = HouseholdRoster(currentMemberID: alexID, members: [alex, former])
+
+        let staleUnlocked = NoteDocument("""
+        ---
+        lock: false
+        locked by: Pablo
+        Created by: "\(alex.reference(in: roster))"
+        ---
+        # Rules
+        """)
+        XCTAssertEqual(
+            NotePropertiesView.summaryItems(for: staleUnlocked, roster: roster),
+            ["Created by: Alex"]
+        )
+
+        let lockedWithRoster = NoteDocument(try staleUnlocked.settingLocked(true, by: alex.reference(in: roster)))
+        XCTAssertEqual(
+            NotePropertiesView.summaryItems(for: lockedWithRoster, roster: roster),
+            ["Locked by: Alex", "Created by: Alex"]
+        )
+
+        let lockedByFormer = NoteDocument(try NoteDocument("# Notes\n").settingLocked(true, by: former.reference(in: roster)))
+        XCTAssertEqual(
+            NotePropertiesView.summaryItems(for: lockedByFormer, roster: roster),
+            ["Locked by: Casey (former member)"]
+        )
+
+        let lockedOfflineFallback = NoteDocument(try NoteDocument("# Notes\n").settingLocked(true, by: "Pablo"))
+        XCTAssertEqual(
+            NotePropertiesView.summaryItems(for: lockedOfflineFallback, roster: nil),
+            ["Locked by: Pablo"]
+        )
+    }
+
+    @MainActor
+    func testWorkspaceStoreCurrentMemberReferenceResolvesRosterAndDisplayNameFallback() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-member-ref-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        XCTAssertNil(store.currentMemberReference)
+
+        try store.setDisplayName("  Pablo  ")
+        XCTAssertEqual(store.currentMemberReference, "Pablo")
+
+        try store.notes?.createGroup(name: "Household", displayName: "Pablo", localFixture: true)
+        try store.reload()
+        let current = try XCTUnwrap(store.roster?.currentMember)
+        let roster = try XCTUnwrap(store.roster)
+        XCTAssertEqual(store.currentMemberReference, current.reference(in: roster))
+    }
 }
