@@ -1,0 +1,472 @@
+import SwiftUI
+import UIKit
+
+struct QuickOpenView: View {
+    @ObservedObject var store: WorkspaceStore
+    let historyStore: QuickOpenHistoryStore
+    let activeFolder: String?
+    let onOpenNote: (String) -> Void
+    let onCreateNote: (String) -> Void
+    let onTogglePin: (String, Bool) -> Void
+    let onDismiss: () -> Void
+
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var query = ""
+    @State private var selectedIndex = 0
+    @State private var historySnapshot: [String: QuickOpenHistoryEntry] = [:]
+
+    private var items: [QuickOpenItem] {
+        QuickOpenRanker.rank(
+            query: query,
+            entries: store.index.entries,
+            history: historySnapshot,
+            activeFolder: activeFolder,
+            limit: 50
+        )
+    }
+
+    private var selectedItem: QuickOpenItem? {
+        guard !items.isEmpty else { return nil }
+        let clamped = min(max(0, selectedIndex), items.count - 1)
+        return items[clamped]
+    }
+
+    var body: some View {
+        let _ = store.revisionTick
+        let currentItems = items
+        let activeIndex = currentItems.isEmpty ? 0 : min(max(0, selectedIndex), currentItems.count - 1)
+        let activeItem = currentItems.isEmpty ? nil : currentItems[activeIndex]
+
+        VStack(spacing: 0) {
+            searchHeader
+            Divider()
+            resultsList(items: currentItems, activeIndex: activeIndex)
+            Divider()
+            targetFooter(activeItem: activeItem)
+        }
+        .background(Color(uiColor: .systemBackground))
+        #if targetEnvironment(macCatalyst)
+        .frame(minWidth: 540, idealWidth: 600, minHeight: 400, idealHeight: 480)
+        #endif
+        .onAppear {
+            historySnapshot = historyStore.allEntries()
+            selectedIndex = 0
+        }
+        .onChange(of: query) { _, _ in
+            selectedIndex = 0
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("quick-open-modal")
+    }
+
+    private var searchHeader: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .font(.body)
+                .accessibilityHidden(true)
+
+            QuickOpenTextField(
+                text: $query,
+                placeholder: "Jump to or create a note…",
+                onMoveUp: { moveSelection(by: -1) },
+                onMoveDown: { moveSelection(by: 1) },
+                onTab: { completeSelectedItem() },
+                onSubmit: { submitSelectedItem() },
+                onShiftSubmit: { submitTypedCreateIfPossible() },
+                onTogglePin: { togglePinOnSelectedItem() },
+                onCancel: onDismiss
+            )
+            .frame(minHeight: 36)
+
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+
+            if horizontalSizeClass == .compact {
+                Button("Cancel", action: onDismiss)
+                    .font(.body)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func resultsList(items: [QuickOpenItem], activeIndex: Int) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    if items.isEmpty {
+                        ContentUnavailableView(
+                            "No Notes Yet",
+                            systemImage: "doc.text",
+                            description: Text("Type a path and press Return to create a note.")
+                        )
+                        .padding(.vertical, 32)
+                    } else {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            QuickOpenRowView(
+                                item: item,
+                                isSelected: index == activeIndex,
+                                onSelect: {
+                                    selectedIndex = index
+                                    activate(item)
+                                },
+                                onTogglePin: {
+                                    if let path = item.notePath {
+                                        onTogglePin(path, !item.isPinned)
+                                    }
+                                }
+                            )
+                            .id(item.id)
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 8)
+            }
+            .onChange(of: activeIndex) { _, newIndex in
+                guard newIndex >= 0, newIndex < items.count else { return }
+                withAnimation(.easeOut(duration: 0.1)) {
+                    proxy.scrollTo(items[newIndex].id, anchor: .center)
+                }
+            }
+        }
+    }
+
+    private func targetFooter(activeItem: QuickOpenItem?) -> some View {
+        HStack(spacing: 12) {
+            if let activeItem {
+                HStack(spacing: 0) {
+                    Text("Press ↵ to \(activeItem.footerVerb) ")
+                        .foregroundStyle(.secondary)
+                    Text(activeItem.footerTargetPath)
+                        .foregroundStyle(Color.accentColor)
+                        .fontWeight(.medium)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .font(.caption)
+                .accessibilityIdentifier("quick-open-footer-target")
+            } else {
+                Text("Type a note name or path")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 8)
+
+            if horizontalSizeClass != .compact {
+                HStack(spacing: 10) {
+                    keyHint("↑↓", label: "navigate")
+                    keyHint("Tab", label: "complete")
+                    keyHint("⌘P", label: "pin")
+                    keyHint("↵", label: "open")
+                }
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+    }
+
+    private func keyHint(_ key: String, label: String) -> some View {
+        HStack(spacing: 3) {
+            Text(key)
+                .fontWeight(.semibold)
+            Text(label)
+        }
+    }
+
+    private func moveSelection(by delta: Int) {
+        let count = items.count
+        guard count > 0 else { return }
+        selectedIndex = (selectedIndex + delta + count) % count
+    }
+
+    private func completeSelectedItem() {
+        guard let item = selectedItem else { return }
+        query = item.completionText
+    }
+
+    private func submitSelectedItem() {
+        guard let item = selectedItem else {
+            submitTypedCreateIfPossible()
+            return
+        }
+        activate(item)
+    }
+
+    private func submitTypedCreateIfPossible() {
+        guard let createPath = QuickOpenPathFormatting.normalizedCreatePath(from: query) else {
+            submitSelectedItem()
+            return
+        }
+        if let existing = store.paths.first(where: { $0.caseInsensitiveCompare(createPath) == .orderedSame }) {
+            onOpenNote(existing)
+        } else {
+            onCreateNote(createPath)
+        }
+    }
+
+    private func togglePinOnSelectedItem() {
+        guard let item = selectedItem, let path = item.notePath else { return }
+        onTogglePin(path, !item.isPinned)
+    }
+
+    private func activate(_ item: QuickOpenItem) {
+        switch item.kind {
+        case .note(let path, _, _, _):
+            onOpenNote(path)
+        case .folder(let path):
+            let dir = path.hasSuffix("/") ? path : path + "/"
+            let readmePath = "\(dir)README.md"
+            if let existing = store.paths.first(where: { $0.caseInsensitiveCompare(readmePath) == .orderedSame }) {
+                onOpenNote(existing)
+            } else {
+                onCreateNote(readmePath)
+            }
+        case .create(let path):
+            onCreateNote(path)
+        }
+    }
+}
+
+private struct QuickOpenRowView: View {
+    let item: QuickOpenItem
+    let isSelected: Bool
+    let onSelect: () -> Void
+    let onTogglePin: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: onSelect) {
+                HStack(spacing: 12) {
+                    leftPathView
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    rightFilenameView
+                        .frame(maxWidth: 220, alignment: .trailing)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if item.notePath != nil {
+                Button(action: onTogglePin) {
+                    Image(systemName: item.isPinned ? "pin.fill" : "pin")
+                        .font(.subheadline)
+                        .foregroundStyle(item.isPinned ? Color.accentColor : Color.secondary.opacity(0.45))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(item.isPinned ? "Unpin (⌘P)" : "Pin (⌘P)")
+                .accessibilityLabel(item.isPinned ? "Unpin note" : "Pin note")
+            } else if item.isCreate {
+                Image(systemName: "plus.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 28, height: 28)
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName: "folder")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(minHeight: 44)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
+    private var leftPathView: some View {
+        let split = item.splitPath
+        let parentLen = split.leafFolder.isEmpty && split.parentPrefix == "/" ? 0 : split.parentPrefix.count
+        let parentText = attributedSegment(
+            split.parentPrefix,
+            baseOffset: 0,
+            color: .secondary,
+            matches: split.leafFolder.isEmpty && split.parentPrefix == "/" ? [] : item.matchedPathIndices
+        )
+        let leafText = attributedSegment(
+            split.leafFolder,
+            baseOffset: parentLen,
+            color: Color.accentColor,
+            matches: item.matchedPathIndices
+        )
+        return (Text(parentText) + Text(leafText))
+            .font(.subheadline)
+            .lineLimit(1)
+            .truncationMode(.head)
+    }
+
+    @ViewBuilder
+    private var rightFilenameView: some View {
+        let split = item.splitPath
+        if !split.filename.isEmpty {
+            let prefixLen = (split.leafFolder.isEmpty && split.parentPrefix == "/" ? 0 : split.parentPrefix.count)
+                + split.leafFolder.count
+            let filenameText = attributedSegment(
+                split.filename,
+                baseOffset: prefixLen,
+                color: .primary,
+                matches: item.matchedPathIndices
+            )
+            Text(filenameText)
+                .font(.body)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        } else {
+            Text("Tab to enter")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+        }
+    }
+
+    private func attributedSegment(
+        _ string: String,
+        baseOffset: Int,
+        color: Color,
+        matches: Set<Int>
+    ) -> AttributedString {
+        guard !string.isEmpty else { return AttributedString() }
+        var result = AttributedString(string)
+        result.foregroundColor = color
+        guard !matches.isEmpty else { return result }
+
+        let chars = Array(string)
+        var currentIndex = result.startIndex
+        for i in chars.indices {
+            let nextIndex = result.index(afterCharacter: currentIndex)
+            if matches.contains(baseOffset + i) {
+                result[currentIndex..<nextIndex].inlinePresentationIntent = .stronglyEmphasized
+            }
+            currentIndex = nextIndex
+        }
+        return result
+    }
+}
+
+private struct QuickOpenTextField: UIViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onTab: () -> Void
+    let onSubmit: () -> Void
+    let onShiftSubmit: () -> Void
+    let onTogglePin: () -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> KeyCommandTextField {
+        let field = KeyCommandTextField()
+        field.delegate = context.coordinator
+        field.placeholder = placeholder
+        field.font = UIFont.preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
+        field.autocorrectionType = .no
+        field.autocapitalizationType = .none
+        field.spellCheckingType = .no
+        field.returnKeyType = .go
+        field.borderStyle = .none
+        field.backgroundColor = .clear
+        field.textColor = .label
+        field.accessibilityIdentifier = "quick-open-input"
+        field.accessibilityLabel = "Search or enter a note path"
+        field.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
+        field.handlers = context.coordinator
+
+        DispatchQueue.main.async {
+            field.becomeFirstResponder()
+        }
+        return field
+    }
+
+    func updateUIView(_ uiView: KeyCommandTextField, context: Context) {
+        context.coordinator.parent = self
+        if uiView.text != text {
+            uiView.text = text
+            let end = uiView.endOfDocument
+            uiView.selectedTextRange = uiView.textRange(from: end, to: end)
+        }
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: QuickOpenTextField
+
+        init(_ parent: QuickOpenTextField) {
+            self.parent = parent
+        }
+
+        @objc func textDidChange(_ sender: UITextField) {
+            let updated = sender.text ?? ""
+            if parent.text != updated {
+                parent.text = updated
+            }
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            parent.onSubmit()
+            return false
+        }
+
+        func moveUp() { parent.onMoveUp() }
+        func moveDown() { parent.onMoveDown() }
+        func tabComplete() { parent.onTab() }
+        func shiftSubmit() { parent.onShiftSubmit() }
+        func togglePin() { parent.onTogglePin() }
+        func cancel() { parent.onCancel() }
+    }
+
+    final class KeyCommandTextField: UITextField {
+        weak var handlers: Coordinator?
+
+        override var keyCommands: [UIKeyCommand]? {
+            let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(handleMoveUp))
+            let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleMoveDown))
+            let ctrlP = UIKeyCommand(input: "p", modifierFlags: .control, action: #selector(handleMoveUp))
+            let ctrlN = UIKeyCommand(input: "n", modifierFlags: .control, action: #selector(handleMoveDown))
+            let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleTab))
+            let cmdP = UIKeyCommand(input: "p", modifierFlags: .command, action: #selector(handleTogglePin))
+            let shiftReturn = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(handleShiftReturn))
+            let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleCancel))
+
+            let commands = [up, down, ctrlP, ctrlN, tab, cmdP, shiftReturn, esc]
+            for command in commands {
+                command.wantsPriorityOverSystemBehavior = true
+            }
+            return commands
+        }
+
+        @objc private func handleMoveUp() { handlers?.moveUp() }
+        @objc private func handleMoveDown() { handlers?.moveDown() }
+        @objc private func handleTab() { handlers?.tabComplete() }
+        @objc private func handleShiftReturn() { handlers?.shiftSubmit() }
+        @objc private func handleTogglePin() { handlers?.togglePin() }
+        @objc private func handleCancel() { handlers?.cancel() }
+    }
+}

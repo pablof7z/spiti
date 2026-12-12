@@ -102,6 +102,7 @@ struct WorkspaceRootView: View {
     @State private var isNavigatingSidebarHistory = false
     @State private var pendingAutoFocusPath: String?
     @State private var showingSettings = false
+    @State private var showingQuickOpen = false
     @State private var searchQuery = ""
     @State private var searchSelectedTags: Set<String> = []
     @State private var pendingSearchFocus = false
@@ -236,6 +237,9 @@ struct WorkspaceRootView: View {
         }
         .onChange(of: sidebarSelection) { _, newValue in
             guard let newValue else { return }
+            if let notePath = newValue.activeNotePath {
+                store.quickOpenHistory.recordOpen(path: notePath)
+            }
             recordSidebarHistoryIfNeeded(newValue)
             syncCompactState(from: newValue)
         }
@@ -245,6 +249,9 @@ struct WorkspaceRootView: View {
             }
         }
         .focusedSceneValue(\.workspaceActions, WorkspaceCommandActions(
+            openQuickSwitcher: {
+                showingQuickOpen = true
+            },
             showHome: {
                 if usesSidebarNavigation {
                     splitDetailNavPath = []
@@ -327,6 +334,29 @@ struct WorkspaceRootView: View {
                 createGroup: createGroup,
                 joinGroup: joinGroup,
                 unlink: unlink
+            )
+        }
+        .sheet(isPresented: $showingQuickOpen) {
+            QuickOpenView(
+                store: store,
+                historyStore: store.quickOpenHistory,
+                activeFolder: activeQuickOpenFolder,
+                onOpenNote: { path in
+                    showingQuickOpen = false
+                    openEntry(path)
+                },
+                onCreateNote: { path in
+                    showingQuickOpen = false
+                    if let created = store.createNote(atPath: path) {
+                        openCreatedEntry(created)
+                    }
+                },
+                onTogglePin: { path, isPinned in
+                    if let updated = try? NoteDocument(store.text(for: path)).settingPinned(isPinned) {
+                        store.edit(path, text: updated)
+                    }
+                },
+                onDismiss: { showingQuickOpen = false }
             )
         }
     }
@@ -582,10 +612,21 @@ struct WorkspaceRootView: View {
         }
     }
 
+    private var activeQuickOpenFolder: String? {
+        if usesSidebarNavigation {
+            guard let path = (sidebarSelection ?? .home).activeNotePath else { return nil }
+            let dir = WorkspacePath.parentDirectory(of: path)
+            return dir.isEmpty ? nil : dir
+        }
+        let dir = WorkspacePath.parentDirectory(of: effectiveCompactScope.rootPath)
+        return dir.isEmpty ? nil : dir
+    }
+
     private func openEntry(_ selectedPath: String) {
         if usesSidebarNavigation {
             pendingAutoFocusPath = nil
             if store.index.isContact(path: selectedPath) {
+                store.quickOpenHistory.recordOpen(path: selectedPath)
                 contactsNavPath = [.file(path: selectedPath, autoFocus: false)]
                 navigateSidebar(to: .contacts)
             } else if selectedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
@@ -596,6 +637,7 @@ struct WorkspaceRootView: View {
             }
             return
         }
+        store.quickOpenHistory.recordOpen(path: selectedPath)
         if store.index.isContact(path: selectedPath) {
             contactsNavPath = [.file(path: selectedPath, autoFocus: false)]
             selectedTab = .contacts
@@ -604,6 +646,26 @@ struct WorkspaceRootView: View {
         activeScopePath = WorkspacePath.rootReadme
         let trail = WorkspacePath.navigationTrail(to: selectedPath, existingPaths: Set(store.paths))
         homeNavPath = trail.map { .file(path: $0, autoFocus: false) }
+        selectedTab = .home
+    }
+
+    private func openCreatedEntry(_ createdPath: String) {
+        if usesSidebarNavigation {
+            pendingAutoFocusPath = createdPath
+            if createdPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+                splitDetailNavPath = []
+                navigateSidebar(to: .home)
+            } else {
+                navigateSidebar(to: .note(path: createdPath))
+            }
+            return
+        }
+        store.quickOpenHistory.recordOpen(path: createdPath)
+        activeScopePath = WorkspacePath.rootReadme
+        let trail = WorkspacePath.navigationTrail(to: createdPath, existingPaths: Set(store.paths))
+        homeNavPath = trail.enumerated().map { index, path in
+            .file(path: path, autoFocus: index == trail.count - 1)
+        }
         selectedTab = .home
     }
 

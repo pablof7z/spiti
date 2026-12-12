@@ -1,0 +1,611 @@
+import Foundation
+
+struct QuickOpenHistoryEntry: Codable, Equatable {
+    var openCount: Int
+    var lastOpenedAt: Date
+}
+
+final class QuickOpenHistoryStore {
+    private let defaults: UserDefaults
+    private let storageKey: String
+
+    init(namespace: String, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.storageKey = "spiti.quickOpenHistory.v1.\(namespace)"
+    }
+
+    func allEntries() -> [String: QuickOpenHistoryEntry] {
+        guard let data = defaults.data(forKey: storageKey),
+              let decoded = try? JSONDecoder().decode([String: QuickOpenHistoryEntry].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    func entry(for path: String) -> QuickOpenHistoryEntry? {
+        allEntries()[path.lowercased()]
+    }
+
+    func recordOpen(path: String, at date: Date = Date()) {
+        let key = path.lowercased()
+        guard !key.isEmpty else { return }
+        var entries = allEntries()
+        var current = entries[key] ?? QuickOpenHistoryEntry(openCount: 0, lastOpenedAt: date)
+        current.openCount += 1
+        current.lastOpenedAt = max(current.lastOpenedAt, date)
+        entries[key] = current
+        save(entries)
+    }
+
+    private func save(_ entries: [String: QuickOpenHistoryEntry]) {
+        guard let data = try? JSONEncoder().encode(entries) else { return }
+        defaults.set(data, forKey: storageKey)
+    }
+}
+
+struct QuickOpenFuzzyMatch: Equatable {
+    let score: Int
+    let matchedIndices: [Int]
+}
+
+enum QuickOpenFuzzyMatcher {
+    /// Case-insensitive subsequence fuzzy matcher favoring contiguous runs,
+    /// word/path boundaries, earlier positions, and tight spans.
+    static func match(query rawQuery: String, candidate rawCandidate: String) -> QuickOpenFuzzyMatch? {
+        let query = Array(rawQuery.lowercased())
+        let candidate = Array(rawCandidate)
+        let folded = Array(rawCandidate.lowercased())
+        guard !query.isEmpty, !folded.isEmpty, query.count <= folded.count else { return nil }
+
+        // Forward greedy pass to find first valid subsequence, then refine from the end
+        // to tighten the span (e.g. matching "pln" in "projects/PLxN" rather than "P.../L.../N...").
+        var positions: [Int] = []
+        positions.reserveCapacity(query.count)
+
+        var cIndex = 0
+        for qChar in query {
+            var found = false
+            while cIndex < folded.count {
+                if charactersMatch(qChar, folded[cIndex]) {
+                    positions.append(cIndex)
+                    cIndex += 1
+                    found = true
+                    break
+                }
+                cIndex += 1
+            }
+            if !found { return nil }
+        }
+
+        // Backward tightening pass: pull earlier matches as close as possible to the last match
+        // when it improves boundary alignment or compactness.
+        var bestPositions = positions
+        var bestScore = scoreMatch(positions: positions, candidate: candidate, folded: folded)
+
+        if positions.count > 1, let lastPos = positions.last {
+            var tightened = Array(repeating: 0, count: query.count)
+            tightened[query.count - 1] = lastPos
+            var searchEnd = lastPos - 1
+            var valid = true
+            for qi in stride(from: query.count - 2, through: 0, by: -1) {
+                var found = false
+                var idx = searchEnd
+                while idx >= 0 {
+                    if charactersMatch(query[qi], folded[idx]) {
+                        tightened[qi] = idx
+                        searchEnd = idx - 1
+                        found = true
+                        break
+                    }
+                    idx -= 1
+                }
+                if !found {
+                    valid = false
+                    break
+                }
+            }
+            if valid {
+                let tightScore = scoreMatch(positions: tightened, candidate: candidate, folded: folded)
+                if tightScore > bestScore {
+                    bestScore = tightScore
+                    bestPositions = tightened
+                }
+            }
+        }
+
+        // Also try matching starting at each path segment boundary to catch strong filename matches.
+        for start in candidate.indices where start > 0 && candidate[start - 1] == "/" {
+            var segPositions: [Int] = []
+            segPositions.reserveCapacity(query.count)
+            var idx = start
+            var ok = true
+            for qChar in query {
+                var found = false
+                while idx < folded.count {
+                    if charactersMatch(qChar, folded[idx]) {
+                        segPositions.append(idx)
+                        idx += 1
+                        found = true
+                        break
+                    }
+                    idx += 1
+                }
+                if !found {
+                    ok = false
+                    break
+                }
+            }
+            if ok {
+                let segScore = scoreMatch(positions: segPositions, candidate: candidate, folded: folded)
+                if segScore > bestScore {
+                    bestScore = segScore
+                    bestPositions = segPositions
+                }
+            }
+        }
+
+        return QuickOpenFuzzyMatch(score: bestScore, matchedIndices: bestPositions)
+    }
+
+    private static func charactersMatch(_ q: Character, _ c: Character) -> Bool {
+        if q == c { return true }
+        if (q == " " || q == "-") && (c == " " || c == "-" || c == "_") { return true }
+        return false
+    }
+
+    private static func scoreMatch(positions: [Int], candidate: [Character], folded: [Character]) -> Int {
+        guard let first = positions.first, let last = positions.last else { return 0 }
+        var score = 0
+        var consecutive = 0
+
+        for (i, pos) in positions.enumerated() {
+            score += 10
+            if i > 0 && pos == positions[i - 1] + 1 {
+                consecutive += 1
+                score += 16 + consecutive * 4
+            } else {
+                consecutive = 0
+                if i > 0 {
+                    let gap = pos - positions[i - 1] - 1
+                    score -= min(gap * 2, 16)
+                }
+            }
+
+            if pos == 0 {
+                score += 24
+            } else {
+                let prev = candidate[pos - 1]
+                if prev == "/" {
+                    score += 28
+                } else if prev == "-" || prev == "_" || prev == " " || prev == "." {
+                    score += 18
+                } else if candidate[pos].isUppercase && prev.isLowercase {
+                    score += 14
+                }
+            }
+        }
+
+        let span = last - first + 1
+        let extraSpan = max(0, span - positions.count)
+        score -= extraSpan * 3
+        score -= min(first, 20)
+        // Prefer shorter overall candidates on equal match quality.
+        score -= min(folded.count / 4, 15)
+        return score
+    }
+}
+
+enum QuickOpenPathFormatting {
+    struct SplitPath: Equatable {
+        /// Muted parent path segments (e.g. `"projects/"`, or `"/"` for root files).
+        let parentPrefix: String
+        /// Accent-colored immediate folder segment (e.g. `"renovation/"`, or `""` for root files).
+        let leafFolder: String
+        /// Filename without `.md` extension (or `""` for folder rows).
+        let filename: String
+    }
+
+    static func stripMarkdownExtension(_ path: String) -> String {
+        if path.lowercased().hasSuffix(".md") {
+            return String(path.dropLast(3))
+        }
+        return path
+    }
+
+    static func split(notePath: String) -> SplitPath {
+        let stripped = stripMarkdownExtension(notePath)
+        guard let lastSlash = stripped.lastIndex(of: "/") else {
+            return SplitPath(parentPrefix: "/", leafFolder: "", filename: stripped)
+        }
+        let folderWithSlash = String(stripped[...lastSlash])
+        let filename = String(stripped[stripped.index(after: lastSlash)...])
+        let folderNoTrailing = String(folderWithSlash.dropLast())
+        if let prevSlash = folderNoTrailing.lastIndex(of: "/") {
+            let parentPrefix = String(folderNoTrailing[...prevSlash])
+            let leafFolder = String(folderNoTrailing[folderNoTrailing.index(after: prevSlash)...]) + "/"
+            return SplitPath(parentPrefix: parentPrefix, leafFolder: leafFolder, filename: filename)
+        }
+        return SplitPath(parentPrefix: "", leafFolder: folderWithSlash, filename: filename)
+    }
+
+    static func split(folderPath: String) -> SplitPath {
+        let normalized = folderPath.hasSuffix("/") ? folderPath : folderPath + "/"
+        let noTrailing = String(normalized.dropLast())
+        if let prevSlash = noTrailing.lastIndex(of: "/") {
+            let parentPrefix = String(noTrailing[...prevSlash])
+            let leafFolder = String(noTrailing[noTrailing.index(after: prevSlash)...]) + "/"
+            return SplitPath(parentPrefix: parentPrefix, leafFolder: leafFolder, filename: "")
+        }
+        return SplitPath(parentPrefix: "", leafFolder: normalized, filename: "")
+    }
+
+    /// Formats a user-typed path into a valid workspace `.md` path while preserving typed uppercase
+    /// (e.g. `"projects/README"` -> `"projects/README.md"`, `"trips/Crete Plan"` -> `"trips/Crete-Plan.md"`).
+    static func normalizedCreatePath(from rawInput: String) -> String? {
+        var text = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        // Support `>` as path separator just like smooth-new-file.
+        text = text.replacingOccurrences(of: #" *-*> *"#, with: "/", options: .regularExpression)
+        text = text.replacingOccurrences(of: #" */ *"#, with: "/", options: .regularExpression)
+        while text.hasPrefix("/") {
+            text.removeFirst()
+        }
+        guard !text.isEmpty else { return nil }
+
+        let endsWithSlash = text.hasSuffix("/")
+        var parts = text.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        if endsWithSlash {
+            parts.removeLast()
+            parts.append("README")
+        }
+
+        let illegal = CharacterSet(charactersIn: "\\:*?\"<>|\0")
+        var cleaned: [String] = []
+        for part in parts {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed != ".", trimmed != ".." else { return nil }
+            guard trimmed.rangeOfCharacter(from: illegal) == nil else { return nil }
+            // Convert internal whitespace runs to single hyphens, preserving typed case.
+            let hyphenated = trimmed.replacingOccurrences(of: #"\s+"#, with: "-", options: .regularExpression)
+            guard !hyphenated.isEmpty, !hyphenated.hasPrefix(".") else { return nil }
+            cleaned.append(hyphenated)
+        }
+
+        guard !cleaned.isEmpty else { return nil }
+        var joined = cleaned.joined(separator: "/")
+        if !joined.lowercased().hasSuffix(".md") {
+            joined += ".md"
+        }
+        return joined
+    }
+
+    /// Human-readable title for the initial `# Heading` of a newly created note.
+    static func initialTitle(forNotePath path: String) -> String {
+        let split = self.split(notePath: path)
+        let rawName: String
+        if split.filename.caseInsensitiveCompare("README") == .orderedSame, !split.leafFolder.isEmpty {
+            rawName = String(split.leafFolder.dropLast())
+        } else {
+            rawName = split.filename
+        }
+        return rawName
+            .replacingOccurrences(of: "-", with: " ")
+            .replacingOccurrences(of: "_", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+struct QuickOpenItem: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case note(path: String, title: String, isPinned: Bool, openCount: Int)
+        case folder(path: String)
+        case create(path: String)
+    }
+
+    let kind: Kind
+    let splitPath: QuickOpenPathFormatting.SplitPath
+    let matchedPathIndices: Set<Int>
+
+    var id: String {
+        switch kind {
+        case .note(let path, _, _, _): return "note:\(path)"
+        case .folder(let path): return "folder:\(path)"
+        case .create(let path): return "create:\(path)"
+        }
+    }
+
+    var notePath: String? {
+        if case .note(let path, _, _, _) = kind { return path }
+        return nil
+    }
+
+    var isPinned: Bool {
+        if case .note(_, _, let isPinned, _) = kind { return isPinned }
+        return false
+    }
+
+    var isCreate: Bool {
+        if case .create = kind { return true }
+        return false
+    }
+
+    var isFolder: Bool {
+        if case .folder = kind { return true }
+        return false
+    }
+
+    /// Text inserted into the input field when pressing `Tab`.
+    var completionText: String {
+        switch kind {
+        case .note(let path, _, _, _):
+            return QuickOpenPathFormatting.stripMarkdownExtension(path)
+        case .folder(let path):
+            return path.hasSuffix("/") ? path : path + "/"
+        case .create(let path):
+            return QuickOpenPathFormatting.stripMarkdownExtension(path)
+        }
+    }
+
+    /// Target path displayed in the bottom footer (`Press ↵ to open/create <path>`).
+    var footerTargetPath: String {
+        switch kind {
+        case .note(let path, _, _, _):
+            return QuickOpenPathFormatting.stripMarkdownExtension(path)
+        case .folder(let path):
+            let dir = path.hasSuffix("/") ? path : path + "/"
+            return "\(dir)README"
+        case .create(let path):
+            return QuickOpenPathFormatting.stripMarkdownExtension(path)
+        }
+    }
+
+    var footerVerb: String {
+        isCreate ? "create" : "open"
+    }
+
+    /// Path string used for computing `matchedPathIndices` offsets:
+    /// `parentPrefix + leafFolder + filename` (note: for root notes `parentPrefix` is `"/"` and is not part of the note path).
+    var matchablePathOffset: Int {
+        splitPath.leafFolder.isEmpty && splitPath.parentPrefix == "/" ? 1 : 0
+    }
+}
+
+enum QuickOpenRanker {
+    static func rank(
+        query rawQuery: String,
+        entries: [WorkspaceEntrySummary],
+        history: [String: QuickOpenHistoryEntry],
+        activeFolder: String? = nil,
+        limit: Int = 50
+    ) -> [QuickOpenItem] {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedActiveFolder = activeFolder?.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() ?? ""
+
+        if query.isEmpty {
+            return rankEmptyQuery(
+                entries: entries,
+                history: history,
+                activeFolder: normalizedActiveFolder,
+                limit: limit
+            )
+        }
+
+        let foldedQuery = query.lowercased()
+        let strippedQuery = QuickOpenPathFormatting.stripMarkdownExtension(query)
+        let foldedStrippedQuery = strippedQuery.lowercased()
+        let existingLowerPaths = Set(entries.map { $0.path.lowercased() })
+
+        struct ScoredCandidate {
+            let item: QuickOpenItem
+            let tier: Int
+            let fuzzyScore: Int
+            let isPinned: Bool
+            let openCount: Int
+            let lastOpenedAt: Date
+            let isInActiveFolder: Bool
+            let updatedAt: Date
+            let sortPath: String
+        }
+
+        var scored: [ScoredCandidate] = []
+        scored.reserveCapacity(entries.count + 8)
+
+        for entry in entries {
+            let displayPath = QuickOpenPathFormatting.stripMarkdownExtension(entry.path)
+            let foldedPath = displayPath.lowercased()
+            let split = QuickOpenPathFormatting.split(notePath: entry.path)
+            let foldedFilename = split.filename.lowercased()
+            let foldedTitle = entry.title.lowercased()
+
+            let pathMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: displayPath)
+            let filenameMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: split.filename)
+            let titleMatch = entry.title.isEmpty ? nil : QuickOpenFuzzyMatcher.match(query: query, candidate: entry.title)
+
+            guard pathMatch != nil || filenameMatch != nil || titleMatch != nil else { continue }
+
+            let tier: Int
+            let fuzzyScore: Int
+            let matchedIndices: Set<Int>
+
+            if entry.path == query || displayPath == strippedQuery {
+                tier = 0
+                fuzzyScore = 10_000
+                matchedIndices = Set(0..<displayPath.count)
+            } else if entry.path.lowercased() == foldedQuery || foldedPath == foldedStrippedQuery {
+                tier = 1
+                fuzzyScore = 9_500
+                matchedIndices = Set(0..<displayPath.count)
+            } else if foldedFilename == foldedStrippedQuery {
+                tier = 2
+                fuzzyScore = 9_000
+                let offset = displayPath.count - split.filename.count
+                matchedIndices = Set(offset..<displayPath.count)
+            } else if foldedFilename.hasPrefix(foldedStrippedQuery) {
+                tier = 3
+                fuzzyScore = 8_000 - (split.filename.count - strippedQuery.count)
+                let offset = displayPath.count - split.filename.count
+                matchedIndices = Set(offset..<(offset + strippedQuery.count))
+            } else if foldedPath.hasPrefix(foldedStrippedQuery) {
+                tier = 4
+                fuzzyScore = 7_500 - (displayPath.count - strippedQuery.count)
+                matchedIndices = Set(0..<strippedQuery.count)
+            } else if let filenameMatch {
+                tier = 5
+                fuzzyScore = filenameMatch.score
+                let offset = displayPath.count - split.filename.count
+                matchedIndices = Set(filenameMatch.matchedIndices.map { $0 + offset })
+            } else if let pathMatch {
+                tier = 6
+                fuzzyScore = pathMatch.score
+                matchedIndices = Set(pathMatch.matchedIndices)
+            } else if let titleMatch {
+                tier = 7
+                fuzzyScore = titleMatch.score
+                matchedIndices = []
+            } else {
+                continue
+            }
+
+            let hist = history[entry.path.lowercased()]
+            let entryFolder = WorkspacePath.parentDirectory(of: entry.path).lowercased()
+            let inActive = !normalizedActiveFolder.isEmpty && entryFolder == normalizedActiveFolder
+            let item = QuickOpenItem(
+                kind: .note(
+                    path: entry.path,
+                    title: entry.title,
+                    isPinned: entry.isPinned,
+                    openCount: hist?.openCount ?? 0
+                ),
+                splitPath: split,
+                matchedPathIndices: matchedIndices
+            )
+            scored.append(ScoredCandidate(
+                item: item,
+                tier: tier,
+                fuzzyScore: fuzzyScore,
+                isPinned: entry.isPinned,
+                openCount: hist?.openCount ?? 0,
+                lastOpenedAt: hist?.lastOpenedAt ?? .distantPast,
+                isInActiveFolder: inActive,
+                updatedAt: entry.updatedAt,
+                sortPath: entry.path
+            ))
+        }
+
+        // Also include existing folders so `Tab` can complete into a directory for creating a note inside it.
+        var folders = Set<String>()
+        for entry in entries {
+            var dir = WorkspacePath.parentDirectory(of: entry.path)
+            while !dir.isEmpty {
+                folders.insert(dir + "/")
+                dir = WorkspacePath.parentDirectory(of: dir)
+            }
+        }
+        for folder in folders {
+            if foldedQuery.hasSuffix("/") && folder.lowercased() == foldedQuery {
+                continue
+            }
+            guard let match = QuickOpenFuzzyMatcher.match(query: query, candidate: folder) else { continue }
+            let foldedFolder = folder.lowercased()
+            let tier: Int
+            if foldedFolder == foldedQuery + "/" {
+                tier = 4
+            } else if foldedFolder.hasPrefix(foldedQuery) {
+                tier = 5
+            } else {
+                tier = 8
+            }
+            let split = QuickOpenPathFormatting.split(folderPath: folder)
+            let item = QuickOpenItem(
+                kind: .folder(path: folder),
+                splitPath: split,
+                matchedPathIndices: Set(match.matchedIndices)
+            )
+            scored.append(ScoredCandidate(
+                item: item,
+                tier: tier,
+                fuzzyScore: match.score - 20,
+                isPinned: false,
+                openCount: 0,
+                lastOpenedAt: .distantPast,
+                isInActiveFolder: false,
+                updatedAt: .distantPast,
+                sortPath: folder
+            ))
+        }
+
+        scored.sort { lhs, rhs in
+            if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
+            if lhs.fuzzyScore != rhs.fuzzyScore { return lhs.fuzzyScore > rhs.fuzzyScore }
+            if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
+            if lhs.openCount != rhs.openCount { return lhs.openCount > rhs.openCount }
+            if lhs.lastOpenedAt != rhs.lastOpenedAt { return lhs.lastOpenedAt > rhs.lastOpenedAt }
+            if lhs.isInActiveFolder != rhs.isInActiveFolder { return lhs.isInActiveFolder && !rhs.isInActiveFolder }
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.sortPath.localizedCaseInsensitiveCompare(rhs.sortPath) == .orderedAscending
+        }
+
+        var results = Array(scored.prefix(limit).map(\.item))
+
+        // Create-on-Enter target: if the typed path is valid and does not already exist,
+        // place it first when there are no matching notes, or append it so the user can pick/create it.
+        if let createPath = QuickOpenPathFormatting.normalizedCreatePath(from: query),
+           !existingLowerPaths.contains(createPath.lowercased()) {
+            let createItem = QuickOpenItem(
+                kind: .create(path: createPath),
+                splitPath: QuickOpenPathFormatting.split(notePath: createPath),
+                matchedPathIndices: []
+            )
+            let hasNoteMatch = results.contains { !$0.isFolder }
+            if !hasNoteMatch {
+                results.insert(createItem, at: 0)
+            } else {
+                if results.count >= limit {
+                    results.removeLast()
+                }
+                results.append(createItem)
+            }
+        }
+
+        return Array(results.prefix(limit))
+    }
+
+    private static func rankEmptyQuery(
+        entries: [WorkspaceEntrySummary],
+        history: [String: QuickOpenHistoryEntry],
+        activeFolder: String,
+        limit: Int
+    ) -> [QuickOpenItem] {
+        let sorted = entries.sorted { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
+            let lh = history[lhs.path.lowercased()]
+            let rh = history[rhs.path.lowercased()]
+            let lCount = lh?.openCount ?? 0
+            let rCount = rh?.openCount ?? 0
+            if lCount != rCount { return lCount > rCount }
+            let lOpened = lh?.lastOpenedAt ?? .distantPast
+            let rOpened = rh?.lastOpenedAt ?? .distantPast
+            if lOpened != rOpened { return lOpened > rOpened }
+            if !activeFolder.isEmpty {
+                let lActive = WorkspacePath.parentDirectory(of: lhs.path).lowercased() == activeFolder
+                let rActive = WorkspacePath.parentDirectory(of: rhs.path).lowercased() == activeFolder
+                if lActive != rActive { return lActive && !rActive }
+            }
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.path.localizedCaseInsensitiveCompare(rhs.path) == .orderedAscending
+        }
+
+        return sorted.prefix(limit).map { entry in
+            QuickOpenItem(
+                kind: .note(
+                    path: entry.path,
+                    title: entry.title,
+                    isPinned: entry.isPinned,
+                    openCount: history[entry.path.lowercased()]?.openCount ?? 0
+                ),
+                splitPath: QuickOpenPathFormatting.split(notePath: entry.path),
+                matchedPathIndices: []
+            )
+        }
+    }
+}

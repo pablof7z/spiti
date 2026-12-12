@@ -28,6 +28,7 @@ final class WorkspaceStore: ObservableObject {
     let folder: NotesFolder?
     let cacheNamespace: String
     let profileStore: UserProfileStore
+    let quickOpenHistory: QuickOpenHistoryStore
     @Published private(set) var folderUnavailable = false
     private let beforeSave: ((String) throws -> Void)?
     private var markdown: [String: String] = [:]
@@ -70,6 +71,7 @@ final class WorkspaceStore: ObservableObject {
         self.cacheNamespace = cacheNamespace
             ?? folder?.url.standardizedFileURL.path
             ?? directory.standardizedFileURL.path
+        self.quickOpenHistory = QuickOpenHistoryStore(namespace: self.cacheNamespace)
         self.notes = try folder == nil ? LocalNotes.open(path: directory.appendingPathComponent("workspace.sqlite").path) : nil
         self.beforeSave = beforeSave
         let migratedProfile = resolvedProfileStore.migrateLegacyDisplayNameIfNeeded(from: directory)
@@ -596,6 +598,22 @@ final class WorkspaceStore: ObservableObject {
         }
         edit(candidate, text: initial)
         return candidate
+    }
+
+    @discardableResult
+    func createNote(atPath rawPath: String) -> String? {
+        guard let normalized = WorkspacePath.normalize(rawPath) else { return nil }
+        if let existing = paths.first(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
+            return existing
+        }
+        let title = QuickOpenPathFormatting.initialTitle(forNotePath: normalized)
+        var initial = title.isEmpty ? "" : "# \(title)\n"
+        if let creator = roster?.currentMember,
+           let withCreator = try? NoteDocument(initial).settingPerson(.createdBy, reference: creator.reference) {
+            initial = withCreator
+        }
+        edit(normalized, text: initial)
+        return normalized
     }
 
     @discardableResult

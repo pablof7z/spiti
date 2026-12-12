@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceCommandActions {
+    let openQuickSwitcher: () -> Void
     let showHome: () -> Void
     let showAgent: () -> Void
     let showCalendar: () -> Void
@@ -60,6 +61,14 @@ struct SpitiCommands: Commands {
         }
 
         CommandMenu("Go") {
+            Button("Quick Open…") {
+                actions?.openQuickSwitcher()
+            }
+            .keyboardShortcut("o", modifiers: .command)
+            .disabled(actions == nil)
+
+            Divider()
+
             Button("Notes") {
                 actions?.showHome()
             }
