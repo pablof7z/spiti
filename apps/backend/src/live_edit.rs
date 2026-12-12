@@ -751,7 +751,7 @@ async fn commit_live_note_steps(
 
 pub fn write_live_note_to_store(
     store: &mut notes_peer::checkpoint::CheckpointStore,
-    files: &crate::markdown::MarkdownRoot,
+    files: &notes_peer::markdown::MarkdownRoot,
     path: &WorkspacePath,
     markdown: &str,
     commit_message: Option<&str>,
@@ -810,7 +810,7 @@ pub fn write_live_note_to_store(
     let job_id = Uuid::new_v4();
     let outcome = files.project(job_id, path, expected, markdown)?;
     let new_expected = match outcome {
-        crate::markdown::ProjectionOutcome::Complete => {
+        notes_peer::markdown::ProjectionOutcome::Complete => {
             Some(blake3::hash(markdown.as_bytes()).to_hex().to_string())
         }
         _ => previous.and_then(|job| job.expected),

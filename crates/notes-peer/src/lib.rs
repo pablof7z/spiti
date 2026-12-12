@@ -1,8 +1,10 @@
 pub mod checkpoint;
 mod ffi;
+pub mod folder;
 pub mod group;
 mod group_mobile;
 pub mod history;
+pub mod markdown;
 pub use ffi::{
     LocalNotes, PeerInviteInfo, PeerNoteChange, PeerNoteWrite, WorkspaceError, inspect_invite,
 };

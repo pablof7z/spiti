@@ -7,12 +7,13 @@ use std::{
 
 use anyhow::{Result, ensure};
 use blake3::Hash;
-use notes_peer::workspace_path::WorkspacePath;
 use rustix::{
     fs::{self, Mode, OFlags, RenameFlags},
     io::Errno,
 };
 use uuid::Uuid;
+
+use crate::workspace_path::WorkspacePath;
 
 const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
 
@@ -203,6 +204,7 @@ fn project_file(
     let displaced = fingerprint(parent, &sibling)?;
     finish_projection(parent, sibling, displaced, expected, desired)
 }
+
 fn staged_name(id: Uuid) -> String {
     format!(".household-write-{id}")
 }

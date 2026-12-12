@@ -11,9 +11,11 @@ use uuid::Uuid;
 
 use crate::{
     checkpoint::CheckpointStore,
+    folder::FolderProjection,
     group::{self, GroupInvite, PEOPLE_ROOM, People, PeopleFile},
     group_mobile::{GroupMobile, PeerSyncSnapshot},
     history::{self, RESTORE_COMMIT_MESSAGE},
+    markdown::MarkdownRoot,
     presence::PeerPresence,
     workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog},
     workspace_path::{AssetPath, WorkspacePath},
@@ -107,6 +109,7 @@ pub struct PeerInviteInfo {
 pub struct LocalNotes {
     store: Arc<Mutex<CheckpointStore>>,
     peer: GroupMobile,
+    folder: Option<Arc<MarkdownRoot>>,
 }
 
 #[uniffi::export]
@@ -139,6 +142,31 @@ impl LocalNotes {
     pub fn open(path: String) -> Result<Self, WorkspaceError> {
         let store = CheckpointStore::open(Path::new(&path)).map_err(|_| WorkspaceError::Open)?;
         Self::from_store(Arc::new(Mutex::new(store))).map_err(|_| WorkspaceError::Open)
+    }
+
+    #[uniffi::constructor]
+    pub fn open_with_folder(state_path: String, folder_path: String) -> Result<Self, WorkspaceError> {
+        std::fs::create_dir_all(&folder_path).map_err(|_| WorkspaceError::Open)?;
+        let store =
+            CheckpointStore::open(Path::new(&state_path)).map_err(|_| WorkspaceError::Open)?;
+        let folder = Arc::new(
+            MarkdownRoot::open(Path::new(&folder_path)).map_err(|_| WorkspaceError::Open)?,
+        );
+        let local = Self::from_store_with_folder(Arc::new(Mutex::new(store)), Some(folder))
+            .map_err(|_| WorkspaceError::Open)?;
+        local.reconcile_folder().map_err(|_| WorkspaceError::Open)?;
+        Ok(local)
+    }
+
+    pub fn reconcile_folder(&self) -> Result<bool, WorkspaceError> {
+        let Some(folder) = &self.folder else {
+            return Ok(false);
+        };
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        let mut projection = FolderProjection::new(&mut store, folder);
+        projection
+            .reconcile_notes()
+            .map_err(|_| WorkspaceError::Save)
     }
 
     pub fn group_id(&self) -> Result<Option<String>, WorkspaceError> {
@@ -421,6 +449,13 @@ impl LocalNotes {
     }
 
     pub fn from_store(store: Arc<Mutex<CheckpointStore>>) -> Result<Self> {
+        Self::from_store_with_folder(store, None)
+    }
+
+    pub fn from_store_with_folder(
+        store: Arc<Mutex<CheckpointStore>>,
+        folder: Option<Arc<MarkdownRoot>>,
+    ) -> Result<Self> {
         let peer = {
             let mut checkpoint = store
                 .lock()
@@ -429,7 +464,11 @@ impl LocalNotes {
             let _ = group::register_peer_author(&mut checkpoint, peer.endpoint_id());
             peer
         };
-        Ok(Self { store, peer })
+        Ok(Self {
+            store,
+            peer,
+            folder,
+        })
     }
 
     pub fn issue_folder_invite(&self) -> Result<String> {
@@ -678,6 +717,7 @@ impl LocalNotes {
             .map_err(|_| anyhow::anyhow!("could not save notes"))?;
         let catalog_doc = store.load(CATALOG_ROOM)?;
         let catalog_version = catalog_doc.document.oplog_vv();
+        let mut deleted_entries = Vec::new();
         for raw_path in deletes {
             let path = WorkspacePath::parse(raw_path)?;
             let catalog = Catalog::load(&catalog_doc.document)?;
@@ -685,6 +725,7 @@ impl LocalNotes {
             if let Some(matches) = claims.get(&path.comparison_key()) {
                 for entry in matches {
                     catalog.delete(&catalog_doc.document, entry.document)?;
+                    deleted_entries.push((format!("note/{}", entry.document), entry.path.clone()));
                 }
             }
         }
@@ -744,7 +785,22 @@ impl LocalNotes {
         if writes.is_empty() {
             return Ok(());
         }
-        store.save_all(&writes)
+        store.save_all(&writes)?;
+        if let Some(folder) = &self.folder {
+            let mut projection = FolderProjection::new(&mut store, folder);
+            if !deleted_entries.is_empty() {
+                let active_claims = Catalog::load(&catalog_doc.document)?.claims();
+                for (room, entry_path) in &deleted_entries {
+                    if !active_claims.contains_key(&entry_path.comparison_key()) {
+                        projection.remove_deleted_note(room, entry_path)?;
+                    }
+                }
+            }
+            for (room, checkpoint) in &changed {
+                projection.project_or_reconcile_room(room, checkpoint)?;
+            }
+        }
+        Ok(())
     }
 }
 

@@ -1,7 +1,7 @@
 use std::fs;
 
 use anyhow::Result;
-use notes_kind2::markdown::{MarkdownRoot, ProjectionOutcome};
+use notes_peer::markdown::{MarkdownRoot, ProjectionOutcome};
 use notes_peer::workspace_path::WorkspacePath;
 use tempfile::tempdir;
 use uuid::Uuid;
