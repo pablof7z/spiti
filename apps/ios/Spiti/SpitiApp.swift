@@ -225,18 +225,23 @@ struct SpitiApp: App {
 
     private func resolveFolder(for location: WorkspaceLocation) throws -> NotesFolder? {
         guard let data = bookmarkData(for: location) else { return nil }
-        var stale = false
-        let url = try URL(
-            resolvingBookmarkData: data,
-            options: [.withoutUI],
-            relativeTo: nil,
-            bookmarkDataIsStale: &stale
-        )
-        let folder = try NotesFolder(url: url)
-        if stale, let updated = try? folder.bookmark() {
-            setBookmark(updated, for: location)
+        do {
+            var stale = false
+            let url = try URL(
+                resolvingBookmarkData: data,
+                options: [.withoutUI],
+                relativeTo: nil,
+                bookmarkDataIsStale: &stale
+            )
+            let folder = try NotesFolder(url: url)
+            try folder.validateAccessible()
+            if stale, let updated = try? folder.bookmark() {
+                setBookmark(updated, for: location)
+            }
+            return folder
+        } catch {
+            throw NotesFolderError.unavailable
         }
-        return folder
     }
 
     private var preferences: UserDefaults {
@@ -507,6 +512,7 @@ struct SpitiApp: App {
             }
             activate(makeCoordinator(store: store, location: location))
         } catch {
+            folderError = (error as? NotesFolderError)?.errorDescription
             loadState = .failed
         }
     }
@@ -1138,7 +1144,7 @@ struct SpitiApp: App {
         }
         await current?.stopSharing()
         do {
-            let folder = try? resolveFolder(for: entry.location)
+            let folder = try resolveFolder(for: entry.location)
             let store = try WorkspaceStore(
                 rootDirectory: directory,
                 folder: folder,
@@ -1271,7 +1277,7 @@ struct SpitiApp: App {
 
             if let fallback = nextRegistry.fallbackEntry(excluding: unlinkingLocation) {
                 let fallbackDir = fallback.location.directory(in: storageDirectory)
-                let fallbackFolder = try? resolveFolder(for: fallback.location)
+                let fallbackFolder = try resolveFolder(for: fallback.location)
                 let fallbackStore = try WorkspaceStore(
                     rootDirectory: fallbackDir,
                     folder: fallbackFolder,

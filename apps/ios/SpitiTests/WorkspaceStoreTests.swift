@@ -294,4 +294,190 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(reopened.text(for: "README.md"), "Offline draft")
         XCTAssertTrue(reopened.isPending("README.md"))
     }
+
+    private func writeInPlace(_ content: String, to url: URL) throws {
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.truncate(atOffset: 0)
+        try handle.write(contentsOf: Data(content.utf8))
+    }
+
+    private func waitForIncrement(
+        of count: () -> Int,
+        above baseline: Int,
+        timeout: TimeInterval = 2.0
+    ) async throws -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while count() <= baseline, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return count() > baseline
+    }
+
+    func testFolderWatcherDetectsAllSixtyInPlaceMarkdownEdits() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var files: [URL] = []
+        for i in 0..<60 {
+            let fileURL = root.appendingPathComponent(String(format: "note-%02d.md", i))
+            try Data("initial \(i)\n".utf8).write(to: fileURL)
+            files.append(fileURL)
+        }
+
+        var changes = 0
+        let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.02, pollInterval: 0.04) {
+            changes += 1
+        }
+        watcher.start()
+        defer { watcher.stop() }
+
+        // Confirm initial snapshot does not fire spurious callbacks on an idle folder.
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertEqual(changes, 0, "Idle FolderWatcher should not fire spurious callbacks")
+
+        var missed: [String] = []
+        for (i, fileURL) in files.enumerated() {
+            let before = changes
+            try writeInPlace("edited in place \(i) payload\n", to: fileURL)
+            if try await !waitForIncrement(of: { changes }, above: before) {
+                missed.append(fileURL.lastPathComponent)
+            }
+        }
+        XCTAssertTrue(missed.isEmpty, "Missed in-place edits on: \(missed)")
+    }
+
+    func testFolderWatcherDetectsInPlaceMarkdownEditsAlongsideThirtyImages() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        for i in 0..<30 {
+            let jpgURL = root.appendingPathComponent(String(format: "photo-%02d.jpg", i))
+            try Data([0xFF, 0xD8, 0xFF, UInt8(i)]).write(to: jpgURL)
+        }
+        var markdownFiles: [URL] = []
+        for i in 0..<25 {
+            let mdURL = root.appendingPathComponent(String(format: "note-%02d.md", i))
+            try Data("initial \(i)\n".utf8).write(to: mdURL)
+            markdownFiles.append(mdURL)
+        }
+
+        var changes = 0
+        let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.02, pollInterval: 0.04) {
+            changes += 1
+        }
+        watcher.start()
+        defer { watcher.stop() }
+
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertEqual(changes, 0)
+
+        var missed: [String] = []
+        for (i, fileURL) in markdownFiles.enumerated() {
+            let before = changes
+            try writeInPlace("updated markdown \(i) with images present\n", to: fileURL)
+            if try await !waitForIncrement(of: { changes }, above: before) {
+                missed.append(fileURL.lastPathComponent)
+            }
+        }
+        XCTAssertTrue(missed.isEmpty, "Missed in-place markdown edits: \(missed)")
+    }
+
+    func testFolderWatcherDetectsAtomicCreationsAcrossFiftySubdirectories() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var subdirs: [URL] = []
+        for i in 0..<50 {
+            let dir = root.appendingPathComponent(String(format: "dir-%02d", i), isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            subdirs.append(dir)
+        }
+
+        var changes = 0
+        let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.02, pollInterval: 0.04) {
+            changes += 1
+        }
+        watcher.start()
+        defer { watcher.stop() }
+
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertEqual(changes, 0)
+
+        var missed: [String] = []
+        for (i, dir) in subdirs.enumerated() {
+            let before = changes
+            let created = dir.appendingPathComponent("created.md")
+            try Data("# Created \(i)\n".utf8).write(to: created, options: .atomic)
+            if try await !waitForIncrement(of: { changes }, above: before) {
+                missed.append(dir.lastPathComponent)
+            }
+        }
+        XCTAssertTrue(missed.isEmpty, "Missed atomic creations in subdirs: \(missed)")
+    }
+
+    func testSwitchingWorkspaceStoreToNewEmptyFolderPreservesNotesAndAssets() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let stateDir = root.appendingPathComponent("state", isDirectory: true)
+        let folderAURL = root.appendingPathComponent("folder-a", isDirectory: true)
+        let folderBURL = root.appendingPathComponent("folder-b", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderAURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderBURL, withIntermediateDirectories: true)
+
+        let assetBytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0x03, 0x04])
+        do {
+            let folderA = try NotesFolder(url: folderAURL, requiresSecurityAccess: false)
+            let storeA = try WorkspaceStore(rootDirectory: stateDir, folder: folderA)
+            storeA.edit("README.md", text: "# Home\nPreserved across folder switch\n")
+            storeA.edit("projects/kitchen.md", text: "# Kitchen\n- [ ] Tiles\n")
+            try storeA.saveAsset(path: "assets/photo.jpg", data: assetBytes)
+            XCTAssertEqual(
+                try String(contentsOf: folderAURL.appendingPathComponent("README.md"), encoding: .utf8),
+                "# Home\nPreserved across folder switch\n"
+            )
+            XCTAssertEqual(
+                try Data(contentsOf: folderAURL.appendingPathComponent("assets/photo.jpg")),
+                assetBytes
+            )
+        }
+
+        // Switch the same workspace state to a brand-new empty custom folder.
+        let folderB = try NotesFolder(url: folderBURL, requiresSecurityAccess: false)
+        let storeB = try WorkspaceStore(rootDirectory: stateDir, folder: folderB)
+        XCTAssertEqual(storeB.text(for: "README.md"), "# Home\nPreserved across folder switch\n")
+        XCTAssertEqual(storeB.text(for: "projects/kitchen.md"), "# Kitchen\n- [ ] Tiles\n")
+        XCTAssertEqual(storeB.assetData(for: "assets/photo.jpg"), assetBytes)
+        XCTAssertEqual(
+            try String(contentsOf: folderBURL.appendingPathComponent("README.md"), encoding: .utf8),
+            "# Home\nPreserved across folder switch\n"
+        )
+        XCTAssertEqual(
+            try String(contentsOf: folderBURL.appendingPathComponent("projects/kitchen.md"), encoding: .utf8),
+            "# Kitchen\n- [ ] Tiles\n"
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: folderBURL.appendingPathComponent("assets/photo.jpg")),
+            assetBytes
+        )
+
+        // Switch back to default app storage (folder: nil -> stateDir/notes) and verify projection too.
+        let appStore = try WorkspaceStore(rootDirectory: stateDir, folder: nil)
+        let appNotesURL = stateDir.appendingPathComponent("notes", isDirectory: true)
+        XCTAssertEqual(appStore.text(for: "README.md"), "# Home\nPreserved across folder switch\n")
+        XCTAssertEqual(appStore.text(for: "projects/kitchen.md"), "# Kitchen\n- [ ] Tiles\n")
+        XCTAssertEqual(appStore.assetData(for: "assets/photo.jpg"), assetBytes)
+        XCTAssertEqual(
+            try String(contentsOf: appNotesURL.appendingPathComponent("README.md"), encoding: .utf8),
+            "# Home\nPreserved across folder switch\n"
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: appNotesURL.appendingPathComponent("assets/photo.jpg")),
+            assetBytes
+        )
+    }
 }

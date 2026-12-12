@@ -40,31 +40,54 @@ final class NotesFolder {
     }
 }
 
-/// Watches a Markdown workspace folder (root, non-hidden subdirectories, and `.md` files)
-/// for external edits and debounces bursts before invoking `onChange` on the main actor.
+/// Watches a Markdown workspace folder for external edits using a capped kqueue descriptor set
+/// backed by a stat-only metadata poll so large folders never exhaust file descriptors or miss edits.
 final class FolderWatcher: @unchecked Sendable {
+    private struct EntrySignature: Equatable {
+        let isDirectory: Bool
+        let modificationTime: TimeInterval?
+        let fileSize: Int?
+        let resourceIdentifier: NSObject?
+    }
+
+    private struct FolderSnapshot: Equatable {
+        let entries: [String: EntrySignature]
+        let directories: Set<String>
+    }
+
+    private struct ScanResult {
+        let snapshot: FolderSnapshot
+        let watchPaths: Set<String>
+    }
+
     private let rootURL: URL
     private let debounceInterval: TimeInterval
+    private let pollInterval: TimeInterval
     private let onChange: @MainActor @Sendable () -> Void
     private let queue = DispatchQueue(label: "spiti.folder-watcher", qos: .utility)
-    private let maxWatchedDescriptors = 48
+    private let maxWatchedDescriptors = 32
 
     private var sources: [String: DispatchSourceFileSystemObject] = [:]
+    private var pollTimer: DispatchSourceTimer?
+    private var lastSnapshot: FolderSnapshot?
     private var debounceWorkItem: DispatchWorkItem?
     private var isStopped = false
 
     init(
         rootURL: URL,
         debounceInterval: TimeInterval = 0.15,
+        pollInterval: TimeInterval = 1.0,
         onChange: @escaping @MainActor @Sendable () -> Void
     ) {
         self.rootURL = rootURL.standardizedFileURL
         self.debounceInterval = debounceInterval
+        self.pollInterval = pollInterval
         self.onChange = onChange
     }
 
     deinit {
         debounceWorkItem?.cancel()
+        pollTimer?.cancel()
         for source in sources.values {
             source.cancel()
         }
@@ -74,7 +97,10 @@ final class FolderWatcher: @unchecked Sendable {
     func start() {
         queue.async { [weak self] in
             guard let self, !self.isStopped else { return }
-            self.syncWatchers()
+            let scan = self.scanFolder()
+            self.lastSnapshot = scan.snapshot
+            self.syncWatchers(desiredPaths: scan.watchPaths)
+            self.startPollTimer()
         }
     }
 
@@ -84,6 +110,8 @@ final class FolderWatcher: @unchecked Sendable {
             self.isStopped = true
             self.debounceWorkItem?.cancel()
             self.debounceWorkItem = nil
+            self.pollTimer?.cancel()
+            self.pollTimer = nil
             for source in self.sources.values {
                 source.cancel()
             }
@@ -91,9 +119,33 @@ final class FolderWatcher: @unchecked Sendable {
         }
     }
 
-    private func syncWatchers() {
+    private func startPollTimer() {
+        guard !isStopped, pollInterval > 0 else { return }
+        pollTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        let leeway: DispatchTimeInterval = pollInterval < 0.2 ? .milliseconds(5) : .milliseconds(50)
+        timer.schedule(deadline: .now() + pollInterval, repeating: pollInterval, leeway: leeway)
+        timer.setEventHandler { [weak self] in
+            self?.pollForChanges()
+        }
+        pollTimer = timer
+        timer.resume()
+    }
+
+    private func pollForChanges() {
+        guard !isStopped, debounceWorkItem == nil else { return }
+        let scan = scanFolder()
+        guard scan.snapshot != lastSnapshot else { return }
+        let directoriesChanged = scan.snapshot.directories != lastSnapshot?.directories
+        lastSnapshot = scan.snapshot
+        if directoriesChanged {
+            syncWatchers(desiredPaths: scan.watchPaths)
+        }
+        notifyChange()
+    }
+
+    private func syncWatchers(desiredPaths: Set<String>) {
         guard !isStopped else { return }
-        let desiredPaths = collectWatchPaths()
 
         for (path, source) in sources where !desiredPaths.contains(path) {
             source.cancel()
@@ -107,16 +159,36 @@ final class FolderWatcher: @unchecked Sendable {
         }
     }
 
-    private func collectWatchPaths() -> Set<String> {
+    private func scanFolder() -> ScanResult {
         let manager = FileManager.default
         var directories: [String] = []
+        var directorySet = Set<String>()
         var markdownFiles: [String] = []
+        var otherFiles: [String] = []
+        var entries: [String: EntrySignature] = [:]
+
+        let keys: Set<URLResourceKey> = [
+            .isDirectoryKey,
+            .isRegularFileKey,
+            .isSymbolicLinkKey,
+            .contentModificationDateKey,
+            .fileSizeKey,
+            .fileResourceIdentifierKey,
+        ]
 
         if manager.fileExists(atPath: rootURL.path) {
-            directories.append(rootURL.path)
+            let rootPath = rootURL.path
+            directories.append(rootPath)
+            directorySet.insert(rootPath)
+            let rootValues = try? rootURL.resourceValues(forKeys: keys)
+            entries[rootPath] = EntrySignature(
+                isDirectory: true,
+                modificationTime: rootValues?.contentModificationDate?.timeIntervalSinceReferenceDate,
+                fileSize: nil,
+                resourceIdentifier: rootValues?.fileResourceIdentifier as? NSObject
+            )
         }
 
-        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
         if let enumerator = manager.enumerator(
             at: rootURL,
             includingPropertiesForKeys: Array(keys),
@@ -131,8 +203,25 @@ final class FolderWatcher: @unchecked Sendable {
                 let path = item.standardizedFileURL.path
                 if values.isDirectory == true {
                     directories.append(path)
+                    directorySet.insert(path)
+                    entries[path] = EntrySignature(
+                        isDirectory: true,
+                        modificationTime: values.contentModificationDate?.timeIntervalSinceReferenceDate,
+                        fileSize: nil,
+                        resourceIdentifier: values.fileResourceIdentifier as? NSObject
+                    )
                 } else if values.isRegularFile == true {
-                    markdownFiles.append(path)
+                    if path.lowercased().hasSuffix(".md") {
+                        markdownFiles.append(path)
+                    } else {
+                        otherFiles.append(path)
+                    }
+                    entries[path] = EntrySignature(
+                        isDirectory: false,
+                        modificationTime: values.contentModificationDate?.timeIntervalSinceReferenceDate,
+                        fileSize: values.fileSize,
+                        resourceIdentifier: values.fileResourceIdentifier as? NSObject
+                    )
                 }
             }
         }
@@ -146,7 +235,14 @@ final class FolderWatcher: @unchecked Sendable {
             guard selected.count < maxWatchedDescriptors else { break }
             selected.insert(file)
         }
-        return selected
+        for file in otherFiles {
+            guard selected.count < maxWatchedDescriptors else { break }
+            selected.insert(file)
+        }
+        return ScanResult(
+            snapshot: FolderSnapshot(entries: entries, directories: directorySet),
+            watchPaths: selected
+        )
     }
 
     private func makeSource(for path: String) -> DispatchSourceFileSystemObject? {
@@ -180,13 +276,19 @@ final class FolderWatcher: @unchecked Sendable {
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.isStopped else { return }
             self.debounceWorkItem = nil
-            self.syncWatchers()
-            let callback = self.onChange
-            Task { @MainActor in
-                callback()
-            }
+            let scan = self.scanFolder()
+            self.lastSnapshot = scan.snapshot
+            self.syncWatchers(desiredPaths: scan.watchPaths)
+            self.notifyChange()
         }
         debounceWorkItem = work
         queue.asyncAfter(deadline: .now() + debounceInterval, execute: work)
+    }
+
+    private func notifyChange() {
+        let callback = onChange
+        Task { @MainActor in
+            callback()
+        }
     }
 }
