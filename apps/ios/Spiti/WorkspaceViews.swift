@@ -849,6 +849,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var pendingSelectionRange: NSRange?
     @State private var isEditing: Bool
     @State private var reconciledUnlinkedPath: String?
+    @State private var viewVisibilityToken = UUID()
     @State private var isEditorFocused = false
     @State private var showsProperties = false
     @State private var showsIconEditor = false
@@ -1290,13 +1291,21 @@ struct WorkspaceDocumentScreen: View {
         }
         .onAppear {
             reconcileUnlinkedDescendants()
-            if let activePath, !isLocked {
-                sync.showNote(activePath, editing: isEditorFocused)
+            if let activePath {
+                store.beginViewing(token: viewVisibilityToken, path: activePath)
+                if !isLocked {
+                    sync.showNote(activePath, editing: isEditorFocused)
+                }
             }
         }
         .onChange(of: activePath) { oldPath, newPath in
             if oldPath != nil && oldPath != newPath {
                 isEditing = false
+            }
+            if let newPath {
+                store.beginViewing(token: viewVisibilityToken, path: newPath)
+            } else {
+                store.endViewing(token: viewVisibilityToken)
             }
             reconcileUnlinkedDescendants(for: newPath)
         }
@@ -1317,6 +1326,7 @@ struct WorkspaceDocumentScreen: View {
             }
         }
         .onDisappear {
+            store.endViewing(token: viewVisibilityToken)
             reconciledUnlinkedPath = nil
             isEditing = false
             pendingDraftSaveTask?.cancel()

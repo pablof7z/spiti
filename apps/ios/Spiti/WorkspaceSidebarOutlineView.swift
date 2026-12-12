@@ -12,6 +12,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     let pinnedItems: [WorkspaceEntrySummary]
     let rootIcon: String?
     var assetRevisionTick: Int = 0
+    var unseenPaths: Set<String> = []
+    var hasUnseenContacts: Bool = false
     var folderIconImage: ((String) -> UIImage?)? = nil
     var noteIconImage: ((String, String?) -> UIImage?)? = nil
     @Binding var selection: WorkspaceSidebarSelection?
@@ -22,6 +24,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     let onCreateNote: (String) -> Void
     let onDeleteNotes: ([String]) -> Void
     let onMoveNode: (WorkspaceSidebarNode, String, String?) -> Void
+    var onMarkSeen: (([String]) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> WorkspaceSidebarOutlineController {
         let controller = WorkspaceSidebarOutlineController()
@@ -31,6 +34,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onCreateNote = onCreateNote
         controller.onDeleteNotes = onDeleteNotes
         controller.onMoveNode = onMoveNode
+        controller.onMarkSeen = onMarkSeen
         controller.onExpandedChange = { updated in
             if expandedNodeIDs != updated {
                 expandedNodeIDs = updated
@@ -44,6 +48,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             pinnedItems: pinnedItems,
             rootIcon: rootIcon,
             assetRevisionTick: assetRevisionTick,
+            unseenPaths: unseenPaths,
+            hasUnseenContacts: hasUnseenContacts,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs
         )
@@ -57,6 +63,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onCreateNote = onCreateNote
         controller.onDeleteNotes = onDeleteNotes
         controller.onMoveNode = onMoveNode
+        controller.onMarkSeen = onMarkSeen
         controller.folderIconImage = folderIconImage
         controller.noteIconImage = noteIconImage
         controller.onExpandedChange = { updated in
@@ -70,6 +77,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             pinnedItems: pinnedItems,
             rootIcon: rootIcon,
             assetRevisionTick: assetRevisionTick,
+            unseenPaths: unseenPaths,
+            hasUnseenContacts: hasUnseenContacts,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs
         )
@@ -422,7 +431,12 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         super.init(frame: frame)
         disclosureButton.contentHorizontalAlignment = .trailing
         disclosureButton.addTarget(self, action: #selector(handleDisclosureTap), for: .touchUpInside)
+        unseenIndicatorView.isAccessibilityElement = false
+        unseenIndicatorView.isUserInteractionEnabled = false
     }
+
+    private let unseenIndicatorView = SidebarUnseenIndicatorView()
+    private var lastUnseenKind: SidebarUnseenKind = .none
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
@@ -439,6 +453,7 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         onDisclosureTap = nil
         hasDisclosureAccessory = false
         lastDisclosureButtonSize = .zero
+        lastUnseenKind = .none
         accessories = []
         accessibilityValue = nil
         accessibilityCustomActions = nil
@@ -455,13 +470,31 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         notePath: String,
         isSelected: Bool,
         isAccessibility: Bool,
+        unseenKind: SidebarUnseenKind = .none,
         onTap: @escaping () -> Void
     ) {
+        let needsIndicator = (unseenKind != .none)
+        if needsIndicator {
+            unseenIndicatorView.configure(kind: unseenKind, isSelected: isSelected)
+        }
+
         guard isVisible else {
             onDisclosureTap = nil
-            if hasDisclosureAccessory || !accessories.isEmpty {
+            let indicatorChanged = (lastUnseenKind != unseenKind)
+            if hasDisclosureAccessory || indicatorChanged || (needsIndicator && accessories.isEmpty) || (!needsIndicator && !accessories.isEmpty) {
                 hasDisclosureAccessory = false
-                accessories = []
+                lastUnseenKind = unseenKind
+                if needsIndicator {
+                    var indicatorConfig = UICellAccessory.CustomViewConfiguration(
+                        customView: unseenIndicatorView,
+                        placement: .trailing(displayed: .always)
+                    )
+                    indicatorConfig.maintainsFixedSize = true
+                    indicatorConfig.reservedLayoutWidth = .custom(SidebarUnseenIndicatorView.layoutWidth)
+                    accessories = [.customView(configuration: indicatorConfig)]
+                } else {
+                    accessories = []
+                }
             }
             return
         }
@@ -508,16 +541,95 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         disclosureButton.accessibilityLabel = isExpanded ? "Collapse \(title)" : "Expand \(title)"
         disclosureButton.accessibilityValue = isExpanded ? "Expanded" : "Collapsed"
 
-        if !hasDisclosureAccessory || lastDisclosureButtonSize != buttonSize {
-            var customConfig = UICellAccessory.CustomViewConfiguration(
+        if !hasDisclosureAccessory || lastDisclosureButtonSize != buttonSize || lastUnseenKind != unseenKind {
+            var caretConfig = UICellAccessory.CustomViewConfiguration(
                 customView: disclosureButton,
                 placement: .trailing(displayed: .always)
             )
-            customConfig.maintainsFixedSize = true
-            customConfig.reservedLayoutWidth = .custom(buttonSize.width)
-            accessories = [.customView(configuration: customConfig)]
+            caretConfig.maintainsFixedSize = true
+            caretConfig.reservedLayoutWidth = .custom(buttonSize.width)
+            if needsIndicator {
+                var indicatorConfig = UICellAccessory.CustomViewConfiguration(
+                    customView: unseenIndicatorView,
+                    placement: .trailing(displayed: .always)
+                )
+                indicatorConfig.maintainsFixedSize = true
+                indicatorConfig.reservedLayoutWidth = .custom(SidebarUnseenIndicatorView.layoutWidth)
+                accessories = [
+                    .customView(configuration: indicatorConfig),
+                    .customView(configuration: caretConfig),
+                ]
+            } else {
+                accessories = [.customView(configuration: caretConfig)]
+            }
             hasDisclosureAccessory = true
             lastDisclosureButtonSize = buttonSize
+            lastUnseenKind = unseenKind
+        }
+    }
+}
+
+private final class SidebarUnseenIndicatorView: UIView {
+    static let layoutWidth: CGFloat = 12
+
+    private var kind: SidebarUnseenKind = .none
+    private var isRowSelected: Bool = false
+
+    override init(frame: CGRect) {
+        super.init(frame: CGRect(x: 0, y: 0, width: Self.layoutWidth, height: Self.layoutWidth))
+        backgroundColor = .clear
+        isOpaque = false
+        registerForTraitChanges(
+            [UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]
+        ) { (self: Self, _) in
+            self.setNeedsDisplay()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: Self.layoutWidth, height: Self.layoutWidth)
+    }
+
+    func configure(kind: SidebarUnseenKind, isSelected: Bool) {
+        guard self.kind != kind || self.isRowSelected != isSelected else { return }
+        self.kind = kind
+        self.isRowSelected = isSelected
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard kind != .none, let ctx = UIGraphicsGetCurrentContext() else { return }
+        let baseColor: UIColor = isRowSelected ? UIColor.white.withAlphaComponent(0.92) : UIColor.spitiAccent
+        let color = baseColor.resolvedColor(with: traitCollection)
+        switch kind {
+        case .none:
+            break
+        case .direct:
+            let diameter: CGFloat = 7
+            let dotRect = CGRect(
+                x: (bounds.width - diameter) / 2,
+                y: (bounds.height - diameter) / 2,
+                width: diameter,
+                height: diameter
+            )
+            ctx.setFillColor(color.cgColor)
+            ctx.fillEllipse(in: dotRect)
+        case .descendant:
+            let diameter: CGFloat = 6
+            let ringRect = CGRect(
+                x: (bounds.width - diameter) / 2,
+                y: (bounds.height - diameter) / 2,
+                width: diameter,
+                height: diameter
+            )
+            ctx.setStrokeColor(color.withAlphaComponent(isRowSelected ? 0.85 : 0.78).cgColor)
+            ctx.setLineWidth(1.5)
+            ctx.strokeEllipse(in: ringRect)
         }
     }
 }
@@ -553,6 +665,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var onDeleteNotes: (([String]) -> Void)?
     var onMoveNode: ((WorkspaceSidebarNode, String, String?) -> Void)?
     var onExpandedChange: ((Set<String>) -> Void)?
+    var onMarkSeen: (([String]) -> Void)?
 
     private var collectionView: SidebarTreeCollectionView!
     private let treeGuidesOverlay = SidebarTreeGuidesOverlayView()
@@ -591,6 +704,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var multiSelectedNoteIDs: Set<String> = []
     private var selectionAnchorNoteID: String?
     private var expandedNodeIDs: Set<String> = []
+    private var unseenPathsLower: Set<String> = []
+    private var hasUnseenContacts: Bool = false
+    private var unseenKindByNodeID: [String: SidebarUnseenKind] = [:]
     private var highlightedDropRowID: RowID?
     private var isLocalNoteDragActive = false
     private var isShowingPinnedDropZone = false
@@ -744,6 +860,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         pinnedItems: [WorkspaceEntrySummary],
         rootIcon: String?,
         assetRevisionTick: Int = 0,
+        unseenPaths: Set<String> = [],
+        hasUnseenContacts: Bool = false,
         selection: WorkspaceSidebarSelection?,
         expandedNodeIDs: Set<String>
     ) {
@@ -751,12 +869,17 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         self.mode = mode
         let assetsChanged = (assetRevisionTick != currentAssetRevisionTick)
         currentAssetRevisionTick = assetRevisionTick
+        let nextUnseenLower = Set(unseenPaths.map { $0.lowercased() })
+        let unseenChanged = (nextUnseenLower != self.unseenPathsLower || hasUnseenContacts != self.hasUnseenContacts)
         let treeChanged = (tree != currentTree || rootIcon != self.rootIcon || assetsChanged)
         let pinnedChanged = (pinnedItems != currentPinnedItems || assetsChanged)
         let expandedChanged = (expandedNodeIDs != self.expandedNodeIDs)
         let selectionChanged = (selection != currentSelection)
 
-        guard modeChanged || treeChanged || pinnedChanged || expandedChanged || selectionChanged else { return }
+        guard modeChanged || treeChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged else { return }
+        let previousUnseenByNode = unseenKindByNodeID
+        let previousUnseenLower = self.unseenPathsLower
+        let previousHasUnseenContacts = self.hasUnseenContacts
         if treeChanged {
             currentTree = tree
             rebuildNodeIndex(from: tree)
@@ -773,6 +896,15 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         self.rootIcon = rootIcon
         currentSelection = selection
         self.expandedNodeIDs = expandedNodeIDs
+        self.unseenPathsLower = nextUnseenLower
+        self.hasUnseenContacts = hasUnseenContacts
+        if treeChanged || expandedChanged || unseenChanged {
+            unseenKindByNodeID = WorkspaceSidebarTree.unseenKindByNodeID(
+                in: currentTree,
+                unseenPaths: nextUnseenLower,
+                expandedNodeIDs: expandedNodeIDs
+            )
+        }
         if selectionChanged {
             multiSelectedNoteIDs.removeAll()
             if case .note(let path) = selection {
@@ -808,7 +940,86 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         if modeChanged || treeChanged || pinnedChanged || expandedChanged {
             applySnapshots(treeChanged: treeChanged, pinnedChanged: pinnedChanged)
         }
+        if unseenChanged || expandedChanged {
+            reconfigureUnseenRows(
+                previousNodeKinds: previousUnseenByNode,
+                previousUnseenLower: previousUnseenLower,
+                previousHasUnseenContacts: previousHasUnseenContacts
+            )
+        }
         syncCollectionViewSelection()
+    }
+
+    private func reconfigureUnseenRows(
+        previousNodeKinds: [String: SidebarUnseenKind],
+        previousUnseenLower: Set<String>,
+        previousHasUnseenContacts: Bool
+    ) {
+        guard isViewLoaded, let dataSource else { return }
+        var snapshot = dataSource.snapshot()
+        var toReconfigure: [RowID] = []
+
+        if showsTopSection {
+            let rootKey = WorkspacePath.rootReadme.lowercased()
+            if previousUnseenLower.contains(rootKey) != unseenPathsLower.contains(rootKey),
+               snapshot.indexOfItem(.home) != nil {
+                toReconfigure.append(.home)
+            }
+            if previousHasUnseenContacts != hasUnseenContacts,
+               snapshot.indexOfItem(.contacts) != nil {
+                toReconfigure.append(.contacts)
+            }
+        }
+        for item in currentPinnedItems {
+            let key = item.path.lowercased()
+            if previousUnseenLower.contains(key) != unseenPathsLower.contains(key) {
+                let row = RowID.pinned(item.path)
+                if snapshot.indexOfItem(row) != nil {
+                    toReconfigure.append(row)
+                }
+            }
+        }
+        let candidateIDs = Set(previousNodeKinds.keys).union(unseenKindByNodeID.keys)
+        for nodeID in candidateIDs {
+            if (previousNodeKinds[nodeID] ?? .none) != (unseenKindByNodeID[nodeID] ?? .none) {
+                let row = RowID.note(nodeID)
+                if snapshot.indexOfItem(row) != nil {
+                    toReconfigure.append(row)
+                }
+            }
+        }
+        guard !toReconfigure.isEmpty else { return }
+        snapshot.reconfigureItems(toReconfigure)
+        dataSource.apply(snapshot, animatingDifferences: false)
+    }
+
+    private func unseenKind(for itemID: RowID) -> SidebarUnseenKind {
+        switch itemID {
+        case .home:
+            return unseenPathsLower.contains(WorkspacePath.rootReadme.lowercased()) ? .direct : .none
+        case .contacts:
+            return hasUnseenContacts ? .descendant : .none
+        case .pinned(let path):
+            return unseenPathsLower.contains(path.lowercased()) ? .direct : .none
+        case .note(let id):
+            return unseenKindByNodeID[id] ?? .none
+        case .agent, .calendar, .todos, .search, .pinnedDropPlaceholder:
+            return .none
+        }
+    }
+
+    private func refreshUnseenKindsAfterExpansionChange() {
+        let previous = unseenKindByNodeID
+        unseenKindByNodeID = WorkspaceSidebarTree.unseenKindByNodeID(
+            in: currentTree,
+            unseenPaths: unseenPathsLower,
+            expandedNodeIDs: expandedNodeIDs
+        )
+        reconfigureUnseenRows(
+            previousNodeKinds: previous,
+            previousUnseenLower: unseenPathsLower,
+            previousHasUnseenContacts: hasUnseenContacts
+        )
     }
 
     private func rebuildNodeIndex(from nodes: [WorkspaceSidebarNode]) {
@@ -1107,12 +1318,14 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             guard let self, case .note(let id) = item else { return }
             if self.expandedNodeIDs.insert(id).inserted {
                 self.onExpandedChange?(self.expandedNodeIDs)
+                self.refreshUnseenKindsAfterExpansionChange()
             }
         }
         dataSource.sectionSnapshotHandlers.willCollapseItem = { [weak self] item in
             guard let self, case .note(let id) = item else { return }
             if self.expandedNodeIDs.remove(id) != nil {
                 self.onExpandedChange?(self.expandedNodeIDs)
+                self.refreshUnseenKindsAfterExpansionChange()
             }
         }
     }
@@ -1342,6 +1555,13 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             listCell.backgroundConfiguration = bg
             listCell.setTreeGuideDepth(depth)
 
+            let rowUnseenKind = self.unseenKind(for: itemID)
+            let unseenAccessibilitySuffix: String? = switch rowUnseenKind {
+            case .none: nil
+            case .direct: "Unread changes"
+            case .descendant: "Contains unread changes"
+            }
+
             if case .note(let nodeID) = itemID {
                 let notePath = self.nodeByID[nodeID]?.notePath ?? nodeID
                 let isExpanded = self.expandedNodeIDs.contains(nodeID)
@@ -1351,37 +1571,85 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     title: title,
                     notePath: notePath,
                     isSelected: isSelected && !isDropTarget,
-                    isAccessibility: isAccessibility
+                    isAccessibility: isAccessibility,
+                    unseenKind: rowUnseenKind
                 ) { [weak self] in
                     self?.toggleExpansion(nodeID: nodeID)
                 }
 
+                var valueParts: [String] = []
                 if hasChildren {
                     let stateText = isExpanded ? "Expanded" : "Collapsed"
                     let countText = childCount == 1 ? "1 item" : "\(childCount) items"
-                    listCell.accessibilityValue = "Level \(depth + 1), \(stateText), \(countText)"
-                    listCell.accessibilityCustomActions = [
+                    valueParts.append("Level \(depth + 1), \(stateText), \(countText)")
+                } else if depth > 0 {
+                    valueParts.append("Level \(depth + 1)")
+                }
+                if let unseenAccessibilitySuffix {
+                    valueParts.append(unseenAccessibilitySuffix)
+                }
+                listCell.accessibilityValue = valueParts.isEmpty ? nil : valueParts.joined(separator: ", ")
+
+                var customActions: [UIAccessibilityCustomAction] = []
+                if hasChildren {
+                    customActions.append(
                         UIAccessibilityCustomAction(name: isExpanded ? "Collapse" : "Expand") { [weak self] _ in
                             self?.toggleExpansion(nodeID: nodeID)
                             return true
-                        },
-                    ]
-                } else {
-                    listCell.accessibilityValue = depth > 0 ? "Level \(depth + 1)" : nil
-                    listCell.accessibilityCustomActions = nil
+                        }
+                    )
                 }
+                if let node = self.nodeByID[nodeID] {
+                    let subtreeUnseen = WorkspaceSidebarTree.unseenSubtreePaths(for: node, in: self.unseenPathsLower)
+                    if rowUnseenKind == .direct {
+                        customActions.append(
+                            UIAccessibilityCustomAction(name: "Mark as Seen") { [weak self] _ in
+                                self?.onMarkSeen?([node.notePath])
+                                return true
+                            }
+                        )
+                    }
+                    if subtreeUnseen.count > (rowUnseenKind == .direct ? 1 : 0) {
+                        customActions.append(
+                            UIAccessibilityCustomAction(name: "Mark All as Seen") { [weak self] _ in
+                                self?.onMarkSeen?(subtreeUnseen)
+                                return true
+                            }
+                        )
+                    }
+                }
+                listCell.accessibilityCustomActions = customActions.isEmpty ? nil : customActions
             } else {
                 listCell.configureDisclosureCaret(
                     isVisible: false,
                     isExpanded: false,
                     title: title,
                     notePath: "",
-                    isSelected: false,
+                    isSelected: isSelected && !isDropTarget,
                     isAccessibility: isAccessibility,
+                    unseenKind: rowUnseenKind,
                     onTap: {}
                 )
-                listCell.accessibilityValue = nil
-                listCell.accessibilityCustomActions = nil
+                listCell.accessibilityValue = unseenAccessibilitySuffix
+                if rowUnseenKind == .direct {
+                    let markPath: String? = switch itemID {
+                    case .home: WorkspacePath.rootReadme
+                    case .pinned(let path): path
+                    default: nil
+                    }
+                    if let markPath {
+                        listCell.accessibilityCustomActions = [
+                            UIAccessibilityCustomAction(name: "Mark as Seen") { [weak self] _ in
+                                self?.onMarkSeen?([markPath])
+                                return true
+                            },
+                        ]
+                    } else {
+                        listCell.accessibilityCustomActions = nil
+                    }
+                } else {
+                    listCell.accessibilityCustomActions = nil
+                }
             }
         }
         cell.setNeedsUpdateConfiguration()
@@ -1421,6 +1689,11 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             expandedNodeIDs.insert(nodeID)
         }
         onExpandedChange?(expandedNodeIDs)
+        unseenKindByNodeID = WorkspaceSidebarTree.unseenKindByNodeID(
+            in: currentTree,
+            unseenPaths: unseenPathsLower,
+            expandedNodeIDs: expandedNodeIDs
+        )
         isApplyingProgrammaticState = true
         applyNotesSectionSnapshot()
         isApplyingProgrammaticState = false
@@ -1722,6 +1995,11 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 if !wasAlreadySelected, !(node.children?.isEmpty ?? true), !expandedNodeIDs.contains(id) {
                     expandedNodeIDs.insert(id)
                     onExpandedChange?(expandedNodeIDs)
+                    unseenKindByNodeID = WorkspaceSidebarTree.unseenKindByNodeID(
+                        in: currentTree,
+                        unseenPaths: unseenPathsLower,
+                        expandedNodeIDs: expandedNodeIDs
+                    )
                     isApplyingProgrammaticState = true
                     applyNotesSectionSnapshot()
                     isApplyingProgrammaticState = false
@@ -1910,20 +2188,38 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     self?.lastSelectedPinnedPath = path
                     self?.onOpenPinned?(entry)
                 }
+                var actions = [open]
+                if self?.unseenPathsLower.contains(path.lowercased()) == true {
+                    actions.append(
+                        UIAction(title: "Mark as Seen", image: UIImage(systemName: "checkmark.circle")) { _ in
+                            self?.onMarkSeen?([path])
+                        }
+                    )
+                }
                 let unpin = UIAction(title: "Unpin", image: UIImage(systemName: "pin.slash")) { _ in
                     self?.onSetPinned?(path, false)
                 }
-                return UIMenu(children: [open, unpin])
+                actions.append(unpin)
+                return UIMenu(children: actions)
             }
         case .home:
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-                let newNote = UIAction(
-                    title: "New Note",
-                    image: UIImage(systemName: "square.and.pencil")
-                ) { _ in
-                    self?.onCreateNote?("")
+                var actions: [UIAction] = [
+                    UIAction(
+                        title: "New Note",
+                        image: UIImage(systemName: "square.and.pencil")
+                    ) { _ in
+                        self?.onCreateNote?("")
+                    },
+                ]
+                if self?.unseenPathsLower.contains(WorkspacePath.rootReadme.lowercased()) == true {
+                    actions.append(
+                        UIAction(title: "Mark as Seen", image: UIImage(systemName: "checkmark.circle")) { _ in
+                            self?.onMarkSeen?([WorkspacePath.rootReadme])
+                        }
+                    )
                 }
-                return UIMenu(children: [newNote])
+                return UIMenu(children: actions)
             }
         case .note(let id):
             guard let node = nodeByID[id] else { return nil }
@@ -1961,6 +2257,24 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                             self?.toggleExpansion(nodeID: node.id)
                         }
                     )
+                }
+                if let self {
+                    let isDirectUnseen = self.unseenPathsLower.contains(node.notePath.lowercased())
+                    let subtreeUnseen = WorkspaceSidebarTree.unseenSubtreePaths(for: node, in: self.unseenPathsLower)
+                    if isDirectUnseen {
+                        actions.append(
+                            UIAction(title: "Mark as Seen", image: UIImage(systemName: "checkmark.circle")) { [weak self] _ in
+                                self?.onMarkSeen?([node.notePath])
+                            }
+                        )
+                    }
+                    if subtreeUnseen.count > (isDirectUnseen ? 1 : 0) {
+                        actions.append(
+                            UIAction(title: "Mark All as Seen", image: UIImage(systemName: "checkmark.circle")) { [weak self] _ in
+                                self?.onMarkSeen?(subtreeUnseen)
+                            }
+                        )
+                    }
                 }
                 actions.append(contentsOf: [
                     UIAction(

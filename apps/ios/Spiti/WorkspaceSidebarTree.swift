@@ -88,7 +88,85 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
     }
 }
 
+enum SidebarUnseenKind: Hashable {
+    case none
+    case direct
+    case descendant
+}
+
 enum WorkspaceSidebarTree {
+    static func unseenKindByNodeID(
+        in nodes: [WorkspaceSidebarNode],
+        unseenPaths: Set<String>,
+        expandedNodeIDs: Set<String>
+    ) -> [String: SidebarUnseenKind] {
+        guard !unseenPaths.isEmpty else { return [:] }
+        let unseenLower = Set(unseenPaths.map { $0.lowercased() })
+        var result: [String: SidebarUnseenKind] = [:]
+
+        @discardableResult
+        func visit(_ node: WorkspaceSidebarNode) -> Bool {
+            let lowerNotePath = node.notePath.lowercased()
+            let isDirect = unseenLower.contains(lowerNotePath)
+
+            var hasVisibleChildUnseen = false
+            if let children = node.children {
+                for child in children {
+                    if visit(child) {
+                        hasVisibleChildUnseen = true
+                    }
+                }
+            }
+
+            let prefix = node.childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            let hasDirectHiddenChildUnseen: Bool
+            if !prefix.isEmpty {
+                let dirPrefix = "\(prefix)/"
+                let visibleChildren = node.children ?? []
+                hasDirectHiddenChildUnseen = unseenLower.contains { path in
+                    guard path != lowerNotePath, path.hasPrefix(dirPrefix) else { return false }
+                    return !visibleChildren.contains { child in
+                        let childNote = child.notePath.lowercased()
+                        if path == childNote { return true }
+                        let childDir = child.childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+                        return !childDir.isEmpty && path.hasPrefix("\(childDir)/")
+                    }
+                }
+            } else {
+                hasDirectHiddenChildUnseen = false
+            }
+
+            let hasAnyDescendantUnseen = hasVisibleChildUnseen || hasDirectHiddenChildUnseen
+
+            if isDirect {
+                result[node.id] = .direct
+            } else if hasDirectHiddenChildUnseen || (hasAnyDescendantUnseen && !expandedNodeIDs.contains(node.id)) {
+                result[node.id] = .descendant
+            }
+            return isDirect || hasAnyDescendantUnseen
+        }
+
+        for node in nodes {
+            visit(node)
+        }
+        return result
+    }
+
+    static func unseenSubtreePaths(
+        for node: WorkspaceSidebarNode,
+        in unseenPaths: Set<String>
+    ) -> [String] {
+        guard !unseenPaths.isEmpty else { return [] }
+        let lowerNotePath = node.notePath.lowercased()
+        let prefix = node.childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        let dirPrefix = prefix.isEmpty ? nil : "\(prefix)/"
+        return unseenPaths.filter { raw in
+            let lower = raw.lowercased()
+            if lower == lowerNotePath { return true }
+            if let dirPrefix, lower.hasPrefix(dirPrefix) { return true }
+            return false
+        }.sorted()
+    }
     private final class FolderBucket {
         let segment: String
         let fullDirPath: String

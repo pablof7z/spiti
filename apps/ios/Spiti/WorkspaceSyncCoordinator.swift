@@ -149,6 +149,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     func setActive(_ active: Bool) {
+        store.setAppActive(active)
         guard active != self.active else { return }
         self.active = active
         if !active {

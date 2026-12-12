@@ -49,6 +49,7 @@ pub struct PeerSyncSnapshot {
     pub connected_peers: u32,
     pub download: Option<PeerNoteDownload>,
     pub is_downloading_missing: bool,
+    pub is_initial_sync_complete: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +80,7 @@ impl Default for SyncHub {
                 connected_peers: 0,
                 download: None,
                 is_downloading_missing: false,
+                is_initial_sync_complete: false,
             }),
             interrupt: watch::Sender::new(0),
         }
@@ -175,12 +177,15 @@ impl SyncHub {
             snapshot.phase = PeerSyncPhase::Waiting;
             snapshot.connected_peers = 0;
             snapshot.is_downloading_missing = false;
+            snapshot.is_initial_sync_complete = false;
         });
         self.interrupt_wait();
     }
 
     fn recompute(&self, store: &Mutex<CheckpointStore>, bump_data_revision: bool) {
         let download = read_note_download(store).ok().flatten();
+        let is_initial_sync_complete =
+            compute_initial_sync_complete(store, download.as_ref()).unwrap_or(false);
         let (total_peers, connected_peers, any_catching_up, any_approval_required) =
             match self.peers.lock() {
                 Ok(peers) => {
@@ -217,7 +222,8 @@ impl SyncHub {
                 || snapshot.phase != phase
                 || snapshot.connected_peers != connected_peers
                 || snapshot.download != download
-                || snapshot.is_downloading_missing != is_downloading_missing;
+                || snapshot.is_downloading_missing != is_downloading_missing
+                || snapshot.is_initial_sync_complete != is_initial_sync_complete;
             if !changed {
                 return false;
             }
@@ -229,9 +235,26 @@ impl SyncHub {
             snapshot.connected_peers = connected_peers;
             snapshot.download = download;
             snapshot.is_downloading_missing = is_downloading_missing;
+            snapshot.is_initial_sync_complete = is_initial_sync_complete;
             true
         });
     }
+}
+
+pub(crate) fn compute_initial_sync_complete(
+    store: &Mutex<CheckpointStore>,
+    download: Option<&PeerNoteDownload>,
+) -> Result<bool> {
+    let storage = lock(store)?;
+    if !storage.contains(PEOPLE_ROOM)? {
+        return Ok(false);
+    }
+    Ok(download.is_some_and(|d| d.received == d.total))
+}
+
+pub(crate) fn read_initial_sync_complete(store: &Mutex<CheckpointStore>) -> Result<bool> {
+    let download = read_note_download(store)?;
+    compute_initial_sync_complete(store, download.as_ref())
 }
 
 fn read_note_download(store: &Mutex<CheckpointStore>) -> Result<Option<PeerNoteDownload>> {

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeSet, HashSet, VecDeque},
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -259,6 +259,28 @@ impl CheckpointStore {
             params![name, value],
         )?;
         Ok(())
+    }
+
+    pub fn local_fork_authors(&self) -> Result<HashSet<u64>> {
+        let Some(bytes) = self.setting("local-fork-authors")? else {
+            return Ok(HashSet::new());
+        };
+        let ids: Vec<String> = serde_json::from_slice(&bytes).unwrap_or_default();
+        Ok(ids
+            .into_iter()
+            .filter_map(|raw| raw.parse::<u64>().ok())
+            .collect())
+    }
+
+    pub fn record_local_fork_author(&self, peer_id: u64) -> Result<()> {
+        let mut authors = self.local_fork_authors()?;
+        if !authors.insert(peer_id) {
+            return Ok(());
+        }
+        let mut sorted: Vec<u64> = authors.into_iter().collect();
+        sorted.sort_unstable();
+        let encoded: Vec<String> = sorted.into_iter().map(|id| id.to_string()).collect();
+        self.set_setting("local-fork-authors", &serde_json::to_vec(&encoded)?)
     }
 
     pub fn load(&self, room: &str) -> Result<RoomCheckpoint> {

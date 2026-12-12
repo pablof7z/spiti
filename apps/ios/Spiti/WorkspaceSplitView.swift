@@ -116,6 +116,8 @@ struct WorkspaceSplitView: View {
             pinnedItems: store.index.pinnedItems,
             rootIcon: store.index.iconsByPath[WorkspacePath.rootReadme.lowercased()],
             assetRevisionTick: store.assetRevisionTick,
+            unseenPaths: store.unseenPaths,
+            hasUnseenContacts: store.hasUnseenContacts,
             folderIconImage: { store.folderIconImage(forDirectory: $0) },
             noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
             selection: $selection,
@@ -140,6 +142,9 @@ struct WorkspaceSplitView: View {
             },
             onMoveNode: { sourceNode, destinationDirectory, targetNodeID in
                 handleMoveNode(sourceNode, toDirectory: destinationDirectory, expandTargetID: targetNodeID)
+            },
+            onMarkSeen: { paths in
+                store.markNotesSeen(paths: paths)
             }
         )
         .ignoresSafeArea(edges: .bottom)

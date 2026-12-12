@@ -37,15 +37,31 @@ pub fn create(
         detail: None,
     };
     People::put_person(&checkpoint.document, &person)?;
+    let author = store.author();
+    let mut extra_loro_peer_ids: Vec<u64> = store
+        .local_fork_authors()?
+        .into_iter()
+        .filter(|id| *id != author)
+        .collect();
+    extra_loro_peer_ids.sort_unstable();
     People::put_peer(
         &checkpoint.document,
         &GroupPeer {
             endpoint,
             person: Some(person.id),
-            loro_peer_id: Some(store.author()),
+            loro_peer_id: Some(author),
+            extra_loro_peer_ids,
         },
     )?;
-    store.save(PEOPLE_ROOM, &checkpoint)?;
+    if store.contains(crate::workspace::CATALOG_ROOM)? {
+        store.save(PEOPLE_ROOM, &checkpoint)?;
+    } else {
+        let catalog = store.load(crate::workspace::CATALOG_ROOM)?;
+        store.save_all(&[
+            (PEOPLE_ROOM, &checkpoint),
+            (crate::workspace::CATALOG_ROOM, &catalog),
+        ])?;
+    }
     Ok(group)
 }
 
@@ -108,6 +124,7 @@ fn issue_with_receipt(
             endpoint: key.public(),
             person: person.map(|entry| entry.id),
             loro_peer_id: None,
+            extra_loro_peer_ids: Vec::new(),
         },
     )?;
     let invite = GroupInvite {
@@ -249,15 +266,57 @@ pub fn register_peer_author(store: &mut CheckpointStore, endpoint: EndpointId) -
         return Ok(false);
     }
     let author = store.author();
+    let local_forks = store.local_fork_authors()?;
     let checkpoint = store.load(PEOPLE_ROOM)?;
     let roster = People::load(&checkpoint.document)?;
     let Some(mut peer) = roster.peers.get(&endpoint).cloned() else {
         return Ok(false);
     };
-    if peer.loro_peer_id == Some(author) {
+    let mut changed = false;
+    if peer.loro_peer_id != Some(author) {
+        peer.loro_peer_id = Some(author);
+        changed = true;
+    }
+    for fork_id in local_forks {
+        if fork_id != author && !peer.extra_loro_peer_ids.contains(&fork_id) {
+            peer.extra_loro_peer_ids.push(fork_id);
+            changed = true;
+        }
+    }
+    if !changed {
         return Ok(false);
     }
-    peer.loro_peer_id = Some(author);
+    peer.extra_loro_peer_ids.sort_unstable();
+    People::put_peer(&checkpoint.document, &peer)?;
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(true)
+}
+
+/// Records an ephemeral Loro fork `peer_id` created by local folder reconciliation
+/// on this device's `GroupPeer` entry in `.household.json`.
+pub fn register_fork_author(store: &mut CheckpointStore, fork_peer_id: u64) -> Result<bool> {
+    if !store.contains(PEOPLE_ROOM)? {
+        return Ok(false);
+    }
+    let author = store.author();
+    if fork_peer_id == author {
+        return Ok(false);
+    }
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    let Some(mut peer) = roster
+        .peers
+        .values()
+        .find(|peer| peer.loro_peer_id == Some(author))
+        .cloned()
+    else {
+        return Ok(false);
+    };
+    if peer.extra_loro_peer_ids.contains(&fork_peer_id) {
+        return Ok(false);
+    }
+    peer.extra_loro_peer_ids.push(fork_peer_id);
+    peer.extra_loro_peer_ids.sort_unstable();
     People::put_peer(&checkpoint.document, &peer)?;
     store.save(PEOPLE_ROOM, &checkpoint)?;
     Ok(true)
@@ -288,6 +347,12 @@ pub struct GroupPeer {
         with = "optional_peer_id"
     )]
     pub loro_peer_id: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "peer_id_list"
+    )]
+    pub extra_loro_peer_ids: Vec<u64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -371,10 +436,9 @@ impl People {
     }
 
     pub fn author_for_peer_id(&self, peer_id: u64) -> Option<PeerAuthor<'_>> {
-        let peer = self
-            .peers
-            .values()
-            .find(|peer| peer.loro_peer_id == Some(peer_id))?;
+        let peer = self.peers.values().find(|peer| {
+            peer.loro_peer_id == Some(peer_id) || peer.extra_loro_peer_ids.contains(&peer_id)
+        })?;
         match peer.person.and_then(|id| self.people.get(&id)) {
             Some(person) => Some(PeerAuthor::Person(person)),
             None => Some(PeerAuthor::FolderPeer),
@@ -615,5 +679,40 @@ mod optional_peer_id {
                 text.parse::<u64>().map(Some).map_err(de::Error::custom)
             }
         }
+    }
+}
+
+mod peer_id_list {
+    use serde::{Deserialize, Deserializer, Serializer, de, ser::SerializeSeq};
+
+    pub fn serialize<S>(values: &[u64], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut seq = serializer.serialize_seq(Some(values.len()))?;
+        for id in values {
+            seq.serialize_element(&id.to_string())?;
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<u64>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum PeerIdRepr {
+            String(String),
+            Number(u64),
+        }
+
+        let raw = Vec::<PeerIdRepr>::deserialize(deserializer)?;
+        raw.into_iter()
+            .map(|entry| match entry {
+                PeerIdRepr::Number(id) => Ok(id),
+                PeerIdRepr::String(text) => text.parse::<u64>().map_err(de::Error::custom),
+            })
+            .collect()
     }
 }

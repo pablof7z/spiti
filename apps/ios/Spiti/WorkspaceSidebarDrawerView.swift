@@ -120,6 +120,8 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         pinnedItems: store.index.pinnedItems,
                         rootIcon: rootIcon,
                         assetRevisionTick: store.assetRevisionTick,
+                        unseenPaths: store.unseenPaths,
+                        hasUnseenContacts: store.hasUnseenContacts,
                         folderIconImage: { store.folderIconImage(forDirectory: $0) },
                         noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
                         selection: drawerSelection,
@@ -152,7 +154,10 @@ struct WorkspaceSidebarDrawerOverlay: View {
                                 pendingDeletePaths = existing
                             }
                         },
-                        onMoveNode: { _, _, _ in }
+                        onMoveNode: { _, _, _ in },
+                        onMarkSeen: { paths in
+                            store.markNotesSeen(paths: paths)
+                        }
                     )
 
                     profileSettingsFooter
@@ -255,7 +260,8 @@ struct WorkspaceSidebarDrawerOverlay: View {
     }
 
     private func drawerHeader(rootIcon: String?) -> some View {
-        Button {
+        let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootReadme.lowercased())
+        return Button {
             onSelectPath(WorkspacePath.rootReadme)
         } label: {
             HStack(spacing: 10) {
@@ -270,6 +276,12 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 8)
+                if isRootUnseen {
+                    Circle()
+                        .fill(Color.spitiAccent)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                }
                 if !activeScope.isHome {
                     Text("All")
                         .font(.caption.weight(.semibold))
@@ -287,6 +299,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(activeScope.isHome ? groupTitle : "\(groupTitle), show all notes")
+        .accessibilityValue(isRootUnseen ? "Unread changes" : "")
         .accessibilityHint("Resets scope to root workspace")
         .accessibilityIdentifier("sidebar-drawer-header")
     }

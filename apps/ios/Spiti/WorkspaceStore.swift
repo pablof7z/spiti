@@ -23,6 +23,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var groupID: UUID?
     @Published private(set) var groupName: String?
     @Published private(set) var pendingPaths: Set<String> = []
+    @Published private(set) var unseenPaths: Set<String> = []
 
     let notes: LocalNotes
     let folder: NotesFolder?
@@ -30,6 +31,10 @@ final class WorkspaceStore: ObservableObject {
     let cacheNamespace: String
     let profileStore: UserProfileStore
     @Published private(set) var folderUnavailable = false
+    private let seenStore: SeenChangeStore
+    private var latestNoteFingerprints: [String: SeenNoteFingerprint] = [:]
+    private var visibleNoteStack: [(token: UUID, path: String)] = []
+    private(set) var isAppActive: Bool = true
     private let beforeSave: ((String) throws -> Void)?
     private var folderWatcher: FolderWatcher?
     private var markdown: [String: String] = [:]
@@ -73,6 +78,7 @@ final class WorkspaceStore: ObservableObject {
         let markdownFolderURL = folder?.url ?? directory.appendingPathComponent("notes", isDirectory: true)
         let resolvedProfileStore = profileStore ?? UserProfileStore(storageDirectory: directory)
         self.profileStore = resolvedProfileStore
+        self.seenStore = SeenChangeStore(rootDirectory: directory)
         self.folder = folder
         self.markdownFolderURL = markdownFolderURL
         self.cacheNamespace = cacheNamespace
@@ -161,6 +167,33 @@ final class WorkspaceStore: ObservableObject {
             }
         }
         if pendingPaths != pending { pendingPaths = pending }
+        let fingerprints = saved.map {
+            SeenNoteFingerprint(
+                noteID: $0.noteId,
+                path: $0.path,
+                remoteVersion: $0.remoteVersion,
+                contentHash: $0.contentHash
+            )
+        }
+        latestNoteFingerprints = Dictionary(
+            fingerprints.map { ($0.path.lowercased(), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let isInitialSyncComplete = notes.syncSnapshot().isInitialSyncComplete
+        var nextUnseen = seenStore.reconcile(
+            notes: fingerprints,
+            isInitialSyncComplete: isInitialSyncComplete
+        )
+        if isAppActive, let visiblePath = activeVisiblePath {
+            let lowerVisible = visiblePath.lowercased()
+            if nextUnseen.contains(lowerVisible), let fp = latestNoteFingerprints[lowerVisible] {
+                seenStore.markSeen([fp])
+                nextUnseen.remove(lowerVisible)
+            }
+        }
+        if unseenPaths != nextUnseen {
+            unseenPaths = nextUnseen
+        }
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         let visibleRoster = reviewRoster ?? remoteRoster
         #else
@@ -169,6 +202,57 @@ final class WorkspaceStore: ObservableObject {
         if let visibleRoster, roster != visibleRoster { roster = visibleRoster }
         if let gid = groupID, let gname = groupName {
             didUpdateGroupMetadata?(gid, gname, roster?.choices.count ?? 0)
+        }
+    }
+
+    var activeVisiblePath: String? {
+        visibleNoteStack.last?.path
+    }
+
+    var hasUnseenContacts: Bool {
+        guard !unseenPaths.isEmpty else { return false }
+        return index.entries.contains { $0.isContact && unseenPaths.contains($0.path.lowercased()) }
+    }
+
+    func setAppActive(_ active: Bool) {
+        guard isAppActive != active else { return }
+        isAppActive = active
+        if active, let visiblePath = activeVisiblePath {
+            markNoteSeen(path: visiblePath)
+        }
+    }
+
+    func beginViewing(token: UUID, path: String) {
+        visibleNoteStack.removeAll { $0.token == token }
+        visibleNoteStack.append((token: token, path: path))
+        if isAppActive {
+            markNoteSeen(path: path)
+        }
+    }
+
+    func endViewing(token: UUID) {
+        let wasTop = (visibleNoteStack.last?.token == token)
+        visibleNoteStack.removeAll { $0.token == token }
+        if wasTop, isAppActive, let revealedPath = activeVisiblePath {
+            markNoteSeen(path: revealedPath)
+        }
+    }
+
+    func markNoteSeen(path: String) {
+        markNotesSeen(paths: [path])
+    }
+
+    func markNotesSeen(paths rawPaths: [String]) {
+        guard !rawPaths.isEmpty else { return }
+        let matched = rawPaths.compactMap { latestNoteFingerprints[$0.lowercased()] }
+        guard !matched.isEmpty else { return }
+        seenStore.markSeen(matched)
+        var nextUnseen = unseenPaths
+        for fp in matched {
+            nextUnseen.remove(fp.path.lowercased())
+        }
+        if unseenPaths != nextUnseen {
+            unseenPaths = nextUnseen
         }
     }
 
@@ -568,10 +652,17 @@ final class WorkspaceStore: ObservableObject {
 
         // Catalog tombstones remove the live paths and retain the original document checkpoints.
         try notes.applyWorkspaceChanges(writes: [], deletes: resolved.map(\.path))
+        var nextUnseen = unseenPaths
         for item in resolved {
             markdown.removeValue(forKey: item.path)
             modifiedAtByPath.removeValue(forKey: item.path)
             pendingPaths.remove(item.path)
+            let lower = item.path.lowercased()
+            latestNoteFingerprints.removeValue(forKey: lower)
+            nextUnseen.remove(lower)
+        }
+        if unseenPaths != nextUnseen {
+            unseenPaths = nextUnseen
         }
         paths = markdown.keys.sorted()
         revisionTick += 1
@@ -882,6 +973,9 @@ final class WorkspaceStore: ObservableObject {
             }
         }
 
+        let preMoveFingerprints = latestNoteFingerprints
+        let preMoveUnseen = unseenPaths
+
         do {
             let peerWrites = writes.map { PeerNoteWrite(path: $0.key, markdown: $0.value) }
             try notes.applyWorkspaceChanges(writes: peerWrites, deletes: deletes)
@@ -905,6 +999,36 @@ final class WorkspaceStore: ObservableObject {
             pendingPaths.insert(path)
         }
         paths = markdown.keys.sorted()
+        if let savedAfter = try? notes.notes() {
+            let fingerprintsAfter = savedAfter.map {
+                SeenNoteFingerprint(
+                    noteID: $0.noteId,
+                    path: $0.path,
+                    remoteVersion: $0.remoteVersion,
+                    contentHash: $0.contentHash
+                )
+            }
+            let byLowerAfter = Dictionary(
+                fingerprintsAfter.map { ($0.path.lowercased(), $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            for (oldPath, newPath) in pathMapping {
+                let lowerOld = oldPath.lowercased()
+                let lowerNew = newPath.lowercased()
+                if let newFP = byLowerAfter[lowerNew] {
+                    seenStore.recordLocalMove(
+                        oldNoteID: preMoveFingerprints[lowerOld]?.noteID,
+                        wasUnseen: preMoveUnseen.contains(lowerOld),
+                        newNote: newFP
+                    )
+                }
+            }
+            latestNoteFingerprints = byLowerAfter
+            let nextUnseen = seenStore.unseenPaths(for: fingerprintsAfter)
+            if unseenPaths != nextUnseen {
+                unseenPaths = nextUnseen
+            }
+        }
         revisionTick += 1
         didSave?()
         return WorkspaceMoveResult(primaryNewPath: primaryNewPath, pathMapping: pathMapping)

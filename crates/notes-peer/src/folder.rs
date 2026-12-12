@@ -715,6 +715,7 @@ impl<'a> FolderProjection<'a> {
         if checkpoint.document.oplog_vv().get(&author) == base.get(&author) {
             branch.set_peer_id(author)?;
         }
+        let branch_peer_id = branch.peer_id();
         branch.set_record_timestamp(true);
         branch.set_change_merge_interval(30);
         branch
@@ -727,6 +728,10 @@ impl<'a> FolderProjection<'a> {
         checkpoint
             .document
             .import(&branch.export(ExportMode::updates(&base))?)?;
+        if branch_peer_id != author {
+            self.store.record_local_fork_author(branch_peer_id)?;
+            let _ = crate::group::register_fork_author(self.store, branch_peer_id);
+        }
         let job = FileProjection {
             room,
             path: path.as_str().to_owned(),

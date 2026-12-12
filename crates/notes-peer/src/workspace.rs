@@ -1,13 +1,46 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use anyhow::{Context, Result, bail, ensure};
-use loro::{LoroDoc, LoroValue};
+use loro::{LoroDoc, LoroValue, VersionVector};
 use uuid::Uuid;
 
 use crate::{
     checkpoint::CheckpointStore,
+    group::{PeerAuthor, People},
     workspace_path::{AssetPath, WorkspacePath},
 };
+
+pub fn remote_version_token(
+    vv: &VersionVector,
+    local_author: u64,
+    local_fork_authors: &HashSet<u64>,
+    current_member_id: Option<Uuid>,
+    people: Option<&People>,
+) -> String {
+    let mut entries: Vec<(u64, i32)> = vv
+        .iter()
+        .filter_map(|(&peer_id, &counter)| {
+            if counter <= 0 || peer_id == local_author || local_fork_authors.contains(&peer_id) {
+                return None;
+            }
+            if let (Some(member_id), Some(people)) = (current_member_id, people)
+                && matches!(
+                    people.author_for_peer_id(peer_id),
+                    Some(PeerAuthor::Person(person)) if person.id == member_id
+                )
+            {
+                return None;
+            }
+            Some((peer_id, counter))
+        })
+        .collect();
+    entries.sort_unstable_by_key(|(peer_id, _)| *peer_id);
+    entries
+        .into_iter()
+        .map(|(peer_id, counter)| format!("{peer_id}:{counter}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
 
 pub const CATALOG_ROOM: &str = "catalog";
 pub const ASSETS_ROOM: &str = "assets";

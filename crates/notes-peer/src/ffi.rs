@@ -13,11 +13,11 @@ use crate::{
     checkpoint::CheckpointStore,
     folder::FolderProjection,
     group::{self, GroupInvite, PEOPLE_ROOM, People, PeopleFile},
-    group_mobile::{GroupMobile, PeerSyncSnapshot},
+    group_mobile::{GroupMobile, PeerSyncSnapshot, read_initial_sync_complete},
     history::{self, RESTORE_COMMIT_MESSAGE},
     markdown::{MAX_ASSET_BYTES, MarkdownRoot},
     presence::PeerPresence,
-    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog},
+    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, remote_version_token},
     workspace_path::{AssetPath, WorkspacePath},
 };
 
@@ -43,6 +43,9 @@ pub struct PeerNote {
     pub markdown: String,
     pub pending: bool,
     pub updated_at_ms: i64,
+    pub note_id: String,
+    pub remote_version: String,
+    pub content_hash: String,
 }
 
 #[derive(uniffi::Record)]
@@ -295,7 +298,11 @@ impl LocalNotes {
     }
 
     pub fn sync_snapshot(&self) -> PeerSyncSnapshot {
-        self.peer.sync.snapshot()
+        let mut snapshot = self.peer.sync.snapshot();
+        if let Ok(complete) = read_initial_sync_complete(&self.store) {
+            snapshot.is_initial_sync_complete = complete;
+        }
+        snapshot
     }
 
     pub async fn wait_for_sync_change(&self, after: u64) -> u64 {
@@ -517,6 +524,13 @@ impl LocalNotes {
             .map_err(|_| anyhow::anyhow!("could not read notes"))?;
         let checkpoint = store.load(CATALOG_ROOM)?;
         let catalog = Catalog::load(&checkpoint.document)?;
+        let local_author = store.author();
+        let local_fork_authors = store.local_fork_authors()?;
+        let people = GroupMobile::people(&store)?;
+        let current_member_id = people
+            .as_ref()
+            .and_then(|roster| roster.peers.get(&self.peer.endpoint_id()))
+            .and_then(|peer| peer.person);
         let mut available = Vec::new();
         for entry in catalog.entries() {
             let room = format!("note/{}", entry.document);
@@ -526,16 +540,27 @@ impl LocalNotes {
                     Some(loro::ValueOrContainer::Value(LoroValue::I64(ts))) => ts,
                     _ => 0,
                 };
+                let markdown = checkpoint.document.get_text("content").to_string();
+                let vv = checkpoint.document.oplog_vv();
+                let remote_version = remote_version_token(
+                    &vv,
+                    local_author,
+                    &local_fork_authors,
+                    current_member_id,
+                    people.as_ref(),
+                );
+                let content_hash = blake3::hash(markdown.as_bytes()).to_hex().to_string();
                 available.push(PeerNote {
                     path: entry.path.as_str().to_owned(),
-                    markdown: checkpoint.document.get_text("content").to_string(),
+                    markdown,
                     pending: checkpoint
                         .confirmed_coverage
                         .as_ref()
-                        .is_none_or(|version| {
-                            !version.includes_vv(&checkpoint.document.oplog_vv())
-                        }),
+                        .is_none_or(|version| !version.includes_vv(&vv)),
                     updated_at_ms,
+                    note_id: entry.document.to_string(),
+                    remote_version,
+                    content_hash,
                 });
             }
         }
