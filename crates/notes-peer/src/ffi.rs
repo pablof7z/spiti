@@ -15,13 +15,11 @@ use crate::{
     group::{self, GroupInvite, PEOPLE_ROOM, People, PeopleFile},
     group_mobile::{GroupMobile, PeerSyncSnapshot},
     history::{self, RESTORE_COMMIT_MESSAGE},
-    markdown::MarkdownRoot,
+    markdown::{MAX_ASSET_BYTES, MarkdownRoot},
     presence::PeerPresence,
     workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog},
     workspace_path::{AssetPath, WorkspacePath},
 };
-
-pub(crate) const MAX_ASSET_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum WorkspaceError {
@@ -147,11 +145,14 @@ impl LocalNotes {
     #[uniffi::constructor]
     pub fn open_with_folder(state_path: String, folder_path: String) -> Result<Self, WorkspaceError> {
         std::fs::create_dir_all(&folder_path).map_err(|_| WorkspaceError::Open)?;
-        let store =
+        let mut store =
             CheckpointStore::open(Path::new(&state_path)).map_err(|_| WorkspaceError::Open)?;
         let folder = Arc::new(
             MarkdownRoot::open(Path::new(&folder_path)).map_err(|_| WorkspaceError::Open)?,
         );
+        FolderProjection::new(&mut store, &folder)
+            .ensure_folder_identity()
+            .map_err(|_| WorkspaceError::Open)?;
         let local = Self::from_store_with_folder(Arc::new(Mutex::new(store)), Some(folder))
             .map_err(|_| WorkspaceError::Open)?;
         local.reconcile_folder().map_err(|_| WorkspaceError::Open)?;
@@ -607,11 +608,11 @@ impl LocalNotes {
     }
 
     fn save_binary_asset(&self, raw_path: &str, bytes: &[u8]) -> Result<()> {
-        ensure!(
-            !bytes.is_empty() && bytes.len() <= MAX_ASSET_BYTES,
-            "asset size is out of bounds"
-        );
+        ensure!(bytes.len() <= MAX_ASSET_BYTES, "asset size is out of bounds");
         let path = AssetPath::parse(raw_path)?;
+        if let Some(folder) = &self.folder {
+            folder.validate_writable_asset(&path, bytes)?;
+        }
         let mut store = self
             .store
             .lock()
@@ -623,13 +624,20 @@ impl LocalNotes {
             .get(&path.comparison_key())
             .map(Vec::as_slice)
             .unwrap_or_default();
-        ensure!(matches.len() <= 1, "conflicting asset paths");
+        if matches.len() > 1 {
+            for duplicate in &matches[1..] {
+                catalog.tombstone(&catalog_doc.document, duplicate.document)?;
+            }
+        }
         let id = if let Some(entry) = matches.first() {
-            ensure!(
-                entry.path == path,
-                "asset path differs from the active claim"
-            );
-            entry.document
+            if entry.path == path {
+                entry.document
+            } else {
+                catalog.tombstone(&catalog_doc.document, entry.document)?;
+                let id = Uuid::new_v4();
+                AssetsCatalog::load(&catalog_doc.document)?.insert(&catalog_doc.document, id, &path)?;
+                id
+            }
         } else {
             let id = Uuid::new_v4();
             catalog.insert(&catalog_doc.document, id, &path)?;
@@ -642,7 +650,12 @@ impl LocalNotes {
             .get_map("asset")
             .insert("data", LoroValue::from(bytes.to_vec()))?;
         checkpoint.document.commit();
-        store.save_all(&[(room.as_str(), &checkpoint), (ASSETS_ROOM, &catalog_doc)])
+        store.save_all(&[(room.as_str(), &checkpoint), (ASSETS_ROOM, &catalog_doc)])?;
+        if let Some(folder) = &self.folder {
+            let mut projection = FolderProjection::new(&mut store, folder);
+            projection.project_asset_room(&room, &path, bytes)?;
+        }
+        Ok(())
     }
 
     fn read_note_changes(&self, raw_path: &str) -> Result<Vec<PeerNoteChange>> {
@@ -711,15 +724,30 @@ impl LocalNotes {
         deletes: &[String],
         commit_message: Option<&str>,
     ) -> Result<()> {
+        let parsed_deletes: Vec<WorkspacePath> = deletes
+            .iter()
+            .map(|raw_path| WorkspacePath::parse(raw_path))
+            .collect::<Result<Vec<_>>>()?;
+        let parsed_notes: Vec<(WorkspacePath, &str)> = notes
+            .iter()
+            .map(|(raw_path, markdown)| {
+                let path = WorkspacePath::parse(raw_path)?;
+                if let Some(folder) = &self.folder {
+                    folder.validate_writable_note(&path, markdown)?;
+                }
+                Ok((path, markdown.as_str()))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
         let mut store = self
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not save notes"))?;
+        let _ = crate::folder::resolve_catalog_conflicts(&mut store)?;
         let catalog_doc = store.load(CATALOG_ROOM)?;
         let catalog_version = catalog_doc.document.oplog_vv();
         let mut deleted_entries = Vec::new();
-        for raw_path in deletes {
-            let path = WorkspacePath::parse(raw_path)?;
+        for path in &parsed_deletes {
             let catalog = Catalog::load(&catalog_doc.document)?;
             let claims = catalog.claims();
             if let Some(matches) = claims.get(&path.comparison_key()) {
@@ -729,23 +757,24 @@ impl LocalNotes {
                 }
             }
         }
-        let mut changed = Vec::with_capacity(notes.len());
+        let mut changed = Vec::with_capacity(parsed_notes.len());
         let now_ms = unix_timestamp_ms();
-        for (path, markdown) in notes {
-            let path = WorkspacePath::parse(path)?;
+        for (path, markdown) in parsed_notes {
             let catalog = Catalog::load(&catalog_doc.document)?;
             let claims = catalog.claims();
             let matches = claims
                 .get(&path.comparison_key())
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            ensure!(matches.len() <= 1, "conflicting note paths");
             let id = if let Some(entry) = matches.first() {
-                ensure!(
-                    entry.path == path,
-                    "note path differs from the active claim"
-                );
-                entry.document
+                if entry.path == path {
+                    entry.document
+                } else {
+                    catalog.delete(&catalog_doc.document, entry.document)?;
+                    let id = Uuid::new_v4();
+                    Catalog::load(&catalog_doc.document)?.insert(&catalog_doc.document, id, &path)?;
+                    id
+                }
             } else {
                 let id = Uuid::new_v4();
                 catalog.insert(&catalog_doc.document, id, &path)?;

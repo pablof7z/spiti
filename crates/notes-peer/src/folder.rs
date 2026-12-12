@@ -1,4 +1,7 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    collections::BTreeSet,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{Result, bail, ensure};
 use loro::{ExportMode, LoroValue, VersionVector};
@@ -22,35 +25,101 @@ impl<'a> FolderProjection<'a> {
         Self { store, files }
     }
 
+    /// Ensures `file_projection` belongs to the currently opened folder.
+    /// If the folder identity changed (or was never recorded), clears stale
+    /// projections so existing CRDT notes/assets are projected into the new
+    /// folder instead of being tombstoned as missing.
+    pub fn ensure_folder_identity(&mut self) -> Result<bool> {
+        let current = self.files.folder_identity()?;
+        let stored = self.store.setting("projected-folder-id")?;
+        if stored.as_deref() != Some(current.as_bytes()) {
+            self.store.reset_folder_projections(current.as_bytes())?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Reconciles all Markdown notes between disk and CRDT storage.
     /// Returns `true` if any CRDT room or disk file changed, `false` if already in sync.
     pub fn reconcile_notes(&mut self) -> Result<bool> {
         let mut changed = false;
+        let current_folder = self.files.folder_identity()?;
+        match self.store.setting("projected-folder-id")? {
+            Some(stored) if stored != current_folder.as_bytes() => {
+                self.store
+                    .reset_folder_projections(current_folder.as_bytes())?;
+            }
+            None => {
+                self.store
+                    .set_setting("projected-folder-id", current_folder.as_bytes())?;
+            }
+            Some(_) => {}
+        }
+
+        changed |= self.resolve_catalog_conflicts()?;
+
         let catalog = Catalog::load(&self.store.load(CATALOG_ROOM)?.document)?;
         let active_claims = catalog.claims();
         for entry in catalog.tombstoned_entries() {
-            if active_claims.contains_key(&entry.path.comparison_key()) {
+            let room = format!("note/{}", entry.document);
+            let Some(mut job) = self.store.projection(&room)? else {
+                continue;
+            };
+            let Some(expected_hex) = job.expected.as_deref() else {
+                continue;
+            };
+            let key = entry.path.comparison_key();
+            let active_owns_disk = active_claims.get(&key).is_some_and(|claims| {
+                claims.iter().any(|active| {
+                    self.store
+                        .projection(&format!("note/{}", active.document))
+                        .ok()
+                        .flatten()
+                        .and_then(|j| j.expected)
+                        .is_some()
+                })
+            });
+            if active_owns_disk {
+                job.expected = None;
+                job.pending = false;
+                self.store.save_with_projection(&[], Some(&job))?;
                 continue;
             }
-            let room = format!("note/{}", entry.document);
-            if let Some(mut job) = self.store.projection(&room)?
-                && let Some(expected_hex) = job.expected.as_deref()
-            {
-                let expected = blake3::Hash::from_hex(expected_hex)?;
-                if self.files.remove_if_unmodified(&entry.path, expected)? {
+            let expected = blake3::Hash::from_hex(expected_hex)?;
+            match self.files.remove_if_unmodified(&entry.path, expected) {
+                Ok(true) => {
                     job.expected = None;
                     job.pending = false;
                     self.store.save_with_projection(&[], Some(&job))?;
                     changed = true;
                 }
+                Ok(false) => {
+                    if active_claims.contains_key(&key) {
+                        job.expected = None;
+                        job.pending = false;
+                        self.store.save_with_projection(&[], Some(&job))?;
+                    }
+                }
+                Err(_) => {
+                    eprintln!("Deferred tombstoned note cleanup");
+                }
             }
         }
-        let mut paths = self.files.list()?;
-        paths.extend(
-            catalog
-                .entries()
-                .map(|entry| entry.path.as_str().to_owned()),
-        );
+
+        let catalog = Catalog::load(&self.store.load(CATALOG_ROOM)?.document)?;
+        let disk_paths = self.files.list()?;
+        let mut disk_keys = BTreeSet::new();
+        for path in &disk_paths {
+            if let Ok(parsed) = WorkspacePath::parse(path) {
+                disk_keys.insert(parsed.comparison_key());
+            }
+        }
+        let mut paths = disk_paths;
+        for entry in catalog.entries() {
+            if !disk_keys.contains(&entry.path.comparison_key()) {
+                paths.insert(entry.path.as_str().to_owned());
+            }
+        }
         for path in paths {
             match self.reconcile_external(&WorkspacePath::parse(&path)?) {
                 Ok(did_change) => changed |= did_change,
@@ -63,6 +132,14 @@ impl<'a> FolderProjection<'a> {
         Ok(changed)
     }
 
+    /// Deterministically resolves concurrent catalog conflicts (multiple active
+    /// UUIDs claiming the same case-folded path) by keeping the lowest UUID at
+    /// the original path and moving each losing note to a deterministic
+    /// non-colliding conflict path once its document is available locally.
+    pub fn resolve_catalog_conflicts(&mut self) -> Result<bool> {
+        resolve_catalog_conflicts(self.store)
+    }
+
     /// Reconciles all non-Markdown workspace files between disk and `ASSETS_ROOM`.
     pub fn reconcile_assets(&mut self) -> Result<bool> {
         let mut changed = false;
@@ -71,23 +148,85 @@ impl<'a> FolderProjection<'a> {
         let active_claims = catalog.claims();
 
         for entry in catalog.tombstoned_entries() {
-            if active_claims.contains_key(&entry.path.comparison_key()) {
+            let room = format!("asset/{}", entry.document);
+            let Some(mut job) = self.store.projection(&room)? else {
+                continue;
+            };
+            let Some(expected_hex) = job.expected.as_deref() else {
+                continue;
+            };
+            let key = entry.path.comparison_key();
+            let active_owns_disk = active_claims.get(&key).is_some_and(|claims| {
+                claims.iter().any(|active| {
+                    self.store
+                        .projection(&format!("asset/{}", active.document))
+                        .ok()
+                        .flatten()
+                        .and_then(|j| j.expected)
+                        .is_some()
+                })
+            });
+            if active_owns_disk {
+                job.expected = None;
+                job.pending = false;
+                self.store.save_with_projection(&[], Some(&job))?;
                 continue;
             }
-            let room = format!("asset/{}", entry.document);
-            if let Some(mut job) = self.store.projection(&room)?
-                && let Some(expected_hex) = job.expected.as_deref()
-            {
-                let expected = blake3::Hash::from_hex(expected_hex)?;
-                if self.files.remove_asset_if_unmodified(&entry.path, expected)? {
+            let expected = blake3::Hash::from_hex(expected_hex)?;
+            match self.files.remove_asset_if_unmodified(&entry.path, expected) {
+                Ok(true) => {
                     job.expected = None;
                     job.pending = false;
                     self.store.save_with_projection(&[], Some(&job))?;
                     changed = true;
                 }
+                Ok(false) => {
+                    if active_claims.contains_key(&key) {
+                        job.expected = None;
+                        job.pending = false;
+                        self.store.save_with_projection(&[], Some(&job))?;
+                    }
+                }
+                Err(_) => {
+                    eprintln!("Deferred tombstoned asset cleanup");
+                }
             }
         }
 
+        // Deterministically deduplicate concurrent active asset claims for the same path.
+        for group in active_claims.values() {
+            if group.len() <= 1 {
+                continue;
+            }
+            let winner_id = group
+                .iter()
+                .find(|entry| {
+                    self.store
+                        .contains(&format!("asset/{}", entry.document))
+                        .unwrap_or(false)
+                })
+                .unwrap_or(&group[0])
+                .document;
+            let current_catalog = AssetsCatalog::load(&catalog_doc.document)?;
+            for entry in group {
+                if entry.document == winner_id {
+                    continue;
+                }
+                current_catalog.tombstone(&catalog_doc.document, entry.document)?;
+                let room = format!("asset/{}", entry.document);
+                let cleared = self.store.projection(&room)?.map(|mut job| {
+                    job.expected = None;
+                    job.pending = false;
+                    job
+                });
+                self.store
+                    .save_with_projection(&[(ASSETS_ROOM, &catalog_doc)], cleared.as_ref())?;
+                changed = true;
+            }
+        }
+
+        catalog_doc = self.store.load(ASSETS_ROOM)?;
+        let catalog = AssetsCatalog::load(&catalog_doc.document)?;
         let mut paths = self.files.list_assets()?;
         paths.extend(
             catalog
@@ -110,9 +249,6 @@ impl<'a> FolderProjection<'a> {
 
             match (disk, existing) {
                 (Some(disk_bytes), None) => {
-                    if disk_bytes.is_empty() {
-                        continue;
-                    }
                     let id = Uuid::new_v4();
                     current_catalog.insert(&catalog_doc.document, id, &path)?;
                     let room = format!("asset/{id}");
@@ -194,8 +330,8 @@ impl<'a> FolderProjection<'a> {
                                 changed = true;
                             }
                         }
-                    } else if !disk_bytes.is_empty() {
-                        // Disk changed locally -> save disk bytes to CRDT
+                    } else {
+                        // Disk changed locally (including 0-byte truncation) -> save disk bytes to CRDT
                         checkpoint
                             .document
                             .get_map("asset")
@@ -232,20 +368,32 @@ impl<'a> FolderProjection<'a> {
                     if let Some(remote_bytes) = crdt_bytes {
                         let remote_hash = blake3::hash(&remote_bytes);
                         if expected_hash == Some(remote_hash) {
-                            // Previously projected to disk, now deleted on disk -> tombstone in CRDT
-                            current_catalog.tombstone(&catalog_doc.document, entry.document)?;
-                            let job = FileProjection {
-                                room: room.clone(),
-                                path: entry.path.as_str().to_owned(),
-                                job: existing_job.map(|j| j.job).unwrap_or_else(Uuid::new_v4),
-                                expected: None,
-                                expected_version: Vec::new(),
-                                pending: false,
-                            };
-                            self.store.save_with_projection(
-                                &[(ASSETS_ROOM, &catalog_doc)],
-                                Some(&job),
-                            )?;
+                            // Previously projected to disk, now deleted on disk -> tombstone ALL
+                            // active asset entries claiming this path so none resurrect it.
+                            let matching: Vec<_> = current_catalog
+                                .entries()
+                                .filter(|e| e.path.comparison_key() == path.comparison_key())
+                                .collect();
+                            for item in matching {
+                                current_catalog.tombstone(&catalog_doc.document, item.document)?;
+                                let item_room = format!("asset/{}", item.document);
+                                let item_job = FileProjection {
+                                    room: item_room.clone(),
+                                    path: item.path.as_str().to_owned(),
+                                    job: self
+                                        .store
+                                        .projection(&item_room)?
+                                        .map(|j| j.job)
+                                        .unwrap_or_else(Uuid::new_v4),
+                                    expected: None,
+                                    expected_version: Vec::new(),
+                                    pending: false,
+                                };
+                                self.store.save_with_projection(
+                                    &[(ASSETS_ROOM, &catalog_doc)],
+                                    Some(&item_job),
+                                )?;
+                            }
                             changed = true;
                         } else {
                             // Remote asset not yet on disk -> project to disk
@@ -274,6 +422,54 @@ impl<'a> FolderProjection<'a> {
         }
 
         Ok(changed)
+    }
+
+    /// Projects an in-app asset write immediately to disk and updates its projection.
+    pub fn project_asset_room(
+        &mut self,
+        room: &str,
+        path: &AssetPath,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let previous = self.store.projection(room)?;
+        let expected_hash = previous
+            .as_ref()
+            .and_then(|j| j.expected.as_deref())
+            .and_then(|hex| blake3::Hash::from_hex(hex).ok());
+        let job_id = previous.map(|j| j.job).unwrap_or_else(Uuid::new_v4);
+        let outcome = self
+            .files
+            .project_bytes(job_id, path, expected_hash, bytes)?;
+        let final_job_id = match outcome {
+            ProjectionOutcome::Complete => job_id,
+            ProjectionOutcome::ExternalEdit | ProjectionOutcome::DisplacedExternalEdit { .. } => {
+                // Explicit in-app save_asset wins over stale/missing disk bytes.
+                let current_hash = self
+                    .files
+                    .read_bytes(path)?
+                    .map(|existing| blake3::hash(&existing));
+                let retry_id = Uuid::new_v4();
+                ensure!(
+                    matches!(
+                        self.files
+                            .project_bytes(retry_id, path, current_hash, bytes)?,
+                        ProjectionOutcome::Complete
+                    ),
+                    "asset changed concurrently during projection"
+                );
+                retry_id
+            }
+        };
+        let hash = blake3::hash(bytes).to_hex().to_string();
+        let job = FileProjection {
+            room: room.to_owned(),
+            path: path.as_str().to_owned(),
+            job: final_job_id,
+            expected: Some(hash),
+            expected_version: Vec::new(),
+            pending: false,
+        };
+        self.store.save_with_projection(&[], Some(&job))
     }
 
     /// Reconciles `.household.json` with the people CRDT room (used by `notes-kind2`).
@@ -355,13 +551,81 @@ impl<'a> FolderProjection<'a> {
             }
             return Ok(false);
         };
-        ensure!(
-            entry.path == *path,
-            "observed path differs from the active claim"
-        );
         let room = format!("note/{}", entry.document);
         let checkpoint = self.store.load(&room)?;
         let projection = self.store.projection(&room)?;
+        if entry.path != *path {
+            if let Some(disk_text) = contents {
+                // Case-only rename on disk (e.g. APFS `Notes.md` -> `notes.md`).
+                // Preserve `Catalog::validate_successor` by tombstoning the old UUID
+                // and creating a new entry with the observed casing.
+                let observed = blake3::hash(disk_text.as_bytes()).to_hex().to_string();
+                let merged_text = if projection
+                    .as_ref()
+                    .and_then(|p| p.expected.as_ref())
+                    == Some(&observed)
+                {
+                    checkpoint.document.get_text("content").to_string()
+                } else {
+                    let base = projection
+                        .as_ref()
+                        .map(|job| VersionVector::decode(&job.expected_version))
+                        .transpose()?
+                        .unwrap_or_default();
+                    if checkpoint.document.oplog_vv().includes_vv(&base) {
+                        let branch = checkpoint
+                            .document
+                            .fork_at(&checkpoint.document.vv_to_frontiers(&base))?;
+                        branch.get_text("content").update(&disk_text, Default::default())?;
+                        branch.commit();
+                        checkpoint
+                            .document
+                            .import(&branch.export(ExportMode::updates(&base))?)?;
+                        checkpoint.document.get_text("content").to_string()
+                    } else {
+                        disk_text.clone()
+                    }
+                };
+
+                let new_id = Uuid::new_v4();
+                let new_room = format!("note/{new_id}");
+                let new_checkpoint = self.store.load(&new_room)?;
+                let note_map = new_checkpoint.document.get_map("note");
+                note_map.insert("created", true)?;
+                note_map.insert("updated_at_ms", unix_timestamp_ms())?;
+                new_checkpoint
+                    .document
+                    .get_text("content")
+                    .insert(0, &merged_text)?;
+                new_checkpoint.document.commit();
+
+                catalog.delete(&catalog_doc.document, entry.document)?;
+                catalog.insert(&catalog_doc.document, new_id, path)?;
+
+                if let Some(mut old_job) = projection {
+                    old_job.expected = None;
+                    old_job.pending = false;
+                    self.store.save_with_projection(&[], Some(&old_job))?;
+                }
+
+                let new_job = FileProjection {
+                    room: new_room.clone(),
+                    path: path.as_str().to_owned(),
+                    job: Uuid::new_v4(),
+                    expected: Some(observed),
+                    expected_version: new_checkpoint.document.oplog_vv().encode(),
+                    pending: merged_text != disk_text,
+                };
+                self.store.save_with_projection(
+                    &[(CATALOG_ROOM, &catalog_doc), (&new_room, &new_checkpoint)],
+                    Some(&new_job),
+                )?;
+                if merged_text != disk_text {
+                    self.finish_projection(new_job, &new_checkpoint)?;
+                }
+                return Ok(true);
+            }
+        }
         let Some(mut text) = contents else {
             if let Some(mut job) = projection {
                 if job.expected.is_some() {
@@ -395,7 +659,7 @@ impl<'a> FolderProjection<'a> {
                 }
                 return Ok(false);
             }
-            if previous.pending && checkpoint.document.get_text("content").to_string() == text {
+            if previous.pending {
                 if let Some(displaced) = self.files.displaced(path, previous.job)? {
                     let hash = blake3::hash(displaced.as_bytes());
                     let matching_expected = previous
@@ -405,9 +669,17 @@ impl<'a> FolderProjection<'a> {
                     if !matching_expected && displaced != text {
                         displaced_edit = Some((previous.job, hash));
                         text = displaced;
+                    } else if matching_expected {
+                        self.files.remove_displaced(path, previous.job, hash)?;
+                        let mut updated = previous.clone();
+                        updated.expected = Some(observed);
+                        self.finish_projection(updated, &checkpoint)?;
+                        return Ok(true);
                     }
                 }
-                if displaced_edit.is_none() {
+                if displaced_edit.is_none()
+                    && checkpoint.document.get_text("content").to_string() == text
+                {
                     self.finish_projection(previous.clone(), &checkpoint)?;
                     return Ok(true);
                 }
@@ -483,11 +755,16 @@ impl<'a> FolderProjection<'a> {
             return Ok(());
         };
         let previous = self.store.projection(room)?;
-        if previous.as_ref().is_some_and(|job| job.pending) {
+        let disk_missing = self.files.read(&path)?.is_none();
+        if previous.as_ref().is_some_and(|job| job.pending) && !disk_missing {
             let _ = self.reconcile_external(&path)?;
             return Ok(());
         }
-        let expected_str = previous.as_ref().and_then(|job| job.expected.clone());
+        let expected_str = if disk_missing {
+            None
+        } else {
+            previous.as_ref().and_then(|job| job.expected.clone())
+        };
         let expected_hash = expected_str
             .as_deref()
             .map(blake3::Hash::from_hex)
@@ -512,7 +789,23 @@ impl<'a> FolderProjection<'a> {
                 job.pending = false;
                 self.store.save_with_projection(&[], Some(&job))
             }
-            ProjectionOutcome::ExternalEdit | ProjectionOutcome::DisplacedExternalEdit { .. } => {
+            ProjectionOutcome::ExternalEdit => {
+                if self.files.read(&path)?.is_none() {
+                    job.expected = None;
+                    if matches!(
+                        self.files.project(job.job, &path, None, &text)?,
+                        ProjectionOutcome::Complete
+                    ) {
+                        job.expected = Some(blake3::hash(text.as_bytes()).to_hex().to_string());
+                        job.expected_version = checkpoint.document.oplog_vv().encode();
+                        job.pending = false;
+                        return self.store.save_with_projection(&[], Some(&job));
+                    }
+                }
+                let _ = self.reconcile_external(&path)?;
+                Ok(())
+            }
+            ProjectionOutcome::DisplacedExternalEdit { .. } => {
                 let _ = self.reconcile_external(&path)?;
                 Ok(())
             }
@@ -612,9 +905,94 @@ impl RoomStore for FolderProjection<'_> {
     }
 }
 
+pub(crate) fn resolve_catalog_conflicts(store: &mut CheckpointStore) -> Result<bool> {
+    let catalog_doc = store.load(CATALOG_ROOM)?;
+    let catalog = Catalog::load(&catalog_doc.document)?;
+    let claims = catalog.claims();
+    let mut used_keys: BTreeSet<String> = claims.keys().cloned().collect();
+    let mut changed = false;
+
+    for group in claims.values() {
+        if group.len() <= 1 {
+            continue;
+        }
+        for loser in &group[1..] {
+            let loser_room = format!("note/{}", loser.document);
+            if !store.has_document(&loser_room)? {
+                continue;
+            }
+            let disambiguated = disambiguated_note_path(&loser.path, loser.document, &used_keys)?;
+            used_keys.insert(disambiguated.comparison_key());
+
+            let mut new_id = deterministic_conflict_uuid("spiti-conflict-note", loser.document);
+            let current_catalog = Catalog::load(&catalog_doc.document)?;
+            if current_catalog.entries().any(|e| e.document == new_id)
+                || current_catalog
+                    .tombstoned_entries()
+                    .any(|e| e.document == new_id)
+            {
+                new_id = Uuid::new_v4();
+            }
+
+            let loser_checkpoint = store.load(&loser_room)?;
+            let loser_text = loser_checkpoint.document.get_text("content").to_string();
+            let new_room = format!("note/{new_id}");
+            let new_checkpoint = store.load(&new_room)?;
+            if new_checkpoint.document.oplog_vv().is_empty() {
+                let note_map = new_checkpoint.document.get_map("note");
+                note_map.insert("created", true)?;
+                note_map.insert("updated_at_ms", unix_timestamp_ms())?;
+                new_checkpoint
+                    .document
+                    .get_text("content")
+                    .insert(0, &loser_text)?;
+                new_checkpoint.document.commit();
+            }
+
+            current_catalog.delete(&catalog_doc.document, loser.document)?;
+            current_catalog.insert(&catalog_doc.document, new_id, &disambiguated)?;
+
+            store.save_all(&[(CATALOG_ROOM, &catalog_doc), (&new_room, &new_checkpoint)])?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 fn unix_timestamp_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0)
+}
+
+fn deterministic_conflict_uuid(namespace: &str, original: Uuid) -> Uuid {
+    let hash = blake3::hash(format!("{namespace}:{original}").as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&hash.as_bytes()[..16]);
+    Uuid::from_bytes(bytes)
+}
+
+fn disambiguated_note_path(
+    original: &WorkspacePath,
+    id: Uuid,
+    used_keys: &BTreeSet<String>,
+) -> Result<WorkspacePath> {
+    let (stem, ext) = original
+        .as_str()
+        .rsplit_once('.')
+        .unwrap_or((original.as_str(), "md"));
+    let short = id.simple().to_string();
+    let short = &short[..8];
+    let first = WorkspacePath::parse(&format!("{stem}-conflict-{short}.{ext}"))?;
+    if !used_keys.contains(&first.comparison_key()) {
+        return Ok(first);
+    }
+    for n in 2..=1000 {
+        let candidate = WorkspacePath::parse(&format!("{stem}-conflict-{short}-{n}.{ext}"))?;
+        if !used_keys.contains(&candidate.comparison_key()) {
+            return Ok(candidate);
+        }
+    }
+    bail!("could not find a unique conflict path")
 }

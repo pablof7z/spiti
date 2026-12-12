@@ -191,7 +191,7 @@ impl FolderWorkspace {
                 if let Some(mut job) = store.projection(&room)? {
                     if let Some(expected_hex) = job.expected.as_deref() {
                         let expected = blake3::Hash::from_hex(expected_hex)?;
-                        let _ = self.files.remove_if_unmodified(&entry.path, expected)?;
+                        let _ = self.files.remove_if_unmodified(&entry.path, expected);
                     }
                     job.expected = None;
                     job.pending = false;

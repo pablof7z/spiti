@@ -1,8 +1,17 @@
 use std::{fs, time::Duration};
 
 use anyhow::Result;
-use notes_peer::{LocalNotes, PeerNoteWrite};
+use loro::ExportMode;
+use notes_peer::{
+    LocalNotes, PeerNoteWrite, WorkspaceError,
+    checkpoint::{CheckpointStore, FileProjection},
+    folder::FolderProjection,
+    markdown::MarkdownRoot,
+    workspace::{CATALOG_ROOM, Catalog},
+    workspace_path::WorkspacePath,
+};
 use tempfile::tempdir;
+use uuid::Uuid;
 
 #[test]
 fn open_with_folder_imports_existing_markdown_and_projects_crdt_notes() -> Result<()> {
@@ -281,6 +290,582 @@ async fn concurrent_external_disk_edit_and_remote_edit_merge_via_crdt() -> Resul
     assert!(casey.reconcile_folder()?);
     let casey_merged = fs::read_to_string(casey_folder.join("README.md"))?;
     assert_eq!(casey_merged, alex_merged);
+
+    alex.pause().await;
+    casey.pause().await;
+    Ok(())
+}
+
+// Finding #1: Switching folders must project existing CRDT notes/assets into the new folder
+// instead of tombstoning the catalog because of stale file_projection rows.
+#[tokio::test]
+async fn switching_folders_projects_crdt_instead_of_tombstoning_catalog() -> Result<()> {
+    let fixture = tempdir()?;
+    let alex_state = fixture.path().join("alex.sqlite");
+    let folder_a = fixture.path().join("folder-a");
+    let folder_b = fixture.path().join("folder-b");
+    let casey_state = fixture.path().join("casey.sqlite");
+    let casey_folder = fixture.path().join("casey-notes");
+
+    let alex = LocalNotes::open_with_folder(
+        alex_state.to_string_lossy().into_owned(),
+        folder_a.to_string_lossy().into_owned(),
+    )?;
+    alex.create_group("Household".into(), "Alex".into(), true)?;
+    alex.synchronize().await?;
+    alex.save_note("README.md".into(), "# Home\n".into())?;
+    alex.save_note("groceries.md".into(), "- Milk\n".into())?;
+    alex.save_asset("photo.bin".into(), vec![1, 2, 3, 4])?;
+
+    let invite = alex.issue_invite("Casey".into())?;
+    let casey = LocalNotes::open_with_folder(
+        casey_state.to_string_lossy().into_owned(),
+        casey_folder.to_string_lossy().into_owned(),
+    )?;
+    casey.enroll(invite, true).await?;
+    casey.synchronize().await?;
+    alex.synchronize().await?;
+    casey.reconcile_folder()?;
+    assert_eq!(casey.notes()?.len(), 2);
+    assert_eq!(fs::read(casey_folder.join("photo.bin"))?, vec![1, 2, 3, 4]);
+
+    // Switch Casey's workspace.sqlite to a brand-new folder_b with one pre-existing local file.
+    casey.pause().await;
+    drop(casey);
+    fs::create_dir_all(&folder_b)?;
+    fs::write(folder_b.join("local-only.md"), "From folder B\n")?;
+
+    let casey = LocalNotes::open_with_folder(
+        casey_state.to_string_lossy().into_owned(),
+        folder_b.to_string_lossy().into_owned(),
+    )?;
+
+    // Existing CRDT notes and assets must be projected into folder_b, not tombstoned.
+    assert_eq!(fs::read_to_string(folder_b.join("README.md"))?, "# Home\n");
+    assert_eq!(fs::read_to_string(folder_b.join("groceries.md"))?, "- Milk\n");
+    assert_eq!(fs::read(folder_b.join("photo.bin"))?, vec![1, 2, 3, 4]);
+    assert!(
+        casey
+            .notes()?
+            .iter()
+            .any(|n| n.path == "local-only.md" && n.markdown == "From folder B\n")
+    );
+
+    // Syncing back to Alex preserves all original notes and delivers local-only.md.
+    casey.synchronize().await?;
+    assert_eq!(alex.notes()?.len(), 3);
+    assert_eq!(alex.read_asset("photo.bin".into())?, Some(vec![1, 2, 3, 4]));
+
+    // Reopening the SAME folder_b after deleting a file still tombstones it as expected.
+    casey.pause().await;
+    drop(casey);
+    fs::remove_file(folder_b.join("groceries.md"))?;
+    let casey = LocalNotes::open_with_folder(
+        casey_state.to_string_lossy().into_owned(),
+        folder_b.to_string_lossy().into_owned(),
+    )?;
+    assert!(!casey.notes()?.iter().any(|n| n.path == "groceries.md"));
+
+    alex.pause().await;
+    casey.pause().await;
+    Ok(())
+}
+
+// Finding #3: Delete + recreate note or asset at the same path must not resurrect stale deleted content.
+#[tokio::test]
+async fn delete_and_recreate_same_path_note_and_asset_does_not_resurrect_stale_content()
+-> Result<()> {
+    let fixture = tempdir()?;
+    let alex_folder = fixture.path().join("alex-notes");
+    let casey_folder = fixture.path().join("casey-notes");
+
+    let alex = LocalNotes::open_with_folder(
+        fixture.path().join("alex.sqlite").to_string_lossy().into_owned(),
+        alex_folder.to_string_lossy().into_owned(),
+    )?;
+    alex.create_group("Household".into(), "Alex".into(), true)?;
+    alex.synchronize().await?;
+    alex.save_note("README.md".into(), "Old stale note\n".into())?;
+    alex.save_asset("logo.bin".into(), b"old-bytes".to_vec())?;
+
+    let invite = alex.issue_invite("Casey".into())?;
+    let casey = LocalNotes::open_with_folder(
+        fixture.path().join("casey.sqlite").to_string_lossy().into_owned(),
+        casey_folder.to_string_lossy().into_owned(),
+    )?;
+    casey.enroll(invite, true).await?;
+    casey.synchronize().await?;
+    alex.synchronize().await?;
+    casey.reconcile_folder()?;
+
+    assert_eq!(
+        fs::read_to_string(casey_folder.join("README.md"))?,
+        "Old stale note\n"
+    );
+    assert_eq!(fs::read(casey_folder.join("logo.bin"))?, b"old-bytes");
+
+    // Alex deletes both and recreates them at the exact same paths with new UUIDs.
+    fs::remove_file(alex_folder.join("README.md"))?;
+    fs::remove_file(alex_folder.join("logo.bin"))?;
+    assert!(alex.reconcile_folder()?);
+    alex.save_note("README.md".into(), "Fresh recreated note\n".into())?;
+    alex.save_asset("logo.bin".into(), b"fresh-bytes".to_vec())?;
+
+    // Sync to Casey and reconcile Casey's folder.
+    alex.synchronize().await?;
+    casey.synchronize().await?;
+    assert!(casey.reconcile_folder()?);
+
+    assert_eq!(
+        fs::read_to_string(casey_folder.join("README.md"))?,
+        "Fresh recreated note\n"
+    );
+    assert_eq!(
+        casey
+            .notes()?
+            .into_iter()
+            .find(|n| n.path == "README.md")
+            .unwrap()
+            .markdown,
+        "Fresh recreated note\n"
+    );
+    assert_eq!(fs::read(casey_folder.join("logo.bin"))?, b"fresh-bytes");
+    assert_eq!(
+        casey.read_asset("logo.bin".into())?,
+        Some(b"fresh-bytes".to_vec())
+    );
+
+    alex.pause().await;
+    casey.pause().await;
+    Ok(())
+}
+
+// Finding #4: In-app save_note after external disk delete must recreate the file instead of tombstoning it.
+#[test]
+fn in_app_save_note_after_external_disk_delete_restores_file_instead_of_tombstoning() -> Result<()> {
+    let fixture = tempdir()?;
+    let folder = fixture.path().join("notes");
+    let local = LocalNotes::open_with_folder(
+        fixture.path().join("workspace.sqlite").to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )?;
+
+    local.save_note("README.md".into(), "Version 1\n".into())?;
+    assert_eq!(fs::read_to_string(folder.join("README.md"))?, "Version 1\n");
+
+    // External process deletes the file on disk.
+    fs::remove_file(folder.join("README.md"))?;
+
+    // Explicit in-app save_note must recreate the file and keep the note alive in CRDT.
+    local.save_note("README.md".into(), "Version 2\n".into())?;
+    assert_eq!(fs::read_to_string(folder.join("README.md"))?, "Version 2\n");
+    let note = local
+        .notes()?
+        .into_iter()
+        .find(|n| n.path == "README.md")
+        .expect("note must not be tombstoned");
+    assert_eq!(note.markdown, "Version 2\n");
+    assert!(!local.reconcile_folder()?);
+    Ok(())
+}
+
+// Finding #5: save_note / save_asset returning Err(Save) on projection failure must not commit to SQLite or sync to peers.
+#[tokio::test]
+async fn save_note_projection_failure_does_not_commit_to_sqlite_or_sync_to_peers() -> Result<()> {
+    let fixture = tempdir()?;
+    let alex_folder = fixture.path().join("alex-notes");
+    let casey_folder = fixture.path().join("casey-notes");
+    let outside = tempdir()?;
+
+    let alex = LocalNotes::open_with_folder(
+        fixture.path().join("alex.sqlite").to_string_lossy().into_owned(),
+        alex_folder.to_string_lossy().into_owned(),
+    )?;
+    alex.create_group("Household".into(), "Alex".into(), true)?;
+    alex.synchronize().await?;
+    alex.save_note("README.md".into(), "Safe\n".into())?;
+
+    let invite = alex.issue_invite("Casey".into())?;
+    let casey = LocalNotes::open_with_folder(
+        fixture.path().join("casey.sqlite").to_string_lossy().into_owned(),
+        casey_folder.to_string_lossy().into_owned(),
+    )?;
+    casey.enroll(invite, true).await?;
+
+    std::os::unix::fs::symlink(outside.path(), alex_folder.join("escape"))?;
+
+    let note_err = alex.save_note("escape/leak.md".into(), "secret".into());
+    assert!(matches!(note_err, Err(WorkspaceError::Save)));
+    assert!(!outside.path().join("leak.md").exists());
+    assert!(!alex.notes()?.iter().any(|n| n.path == "escape/leak.md"));
+
+    let asset_err = alex.save_asset("escape/leak.bin".into(), b"secret".to_vec());
+    assert!(matches!(asset_err, Err(WorkspaceError::Save)));
+    assert!(!outside.path().join("leak.bin").exists());
+    assert_eq!(alex.read_asset("escape/leak.bin".into())?, None);
+
+    alex.synchronize().await?;
+    casey.synchronize().await?;
+    assert!(!casey.notes()?.iter().any(|n| n.path == "escape/leak.md"));
+    assert_eq!(casey.read_asset("escape/leak.bin".into())?, None);
+
+    alex.pause().await;
+    casey.pause().await;
+    Ok(())
+}
+
+// Finding #6: save_asset immediately projects to disk and 0-byte disk assets converge cleanly.
+#[test]
+fn save_asset_projects_to_disk_and_zero_byte_disk_asset_converges() -> Result<()> {
+    let fixture = tempdir()?;
+    let folder = fixture.path().join("notes");
+    let local = LocalNotes::open_with_folder(
+        fixture.path().join("workspace.sqlite").to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )?;
+
+    local.save_asset("images/icon.bin".into(), vec![1, 2, 3, 4])?;
+    assert_eq!(fs::read(folder.join("images/icon.bin"))?, vec![1, 2, 3, 4]);
+    assert!(!local.reconcile_folder()?);
+
+    // Truncating the asset on disk to 0 bytes must converge into CRDT instead of diverging.
+    fs::write(folder.join("images/icon.bin"), b"")?;
+    assert!(local.reconcile_folder()?);
+    assert_eq!(local.read_asset("images/icon.bin".into())?, Some(Vec::new()));
+    assert_eq!(fs::read(folder.join("images/icon.bin"))?, Vec::<u8>::new());
+    assert!(!local.reconcile_folder()?);
+    Ok(())
+}
+
+// Finding #7: Non-UTF-8 file or directory at a tombstoned note path must not brick open_with_folder.
+#[tokio::test]
+async fn non_utf8_or_directory_at_tombstoned_path_does_not_brick_open_with_folder() -> Result<()> {
+    let fixture = tempdir()?;
+    let alex_folder = fixture.path().join("alex-notes");
+    let casey_state = fixture.path().join("casey.sqlite");
+    let casey_folder = fixture.path().join("casey-notes");
+
+    let alex = LocalNotes::open_with_folder(
+        fixture.path().join("alex.sqlite").to_string_lossy().into_owned(),
+        alex_folder.to_string_lossy().into_owned(),
+    )?;
+    alex.create_group("Household".into(), "Alex".into(), true)?;
+    alex.synchronize().await?;
+    alex.save_note("README.md".into(), "Healthy\n".into())?;
+    alex.save_note("bad-dir.md".into(), "Will become dir\n".into())?;
+    alex.save_note("bad-utf8.md".into(), "Will become binary\n".into())?;
+
+    let invite = alex.issue_invite("Casey".into())?;
+    let casey = LocalNotes::open_with_folder(
+        casey_state.to_string_lossy().into_owned(),
+        casey_folder.to_string_lossy().into_owned(),
+    )?;
+    casey.enroll(invite, true).await?;
+    casey.synchronize().await?;
+    alex.synchronize().await?;
+    casey.reconcile_folder()?;
+
+    // Alex deletes both notes and syncs tombstones to Casey.
+    alex.apply_workspace_changes(vec![], vec!["bad-dir.md".into(), "bad-utf8.md".into()])?;
+    alex.synchronize().await?;
+    casey.synchronize().await?;
+    casey.pause().await;
+    drop(casey);
+
+    // Replace both tombstoned paths on Casey's disk with a directory and non-UTF-8 bytes.
+    fs::remove_file(casey_folder.join("bad-dir.md"))?;
+    fs::create_dir(casey_folder.join("bad-dir.md"))?;
+    fs::write(casey_folder.join("bad-utf8.md"), [0xff, 0xfe, 0x00])?;
+
+    // Reopening Casey with folder must succeed and keep healthy notes accessible.
+    let casey = LocalNotes::open_with_folder(
+        casey_state.to_string_lossy().into_owned(),
+        casey_folder.to_string_lossy().into_owned(),
+    )?;
+    let readme = casey
+        .notes()?
+        .into_iter()
+        .find(|n| n.path == "README.md")
+        .expect("README.md must remain accessible");
+    assert_eq!(readme.markdown, "Healthy\n");
+    assert!(casey_folder.join("bad-dir.md").is_dir());
+    assert_eq!(fs::read(casey_folder.join("bad-utf8.md"))?, vec![0xff, 0xfe, 0x00]);
+
+    alex.pause().await;
+    casey.pause().await;
+    Ok(())
+}
+
+// Finding #8: macOS NFD filenames on disk must be normalized to NFC and imported cleanly.
+#[test]
+fn nfd_filename_on_disk_is_imported_and_reconciled_as_nfc() -> Result<()> {
+    let fixture = tempdir()?;
+    let folder = fixture.path().join("notes");
+    let local = LocalNotes::open_with_folder(
+        fixture.path().join("workspace.sqlite").to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )?;
+
+    // Write NFD-decomposed note and asset filenames directly to disk.
+    fs::write(folder.join("Cafe\u{0301}.md"), "# Espresso\n")?;
+    fs::write(folder.join("Re\u{0301}sume\u{0301}.bin"), b"pdf-bytes")?;
+
+    assert!(local.reconcile_folder()?);
+    let note = local
+        .notes()?
+        .into_iter()
+        .find(|n| n.path == "Caf\u{00e9}.md")
+        .expect("NFD markdown file must be imported as NFC");
+    assert_eq!(note.markdown, "# Espresso\n");
+    assert_eq!(
+        local.read_asset("R\u{00e9}sum\u{00e9}.bin".into())?,
+        Some(b"pdf-bytes".to_vec())
+    );
+    assert!(!local.reconcile_folder()?);
+    Ok(())
+}
+
+// Finding #9: APFS case-only renames and concurrent case-variant creation must recover cleanly.
+#[tokio::test]
+async fn apfs_case_only_rename_and_concurrent_case_variants_recover_cleanly() -> Result<()> {
+    let fixture = tempdir()?;
+    let alex_folder = fixture.path().join("alex-notes");
+    let casey_folder = fixture.path().join("casey-notes");
+
+    let alex = LocalNotes::open_with_folder(
+        fixture.path().join("alex.sqlite").to_string_lossy().into_owned(),
+        alex_folder.to_string_lossy().into_owned(),
+    )?;
+    alex.create_group("Household".into(), "Alex".into(), true)?;
+    alex.synchronize().await?;
+    alex.save_note("Notes.md".into(), "Hello\n".into())?;
+
+    // Part A: Case-only rename on disk (Notes.md -> notes.md).
+    fs::rename(alex_folder.join("Notes.md"), alex_folder.join("notes.md"))?;
+    assert!(alex.reconcile_folder()?);
+    let renamed = alex
+        .notes()?
+        .into_iter()
+        .find(|n| n.path == "notes.md")
+        .expect("case-only rename must update catalog to notes.md");
+    assert_eq!(renamed.markdown, "Hello\n");
+    alex.save_note("notes.md".into(), "Updated after rename\n".into())?;
+    assert_eq!(
+        fs::read_to_string(alex_folder.join("notes.md"))?,
+        "Updated after rename\n"
+    );
+
+    // Part B: Concurrent case-variant creation across peers (Plan.md vs plan.md).
+    let invite = alex.issue_invite("Casey".into())?;
+    let casey = LocalNotes::open_with_folder(
+        fixture.path().join("casey.sqlite").to_string_lossy().into_owned(),
+        casey_folder.to_string_lossy().into_owned(),
+    )?;
+    casey.enroll(invite, true).await?;
+    casey.synchronize().await?;
+    alex.synchronize().await?;
+
+    // Both peers create conflicting case variants while offline.
+    alex.save_note("Plan.md".into(), "Alex plan\n".into())?;
+    casey.save_note("plan.md".into(), "Casey plan\n".into())?;
+
+    alex.synchronize().await?;
+    casey.synchronize().await?;
+
+    alex.reconcile_folder()?;
+    casey.reconcile_folder()?;
+
+    let alex_notes = alex.notes()?;
+    let summary: Vec<_> = alex_notes
+        .iter()
+        .map(|n| (n.path.as_str(), n.markdown.as_str()))
+        .collect();
+    assert!(
+        alex_notes.iter().any(|n| n.markdown == "Alex plan\n"),
+        "Alex plan must be preserved: {summary:?}",
+    );
+    assert!(
+        alex_notes.iter().any(|n| n.markdown == "Casey plan\n"),
+        "Casey plan must be preserved: {summary:?}",
+    );
+    let winner_path = alex_notes
+        .iter()
+        .find(|n| n.path.eq_ignore_ascii_case("plan.md"))
+        .expect("winning plan path exists")
+        .path
+        .clone();
+    // save_note must not be permanently bricked by the prior conflict.
+    alex.save_note(winner_path, "Edited winner\n".into())?;
+
+    alex.pause().await;
+    casey.pause().await;
+    Ok(())
+}
+
+// Finding #10: Concurrent asset creation across peers must not resurrect a zombie asset on delete.
+#[tokio::test]
+async fn concurrent_asset_creation_and_delete_does_not_resurrect_zombie_asset() -> Result<()> {
+    let fixture = tempdir()?;
+    let alex_folder = fixture.path().join("alex-notes");
+    let casey_folder = fixture.path().join("casey-notes");
+
+    let alex = LocalNotes::open_with_folder(
+        fixture.path().join("alex.sqlite").to_string_lossy().into_owned(),
+        alex_folder.to_string_lossy().into_owned(),
+    )?;
+    alex.create_group("Household".into(), "Alex".into(), true)?;
+    alex.synchronize().await?;
+
+    let invite = alex.issue_invite("Casey".into())?;
+    let casey = LocalNotes::open_with_folder(
+        fixture.path().join("casey.sqlite").to_string_lossy().into_owned(),
+        casey_folder.to_string_lossy().into_owned(),
+    )?;
+    casey.enroll(invite, true).await?;
+    casey.synchronize().await?;
+    alex.synchronize().await?;
+
+    // Concurrent asset creation at the same path on both peers.
+    alex.save_asset("photo.bin".into(), b"alex-photo".to_vec())?;
+    casey.save_asset("photo.bin".into(), b"casey-photo".to_vec())?;
+
+    alex.synchronize().await?;
+    casey.synchronize().await?;
+    alex.reconcile_folder()?;
+
+    // Delete on disk -> must stay deleted and never resurrect from duplicate UUID.
+    fs::remove_file(alex_folder.join("photo.bin"))?;
+    assert!(alex.reconcile_folder()?);
+    assert!(!alex_folder.join("photo.bin").exists());
+    assert_eq!(alex.read_asset("photo.bin".into())?, None);
+    assert!(!alex.reconcile_folder()?);
+    assert!(!alex_folder.join("photo.bin").exists());
+
+    alex.pause().await;
+    casey.pause().await;
+    Ok(())
+}
+
+// Finding #11: Displaced external edit in .household-write-{job} must be recovered even if a
+// remote CRDT update changes the checkpoint before recovery runs.
+#[test]
+fn displaced_external_edit_survives_remote_update_before_recovery() -> Result<()> {
+    let fixture = tempdir()?;
+    let state_path = fixture.path().join("workspace.sqlite");
+    let folder = fixture.path().join("notes");
+    fs::create_dir_all(&folder)?;
+
+    let mut store = CheckpointStore::open(&state_path)?;
+    let root = MarkdownRoot::open(&folder)?;
+    let path = WorkspacePath::parse("README.md")?;
+
+    // Seed catalog + base note ("Base\n").
+    let id = Uuid::new_v4();
+    let catalog_doc = store.load(CATALOG_ROOM)?;
+    Catalog::load(&catalog_doc.document)?.insert(&catalog_doc.document, id, &path)?;
+    let room = format!("note/{id}");
+    let checkpoint = store.load(&room)?;
+    checkpoint.document.get_map("note").insert("created", true)?;
+    checkpoint.document.get_text("content").insert(0, "Base\n")?;
+    checkpoint.document.commit();
+    let base_vv = checkpoint.document.oplog_vv();
+    store.save_all(&[(CATALOG_ROOM, &catalog_doc), (&room, &checkpoint)])?;
+
+    // Simulate a remote peer branching from base_vv and appending "Remote edit\n".
+    let remote_doc = checkpoint
+        .document
+        .fork_at(&checkpoint.document.vv_to_frontiers(&base_vv))?;
+    remote_doc.set_peer_id(store.author().wrapping_add(1))?;
+    remote_doc
+        .get_text("content")
+        .update("Base\nRemote edit\n", Default::default())?;
+    remote_doc.commit();
+    let remote_updates = remote_doc.export(ExportMode::updates(&base_vv))?;
+
+    // Local app edit prepends "App edit\n" and writes to disk, displacing an external edit
+    // ("Base\nExternal edit\n") into `.household-write-{job}`.
+    checkpoint
+        .document
+        .get_text("content")
+        .update("App edit\nBase\n", Default::default())?;
+    checkpoint.document.commit();
+    let job_id = Uuid::new_v4();
+    fs::write(folder.join("README.md"), "App edit\nBase\n")?;
+    fs::write(
+        folder.join(format!(".household-write-{job_id}")),
+        "Base\nExternal edit\n",
+    )?;
+
+    // Remote update arrives BEFORE recovery runs, so checkpoint != disk text!
+    checkpoint.document.import(&remote_updates)?;
+    let pending_job = FileProjection {
+        room: room.clone(),
+        path: path.as_str().to_owned(),
+        job: job_id,
+        expected: Some(blake3::hash(b"Base\n").to_hex().to_string()),
+        expected_version: base_vv.encode(),
+        pending: true,
+    };
+    store.save_with_projection(&[(&room, &checkpoint)], Some(&pending_job))?;
+
+    // Recovery must merge the displaced external edit without duplicating the app edit,
+    // preserve the remote edit, and unlink the staging file.
+    assert!(FolderProjection::new(&mut store, &root).reconcile_external(&path)?);
+
+    let merged_disk = fs::read_to_string(folder.join("README.md"))?;
+    let merged_crdt = store.load(&room)?.document.get_text("content").to_string();
+    assert_eq!(merged_disk, merged_crdt);
+    assert!(merged_disk.contains("App edit"), "{merged_disk}");
+    assert!(merged_disk.contains("Remote edit"), "{merged_disk}");
+    assert!(merged_disk.contains("External edit"), "{merged_disk}");
+    assert_eq!(
+        merged_disk.matches("App edit").count(),
+        1,
+        "app edit must not be duplicated: {merged_disk}"
+    );
+    assert!(
+        !folder.join(format!(".household-write-{job_id}")).exists(),
+        "staging file must be unlinked after recovery"
+    );
+    Ok(())
+}
+
+// Finding #12: Asset size limit must align with MAX_BATCH_SIZE so accepted assets always sync.
+#[tokio::test]
+async fn asset_size_limit_aligned_with_sync_batch_limit() -> Result<()> {
+    let fixture = tempdir()?;
+    let alex_folder = fixture.path().join("alex-notes");
+    let casey_folder = fixture.path().join("casey-notes");
+
+    let alex = LocalNotes::open_with_folder(
+        fixture.path().join("alex.sqlite").to_string_lossy().into_owned(),
+        alex_folder.to_string_lossy().into_owned(),
+    )?;
+    alex.create_group("Household".into(), "Alex".into(), true)?;
+    alex.synchronize().await?;
+
+    // An asset exceeding the aligned 6 MiB limit must be rejected locally.
+    let oversized = vec![0xABu8; 7 * 1024 * 1024];
+    assert!(matches!(
+        alex.save_asset("too-big.bin".into(), oversized),
+        Err(WorkspaceError::Save)
+    ));
+    assert_eq!(alex.read_asset("too-big.bin".into())?, None);
+
+    // A max-sized 6 MiB asset must be accepted locally and sync cleanly to a second peer.
+    let max_ok = vec![0xCDu8; 6 * 1024 * 1024];
+    alex.save_asset("max-ok.bin".into(), max_ok.clone())?;
+
+    let invite = alex.issue_invite("Casey".into())?;
+    let casey = LocalNotes::open_with_folder(
+        fixture.path().join("casey.sqlite").to_string_lossy().into_owned(),
+        casey_folder.to_string_lossy().into_owned(),
+    )?;
+    casey.enroll(invite, true).await?;
+    casey.synchronize().await?;
+    alex.synchronize().await?;
+
+    assert_eq!(casey.read_asset("max-ok.bin".into())?, Some(max_ok));
 
     alex.pause().await;
     casey.pause().await;

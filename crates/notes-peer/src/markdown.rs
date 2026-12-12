@@ -11,12 +11,13 @@ use rustix::{
     fs::{self, Mode, OFlags, RenameFlags},
     io::Errno,
 };
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::workspace_path::{AssetPath, WorkspacePath};
 
-const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
-const MAX_ASSET_FILE_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_ASSET_BYTES: usize = 6 * 1024 * 1024;
 
 pub struct MarkdownRoot {
     directory: File,
@@ -38,6 +39,53 @@ impl MarkdownRoot {
         Ok(Self {
             directory: directory.into(),
         })
+    }
+
+    pub fn folder_identity(&self) -> Result<String> {
+        let stat = fs::fstat(&self.directory)?;
+        Ok(format!("{}:{}", stat.st_dev, stat.st_ino))
+    }
+
+    pub fn validate_writable_note(&self, path: &WorkspacePath, markdown: &str) -> Result<()> {
+        ensure!(
+            markdown.len() <= MAX_MARKDOWN_BYTES,
+            "Markdown exceeds the workspace limit"
+        );
+        self.validate_writable_path(path.as_str())
+    }
+
+    pub fn validate_writable_asset(&self, path: &AssetPath, bytes: &[u8]) -> Result<()> {
+        ensure!(
+            bytes.len() <= MAX_ASSET_BYTES,
+            "File exceeds the workspace limit"
+        );
+        self.validate_writable_path(path.as_str())
+    }
+
+    fn validate_writable_path(&self, raw: &str) -> Result<()> {
+        let (directories, name) = raw.rsplit_once('/').unwrap_or(("", raw));
+        let mut current = self.directory.try_clone()?;
+        for component in directories
+            .split('/')
+            .filter(|component| !component.is_empty())
+        {
+            match fs::openat(&current, component, directory_flags(), Mode::empty()) {
+                Ok(next) => current = next.into(),
+                Err(Errno::NOENT) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        match fs::statat(&current, name, fs::AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => {
+                ensure!(
+                    fs::FileType::from_raw_mode(stat.st_mode) == fs::FileType::RegularFile,
+                    "workspace entry is not a regular file"
+                );
+                Ok(())
+            }
+            Err(Errno::NOENT) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub fn read(&self, path: &WorkspacePath) -> Result<Option<String>> {
@@ -117,7 +165,7 @@ impl MarkdownRoot {
         bytes: &[u8],
     ) -> Result<ProjectionOutcome> {
         let (parent, name) = self.parent_str(path.as_str(), true)?;
-        project_bytes_file(&parent, name, id, expected, bytes, MAX_ASSET_FILE_BYTES)
+        project_bytes_file(&parent, name, id, expected, bytes, MAX_ASSET_BYTES)
     }
 
     pub fn remove_asset_if_unmodified(&self, path: &AssetPath, expected: Hash) -> Result<bool> {
@@ -278,10 +326,11 @@ fn list_markdown(directory: &File, prefix: &str, paths: &mut BTreeSet<String>) -
         let Ok(name) = entry.file_name().to_str() else {
             continue;
         };
-        if name.starts_with('.') {
+        let normalized: String = name.nfc().collect();
+        if normalized.starts_with('.') {
             continue;
         }
-        let path = format!("{prefix}{name}");
+        let path = format!("{prefix}{normalized}");
         if path.len() > 1024 {
             continue;
         }
@@ -313,10 +362,11 @@ fn list_asset_files(directory: &File, prefix: &str, paths: &mut BTreeSet<String>
         let Ok(name) = entry.file_name().to_str() else {
             continue;
         };
-        if name.starts_with('.') {
+        let normalized: String = name.nfc().collect();
+        if normalized.starts_with('.') {
             continue;
         }
-        let path = format!("{prefix}{name}");
+        let path = format!("{prefix}{normalized}");
         if path.len() > 1024 {
             continue;
         }
@@ -389,10 +439,10 @@ fn read_file_bytes(directory: &File, name: &str) -> Result<Option<Vec<u8>>> {
         "workspace entry is not a regular file"
     );
     let mut bytes = Vec::new();
-    file.take((MAX_ASSET_FILE_BYTES + 1) as u64)
+    file.take((MAX_ASSET_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
     ensure!(
-        bytes.len() <= MAX_ASSET_FILE_BYTES,
+        bytes.len() <= MAX_ASSET_BYTES,
         "File exceeds the workspace limit"
     );
     Ok(Some(bytes))

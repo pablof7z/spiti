@@ -363,6 +363,18 @@ impl CheckpointStore {
         self.commit(checkpoints, projection, &[])
     }
 
+    pub fn reset_folder_projections(&mut self, folder_id: &[u8]) -> Result<()> {
+        let transaction = self.db.transaction()?;
+        transaction.execute("DELETE FROM file_projection", [])?;
+        transaction.execute(
+            "INSERT INTO peer_setting VALUES (?1, ?2)
+             ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+            params!["projected-folder-id", folder_id],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn save_with_settings(
         &mut self,
         checkpoints: &[(&str, &RoomCheckpoint)],
