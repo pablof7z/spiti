@@ -643,6 +643,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         weak var markerOverlay: CollaboratorMarkerOverlay?
         private var offsets: ProseOffsetMap?
+        private var lastReportedActiveState: SegmentedProseActiveState?
+        private var pendingSelectionTask: Task<Void, Never>?
 
         private func offsetMap() -> ProseOffsetMap? {
             guard let rendered = textView?.attributedText?.string else { return nil }
@@ -650,6 +652,19 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 offsets = ProseOffsetMap(source: lastSyncedMarkdown, rendered: rendered)
             }
             return offsets
+        }
+
+        private func scheduleSourceSelectionReport() {
+            pendingSelectionTask?.cancel()
+            pendingSelectionTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                guard !Task.isCancelled, let self, let tv = self.textView, tv.isFirstResponder,
+                      let offsets = self.offsetMap() else { return }
+                let current = tv.selectedRange
+                self.parent.onSourceSelection(
+                    offsets.sourceOffset(current.location)..<offsets.sourceOffset(NSMaxRange(current))
+                )
+            }
         }
 
         func pasteURL(_ text: String) -> Bool {
@@ -1022,11 +1037,14 @@ struct SegmentedProseTextView: UIViewRepresentable {
             case .heading3: heading = .h3
             case .body, .bullet, .ordered, .blockquote: heading = .body
             }
-            parent.onActiveStateChanged(SegmentedProseActiveState(
+            let next = SegmentedProseActiveState(
                 heading: heading,
                 isBullet: kind == .bullet,
                 hasSelection: tv.selectedRange.length > 0
-            ))
+            )
+            guard next != lastReportedActiveState else { return }
+            lastReportedActiveState = next
+            parent.onActiveStateChanged(next)
         }
 
         // MARK: - Rich Native Rendering
@@ -1595,12 +1613,17 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
+            lastReportedActiveState = nil
             parent.onFocusChanged(true)
             reportActiveState()
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
-            dismissAutocomplete()
+            pendingSelectionTask?.cancel()
+            pendingSelectionTask = nil
+            lastReportedActiveState = nil
+            activeAutocompleteTrigger = nil
+            autocompletePopover.detach()
             parent.onFocusChanged(false)
             parent.onSourceSelection(nil)
         }
@@ -1634,9 +1657,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     isApplyingInternalEdit = false
                 }
             }
-            if textView.isFirstResponder, let offsets = offsetMap() {
-                let current = textView.selectedRange
-                parent.onSourceSelection(offsets.sourceOffset(current.location)..<offsets.sourceOffset(NSMaxRange(current)))
+            if textView.isFirstResponder {
+                scheduleSourceSelectionReport()
             }
             updateAutocomplete(for: textView)
             reportActiveState()
@@ -1904,12 +1926,23 @@ struct SegmentedProseTextView: UIViewRepresentable {
 private struct ProseOffsetMap {
     let source: String
     let rendered: String
+    private let isIdentity: Bool
+    private let identityLength: Int
     private let toSource: [Int]
     private let toDisplay: [Int]
 
     init(source: String, rendered: String) {
         self.source = source
         self.rendered = rendered
+        if source == rendered {
+            self.isIdentity = true
+            self.identityLength = source.utf16.count
+            self.toSource = []
+            self.toDisplay = []
+            return
+        }
+        self.isIdentity = false
+        self.identityLength = 0
         let raw = Array(source.utf16)
         let display = Array(rendered.utf16)
         let difference = display.difference(from: raw)
@@ -1943,6 +1976,13 @@ private struct ProseOffsetMap {
         self.toDisplay = toDisplay
     }
 
-    func displayOffset(_ offset: Int) -> Int { toDisplay[max(0, min(offset, toDisplay.count - 1))] }
-    func sourceOffset(_ offset: Int) -> Int { toSource[max(0, min(offset, toSource.count - 1))] }
+    func displayOffset(_ offset: Int) -> Int {
+        if isIdentity { return max(0, min(offset, identityLength)) }
+        return toDisplay[max(0, min(offset, toDisplay.count - 1))]
+    }
+
+    func sourceOffset(_ offset: Int) -> Int {
+        if isIdentity { return max(0, min(offset, identityLength)) }
+        return toSource[max(0, min(offset, toSource.count - 1))]
+    }
 }

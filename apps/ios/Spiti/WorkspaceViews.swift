@@ -1385,7 +1385,7 @@ struct WorkspaceDocumentScreen: View {
             showsProperties: !isDraft && showsProperties && (!isLocked || isContact),
             canShowProperties: !isDraft,
             propertiesSource: document.propertiesSource,
-            workspacePropertyKeys: store.index.allPropertyKeys,
+            workspacePropertyKeys: (!isDraft && showsProperties && (!isLocked || isContact)) ? store.index.allPropertyKeys : [],
             roster: store.roster,
             isContact: isContact,
             pageIcon: document.icon,

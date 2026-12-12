@@ -16,6 +16,7 @@ struct WorkspaceSearchResult: Equatable, Identifiable, Hashable {
 final class WorkspaceStore: ObservableObject {
     @Published private(set) var paths: [String] = []
     @Published private(set) var revisionTick = 0
+    private(set) var sidebarRevisionTick = 0
     @Published private(set) var assetRevisionTick = 0
     @Published private(set) var displayName = ""
     @Published private(set) var avatarData: Data?
@@ -201,6 +202,7 @@ final class WorkspaceStore: ObservableObject {
             if paths.count != files.count || paths.contains(where: { files[$0] == nil }) {
                 paths = files.keys.sorted()
             }
+            sidebarRevisionTick += 1
             revisionTick += 1
         }
     }
@@ -226,11 +228,11 @@ final class WorkspaceStore: ObservableObject {
     }
 
     var sidebarTree: [WorkspaceSidebarNode] {
-        if cachedSidebarTick != revisionTick {
+        if cachedSidebarTick != sidebarRevisionTick {
             cachedSidebarTree = WorkspaceSidebarTree.build(
                 from: index.entries, textForPath: { self.text(for: $0) }
             )
-            cachedSidebarTick = revisionTick
+            cachedSidebarTick = sidebarRevisionTick
         }
         return cachedSidebarTree
     }
@@ -538,6 +540,7 @@ final class WorkspaceStore: ObservableObject {
             pendingPaths.remove(item.path)
         }
         paths = markdown.keys.sorted()
+        sidebarRevisionTick += 1
         revisionTick += 1
         didSave?()
     }
@@ -545,12 +548,23 @@ final class WorkspaceStore: ObservableObject {
     private func didFail(_ error: Error, path: String, draft: String) {
         failedDrafts[path] = draft
         if case NotesFolderError.changedOnDisk = error { fileConflicts.insert(path) }
+        sidebarRevisionTick += 1
         revisionTick += 1
     }
 
     private func didWrite(_ updates: [String: String]) {
         let now = Date()
+        var sidebarChanged = false
         for (path, text) in updates {
+            let previousText = failedDrafts[path] ?? markdown[path]
+            if !sidebarChanged {
+                if previousText == nil {
+                    sidebarChanged = true
+                } else if WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: previousText)
+                    != WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: text) {
+                    sidebarChanged = true
+                }
+            }
             markdown[path] = text
             modifiedAtByPath[path] = now
             failedDrafts.removeValue(forKey: path)
@@ -558,7 +572,13 @@ final class WorkspaceStore: ObservableObject {
             fileConflicts.remove(path)
             if notes != nil, !pendingPaths.contains(path) { pendingPaths.insert(path) }
         }
-        if paths.count != markdown.count { paths = markdown.keys.sorted() }
+        if paths.count != markdown.count {
+            paths = markdown.keys.sorted()
+            sidebarChanged = true
+        }
+        if sidebarChanged {
+            sidebarRevisionTick += 1
+        }
         revisionTick += 1
         didSave?()
     }
@@ -919,6 +939,7 @@ final class WorkspaceStore: ObservableObject {
             if notes != nil { pendingPaths.insert(path) }
         }
         paths = markdown.keys.sorted()
+        sidebarRevisionTick += 1
         revisionTick += 1
         didSave?()
         return WorkspaceMoveResult(primaryNewPath: primaryNewPath, pathMapping: pathMapping)

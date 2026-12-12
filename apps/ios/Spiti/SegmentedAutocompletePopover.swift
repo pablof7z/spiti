@@ -148,8 +148,12 @@ final class SegmentedAutocompletePopover: UIView, UITableViewDataSource, UITable
         superview != nil && !isHidden && !items.isEmpty
     }
 
+    override var canBecomeFocused: Bool { false }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
+        isHidden = true
+        focusGroupIdentifier = nil
         backgroundColor = .secondarySystemGroupedBackground
         layer.cornerRadius = 14
         layer.cornerCurve = .continuous
@@ -163,6 +167,8 @@ final class SegmentedAutocompletePopover: UIView, UITableViewDataSource, UITable
         tableView.backgroundColor = .clear
         tableView.separatorStyle = .none
         tableView.showsVerticalScrollIndicator = true
+        tableView.allowsFocus = false
+        tableView.focusGroupIdentifier = nil
         tableView.layer.cornerRadius = 14
         tableView.clipsToBounds = true
         tableView.dataSource = self
@@ -194,9 +200,12 @@ final class SegmentedAutocompletePopover: UIView, UITableViewDataSource, UITable
             dismiss()
             return
         }
+        let itemsChanged = self.items != items
         self.items = items
         self.selectedIndex = min(selectedIndex, max(0, items.count - 1))
-        tableView.reloadData()
+        if itemsChanged {
+            tableView.reloadData()
+        }
 
         let rowHeight: CGFloat = 36
         let maxVisible = min(items.count, 7)
@@ -213,18 +222,30 @@ final class SegmentedAutocompletePopover: UIView, UITableViewDataSource, UITable
             y = max(12, caretInWindow.minY - height - 6)
         }
 
-        frame = CGRect(x: x, y: y, width: width, height: height)
+        let newFrame = CGRect(x: x, y: y, width: width, height: height)
+        if frame != newFrame {
+            frame = newFrame
+        }
         if superview !== window {
             window.addSubview(self)
         }
-        isHidden = false
-        selectRow(selectedIndex)
+        if isHidden {
+            isHidden = false
+        }
+        if itemsChanged || tableView.indexPathForSelectedRow?.row != selectedIndex {
+            selectRow(selectedIndex)
+        }
     }
 
     func dismiss() {
+        guard !isHidden || !items.isEmpty else { return }
         items = []
         selectedIndex = 0
         isHidden = true
+    }
+
+    func detach() {
+        dismiss()
         removeFromSuperview()
     }
 

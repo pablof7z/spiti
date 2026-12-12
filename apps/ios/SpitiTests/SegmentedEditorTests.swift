@@ -567,6 +567,7 @@ final class SegmentedEditorTests: XCTestCase {
         let breadID = state.items[1].id
 
         session.updateItemTitle(blockIndex: state.index, itemID: breadID, newTitle: "Sourdough")
+        session.flushPendingPersist()
         XCTAssertTrue(currentBody.contains("- [ ] Sourdough"))
 
         session.handleChecklistReturn(blockIndex: state.index, itemID: breadID)
@@ -723,5 +724,89 @@ final class SegmentedEditorTests: XCTestCase {
             kitchenBulletDescriptions.long,
             "Compare porcelain samples\u{2028}and confirm grout color."
         )
+    }
+
+    @MainActor
+    func testSessionCoalescesRapidProseEditsAndFlushesDeterministically() async throws {
+        let session = SegmentedEditorSession()
+        session.persistDebounceNanoseconds = 60_000_000
+        var savedEdits: [(String, String)] = []
+        session.onEdit = { original, updated in
+            savedEdits.append((original, updated))
+            return true
+        }
+        session.loadFromBody("# Notes\n\nHello")
+        guard case .prose(let proseID, _) = session.parsed.blocks.first else {
+            return XCTFail("Expected leading prose block")
+        }
+
+        // Rapid keystrokes coalesce without invoking onEdit synchronously.
+        session.updateProse(blockID: proseID, text: "Hello w")
+        session.updateProse(blockID: proseID, text: "Hello wo")
+        session.updateProse(blockID: proseID, text: "Hello world")
+        XCTAssertTrue(session.hasPendingPersist)
+        XCTAssertEqual(savedEdits.count, 0)
+
+        // Explicit flush persists immediately as a single edit.
+        session.flushPendingPersist()
+        XCTAssertFalse(session.hasPendingPersist)
+        XCTAssertEqual(savedEdits.count, 1)
+        XCTAssertEqual(savedEdits.first?.1, "# Notes\n\nHello world")
+
+        // A second burst flushes automatically after the debounce interval.
+        session.updateProse(blockID: proseID, text: "Hello world!")
+        XCTAssertEqual(savedEdits.count, 1)
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(savedEdits.count, 2)
+        XCTAssertEqual(savedEdits.last?.1, "# Notes\n\nHello world!")
+        XCTAssertFalse(session.hasPendingPersist)
+    }
+
+    @MainActor
+    func testToolbarStateTracksOnlyMeaningfulChanges() {
+        let session = SegmentedEditorSession()
+        let proseID = UUID()
+        let itemID = UUID()
+        XCTAssertEqual(session.toolbarState.heading, .body)
+        XCTAssertFalse(session.toolbarState.canFormatProse)
+
+        session.focusedProseID = proseID
+        XCTAssertTrue(session.toolbarState.canFormatProse)
+        XCTAssertFalse(session.toolbarState.isInChecklist)
+
+        session.updateProseActiveState(SegmentedProseActiveState(heading: .h2, isBullet: false, hasSelection: false))
+        XCTAssertEqual(session.toolbarState.heading, .h2)
+
+        session.focusedItemID = itemID
+        XCTAssertTrue(session.toolbarState.isInChecklist)
+        XCTAssertFalse(session.toolbarState.canFormatProse)
+    }
+
+    @MainActor
+    func testSidebarRevisionTickSkipsPlainBodyEditsAndBumpsOnStructuralChanges() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = try WorkspaceStore(rootDirectory: tempDir)
+        store.edit("projects/kitchen.md", text: "# Kitchen\n\nInitial note.")
+        let initialSidebarTick = store.sidebarRevisionTick
+        let initialTree = store.sidebarTree
+
+        // Plain body prose edit should NOT bump sidebarRevisionTick.
+        store.edit("projects/kitchen.md", text: "# Kitchen\n\nInitial note with more prose typed.")
+        XCTAssertEqual(store.sidebarRevisionTick, initialSidebarTick)
+        XCTAssertEqual(store.sidebarTree, initialTree)
+
+        // Changing the title MUST bump sidebarRevisionTick and update the sidebar tree.
+        store.edit("projects/kitchen.md", text: "# Kitchen Remodel\n\nInitial note with more prose typed.")
+        XCTAssertGreaterThan(store.sidebarRevisionTick, initialSidebarTick)
+        XCTAssertEqual(WorkspaceSidebarTree.node(forNotePath: "projects/kitchen.md", in: store.sidebarTree)?.title, "Kitchen Remodel")
+
+        // Changing the frontmatter icon MUST bump sidebarRevisionTick.
+        let afterTitleTick = store.sidebarRevisionTick
+        store.edit("projects/kitchen.md", text: "---\nicon: 🍳\n---\n# Kitchen Remodel\n\nInitial note with more prose typed.")
+        XCTAssertGreaterThan(store.sidebarRevisionTick, afterTitleTick)
+        XCTAssertEqual(WorkspaceSidebarTree.node(forNotePath: "projects/kitchen.md", in: store.sidebarTree)?.icon, "🍳")
     }
 }

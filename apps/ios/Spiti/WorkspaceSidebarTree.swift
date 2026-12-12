@@ -102,6 +102,51 @@ enum WorkspaceSidebarTree {
         }
     }
 
+    struct SidebarSignature: Equatable {
+        let title: String
+        let icon: String?
+        let isContact: Bool
+        let leafIconKind: WorkspaceSidebarIconKind
+        let containerIconKind: WorkspaceSidebarIconKind
+        let checklistLinkedTargets: Set<String>
+        let hasChecklistItems: Bool
+    }
+
+    /// Captures every property of a single note that can change `WorkspaceSidebarTree.build`.
+    /// When `oldText` and `newText` produce an equal signature and the file set did not change,
+    /// the cached sidebar tree remains valid without re-indexing or re-walking the vault.
+    static func sidebarSignature(forPath path: String, markdown: String?) -> SidebarSignature {
+        guard let markdown else {
+            return SidebarSignature(
+                title: WorkspacePath.displayName(for: path),
+                icon: nil,
+                isContact: false,
+                leafIconKind: .document,
+                containerIconKind: .folder,
+                checklistLinkedTargets: [],
+                hasChecklistItems: false
+            )
+        }
+        let doc = NoteDocument(markdown)
+        let summary = NoteSummary(text: doc.body, pending: false, blocked: false, showsApproval: false)
+        let title = summary.isUntitled ? WorkspacePath.displayName(for: path) : summary.title
+        let companionDir = WorkspacePath.isReadme(path)
+            ? WorkspacePath.parentDirectory(of: path)
+            : WorkspacePath.companionDirectory(for: path)
+        let links = checklistLinkedTargetPaths(in: markdown, from: path, companionDirectory: companionDir)
+        let blocks = MarkdownBlocks.parse(doc.body)
+        let hasChecklist = blocks.contains(where: \.isChecklist)
+        return SidebarSignature(
+            title: title,
+            icon: doc.icon,
+            isContact: doc.isContact,
+            leafIconKind: classifyIcon(forPath: path, markdown: markdown, isDirectory: false, hasChildren: false, contactPaths: []),
+            containerIconKind: classifyIcon(forPath: path, markdown: markdown, isDirectory: false, hasChildren: true, contactPaths: []),
+            checklistLinkedTargets: links,
+            hasChecklistItems: hasChecklist
+        )
+    }
+
     static func build(
         from entries: [WorkspaceEntrySummary],
         textForPath: ((String) -> String)? = nil

@@ -3,6 +3,14 @@ import Observation
 import SwiftUI
 import UIKit
 
+struct SegmentedToolbarState: Equatable {
+    var allowsDocumentEditing: Bool = true
+    var allowsChecklistEditing: Bool = true
+    var heading: SegmentedHeadingLevel = .body
+    var isInChecklist: Bool = false
+    var canFormatProse: Bool = false
+}
+
 /// Single owner of a segmented note's editing state, focus, scoped saves,
 /// quick-note conflict detection, and companion-page synchronization.
 @MainActor
@@ -23,10 +31,29 @@ final class SegmentedEditorSession {
     var persistedBody = ""
     var persistedDocument = SegmentedDocument(title: "", hasLeadingTitle: false, blocks: [])
 
-    var focusedItemID: UUID?
-    var focusedProseID: UUID?
+    var focusedItemID: UUID? {
+        didSet {
+            if focusedItemID != oldValue {
+                refreshToolbarState()
+            }
+        }
+    }
+    var focusedProseID: UUID? {
+        didSet {
+            if focusedProseID != oldValue {
+                refreshToolbarState()
+            }
+        }
+    }
     var proseAction: SegmentedProseAction = .none
-    var proseActiveState = SegmentedProseActiveState()
+    var proseActiveState = SegmentedProseActiveState() {
+        didSet {
+            if proseActiveState != oldValue {
+                refreshToolbarState()
+            }
+        }
+    }
+    var toolbarState = SegmentedToolbarState()
     var proseFocusOffset: Int?
     var proseFocusTokens: [UUID: Int] = [:]
     var itemFocusTokens: [UUID: Int] = [:]
@@ -41,10 +68,26 @@ final class SegmentedEditorSession {
     // Bound context updated by the hosting view
     @ObservationIgnored var store: WorkspaceStore?
     @ObservationIgnored var path: String = ""
-    @ObservationIgnored var interactionMode: EditorInteractionMode = .editing
+    @ObservationIgnored var interactionMode: EditorInteractionMode = .editing {
+        didSet {
+            if interactionMode != oldValue {
+                refreshToolbarState()
+            }
+        }
+    }
     @ObservationIgnored var showsProperties: Bool = false
     @ObservationIgnored var liveMarkers: [LiveCollaboratorMarker] = []
     @ObservationIgnored var liveHighlights: [AuthoredRange] = []
+
+    /// Debounce interval for high-frequency typing edits (`updateProse`, `updateTitle`, unlinked `updateItemTitle`).
+    /// Set to `0` in tests that want synchronous persistence.
+    @ObservationIgnored var persistDebounceNanoseconds: UInt64 = 180_000_000
+    @ObservationIgnored private var pendingPersistTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingPersistScope: PersistenceScope?
+
+    var hasPendingPersist: Bool {
+        pendingPersistScope != nil
+    }
 
     @ObservationIgnored var onEdit: ((_ original: String, _ updated: String) -> Bool)?
     @ObservationIgnored var onHideProperties: (() -> Void)?
@@ -57,16 +100,68 @@ final class SegmentedEditorSession {
         focusedItemID != nil
     }
 
+    func updateProseActiveState(_ state: SegmentedProseActiveState) {
+        if proseActiveState != state {
+            proseActiveState = state
+        }
+    }
+
+    private func refreshToolbarState() {
+        let next = SegmentedToolbarState(
+            allowsDocumentEditing: interactionMode.allowsDocumentEditing,
+            allowsChecklistEditing: interactionMode.allowsChecklistEditing,
+            heading: proseActiveState.heading,
+            isInChecklist: focusedItemID != nil,
+            canFormatProse: focusedItemID == nil && focusedProseID != nil
+        )
+        if toolbarState != next {
+            toolbarState = next
+        }
+    }
+
     // MARK: - Loading & Scoped Persistence
 
     func loadFromBody(_ text: String) {
+        pendingPersistTask?.cancel()
+        pendingPersistTask = nil
+        pendingPersistScope = nil
         parsed = SegmentedDocumentCodec.parse(text, preservingIDsFrom: parsed.blocks)
         persistedBody = text
         persistedDocument = parsed
     }
 
+    func schedulePersist(scope: PersistenceScope = .document) {
+        if persistDebounceNanoseconds == 0 {
+            persist(scope: scope)
+            return
+        }
+        if pendingPersistScope != .document {
+            pendingPersistScope = scope
+        }
+        pendingPersistTask?.cancel()
+        let delay = persistDebounceNanoseconds
+        pendingPersistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delay)
+            guard !Task.isCancelled else { return }
+            self?.flushPendingPersist()
+        }
+    }
+
+    func flushPendingPersist() {
+        pendingPersistTask?.cancel()
+        pendingPersistTask = nil
+        guard let scope = pendingPersistScope else { return }
+        pendingPersistScope = nil
+        persist(scope: scope)
+    }
+
     func persist(scope: PersistenceScope = .document) {
-        let allowed = switch scope {
+        pendingPersistTask?.cancel()
+        pendingPersistTask = nil
+        let effectiveScope: PersistenceScope = (pendingPersistScope == .document || scope == .document) ? .document : .checklist
+        pendingPersistScope = nil
+
+        let allowed = switch effectiveScope {
         case .document: interactionMode.allowsDocumentEditing
         case .checklist: interactionMode.allowsChecklistEditing
         }
@@ -86,7 +181,7 @@ final class SegmentedEditorSession {
         if lines.count > 1 {
             jumpFromTitleIntoBody(carrying: String(lines[1]))
         } else {
-            persist(scope: .document)
+            schedulePersist(scope: .document)
         }
     }
 
@@ -94,7 +189,7 @@ final class SegmentedEditorSession {
         guard interactionMode.allowsDocumentEditing,
               let index = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return }
         parsed.blocks[index] = .prose(id: blockID, text: text)
-        persist(scope: .document)
+        schedulePersist(scope: .document)
     }
 
     func insertExternalSnippet(_ snippet: String) {
@@ -120,6 +215,7 @@ final class SegmentedEditorSession {
     }
 
     func dismissEditing() {
+        flushPendingPersist()
         commitQuickNoteIfNeeded()
         pruneEmptyChecklistItems(keeping: nil)
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
@@ -244,7 +340,8 @@ final class SegmentedEditorSession {
     }
 
     func sourceChecklistBlock(for itemID: UUID) -> MarkdownBlock? {
-        SegmentedDocumentCodec.sourceChecklistBlock(
+        flushPendingPersist()
+        return SegmentedDocumentCodec.sourceChecklistBlock(
             in: persistedBody,
             persistedDocument: persistedDocument,
             itemID: itemID
@@ -801,6 +898,7 @@ final class SegmentedEditorSession {
 
     func toggleItem(blockIndex: Int, itemID: UUID) {
         guard interactionMode.allowsChecklistEditing, parsed.blocks.indices.contains(blockIndex) else { return }
+        flushPendingPersist()
         if let sorted = SegmentedDocumentCodec.togglingAndSortingChecklist(
             in: persistedBody,
             persistedDocument: persistedDocument,
@@ -836,7 +934,7 @@ final class SegmentedEditorSession {
         } else {
             items[idx].title = newTitle
             parsed.blocks[blockIndex] = .checklist(id: id, items: items)
-            persist(scope: .checklist)
+            schedulePersist(scope: .checklist)
         }
     }
 
