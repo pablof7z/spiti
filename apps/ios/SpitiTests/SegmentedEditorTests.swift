@@ -428,4 +428,25 @@ final class SegmentedEditorTests: XCTestCase {
         session.pruneEmptyChecklistItems(keeping: nil)
         XCTAssertEqual(saved, "# List\n\n- [ ] Real task\n")
     }
+
+    func testAutocompleteTriggerDetectsMentionsAndHashtagsAndIgnoresHeadingsAndEmails() {
+        XCTAssertEqual(
+            SegmentedAutocompleteTrigger.detect(in: "Ask @pa", caretLocation: 7),
+            .mention(query: "pa", range: NSRange(location: 4, length: 3))
+        )
+        XCTAssertEqual(
+            SegmentedAutocompleteTrigger.detect(in: "@", caretLocation: 1),
+            .mention(query: "", range: NSRange(location: 0, length: 1))
+        )
+        XCTAssertEqual(
+            SegmentedAutocompleteTrigger.detect(in: "Check #res", caretLocation: 10),
+            .hashtag(query: "res", range: NSRange(location: 6, length: 4))
+        )
+        XCTAssertEqual(
+            SegmentedAutocompleteTrigger.detect(in: "#", caretLocation: 1),
+            .hashtag(query: "", range: NSRange(location: 0, length: 1))
+        )
+        XCTAssertNil(SegmentedAutocompleteTrigger.detect(in: "##", caretLocation: 2))
+        XCTAssertNil(SegmentedAutocompleteTrigger.detect(in: "test@example.com", caretLocation: 16))
+    }
 }

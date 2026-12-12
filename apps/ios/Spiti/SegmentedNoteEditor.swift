@@ -256,6 +256,9 @@ struct SegmentedNoteEditor: View {
                                     onSourceSelection: { selection in
                                         guard session.focusedProseID == blockID, let span = session.sourceRange(for: blockID) else { return }
                                         onSelectionChange(selection.map { ($0.lowerBound + span.location)..<($0.upperBound + span.location) })
+                                    },
+                                    autocompleteItems: { trigger in
+                                        SegmentedAutocompleteItem.items(for: trigger, store: store, currentPath: path)
                                     }
                                 )
                                 .padding(.horizontal, 16)

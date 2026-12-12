@@ -159,6 +159,28 @@ private final class BackspaceAwareTextView: UITextView {
     var onDeleteAtStart: (() -> Bool)?
     var onPasteImage: ((UIImage) -> Void)?
     var onPasteText: ((String) -> Bool)?
+    var isAutocompleteVisible: (() -> Bool)?
+    var onAutocompleteMove: ((Int) -> Void)?
+    var onAutocompleteAccept: (() -> Void)?
+    var onAutocompleteDismiss: (() -> Void)?
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard isAutocompleteVisible?() == true else { return super.keyCommands }
+        let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(handleAutoUp))
+        up.wantsPriorityOverSystemBehavior = true
+        let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleAutoDown))
+        down.wantsPriorityOverSystemBehavior = true
+        let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleAutoDismiss))
+        esc.wantsPriorityOverSystemBehavior = true
+        let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleAutoAccept))
+        tab.wantsPriorityOverSystemBehavior = true
+        return [up, down, tab, esc] + (super.keyCommands ?? [])
+    }
+
+    @objc private func handleAutoUp() { onAutocompleteMove?(-1) }
+    @objc private func handleAutoDown() { onAutocompleteMove?(1) }
+    @objc private func handleAutoAccept() { onAutocompleteAccept?() }
+    @objc private func handleAutoDismiss() { onAutocompleteDismiss?() }
 
     override func deleteBackward() {
         if selectedRange.location == 0 && selectedRange.length == 0 {
@@ -210,6 +232,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var liveHighlights: [AuthoredRange] = []
     var requestedSourceOffset: Int? = nil
     var onSourceSelection: (Range<Int>?) -> Void = { _ in }
+    var autocompleteItems: (SegmentedAutocompleteTrigger) -> [SegmentedAutocompleteItem] = { _ in [] }
 
 
     func makeCoordinator() -> Coordinator {
@@ -237,6 +260,18 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         tv.onPasteText = { [weak coordinator = context.coordinator] text in
             coordinator?.pasteURL(text) ?? false
+        }
+        tv.isAutocompleteVisible = { [weak coord = context.coordinator] in
+            coord?.isAutocompleteVisible ?? false
+        }
+        tv.onAutocompleteMove = { [weak coord = context.coordinator] delta in
+            coord?.moveAutocompleteSelection(by: delta)
+        }
+        tv.onAutocompleteAccept = { [weak coord = context.coordinator] in
+            _ = coord?.acceptAutocompleteSelection()
+        }
+        tv.onAutocompleteDismiss = { [weak coord = context.coordinator] in
+            coord?.dismissAutocomplete()
         }
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
@@ -316,6 +351,125 @@ struct SegmentedProseTextView: UIViewRepresentable {
         var lastRevisionTick: Int = 0
         var isApplyingInternalEdit = false
         var lastFocusToken: Int = 0
+        private lazy var autocompletePopover: SegmentedAutocompletePopover = {
+            let pop = SegmentedAutocompletePopover()
+            pop.onSelect = { [weak self] item in
+                self?.applyAutocompleteSelection(item)
+            }
+            return pop
+        }()
+        private var activeAutocompleteTrigger: SegmentedAutocompleteTrigger?
+
+        var isAutocompleteVisible: Bool {
+            autocompletePopover.isVisible
+        }
+
+        func moveAutocompleteSelection(by delta: Int) {
+            autocompletePopover.moveSelection(by: delta)
+        }
+
+        func acceptAutocompleteSelection() -> Bool {
+            autocompletePopover.acceptCurrentSelection()
+        }
+
+        func dismissAutocomplete() {
+            activeAutocompleteTrigger = nil
+            autocompletePopover.dismiss()
+        }
+
+        private func updateAutocomplete(for tv: UITextView) {
+            guard tv.isFirstResponder, tv.isEditable, tv.markedTextRange == nil, tv.selectedRange.length == 0 else {
+                dismissAutocomplete()
+                return
+            }
+            guard let trigger = SegmentedAutocompleteTrigger.detect(
+                in: tv.attributedText.string,
+                caretLocation: tv.selectedRange.location
+            ) else {
+                dismissAutocomplete()
+                return
+            }
+            let items = parent.autocompleteItems(trigger)
+            guard !items.isEmpty,
+                  let pos = tv.selectedTextRange?.start else {
+                dismissAutocomplete()
+                return
+            }
+            activeAutocompleteTrigger = trigger
+            let caret = tv.caretRect(for: pos)
+            autocompletePopover.update(items: items, anchoredTo: caret, in: tv)
+        }
+
+        private func applyAutocompleteSelection(_ item: SegmentedAutocompleteItem) {
+            guard let tv = textView, let trigger = activeAutocompleteTrigger else { return }
+            let replaceRange = trigger.range
+            guard replaceRange.location + replaceRange.length <= tv.attributedText.length else {
+                dismissAutocomplete()
+                return
+            }
+            activeAutocompleteTrigger = nil
+            let bodyFont = UIFont.preferredFont(forTextStyle: .body)
+            let mutable = NSMutableAttributedString(attributedString: tv.attributedText)
+            let cursorAfter: Int
+
+            switch item.kind {
+            case .tag(let tag):
+                let tagText = "#\(tag) "
+                let attr = NSMutableAttributedString(string: tagText, attributes: [
+                    .font: bodyFont,
+                    .foregroundColor: UIColor.label
+                ])
+                attr.addAttribute(.foregroundColor, value: HashtagColor.foreground(for: tag), range: NSRange(location: 0, length: tag.utf16.count + 1))
+                mutable.replaceCharacters(in: replaceRange, with: attr)
+                cursorAfter = replaceRange.location + attr.length
+
+            case .page(let title, let relativeLink, let icon):
+                let pill = SegmentedInlineLinkPillAttachment(
+                    target: relativeLink,
+                    displayTitle: title,
+                    icon: icon,
+                    usesWikilink: true,
+                    tintColor: parent.accentUIColor
+                )
+                let replacement = NSMutableAttributedString(attachment: pill)
+                replacement.append(NSAttributedString(string: " ", attributes: [
+                    .font: bodyFont,
+                    .foregroundColor: UIColor.label
+                ]))
+                mutable.replaceCharacters(in: replaceRange, with: replacement)
+                cursorAfter = replaceRange.location + replacement.length
+
+            case .member(let name, let reference):
+                let parsedLink = SegmentedDocumentCodec.parseExactMarkdownLink(reference)
+                let href = parsedLink?.href ?? reference
+                let label = "@\(name)"
+                let pill = SegmentedInlineLinkPillAttachment(
+                    target: href,
+                    displayTitle: label,
+                    originalLabel: label,
+                    icon: nil,
+                    usesWikilink: false,
+                    tintColor: parent.accentUIColor
+                )
+                let replacement = NSMutableAttributedString(attachment: pill)
+                replacement.append(NSAttributedString(string: " ", attributes: [
+                    .font: bodyFont,
+                    .foregroundColor: UIColor.label
+                ]))
+                mutable.replaceCharacters(in: replaceRange, with: replacement)
+                cursorAfter = replaceRange.location + replacement.length
+            }
+
+            isApplyingInternalEdit = true
+            tv.attributedText = mutable
+            tv.selectedRange = NSRange(location: min(cursorAfter, mutable.length), length: 0)
+            isApplyingInternalEdit = false
+
+            lines = extractLinesFromTextView(tv)
+            renderAttributedText(preservingSelection: false, targetCursorLocation: cursorAfter)
+            syncUp()
+            reportActiveState()
+        }
 
         // Matches [[target|label]], [[target]], [label](target with balanced parens), **bold**, `code`, ~~strike~~, or *italic*
         private static let inlineTokenRegex = try! NSRegularExpression(
@@ -1094,6 +1248,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
+            dismissAutocomplete()
             parent.onFocusChanged(false)
             parent.onSourceSelection(nil)
         }
@@ -1131,6 +1286,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 let current = textView.selectedRange
                 parent.onSourceSelection(offsets.sourceOffset(current.location)..<offsets.sourceOffset(NSMaxRange(current)))
             }
+            updateAutocomplete(for: textView)
             reportActiveState()
         }
 
@@ -1147,6 +1303,11 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             guard textView.markedTextRange == nil else { return true }
+            if (text == "\n" || text == "\t") && autocompletePopover.isVisible {
+                if autocompletePopover.acceptCurrentSelection() {
+                    return false
+                }
+            }
             if text == "\n" {
                 let idx = lineIndex(forCharOffset: range.location, in: textView.attributedText.string)
                 guard idx < lines.count, !isLiteralLine(idx) else { return true }
@@ -1262,6 +1423,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             }
 
             syncUp()
+            updateAutocomplete(for: textView)
             reportActiveState()
         }
 
