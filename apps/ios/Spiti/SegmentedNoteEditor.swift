@@ -9,7 +9,6 @@ enum EditorInteractionMode: Equatable {
     var allowsDocumentEditing: Bool { self == .editing }
     var allowsChecklistEditing: Bool { self != .locked }
     var allowsMetadataEditing: Bool { self == .editing }
-    var allowsWidgetEditing: Bool { self == .editing }
 }
 
 struct SegmentedNoteEditor: View {
@@ -40,16 +39,11 @@ struct SegmentedNoteEditor: View {
     let onHideProperties: () -> Void
     let onPropertyChange: (NotePropertiesView.Change) throws -> Void
     let imageProvider: (String) -> UIImage?
-    let widgetContentProvider: (EmbeddedWidgetBlock, Bool) -> EmbeddedWidgetContent
 
     let onEdit: (_ original: String, _ updated: String) -> Bool
     let onOpenLinkedTarget: (String, Bool) -> Void
     let onOpenPendingSubNote: (MarkdownBlock) -> Void
     let onOpenTag: (String) -> Void
-    let onOpenWidgetEntry: (String) -> Void
-    let onToggleWidgetTodo: (EmbeddedWidgetTodoRow) -> Void
-    let onConfigureWidget: (EmbeddedWidgetBlock) -> Void
-    let onEditWidgetSource: (EmbeddedWidgetBlock, String) -> Void
     let onTapImage: (String, String) -> Void
     let onInsertPhoto: () -> Void
     let onDismissKeyboard: () -> Void
@@ -167,7 +161,7 @@ struct SegmentedNoteEditor: View {
                             }
                         }
 
-                        // Alternating Rich Prose, Native Checklist, Widget, and Image Blocks
+                        // Alternating Rich Prose, Native Checklist, and Image Blocks
                         ForEach(Array(session.parsed.blocks.enumerated()), id: \.element.id) { blockIndex, block in
                             switch block {
                             case .prose(let blockID, let text):
@@ -311,18 +305,6 @@ struct SegmentedNoteEditor: View {
                                     onAddNew: { session.appendNewItem(blockIndex: blockIndex) }
                                 )
                                 .id(blockID)
-
-                            case .widget(_, let widgetBlock, let rawFence):
-                                EmbeddedWidgetCardView(
-                                    block: widgetBlock,
-                                    content: widgetContentProvider(widgetBlock, session.hasPinnedWidget),
-                                    onSelectEntry: onOpenWidgetEntry,
-                                    onToggleTodo: interactionMode.allowsChecklistEditing ? onToggleWidgetTodo : nil,
-                                    onConfigure: interactionMode.allowsWidgetEditing ? { onConfigureWidget(widgetBlock) } : nil,
-                                    onEditSource: interactionMode.allowsWidgetEditing ? { onEditWidgetSource(widgetBlock, rawFence) } : nil
-                                )
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 4)
 
                             case .image(_, let alt, let target):
                                 if let uiImage = imageProvider(target) {

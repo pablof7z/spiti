@@ -867,9 +867,6 @@ struct WorkspaceDocumentScreen: View {
     @State private var pendingInsertToken = 0
     @State private var pendingInsertText: String?
     @State private var lightboxItem: PhotoLightboxItem?
-    @State private var configuringWidget: EmbeddedWidgetEditTarget?
-    @State private var editingWidgetSource: EmbeddedWidgetEditTarget?
-    @State private var widgetSourceDraft = ""
 
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle
@@ -1157,28 +1154,6 @@ struct WorkspaceDocumentScreen: View {
                                 }
                                 .accessibilityIdentifier("note-changes")
                             }
-                            if !isContact && !isLocked {
-                                Menu {
-                                    Button {
-                                        insertSnippet(EmbeddedWidgetKind.pinned.defaultSnippet)
-                                    } label: {
-                                        Label("Pinned Widget", systemImage: "pin")
-                                    }
-                                    Button {
-                                        insertSnippet(EmbeddedWidgetKind.recent.defaultSnippet)
-                                    } label: {
-                                        Label("Recent Widget", systemImage: "clock")
-                                    }
-                                    Button {
-                                        insertSnippet(EmbeddedWidgetKind.due.defaultSnippet)
-                                    } label: {
-                                        Label("Due Soon Widget", systemImage: "calendar")
-                                    }
-                                } label: {
-                                    Label("Insert", systemImage: "plus.square.on.square")
-                                }
-                                .accessibilityIdentifier("note-insert-menu")
-                            }
                             if hasSavedDocument && !isLocked {
                                 Divider()
                                 Button(role: .destructive) { confirmsDelete = true } label: {
@@ -1258,35 +1233,6 @@ struct WorkspaceDocumentScreen: View {
         #endif
         .fullScreenCover(item: $lightboxItem) { item in
             PhotoLightboxView(image: store.image(for: item.assetPath), title: item.alt)
-        }
-        .sheet(item: $editingWidgetSource) { target in
-            NavigationStack {
-                TextEditor(text: $widgetSourceDraft)
-                    .font(.body.monospaced())
-                    .accessibilityLabel("Widget source")
-                    .navigationTitle("Widget Source")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") { editingWidgetSource = nil }
-                        }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") {
-                                applyWidgetSourceUpdate(target: target, replacement: widgetSourceDraft)
-                                editingWidgetSource = nil
-                            }
-                        }
-                    }
-            }
-        }
-        .sheet(item: $configuringWidget) { target in
-            RecentWidgetConfigSheet(
-                block: target.block,
-                availableTags: store.index.allTags,
-                roster: store.roster
-            ) { updatedConfig in
-                applyWidgetConfigUpdate(target: target, config: updatedConfig)
-            }
         }
         .onAppear {
             reconcileUnlinkedDescendants()
@@ -1395,15 +1341,6 @@ struct WorkspaceDocumentScreen: View {
                 try saveMetadata(change.applying(to: currentSource), at: activePath)
             },
             imageProvider: { store.image(for: $0) },
-            widgetContentProvider: { block, hasPinned in
-                EmbeddedWidgetEvaluator.content(
-                    for: block,
-                    in: store.index,
-                    roster: store.roster,
-                    hostingPath: activePath,
-                    documentHasPinnedWidget: hasPinned
-                )
-            },
             onEdit: { original, body in
                 let latest = NoteDocument(currentSource)
                 guard !latest.isLocked, !hasSavedDocument || store.exists(effectivePath) else { return false }
@@ -1418,28 +1355,6 @@ struct WorkspaceDocumentScreen: View {
             onOpenLinkedTarget: handleOpenLinkedTarget,
             onOpenPendingSubNote: handleCreateOrOpenSubNote,
             onOpenTag: onOpenTagSearch,
-            onOpenWidgetEntry: { targetPath in
-                onNavigate(.file(path: targetPath, autoFocus: false))
-            },
-            onToggleWidgetTodo: { row in
-                _ = store.setTodoChecked(
-                    pagePath: row.pagePath,
-                    lineLocation: row.item.lineLocation,
-                    expectedRawLine: row.item.rawLineText,
-                    displayText: row.item.displayText,
-                    checked: true
-                )
-            },
-            onConfigureWidget: { block in
-                guard !isLocked else { return }
-                configuringWidget = EmbeddedWidgetEditTarget(block: block, body: NoteDocument(currentSource).body)
-            },
-            onEditWidgetSource: { block, fence in
-                if let target = EmbeddedWidgetEditTarget(block: block, body: NoteDocument(currentSource).body) {
-                    widgetSourceDraft = fence
-                    editingWidgetSource = target
-                }
-            },
             onTapImage: { assetPath, alt in
                 lightboxItem = PhotoLightboxItem(assetPath: assetPath, alt: alt)
             },
@@ -1484,8 +1399,6 @@ struct WorkspaceDocumentScreen: View {
         }
         let doc = NoteDocument(store.text(for: targetPath))
         guard !doc.isLocked, !doc.isContact else { return }
-        let suppressesRootCards = isRoot && EmbeddedWidgetParser.containsRecentWidget(in: doc.body)
-        guard !suppressesRootCards else { return }
 
         reconciledUnlinkedPath = targetPath
         let unlinked = store.index.directoryCards(forDocumentPath: targetPath, excludingLinkedInBody: doc.body)
@@ -1548,25 +1461,6 @@ struct WorkspaceDocumentScreen: View {
     private func performNoteAction(_ action: () throws -> Void) {
         do { try action() }
         catch { noteActionIssue = error.localizedDescription }
-    }
-
-    private func insertSnippet(_ snippet: String) {
-        isEditing = true
-        pendingInsertText = snippet
-        pendingInsertToken += 1
-    }
-
-    private func applyWidgetConfigUpdate(target: EmbeddedWidgetEditTarget, config: EmbeddedWidgetConfig) {
-        applyWidgetSourceUpdate(target: target, replacement: config.serializedMarkdown(kind: target.block.kind))
-    }
-
-    private func applyWidgetSourceUpdate(target: EmbeddedWidgetEditTarget, replacement: String) {
-        let doc = NoteDocument(currentSource)
-        guard !doc.isLocked, let updated = target.updating(doc.body, replacement: replacement) else {
-            noteActionIssue = "This widget changed while its settings were open. Open its settings again to retry."
-            return
-        }
-        handleBodyEdit(updated)
     }
 
     private func attachImage(_ image: UIImage) {

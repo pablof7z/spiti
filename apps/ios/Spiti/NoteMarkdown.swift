@@ -73,16 +73,9 @@ struct NoteMarkdown {
     }
 
     struct DeletionContext: Equatable {
-        struct WidgetRange: Equatable {
-            let fullRange: NSRange
-            let lineRange: NSRange
-        }
-
-        let renderedWidgetRanges: [WidgetRange]
         let hiddenProseIndentRanges: [NSRange]
 
         static let empty = DeletionContext(
-            renderedWidgetRanges: [],
             hiddenProseIndentRanges: []
         )
     }
@@ -598,20 +591,7 @@ struct NoteMarkdown {
         guard depth < 6, contains(selection), selection.length == 0, selection.location > 0 else { return nil }
         let loc = selection.location
 
-        // 1. Rendered embedded widget card (not in source-edit mode): remove whole widget block atomically.
-        if let widget = context.renderedWidgetRanges.first(where: {
-            (loc > $0.fullRange.location && loc <= NSMaxRange($0.fullRange))
-                || (NSMaxRange($0.lineRange) > NSMaxRange($0.fullRange) && loc == NSMaxRange($0.lineRange))
-        }) {
-            let deleteRange = widget.lineRange.length > 0 ? widget.lineRange : widget.fullRange
-            return MarkdownEdit(
-                range: deleteRange,
-                replacement: "",
-                selection: NSRange(location: widget.fullRange.location, length: 0)
-            )
-        }
-
-        // 2. Inline / block images: remove whole image block atomically; never merge text behind an image card.
+        // 1. Inline / block images: remove whole image block atomically; never merge text behind an image card.
         if let img = imageSpans.first(where: {
             (loc > $0.fullRange.location && loc <= NSMaxRange($0.fullRange))
                 || ($0.isStandaloneLine && NSMaxRange($0.lineRange) > NSMaxRange($0.fullRange) && loc == NSMaxRange($0.lineRange))
@@ -944,11 +924,6 @@ struct NoteMarkdown {
         guard contains(selection), selection.length == 0, selection.location < source.length else { return nil }
         let loc = selection.location
 
-        if let widget = context.renderedWidgetRanges.first(where: { loc == $0.fullRange.location }) {
-            let deleteRange = widget.lineRange.length > 0 ? widget.lineRange : widget.fullRange
-            return MarkdownEdit(range: deleteRange, replacement: "", selection: NSRange(location: loc, length: 0))
-        }
-
         if let img = imageSpans.first(where: { loc == $0.fullRange.location }) {
             let deleteRange = img.isStandaloneLine ? img.lineRange : img.fullRange
             return MarkdownEdit(range: deleteRange, replacement: "", selection: NSRange(location: loc, length: 0))
@@ -1169,15 +1144,6 @@ struct NoteMarkdown {
             expanded = false
             let current = NSRange(location: editStart, length: editEnd - editStart)
 
-            for widget in context.renderedWidgetRanges where NSIntersectionRange(current, widget.fullRange).length > 0 {
-                let target = widget.lineRange.length > 0 ? widget.lineRange : widget.fullRange
-                if target.location < editStart || NSMaxRange(target) > editEnd {
-                    editStart = min(editStart, target.location)
-                    editEnd = max(editEnd, NSMaxRange(target))
-                    touchedHiddenSyntax = true
-                    expanded = true
-                }
-            }
             for img in imageSpans where NSIntersectionRange(current, img.fullRange).length > 0 {
                 let spansLines = source.substring(with: current).contains("\n")
                 let target = (img.isStandaloneLine && (spansLines || (editStart <= img.fullRange.location && editEnd >= NSMaxRange(img.fullRange))))

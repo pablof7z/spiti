@@ -847,17 +847,6 @@ struct SpitiApp: App {
                 # Household Home
                 Quick hub #home
                 * [Linked note](3.md)
-
-                ```pinned
-                ```
-
-                ```recent
-                limit: 5
-                ```
-
-                ```due
-                days: 7
-                ```
                 """)
                 store.edit("3.md", text: """
                 ---

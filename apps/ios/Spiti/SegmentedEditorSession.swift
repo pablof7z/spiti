@@ -57,13 +57,6 @@ final class SegmentedEditorSession {
         focusedItemID != nil
     }
 
-    var hasPinnedWidget: Bool {
-        parsed.blocks.contains { block in
-            if case .widget(_, let w, _) = block { return w.kind == .pinned }
-            return false
-        }
-    }
-
     // MARK: - Loading & Scoped Persistence
 
     func loadFromBody(_ text: String) {
@@ -466,7 +459,7 @@ final class SegmentedEditorSession {
         case .prose(let id, _):
             guard interactionMode.allowsDocumentEditing else { return }
             focusProseBlock(id, at: selection.location - range.location)
-        case .widget, .image:
+        case .image:
             break
         }
     }
@@ -519,7 +512,7 @@ final class SegmentedEditorSession {
             } else {
                 focusEndOfBlock(at: index - 1)
             }
-        case .widget, .image:
+        case .image:
             focusEndOfBlock(at: index - 1)
         }
     }
@@ -984,7 +977,7 @@ final class SegmentedEditorSession {
                         activateChecklistFocus(itemID: first.id, proxy: proxy)
                         focusChecklistItem(first.id)
                     }
-                case .widget, .image:
+                case .image:
                     break
                 }
             }

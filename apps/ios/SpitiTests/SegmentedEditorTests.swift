@@ -104,20 +104,6 @@ final class SegmentedEditorTests: XCTestCase {
         )
     }
 
-    func testWidgetEditPreservesTitleAndRebasesAcrossAnIndependentEdit() throws {
-        let fence = "```recent\nlimit: 5\n```"
-        let original = "# Kitchen 🫖\n\n" + fence + "\n\nKeep this.\n"
-        guard case .widget(_, let block, _) = SegmentedDocumentCodec.parse(original).blocks.first else {
-            return XCTFail("Missing widget")
-        }
-        let target = try XCTUnwrap(EmbeddedWidgetEditTarget(block: block, body: original))
-        let replacement = fence.replacingOccurrences(of: "5", with: "10")
-        let current = original.replacingOccurrences(of: "Kitchen", with: "The kitchen")
-        XCTAssertEqual(target.updating(current, replacement: replacement), current.replacingOccurrences(of: fence, with: replacement))
-        XCTAssertNil(target.updating(current.replacingOccurrences(of: "5", with: "8"), replacement: replacement))
-        XCTAssertNil(target.updating(current + fence, replacement: replacement))
-    }
-
     func testQuickNoteBlurPreservesPeerEditAndOnlyChangesLeadText() {
         let current = "# Paint\n\nBlue\n\n* [X] [[brush.md|Big brush]]\n\nKeep this."
         XCTAssertEqual(SegmentedDocumentCodec.leadNoteEdit(
@@ -513,17 +499,14 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertFalse(EditorInteractionMode.locked.allowsDocumentEditing)
         XCTAssertFalse(EditorInteractionMode.locked.allowsChecklistEditing)
         XCTAssertFalse(EditorInteractionMode.locked.allowsMetadataEditing)
-        XCTAssertFalse(EditorInteractionMode.locked.allowsWidgetEditing)
 
         XCTAssertFalse(EditorInteractionMode.reading.allowsDocumentEditing)
         XCTAssertTrue(EditorInteractionMode.reading.allowsChecklistEditing)
         XCTAssertFalse(EditorInteractionMode.reading.allowsMetadataEditing)
-        XCTAssertFalse(EditorInteractionMode.reading.allowsWidgetEditing)
 
         XCTAssertTrue(EditorInteractionMode.editing.allowsDocumentEditing)
         XCTAssertTrue(EditorInteractionMode.editing.allowsChecklistEditing)
         XCTAssertTrue(EditorInteractionMode.editing.allowsMetadataEditing)
-        XCTAssertTrue(EditorInteractionMode.editing.allowsWidgetEditing)
     }
 
     func testReadingModeBlocksDocumentEditsAndAllowsFullChecklistMutations() throws {

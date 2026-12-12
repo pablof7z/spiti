@@ -1070,16 +1070,7 @@ final class WorkspaceStore: ObservableObject {
     static func starterHomeMarkdown(groupName: String?) -> String {
         let heading = groupName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = (heading?.isEmpty == false) ? heading! : "Home"
-        return """
-        # \(title)
-
-        ```pinned
-        ```
-
-        ```recent
-        limit: 10
-        ```
-        """
+        return "# \(title)\n"
     }
 
     func seedStarterHomeIfEmpty(groupName: String?) {
