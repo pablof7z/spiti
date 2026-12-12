@@ -416,6 +416,10 @@ enum QuickOpenRanker {
             let split = QuickOpenPathFormatting.split(notePath: entry.path)
             let foldedFilename = split.filename.lowercased()
             let foldedTitle = entry.title.lowercased()
+            let isReadme = WorkspacePath.isReadme(entry.path)
+            let leafFolderName = split.leafFolder.hasSuffix("/") ? String(split.leafFolder.dropLast()) : split.leafFolder
+            let foldedLeafFolder = leafFolderName.lowercased()
+            let segments = foldedPath.split(separator: "/").map(String.init)
 
             let pathMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: displayPath)
             let filenameMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: split.filename)
@@ -435,35 +439,77 @@ enum QuickOpenRanker {
                 tier = 1
                 fuzzyScore = 9_500
                 matchedIndices = Set(0..<displayPath.count)
-            } else if foldedFilename == foldedStrippedQuery {
+            } else if foldedFilename == foldedStrippedQuery
+                        || (isReadme && !foldedLeafFolder.isEmpty && foldedLeafFolder == foldedStrippedQuery)
+                        || (!foldedTitle.isEmpty && foldedTitle == foldedQuery) {
                 tier = 2
-                fuzzyScore = 9_000
-                let offset = displayPath.count - split.filename.count
-                matchedIndices = Set(offset..<displayPath.count)
-            } else if foldedFilename.hasPrefix(foldedStrippedQuery) {
+                let filenameExact = foldedFilename == foldedStrippedQuery
+                let readmeFolderExact = isReadme && !foldedLeafFolder.isEmpty && foldedLeafFolder == foldedStrippedQuery
+                fuzzyScore = filenameExact ? 9_200 : (readmeFolderExact ? 9_100 : 9_000)
+                if filenameExact {
+                    let offset = displayPath.count - split.filename.count
+                    matchedIndices = Set(offset..<displayPath.count)
+                } else if let pathMatch {
+                    matchedIndices = Set(pathMatch.matchedIndices)
+                } else {
+                    matchedIndices = []
+                }
+            } else if foldedFilename.hasPrefix(foldedStrippedQuery)
+                        || (isReadme && !foldedLeafFolder.isEmpty && foldedLeafFolder.hasPrefix(foldedStrippedQuery))
+                        || (!foldedTitle.isEmpty && foldedTitle.hasPrefix(foldedQuery)) {
                 tier = 3
-                fuzzyScore = 8_000 - (split.filename.count - strippedQuery.count)
-                let offset = displayPath.count - split.filename.count
-                matchedIndices = Set(offset..<(offset + strippedQuery.count))
-            } else if foldedPath.hasPrefix(foldedStrippedQuery) {
+                if foldedFilename.hasPrefix(foldedStrippedQuery) {
+                    fuzzyScore = 8_200 - (split.filename.count - strippedQuery.count)
+                    let offset = displayPath.count - split.filename.count
+                    matchedIndices = Set(offset..<(offset + strippedQuery.count))
+                } else if isReadme && !foldedLeafFolder.isEmpty && foldedLeafFolder.hasPrefix(foldedStrippedQuery) {
+                    fuzzyScore = 8_100 - (leafFolderName.count - strippedQuery.count)
+                    matchedIndices = Set(pathMatch?.matchedIndices ?? [])
+                } else {
+                    fuzzyScore = 8_000 - (entry.title.count - query.count)
+                    matchedIndices = Set(pathMatch?.matchedIndices ?? [])
+                }
+            } else if segments.contains(foldedStrippedQuery) || foldedPath.hasPrefix(foldedStrippedQuery) {
                 tier = 4
-                fuzzyScore = 7_500 - (displayPath.count - strippedQuery.count)
-                matchedIndices = Set(0..<strippedQuery.count)
-            } else if let filenameMatch {
+                let exactSegment = segments.contains(foldedStrippedQuery)
+                fuzzyScore = (exactSegment ? 7_600 : 7_400) - min(displayPath.count, 100)
+                if let range = foldedPath.range(of: foldedStrippedQuery) {
+                    let start = foldedPath.distance(from: foldedPath.startIndex, to: range.lowerBound)
+                    matchedIndices = Set(start..<(start + foldedStrippedQuery.count))
+                } else {
+                    matchedIndices = Set(pathMatch?.matchedIndices ?? [])
+                }
+            } else if segments.contains(where: { $0.hasPrefix(foldedStrippedQuery) })
+                        || foldedFilename.contains(foldedStrippedQuery)
+                        || (!foldedTitle.isEmpty && foldedTitle.contains(foldedQuery))
+                        || foldedPath.contains(foldedStrippedQuery) {
+                // Any contiguous substring match (filename, title, or path segment) beats scattered fuzzy matches.
                 tier = 5
-                fuzzyScore = filenameMatch.score
-                let offset = displayPath.count - split.filename.count
-                matchedIndices = Set(filenameMatch.matchedIndices.map { $0 + offset })
-            } else if let pathMatch {
-                tier = 6
-                fuzzyScore = pathMatch.score
-                matchedIndices = Set(pathMatch.matchedIndices)
-            } else if let titleMatch {
-                tier = 7
-                fuzzyScore = titleMatch.score
-                matchedIndices = []
+                let inFilename = foldedFilename.contains(foldedStrippedQuery)
+                let inTitle = !foldedTitle.isEmpty && foldedTitle.contains(foldedQuery)
+                let segmentPrefix = segments.contains(where: { $0.hasPrefix(foldedStrippedQuery) })
+                fuzzyScore = (inFilename ? 6_300 : (inTitle ? 6_200 : (segmentPrefix ? 6_100 : 6_000))) - min(displayPath.count, 100)
+                if let range = foldedPath.range(of: foldedStrippedQuery) {
+                    let start = foldedPath.distance(from: foldedPath.startIndex, to: range.lowerBound)
+                    matchedIndices = Set(start..<(start + foldedStrippedQuery.count))
+                } else {
+                    matchedIndices = Set(pathMatch?.matchedIndices ?? [])
+                }
             } else {
-                continue
+                // Scattered fuzzy match: compare filename, title, and path scores on the same tier.
+                tier = 6
+                let bestFilename = filenameMatch.map { $0.score + 20 } ?? Int.min
+                let bestPath = pathMatch?.score ?? Int.min
+                let bestTitle = titleMatch.map { $0.score + 10 } ?? Int.min
+                fuzzyScore = max(bestFilename, max(bestPath, bestTitle))
+                if let filenameMatch, bestFilename >= bestPath && bestFilename >= bestTitle {
+                    let offset = displayPath.count - split.filename.count
+                    matchedIndices = Set(filenameMatch.matchedIndices.map { $0 + offset })
+                } else if let pathMatch {
+                    matchedIndices = Set(pathMatch.matchedIndices)
+                } else {
+                    matchedIndices = []
+                }
             }
 
             let hist = history[entry.path.lowercased()]
@@ -492,7 +538,9 @@ enum QuickOpenRanker {
             ))
         }
 
-        // Also include existing folders so `Tab` can complete into a directory for creating a note inside it.
+        // Also include existing folders so `Tab` can complete into a directory for creating a note inside it,
+        // and so matching a folder name (e.g. "former" -> "Archive/Former Contacts/") ranks above arbitrary
+        // child notes inside that folder (like "Archive/Former Contacts/_a.md").
         var folders = Set<String>()
         for entry in entries {
             var dir = WorkspacePath.parentDirectory(of: entry.path)
@@ -506,25 +554,55 @@ enum QuickOpenRanker {
                 continue
             }
             guard let match = QuickOpenFuzzyMatcher.match(query: query, candidate: folder) else { continue }
-            let foldedFolder = folder.lowercased()
-            let tier: Int
-            if foldedFolder == foldedQuery + "/" {
-                tier = 4
-            } else if foldedFolder.hasPrefix(foldedQuery) {
-                tier = 5
-            } else {
-                tier = 8
-            }
             let split = QuickOpenPathFormatting.split(folderPath: folder)
+            let leafName = split.leafFolder.hasSuffix("/") ? String(split.leafFolder.dropLast()) : split.leafFolder
+            let foldedLeaf = leafName.lowercased()
+            let foldedFolder = folder.lowercased()
+
+            let tier: Int
+            let score: Int
+            let matchedIndices: Set<Int>
+            if foldedFolder == foldedQuery + "/" || foldedLeaf == foldedStrippedQuery {
+                tier = 2
+                score = 9_050 - min(folder.count, 100)
+                if let range = foldedFolder.range(of: foldedStrippedQuery) {
+                    let start = foldedFolder.distance(from: foldedFolder.startIndex, to: range.lowerBound)
+                    matchedIndices = Set(start..<(start + foldedStrippedQuery.count))
+                } else {
+                    matchedIndices = Set(match.matchedIndices)
+                }
+            } else if foldedLeaf.hasPrefix(foldedStrippedQuery) || foldedFolder.hasPrefix(foldedQuery) {
+                tier = 3
+                score = (foldedLeaf.hasPrefix(foldedStrippedQuery) ? 8_050 : 7_950) - min(folder.count, 100)
+                if let range = foldedFolder.range(of: foldedStrippedQuery) {
+                    let start = foldedFolder.distance(from: foldedFolder.startIndex, to: range.lowerBound)
+                    matchedIndices = Set(start..<(start + foldedStrippedQuery.count))
+                } else {
+                    matchedIndices = Set(match.matchedIndices)
+                }
+            } else if foldedLeaf.contains(foldedStrippedQuery) {
+                tier = 5
+                score = 6_250 - min(folder.count, 100)
+                if let range = foldedFolder.range(of: foldedStrippedQuery) {
+                    let start = foldedFolder.distance(from: foldedFolder.startIndex, to: range.lowerBound)
+                    matchedIndices = Set(start..<(start + foldedStrippedQuery.count))
+                } else {
+                    matchedIndices = Set(match.matchedIndices)
+                }
+            } else {
+                tier = 6
+                score = match.score - 20
+                matchedIndices = Set(match.matchedIndices)
+            }
             let item = QuickOpenItem(
                 kind: .folder(path: folder),
                 splitPath: split,
-                matchedPathIndices: Set(match.matchedIndices)
+                matchedPathIndices: matchedIndices
             )
             scored.append(ScoredCandidate(
                 item: item,
                 tier: tier,
-                fuzzyScore: match.score - 20,
+                fuzzyScore: score,
                 isPinned: false,
                 openCount: 0,
                 lastOpenedAt: .distantPast,
