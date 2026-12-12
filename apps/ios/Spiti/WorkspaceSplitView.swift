@@ -115,6 +115,9 @@ struct WorkspaceSplitView: View {
             tree: tree,
             pinnedItems: store.index.pinnedItems,
             rootIcon: store.index.iconsByPath[WorkspacePath.rootReadme.lowercased()],
+            assetRevisionTick: store.assetRevisionTick,
+            folderIconImage: { store.folderIconImage(forDirectory: $0) },
+            noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
             selection: $selection,
             expandedNodeIDs: $expandedNodeIDs,
             onSelect: { target in

@@ -35,6 +35,7 @@ final class WorkspaceStore: ObservableObject {
     private var markdown: [String: String] = [:]
     private var modifiedAtByPath: [String: Date] = [:]
     private var cachedAssets: [String: Data] = [:]
+    private var folderIconAssetByDirectory: [String: String] = [:]
     private var failedDrafts: [String: String] = [:]
     private var failedLinkSaves: [String: (String) -> Void] = [:]
     private var indexPages = WorkspaceIndex.PageCache()
@@ -141,6 +142,12 @@ final class WorkspaceStore: ObservableObject {
         }
         if let peerAssets = try? notes.assets() {
             var assetUpdated = false
+            let liveAssetPaths = Set(peerAssets.map(\.path))
+            for stalePath in cachedAssets.keys where !liveAssetPaths.contains(stalePath) {
+                cachedAssets.removeValue(forKey: stalePath)
+                WorkspaceMedia.clearCache(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: stalePath))
+                assetUpdated = true
+            }
             for asset in peerAssets {
                 if cachedAssets[asset.path] != asset.bytes {
                     cachedAssets[asset.path] = asset.bytes
@@ -149,6 +156,7 @@ final class WorkspaceStore: ObservableObject {
                 }
             }
             if assetUpdated {
+                rebuildFolderIconIndex()
                 assetRevisionTick += 1
             }
         }
@@ -261,6 +269,7 @@ final class WorkspaceStore: ObservableObject {
         }
         try notes.saveAsset(path: path, bytes: data)
         cachedAssets[path] = data
+        rebuildFolderIconIndex()
         if let image = UIImage(data: data) {
             WorkspaceMedia.storeCachedImage(image, for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: path))
         }
@@ -283,6 +292,43 @@ final class WorkspaceStore: ObservableObject {
         return WorkspaceMedia.cachedImage(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: path)) {
             self.assetData(for: path)
         }
+    }
+
+    func folderIconImage(forDirectory directory: String) -> UIImage? {
+        guard let assetPath = folderIconAssetByDirectory[directory.lowercased()] else { return nil }
+        return image(for: assetPath)
+    }
+
+    func noteIconImage(forPath path: String, frontmatterIcon: String? = nil) -> UIImage? {
+        if let frontmatterIcon, WorkspacePath.isSupportedImagePath(frontmatterIcon),
+           let resolved = WorkspacePath.resolveAssetLink(frontmatterIcon, from: path) {
+            return image(for: resolved)
+        }
+        if frontmatterIcon != nil {
+            return nil
+        }
+        guard WorkspacePath.isReadme(path) else { return nil }
+        return folderIconImage(forDirectory: WorkspacePath.parentDirectory(of: path))
+    }
+
+    private func rebuildFolderIconIndex() {
+        var index: [String: String] = [:]
+        for path in cachedAssets.keys {
+            let fileName = path.split(separator: "/").last.map(String.init) ?? path
+            guard let dot = fileName.lastIndex(of: ".") else { continue }
+            let stem = String(fileName[..<dot]).lowercased()
+            let ext = String(fileName[fileName.index(after: dot)...]).lowercased()
+            guard stem == "icon", WorkspacePath.supportedImageExtensions.contains(ext) else { continue }
+            let dirKey = WorkspacePath.parentDirectory(of: path).lowercased()
+            if let existing = index[dirKey] {
+                if ext == "png" && !existing.lowercased().hasSuffix(".png") {
+                    index[dirKey] = path
+                }
+            } else {
+                index[dirKey] = path
+            }
+        }
+        folderIconAssetByDirectory = index
     }
 
     func savePhoto(_ image: UIImage, forNotePath sourcePath: String) -> String? {

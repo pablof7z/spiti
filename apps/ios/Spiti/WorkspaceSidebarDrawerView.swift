@@ -119,6 +119,9 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         tree: tree,
                         pinnedItems: store.index.pinnedItems,
                         rootIcon: rootIcon,
+                        assetRevisionTick: store.assetRevisionTick,
+                        folderIconImage: { store.folderIconImage(forDirectory: $0) },
+                        noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
                         selection: drawerSelection,
                         expandedNodeIDs: $expandedNodeIDs,
                         onSelect: { target in

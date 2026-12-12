@@ -11,6 +11,9 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     let tree: [WorkspaceSidebarNode]
     let pinnedItems: [WorkspaceEntrySummary]
     let rootIcon: String?
+    var assetRevisionTick: Int = 0
+    var folderIconImage: ((String) -> UIImage?)? = nil
+    var noteIconImage: ((String, String?) -> UIImage?)? = nil
     @Binding var selection: WorkspaceSidebarSelection?
     @Binding var expandedNodeIDs: Set<String>
     let onSelect: (WorkspaceSidebarSelection) -> Void
@@ -33,11 +36,14 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
                 expandedNodeIDs = updated
             }
         }
+        controller.folderIconImage = folderIconImage
+        controller.noteIconImage = noteIconImage
         controller.update(
             mode: mode,
             tree: tree,
             pinnedItems: pinnedItems,
             rootIcon: rootIcon,
+            assetRevisionTick: assetRevisionTick,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs
         )
@@ -51,6 +57,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onCreateNote = onCreateNote
         controller.onDeleteNotes = onDeleteNotes
         controller.onMoveNode = onMoveNode
+        controller.folderIconImage = folderIconImage
+        controller.noteIconImage = noteIconImage
         controller.onExpandedChange = { updated in
             if expandedNodeIDs != updated {
                 expandedNodeIDs = updated
@@ -61,6 +69,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             tree: tree,
             pinnedItems: pinnedItems,
             rootIcon: rootIcon,
+            assetRevisionTick: assetRevisionTick,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs
         )
@@ -571,6 +580,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var pinnedByPath: [String: WorkspaceEntrySummary] = [:]
     private var pinnedPathsLower: Set<String> = []
     private var rootIcon: String?
+    private var currentAssetRevisionTick: Int = 0
+    var folderIconImage: ((String) -> UIImage?)?
+    var noteIconImage: ((String, String?) -> UIImage?)?
     private var nodeByID: [String: WorkspaceSidebarNode] = [:]
     private var nodeIDByLowerPath: [String: String] = [:]
     private var depthByNodeID: [String: Int] = [:]
@@ -731,13 +743,16 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         tree: [WorkspaceSidebarNode],
         pinnedItems: [WorkspaceEntrySummary],
         rootIcon: String?,
+        assetRevisionTick: Int = 0,
         selection: WorkspaceSidebarSelection?,
         expandedNodeIDs: Set<String>
     ) {
         let modeChanged = (mode != self.mode)
         self.mode = mode
-        let treeChanged = (tree != currentTree || rootIcon != self.rootIcon)
-        let pinnedChanged = (pinnedItems != currentPinnedItems)
+        let assetsChanged = (assetRevisionTick != currentAssetRevisionTick)
+        currentAssetRevisionTick = assetRevisionTick
+        let treeChanged = (tree != currentTree || rootIcon != self.rootIcon || assetsChanged)
+        let pinnedChanged = (pinnedItems != currentPinnedItems || assetsChanged)
         let expandedChanged = (expandedNodeIDs != self.expandedNodeIDs)
         let selectionChanged = (selection != currentSelection)
 
@@ -1106,6 +1121,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let title: String
         let systemImage: String?
         let icon: String?
+        let customIconImage: UIImage?
         let accessibilityID: String
         let hasChildren: Bool
         let childCount: Int
@@ -1116,6 +1132,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             title = "Notes"
             systemImage = "doc.text"
             icon = rootIcon
+            customIconImage = noteIconImage?(WorkspacePath.rootReadme, rootIcon)
             accessibilityID = "sidebar-home"
             hasChildren = false
             childCount = 0
@@ -1124,6 +1141,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             title = "Agent"
             systemImage = "sparkles"
             icon = nil
+            customIconImage = nil
             accessibilityID = "sidebar-agent"
             hasChildren = false
             childCount = 0
@@ -1132,6 +1150,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             title = "Calendar"
             systemImage = "calendar"
             icon = nil
+            customIconImage = nil
             accessibilityID = "sidebar-calendar"
             hasChildren = false
             childCount = 0
@@ -1140,6 +1159,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             title = "Todos"
             systemImage = "checklist"
             icon = nil
+            customIconImage = nil
             accessibilityID = "sidebar-todos"
             hasChildren = false
             childCount = 0
@@ -1148,6 +1168,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             title = "Contacts"
             systemImage = "person.crop.circle"
             icon = nil
+            customIconImage = nil
             accessibilityID = "sidebar-contacts"
             hasChildren = false
             childCount = 0
@@ -1156,6 +1177,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             title = "Search"
             systemImage = "magnifyingglass"
             icon = nil
+            customIconImage = nil
             accessibilityID = "sidebar-search"
             hasChildren = false
             childCount = 0
@@ -1164,6 +1186,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             let entry = pinnedByPath[path]
             title = entry?.title ?? WorkspacePath.displayName(for: path)
             icon = entry?.icon
+            customIconImage = noteIconImage?(path, entry?.icon)
             if path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
                 systemImage = "house"
             } else if entry?.isContact == true {
@@ -1181,6 +1204,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             title = "Drop to pin"
             systemImage = "pin"
             icon = nil
+            customIconImage = nil
             accessibilityID = "sidebar-pinned-drop-zone"
             hasChildren = false
             childCount = 0
@@ -1190,6 +1214,17 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             title = node?.title ?? ""
             systemImage = node?.sidebarSystemImage
             icon = node?.icon
+            if let node {
+                if let explicit = noteIconImage?(node.notePath, node.icon) {
+                    customIconImage = explicit
+                } else if node.icon == nil && node.isDirectory {
+                    customIconImage = folderIconImage?(node.childDirectory)
+                } else {
+                    customIconImage = nil
+                }
+            } else {
+                customIconImage = nil
+            }
             accessibilityID = "sidebar-note-\(node?.notePath ?? id)"
             childCount = node?.children?.count ?? 0
             hasChildren = childCount > 0
@@ -1226,7 +1261,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
             content.text = title
             let effectiveSystemImage: String? = (isPlaceholder && self.isPinnedSectionDropTargeted) ? "pin.fill" : systemImage
-            if let icon {
+            if let customIconImage {
+                content.image = Self.scaledSidebarIcon(customIconImage, pointSize: isAccessibility ? 20 : 16)
+            } else if let icon, !WorkspacePath.isSupportedImagePath(icon) {
                 content.image = Self.emojiImage(icon, pointSize: isAccessibility ? 20 : 15)
             } else if let effectiveSystemImage {
                 content.image = UIImage(systemName: effectiveSystemImage)
@@ -1357,6 +1394,23 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let size = CGSize(width: ceil(measured.width), height: ceil(measured.height))
         return UIGraphicsImageRenderer(size: size).image { _ in
             text.draw(at: .zero, withAttributes: attributes)
+        }.withRenderingMode(.alwaysOriginal)
+    }
+
+    private static func scaledSidebarIcon(_ image: UIImage, pointSize: CGFloat) -> UIImage {
+        let targetSize = CGSize(width: pointSize, height: pointSize)
+        let src = image.size
+        guard src.width > 0, src.height > 0 else {
+            return image.withRenderingMode(.alwaysOriginal)
+        }
+        let scale = min(targetSize.width / src.width, targetSize.height / src.height)
+        let drawSize = CGSize(width: src.width * scale, height: src.height * scale)
+        let origin = CGPoint(
+            x: (targetSize.width - drawSize.width) / 2,
+            y: (targetSize.height - drawSize.height) / 2
+        )
+        return UIGraphicsImageRenderer(size: targetSize).image { _ in
+            image.draw(in: CGRect(origin: origin, size: drawSize))
         }.withRenderingMode(.alwaysOriginal)
     }
 
