@@ -1381,6 +1381,7 @@ struct WorkspaceDocumentScreen: View {
             roster: store.roster,
             isContact: isContact,
             pageIcon: document.icon,
+            pageIconImage: store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon),
             onTapIcon: {
                 if !isLocked { showsIconEditor = true }
             },

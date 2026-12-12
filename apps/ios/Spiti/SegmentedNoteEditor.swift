@@ -34,6 +34,7 @@ struct SegmentedNoteEditor: View {
     let roster: HouseholdRoster?
     let isContact: Bool
     let pageIcon: String?
+    var pageIconImage: UIImage? = nil
 
     let onTapIcon: () -> Void
     let onShowProperties: () -> Void
@@ -101,7 +102,19 @@ struct SegmentedNoteEditor: View {
                     VStack(alignment: .leading, spacing: 10) {
                         // Document Title (+ inline page icon button)
                         HStack(alignment: .center, spacing: 10) {
-                            if let pageIcon, !pageIcon.isEmpty {
+                            if let pageIconImage {
+                                Button {
+                                    if interactionMode.allowsMetadataEditing { onTapIcon() }
+                                } label: {
+                                    Image(uiImage: pageIconImage)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: 34, height: 34)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!interactionMode.allowsMetadataEditing)
+                                .accessibilityLabel("Change page icon")
+                            } else if let pageIcon, !pageIcon.isEmpty, !WorkspacePath.isSupportedImagePath(pageIcon) {
                                 Button {
                                     if interactionMode.allowsMetadataEditing { onTapIcon() }
                                 } label: {

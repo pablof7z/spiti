@@ -159,7 +159,16 @@ struct WorkspaceSplitView: View {
     #if targetEnvironment(macCatalyst)
     private struct Breadcrumb {
         let title: String
+        let icon: String?
+        let iconImage: UIImage?
         let open: (() -> Void)?
+
+        init(title: String, icon: String? = nil, iconImage: UIImage? = nil, open: (() -> Void)? = nil) {
+            self.title = title
+            self.icon = icon
+            self.iconImage = iconImage
+            self.open = open
+        }
     }
 
     private var rootBreadcrumbDestination: WorkspaceDestination? {
@@ -187,10 +196,15 @@ struct WorkspaceSplitView: View {
         }
 
         let index = store.index
+        let _ = store.assetRevisionTick
         let rootPath = WorkspacePath.rootReadme
         let rootEntry = index.entry(forPath: rootPath)
         let rootTitle = rootEntry?.title ?? "Home"
-        var crumbs = [Breadcrumb(title: rootTitle) { onOpenEntry(rootPath) }]
+        var crumbs = [Breadcrumb(
+            title: rootTitle,
+            icon: rootEntry?.icon,
+            iconImage: store.noteIconImage(forPath: rootPath, frontmatterIcon: rootEntry?.icon)
+        ) { onOpenEntry(rootPath) }]
         if path?.caseInsensitiveCompare(rootPath) == .orderedSame { return AnyView(macBreadcrumbTitle(crumbs)) }
 
         let hierarchy = WorkspaceSidebarTree.navigationHierarchy(
@@ -200,7 +214,13 @@ struct WorkspaceSplitView: View {
             sidebarTree: store.sidebarTree
         )
         crumbs += hierarchy.parents.map { parent in
-            Breadcrumb(title: parent.title) {
+            let parentImage: UIImage? = {
+                if case .note(let parentPath) = parent.target {
+                    return store.noteIconImage(forPath: parentPath, frontmatterIcon: parent.icon)
+                }
+                return nil
+            }()
+            return Breadcrumb(title: parent.title, icon: parent.icon, iconImage: parentImage) {
                 // The ancestor may already be selected behind a pushed note.
                 detailNavPath = []
                 handleJumpToHierarchy(parent.target)
@@ -209,12 +229,33 @@ struct WorkspaceSplitView: View {
         if let draftTitle {
             crumbs.append(Breadcrumb(title: draftTitle, open: nil))
         } else if let path {
+            let entry = index.entry(forPath: path)
             let title = hierarchy.siblings.first(where: \.isCurrent)?.title
-                ?? index.entry(forPath: path)?.title
+                ?? entry?.title
                 ?? WorkspacePath.displayName(for: path)
-            crumbs.append(Breadcrumb(title: title) { onOpenEntry(path) })
+            let icon = hierarchy.siblings.first(where: \.isCurrent)?.icon ?? entry?.icon
+            let iconImage = store.noteIconImage(forPath: path, frontmatterIcon: icon)
+            crumbs.append(Breadcrumb(title: title, icon: icon, iconImage: iconImage) { onOpenEntry(path) })
         }
         return AnyView(macBreadcrumbTitle(crumbs))
+    }
+
+    @ViewBuilder
+    private func breadcrumbLabel(_ crumb: Breadcrumb, isCurrent: Bool) -> some View {
+        HStack(spacing: 5) {
+            if let iconImage = crumb.iconImage {
+                Image(uiImage: iconImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 14, height: 14)
+            } else if let icon = crumb.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
+                Text(icon)
+                    .font(.system(size: 13))
+            }
+            Text(crumb.title)
+                .fontWeight(isCurrent ? .semibold : .regular)
+                .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+        }
     }
 
     private func macBreadcrumbTitle(_ breadcrumbs: [Breadcrumb]) -> some View {
@@ -228,16 +269,15 @@ struct WorkspaceSplitView: View {
                             .accessibilityHidden(true)
                     }
                     let crumb = breadcrumbs[index]
+                    let isCurrent = (index == breadcrumbs.count - 1)
                     if let open = crumb.open {
                         Button(action: open) {
-                            Text(crumb.title)
-                                .fontWeight(index == breadcrumbs.count - 1 ? .semibold : .regular)
-                                .foregroundStyle(index == breadcrumbs.count - 1 ? Color.primary : Color.secondary)
+                            breadcrumbLabel(crumb, isCurrent: isCurrent)
                         }
                         .buttonStyle(.borderless)
                         .help(crumb.title)
                     } else {
-                        Text(crumb.title).fontWeight(.semibold)
+                        breadcrumbLabel(crumb, isCurrent: true)
                     }
                 }
             }
