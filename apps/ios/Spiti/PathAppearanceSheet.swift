@@ -1,18 +1,59 @@
 import SwiftUI
 import UIKit
 
-/// Native sheet for configuring Appearance settings on a group root or any note/folder path.
-/// Lets the user choose whether the change applies to **Everyone in Group** (synced `.settings.json`)
-/// or **Only for Me** (local personal override), and auto-prunes redundant overrides on write.
+/// Path Settings sheet opened from `... > Settings` or sidebar context menu `Settings`.
 struct PathAppearanceSheet: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
     let defaultScope: SettingsWriteScope
-
     @Environment(\.dismiss) private var dismiss
-    @State private var scope: SettingsWriteScope
-    @State private var searchText = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    NavigationLink {
+                        PathAppearanceContentView(
+                            store: store,
+                            sync: sync,
+                            target: target,
+                            defaultScope: defaultScope
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 26)
+                            Text("Appearance")
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                    .accessibilityIdentifier("path-settings-appearance-row")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("Close")
+                }
+            }
+        }
+    }
+}
+
+struct PathAppearanceContentView: View {
+    @ObservedObject var store: WorkspaceStore
+    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let target: SettingsPathTarget
+    let defaultScope: SettingsWriteScope
+
+    @State private var onlyForMe: Bool
     @State private var errorMessage: String?
 
     init(
@@ -25,10 +66,8 @@ struct PathAppearanceSheet: View {
         self.sync = sync
         self.target = target
         self.defaultScope = defaultScope
-        let initialScope: SettingsWriteScope = (defaultScope == .everyoneInGroup && !sync.isLinked && store.folder == nil)
-            ? .onlyForMe
-            : defaultScope
-        _scope = State(initialValue: initialScope)
+        let forcePersonal = (!sync.isLinked && store.folder == nil)
+        _onlyForMe = State(initialValue: forcePersonal || defaultScope == .onlyForMe)
     }
 
     private var canEditShared: Bool {
@@ -38,11 +77,14 @@ struct PathAppearanceSheet: View {
         return store.folder != nil
     }
 
+    private var scope: SettingsWriteScope {
+        onlyForMe ? .onlyForMe : .everyoneInGroup
+    }
+
     private var resolved: ResolvedFont {
         store.resolvedFont(forScopePath: target.scopePath)
     }
 
-    /// The active font shown as checked in the picker for the currently selected scope.
     private var selectedFontForScope: FontSetting {
         switch scope {
         case .everyoneInGroup:
@@ -52,157 +94,59 @@ struct PathAppearanceSheet: View {
         }
     }
 
-    private var inheritedFontForScope: FontSetting {
-        switch scope {
-        case .everyoneInGroup:
-            return resolved.inheritedForShared
-        case .onlyForMe:
-            return resolved.inheritedForPersonal
-        }
-    }
-
-    private var hasExplicitOverrideForScope: Bool {
-        switch scope {
-        case .everyoneInGroup:
-            return resolved.explicitShared != nil
-        case .onlyForMe:
-            return resolved.explicitPersonal != nil
-        }
-    }
-
-    private var installedFamilies: [String] {
-        let all = AppearanceTypography.installedFontFamilies()
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return all }
-        return all.filter { $0.localizedCaseInsensitiveContains(query) }
-    }
-
     var body: some View {
-        NavigationStack {
-            List {
+        List {
+            Section {
+                NavigationLink {
+                    FontPickerView(selectedFont: selectedFontForScope) { font in
+                        applyFont(font)
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        Text("Font")
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 8)
+                        Text(selectedFontForScope.displayName)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            if canEditShared {
                 Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(target.displayTitle)
-                            .font(.headline)
-                        Text(scopeSummaryText)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 2)
-
-                    Picker("Applies To", selection: $scope) {
-                        ForEach(SettingsWriteScope.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(!canEditShared)
-                    .accessibilityIdentifier("path-appearance-scope-picker")
-                } footer: {
-                    Text(provenanceFooterText)
-                }
-
-                Section("Preview") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Heading Preview")
-                            .font(AppearanceTypography.swiftUIFont(for: selectedFontForScope, textStyle: .title3, weight: .bold))
-                        Text("The quick brown fox jumps over the lazy dog. 0123456789")
-                            .font(AppearanceTypography.swiftUIFont(for: selectedFontForScope, textStyle: .body))
-                    }
-                    .padding(.vertical, 4)
-                }
-
-                Section("Font Presets") {
-                    ForEach(FontSetting.presets, id: \.self) { preset in
-                        fontRow(preset)
-                    }
-                }
-
-                if hasExplicitOverrideForScope {
-                    Section {
-                        Button("Reset to Inherited (\(inheritedFontForScope.displayName))") {
-                            applyFont(inheritedFontForScope)
-                        }
-                        .accessibilityIdentifier("path-appearance-reset-button")
-                    }
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
-                }
-
-                Section("Installed Fonts") {
-                    ForEach(installedFamilies, id: \.self) { family in
-                        fontRow(.custom(family))
-                    }
+                    Toggle("Change only for me", isOn: $onlyForMe)
+                        .toggleStyle(.switch)
+                        .accessibilityIdentifier("path-appearance-scope-toggle")
                 }
             }
-            .listStyle(.insetGrouped)
-            .searchable(text: $searchText, prompt: "Search fonts (e.g. PT Mono)")
-            .navigationTitle("Appearance")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+
+            if let errorMessage {
+                Section {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
                 }
             }
         }
-    }
-
-    private var scopeSummaryText: String {
-        if target.scopePath == "/" {
-            return "Applies to all notes in this group unless a deeper path overrides it."
-        }
-        return "Applies to \(target.scopePath) and all descendant notes."
-    }
-
-    private var provenanceFooterText: String {
-        if hasExplicitOverrideForScope {
-            return "Overridden here (\(scope.title)). Choosing \(inheritedFontForScope.displayName) removes this override."
-        }
-        return "Currently inheriting \(resolved.value.displayName) from \(resolved.source.description)."
-    }
-
-    private func fontRow(_ font: FontSetting) -> some View {
-        let isSelected = (selectedFontForScope == font)
-        return Button {
-            applyFont(font)
-        } label: {
-            HStack(spacing: 12) {
-                Text(font.displayName)
-                    .font(AppearanceTypography.swiftUIFont(for: font, textStyle: .body))
-                    .foregroundStyle(.primary)
-                Spacer()
-                if font == inheritedFontForScope && !hasExplicitOverrideForScope {
-                    Text("Inherited")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-                }
-            }
-        }
-        .accessibilityIdentifier("path-font-option-\(font.rawValue)")
+        .listStyle(.insetGrouped)
+        .navigationTitle("Appearance")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func applyFont(_ font: FontSetting) {
         errorMessage = nil
         do {
             switch scope {
-            case .everyoneInGroup:
-                try sync.setSharedPathFont(font, for: target)
             case .onlyForMe:
                 try store.setPersonalPathFont(font, forScopePath: target.scopePath)
+            case .everyoneInGroup:
+                try sync.setSharedPathFont(font, for: target)
             }
+            UISelectionFeedbackGenerator().selectionChanged()
         } catch {
-            errorMessage = "Couldn’t save appearance setting."
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            errorMessage = "Couldn’t save font."
         }
     }
 }

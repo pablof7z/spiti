@@ -1489,16 +1489,15 @@ struct SpitiApp: App {
         }
     }
 
-    private func cleanupRemovedGroup(groupID: UUID) {
-        // Extension hook for per-group local cleanup (e.g. Spec 031 personal path overrides).
-        _ = groupID
+    private func cleanupRemovedGroup(groupID: UUID, store: WorkspaceStore) {
+        store.prunePersonalSettings(forGroupID: groupID)
     }
 
     private func leaveGroup(_ entry: JoinedGroupEntry, current: WorkspaceSyncCoordinator) async throws {
         if entry.location == activeLocation {
             let hadFallback = groupRegistry.fallbackEntry(excluding: activeLocation) != nil
             try await unlink(current)
-            cleanupRemovedGroup(groupID: entry.groupID)
+            cleanupRemovedGroup(groupID: entry.groupID, store: current.store)
             if !hadFallback {
                 closeSettings()
             }
@@ -1508,7 +1507,7 @@ struct SpitiApp: App {
         nextRegistry.remove(location: entry.location)
         try persistRegistry(nextRegistry)
         setBookmark(nil, for: entry.location)
-        cleanupRemovedGroup(groupID: entry.groupID)
+        cleanupRemovedGroup(groupID: entry.groupID, store: current.store)
     }
 
     private func unlink(_ current: WorkspaceSyncCoordinator) async throws {
