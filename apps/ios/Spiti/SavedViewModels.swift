@@ -39,6 +39,27 @@ enum SavedViewPresentation: String, Codable, CaseIterable, Identifiable, Hashabl
     }
 }
 
+enum NotesViewLayout: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case list
+    case cards
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .list: return "List"
+        case .cards: return "Cards"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .list: return "list.bullet"
+        case .cards: return "square.grid.2x2"
+        }
+    }
+}
+
 enum TodoViewLayout: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case nested
     case grouped
@@ -457,6 +478,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
     var filter: FilterGroup
     var sort: SavedViewSort
     var viewAs: SavedViewPresentation
+    var notesLayout: NotesViewLayout
     var todoLayout: TodoViewLayout
     var calendarLayout: CalendarViewLayout
     var showMatchingCount: Bool
@@ -472,6 +494,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         filter: FilterGroup = FilterGroup(),
         sort: SavedViewSort = .defaultRecent,
         viewAs: SavedViewPresentation = .notes,
+        notesLayout: NotesViewLayout = .list,
         todoLayout: TodoViewLayout = .nested,
         calendarLayout: CalendarViewLayout = .month,
         showMatchingCount: Bool = true,
@@ -486,11 +509,36 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.filter = filter
         self.sort = sort
         self.viewAs = viewAs
+        self.notesLayout = notesLayout
         self.todoLayout = todoLayout
         self.calendarLayout = calendarLayout
         self.showMatchingCount = showMatchingCount
         self.showUnreadIndicator = showUnreadIndicator
         self.order = order
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, icon, scope, isPinned, filter, sort, viewAs
+        case notesLayout, todoLayout, calendarLayout
+        case showMatchingCount, showUnreadIndicator, order
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        icon = try c.decodeIfPresent(String.self, forKey: .icon)
+        scope = try c.decodeIfPresent(SavedViewScope.self, forKey: .scope) ?? .household
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? true
+        filter = try c.decodeIfPresent(FilterGroup.self, forKey: .filter) ?? FilterGroup()
+        sort = try c.decodeIfPresent(SavedViewSort.self, forKey: .sort) ?? .defaultRecent
+        viewAs = try c.decodeIfPresent(SavedViewPresentation.self, forKey: .viewAs) ?? .notes
+        notesLayout = try c.decodeIfPresent(NotesViewLayout.self, forKey: .notesLayout) ?? .list
+        todoLayout = try c.decodeIfPresent(TodoViewLayout.self, forKey: .todoLayout) ?? .nested
+        calendarLayout = try c.decodeIfPresent(CalendarViewLayout.self, forKey: .calendarLayout) ?? .month
+        showMatchingCount = try c.decodeIfPresent(Bool.self, forKey: .showMatchingCount) ?? true
+        showUnreadIndicator = try c.decodeIfPresent(Bool.self, forKey: .showUnreadIndicator) ?? false
+        order = try c.decodeIfPresent(Int.self, forKey: .order) ?? 0
     }
 
     var effectiveIcon: String {
@@ -580,4 +628,132 @@ struct SavedViewSidebarSummary: Equatable, Hashable, Identifiable {
     let hasUnread: Bool
 
     var id: String { view.id }
+}
+
+/// Formats filter rules and groups into natural English phrases for pills and live previews.
+enum SavedViewRuleFormatter {
+    static func englishPhrase(for rule: FilterRule, roster: HouseholdRoster?) -> String {
+        let isNegated = (rule.op == .notEquals || rule.op == .notInList)
+
+        switch rule.field {
+        case .tags:
+            if rule.op == .isEmpty { return "untagged" }
+            if rule.op == .exists { return "has any tag" }
+            let tags = rule.value.listValue.map { "#\($0.trimmingCharacters(in: CharacterSet(charactersIn: "# ")))" }
+            guard !tags.isEmpty else { return isNegated ? "not tagged" : "tagged" }
+            let joined = joinWithOr(tags)
+            return isNegated ? "not tagged \(joined)" : "tagged \(joined)"
+
+        case .assigned:
+            if rule.op == .isEmpty { return "unassigned" }
+            if rule.op == .exists { return "assigned to anyone" }
+            let names = rule.value.listValue.map { displayAssigneeName($0, roster: roster) }
+            guard !names.isEmpty else { return isNegated ? "not assigned" : "assigned" }
+            let joined = joinWithOr(names)
+            return isNegated ? "not assigned to \(joined)" : "assigned to \(joined)"
+
+        case .type:
+            let labels = rule.value.listValue.map { displayTypeName($0) }
+            guard !labels.isEmpty else { return "any type" }
+            let joined = joinWithOr(labels)
+            return isNegated ? "not \(joined)" : "type is \(joined)"
+
+        case .status:
+            let statuses = rule.value.listValue.map { $0.lowercased() }
+            if rule.op == .notEquals && statuses == ["done"] {
+                return "status is open"
+            }
+            guard !statuses.isEmpty else { return "any status" }
+            let joined = joinWithOr(statuses)
+            return isNegated ? "status is not \(joined)" : "status is \(joined)"
+
+        case .path:
+            let paths = rule.value.listValue
+            guard !paths.isEmpty else { return "anywhere" }
+            let joined = joinWithOr(paths)
+            return isNegated ? "not in \(joined)" : "in \(joined)"
+
+        case .text:
+            let query = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else { return isNegated ? "does not contain text" : "contains text" }
+            return isNegated ? "does not contain \"\(query)\"" : "contains \"\(query)\""
+
+        case .due, .date, .dateRange, .createdAt, .updatedAt:
+            let fieldName: String = switch rule.field {
+            case .due: "due"
+            case .date: "date"
+            case .dateRange: "date range"
+            case .createdAt: "created"
+            case .updatedAt: "updated"
+            default: rule.field.label.lowercased()
+            }
+            if rule.op == .exists { return "has \(fieldName)" }
+            if rule.op == .isEmpty { return "no \(fieldName)" }
+            if case .date(let d) = rule.value {
+                switch d {
+                case .preset(let preset):
+                    return isNegated ? "\(fieldName) is not \(preset.label.lowercased())" : "\(fieldName) \(preset.label.lowercased())"
+                case .relativeDays(let days):
+                    let when = days == 0 ? "today" : (days > 0 ? "today + \(days)d" : "today - \(abs(days))d")
+                    return "\(fieldName) \(rule.op.label) \(when)"
+                case .absolute(let iso):
+                    return "\(fieldName) \(rule.op.label) \(iso)"
+                }
+            }
+            return "\(fieldName) \(rule.op.label) \(rule.value.stringValue)"
+
+        case .property(let key):
+            if rule.op == .exists { return "\(key) is set" }
+            if rule.op == .isEmpty { return "\(key) is empty" }
+            return "\(key) \(rule.op.label) \(rule.value.stringValue)"
+        }
+    }
+
+    static func englishSummary(for group: FilterGroup, query: String = "", roster: HouseholdRoster?) -> String {
+        var parts: [String] = []
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            parts.append("\"\(trimmed)\"")
+        }
+        let connector = group.match == .all ? " and " : " or "
+        let groupPhrases = group.children.compactMap { node -> String? in
+            switch node {
+            case .rule(let r):
+                return englishPhrase(for: r, roster: roster)
+            case .group(let sub):
+                let inner = englishSummary(for: sub, roster: roster)
+                return inner.isEmpty ? nil : "(\(inner))"
+            }
+        }
+        if !groupPhrases.isEmpty {
+            parts.append(groupPhrases.joined(separator: connector))
+        }
+        return parts.joined(separator: " and ")
+    }
+
+    private static func joinWithOr(_ items: [String]) -> String {
+        if items.count == 1 { return items[0] }
+        return items.joined(separator: " or ")
+    }
+
+    private static func displayAssigneeName(_ token: String, roster: HouseholdRoster?) -> String {
+        let lower = token.lowercased()
+        if lower == SavedViewAssigneeToken.currentUser || lower == "me" { return "me" }
+        if lower == SavedViewAssigneeToken.unassigned { return "unassigned" }
+        if let uuid = UUID(uuidString: token),
+           let member = roster?.members.first(where: { $0.id == uuid }) {
+            return member.name
+        }
+        return token
+    }
+
+    private static func displayTypeName(_ token: String) -> String {
+        switch token.lowercased() {
+        case "todo", "todos": return "todo"
+        case "note", "notes": return "note"
+        case "calendar", "event", "events": return "calendar"
+        case "contact", "contacts": return "contact"
+        default: return token
+        }
+    }
 }

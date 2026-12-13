@@ -570,7 +570,10 @@ enum SavedViewEvaluator {
             break
         }
 
-        guard let candidate else { return false }
+        guard let candidate else {
+            if op == .notEquals { return true }
+            return false
+        }
         let candidateDay = context.calendar.startOfDay(for: candidate)
         let today = context.calendar.startOfDay(for: context.now)
 
@@ -590,20 +593,22 @@ enum SavedViewEvaluator {
 
         switch dateValue {
         case .preset(let preset):
+            let matched: Bool
             switch preset {
             case .hasDate:
-                return true
+                matched = true
             case .overdue:
-                return candidateDay < today
+                matched = candidateDay < today
             case .today:
-                return candidateDay == today
+                matched = candidateDay == today
             case .next7Days:
                 let cutoff = context.calendar.date(byAdding: .day, value: 7, to: today) ?? today
-                return candidateDay >= today && candidateDay <= cutoff
+                matched = candidateDay >= today && candidateDay <= cutoff
             case .past7Days:
                 let cutoff = context.calendar.date(byAdding: .day, value: -7, to: today) ?? today
-                return candidateDay >= cutoff && candidateDay <= today
+                matched = candidateDay >= cutoff && candidateDay <= today
             }
+            return op == .notEquals ? !matched : matched
         case .relativeDays(let offset):
             guard let threshold = context.calendar.date(byAdding: .day, value: offset, to: today) else {
                 return false

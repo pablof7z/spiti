@@ -327,4 +327,54 @@ final class SavedViewsTests: XCTestCase {
             expandedNodeIDs: []
         )
     }
+
+    func testEnglishFormatterRecentSearchesAndNotesCardLayout() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let marinaID = UUID()
+        let eleniID = UUID()
+        let roster = HouseholdRoster(
+            currentMemberID: marinaID,
+            members: [
+                HouseholdMember(id: marinaID, name: "Marina", detail: nil, active: true, avatarData: nil),
+                HouseholdMember(id: eleniID, name: "Eleni", detail: nil, active: true, avatarData: nil)
+            ]
+        )
+
+        let tagged = FilterRule(field: .tags, op: .inList, value: .stringList(["1", "2"]))
+        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: tagged, roster: roster), "tagged #1 or #2")
+
+        let notTagged = FilterRule(field: .tags, op: .notInList, value: .stringList(["1", "2"]))
+        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: notTagged, roster: roster), "not tagged #1 or #2")
+
+        let assigned = FilterRule(field: .assigned, op: .inList, value: .stringList([marinaID.uuidString, eleniID.uuidString]))
+        let combined = FilterGroup(match: .all, children: [.rule(notTagged), .rule(assigned)])
+        XCTAssertEqual(
+            SavedViewRuleFormatter.englishSummary(for: combined, roster: roster),
+            "not tagged #1 or #2 and assigned to Marina or Eleni"
+        )
+
+        let textRule = FilterRule(field: .text, op: .contains, value: .string("plumber"))
+        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: textRule, roster: roster), "contains \"plumber\"")
+
+        // RecentSearchesStore records, dedupes, persists, and clears
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.recordRecentSearch(RecentSearchEntry(summary: "tagged #marina", query: "", filter: FilterGroup(children: [.rule(tagged)])))
+        store.recordRecentSearch(RecentSearchEntry(summary: "\"plumber\"", query: "plumber", filter: FilterGroup()))
+        store.recordRecentSearch(RecentSearchEntry(summary: "tagged #marina", query: "", filter: FilterGroup(children: [.rule(tagged)])))
+        XCTAssertEqual(store.recentSearches.count, 2)
+        XCTAssertEqual(store.recentSearches[0].summary, "tagged #marina")
+
+        let reloaded = try WorkspaceStore(rootDirectory: dir)
+        XCTAssertEqual(reloaded.recentSearches.map(\.summary), ["tagged #marina", "\"plumber\""])
+        reloaded.clearRecentSearches()
+        XCTAssertTrue(reloaded.recentSearches.isEmpty)
+
+        // NotesViewLayout.cards persists cleanly
+        let cardView = SavedView(id: "cards-view", title: "Board", viewAs: .notes, notesLayout: .cards)
+        let encoded = try JSONEncoder().encode(cardView)
+        let decoded = try JSONDecoder().decode(SavedView.self, from: encoded)
+        XCTAssertEqual(decoded.notesLayout, .cards)
+    }
 }

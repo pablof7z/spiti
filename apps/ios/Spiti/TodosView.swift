@@ -173,12 +173,20 @@ struct TodosView: View {
                 }
             }
 
-            activeFiltersSection(
-                snapshot: snapshot,
-                outline: outline,
-                scopedTotalOpenCount: scopedTotalOpenCount,
-                personChoices: personChoices
-            )
+            if filter.hasFacetFilters {
+                Section {
+                    EmptyView()
+                } header: {
+                    WorkspaceActiveFilterChips(
+                        filter: $filter,
+                        facets: snapshot.facets,
+                        personChoices: personChoices,
+                        accessibilityIDPrefix: "todos"
+                    )
+                    .textCase(nil)
+                    .padding(.vertical, 2)
+                }
+            }
 
             if outline.sections.isEmpty {
                 Section {
@@ -385,42 +393,6 @@ struct TodosView: View {
             undoDismissTask?.cancel()
             undoDismissTask = nil
         }
-    }
-
-    // MARK: - Active Filters & Summary
-
-    @ViewBuilder
-    private func activeFiltersSection(
-        snapshot: WorkspaceTodoSnapshot,
-        outline: WorkspaceTodoOutline,
-        scopedTotalOpenCount: Int,
-        personChoices: [(id: UUID, label: String)]
-    ) -> some View {
-        Section {
-            Text(summaryFooterText(outline: outline, totalCount: scopedTotalOpenCount))
-                .font(.footnote)
-                .foregroundStyle(HighContrastTint.secondaryText)
-                .accessibilityIdentifier("todos-summary-footer")
-                .listRowSeparator(.hidden)
-        } header: {
-            if filter.hasFacetFilters {
-                WorkspaceActiveFilterChips(
-                    filter: $filter,
-                    facets: snapshot.facets,
-                    personChoices: personChoices,
-                    accessibilityIDPrefix: "todos"
-                )
-                .textCase(nil)
-                .padding(.vertical, 2)
-            }
-        }
-    }
-
-    private func summaryFooterText(outline: WorkspaceTodoOutline, totalCount: Int) -> String {
-        if filter.hasAnyFilter {
-            return "Showing \(outline.openCount) of \(totalCount) open · \(outline.completedCount) completed"
-        }
-        return "\(outline.openCount) open · \(outline.completedCount) completed"
     }
 
     // MARK: - Toolbar Controls

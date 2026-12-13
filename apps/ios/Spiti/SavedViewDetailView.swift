@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Unified detail screen for any Saved View (`Notes`, `Todos` [nested/grouped/list], `Calendar`, `Contacts`).
+/// WYSIWYG Saved View screen: inline editable page title, live filter pills bar,
+/// live view/sort toolbar controls, and one-tap Save whenever anything changes.
 struct SavedViewDetailView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
@@ -12,114 +13,148 @@ struct SavedViewDetailView: View {
     let onOpenTreeSheet: (() -> Void)?
     let onOpenSearch: (() -> Void)?
 
-    @State private var extraSearchQuery = ""
-    @State private var showingEditFilters = false
-    @State private var showingSaveView = false
-    @State private var pendingSaveViewAfterFilterDismiss = false
+    @State private var draftTitle = ""
     @State private var draftFilter = FilterGroup()
     @State private var draftSort = SavedViewSort.defaultRecent
     @State private var draftViewAs = SavedViewPresentation.notes
+    @State private var draftNotesLayout = NotesViewLayout.list
     @State private var draftTodoLayout = TodoViewLayout.nested
     @State private var draftCalendarLayout = CalendarViewLayout.month
+    @State private var draftShowCount = true
+    @State private var draftShowUnread = false
+    @State private var loadedViewID: String?
+    @State private var activeCriterionDraft: FilterCriterionDraft?
     @State private var dummyNavPath: [WorkspaceDestination] = []
+
+    private var liveDraftView: SavedView? {
+        guard let original = store.savedView(id: viewID) else { return nil }
+        var copy = original
+        let trimmedTitle = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        copy.title = trimmedTitle.isEmpty ? original.title : trimmedTitle
+        copy.filter = draftFilter
+        copy.sort = draftSort
+        copy.viewAs = draftViewAs
+        copy.notesLayout = draftNotesLayout
+        copy.todoLayout = draftTodoLayout
+        copy.calendarLayout = draftCalendarLayout
+        copy.showMatchingCount = draftShowCount
+        copy.showUnreadIndicator = draftShowUnread
+        return copy
+    }
+
+    private func isDirty(comparedTo original: SavedView) -> Bool {
+        let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleChanged = !trimmed.isEmpty && trimmed != original.title
+        return titleChanged
+            || draftFilter != original.filter
+            || draftSort != original.sort
+            || draftViewAs != original.viewAs
+            || draftNotesLayout != original.notesLayout
+            || draftTodoLayout != original.todoLayout
+            || draftCalendarLayout != original.calendarLayout
+            || draftShowCount != original.showMatchingCount
+            || draftShowUnread != original.showUnreadIndicator
+    }
 
     var body: some View {
         let _ = store.revisionTick
         let _ = store.personalSavedViews
 
-        if let view = store.savedView(id: viewID) {
-            let evaluation = store.evaluateSavedView(view, extraSearchText: extraSearchQuery)
-            Group {
-                switch view.viewAs {
-                case .todos:
-                    let allowedIDs = Set(evaluation.todoGroups.flatMap(\.allItems).map(\.id))
-                    let includesCompleted = evaluation.todoGroups.contains { $0.items.contains(where: \.isChecked) }
-                    TodosView(
+        if let original = store.savedView(id: viewID), let activeView = liveDraftView {
+            let evaluation = store.evaluateSavedView(activeView)
+            let dirty = isDirty(comparedTo: original)
+
+            VStack(spacing: 0) {
+                // Inline editable page title + live WYSIWYG filter pills bar
+                VStack(alignment: .leading, spacing: 2) {
+                    TextField("View Title", text: $draftTitle)
+                        .font(.largeTitle.weight(.bold))
+                        .textFieldStyle(.plain)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .accessibilityIdentifier("saved-view-title-field")
+
+                    ActiveFilterPillsBar(
                         store: store,
-                        sync: sync,
-                        activeScope: .home,
-                        onOpenPage: onOpenPage,
-                        onOpenSubNote: onOpenSubNote,
-                        onJumpToNotes: onJumpToHome,
-                        onOpenTreeSheet: onOpenTreeSheet,
-                        customTitle: view.title,
-                        allowedItemIDs: allowedIDs,
-                        includeMatchedCompletedInSections: includesCompleted,
-                        initialSortOption: Self.todoSortOption(for: view.sort),
-                        todoLayout: view.todoLayout,
-                        onOpenSearch: onOpenSearch,
-                        onEditView: { beginEditing(view) }
+                        filter: $draftFilter,
+                        onAddCriterion: { field in
+                            activeCriterionDraft = .new(for: field)
+                        },
+                        onEditRule: { index, rule in
+                            activeCriterionDraft = FilterCriterionDraft(existingIndex: index, rule: rule)
+                        }
                     )
-                case .calendar:
-                    CalendarView(
-                        store: store,
-                        sync: sync,
-                        activeScope: .home,
-                        onOpenPage: onOpenPage,
-                        onJumpToHome: onJumpToHome,
-                        onOpenTreeSheet: onOpenTreeSheet,
-                        customTitle: view.title,
-                        overrideItems: evaluation.calendarItems,
-                        initialCalendarLayout: view.calendarLayout,
-                        onOpenSearch: onOpenSearch,
-                        onEditView: { beginEditing(view) }
+                }
+                .background(Color(.systemGroupedBackground))
+
+                Divider()
+
+                // Live WYSIWYG results
+                resultsContent(activeView: activeView, evaluation: evaluation)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if let onOpenTreeSheet {
+                    ToolbarItem(placement: .topBarLeading) {
+                        WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
+                    }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let onOpenSearch {
+                        Button(action: onOpenSearch) {
+                            Label("Search", systemImage: "magnifyingglass")
+                        }
+                        .accessibilityIdentifier("open-search-button")
+                    }
+
+                    ViewDisplayToolbarControls(
+                        sort: $draftSort,
+                        viewAs: $draftViewAs,
+                        notesLayout: $draftNotesLayout,
+                        todoLayout: $draftTodoLayout,
+                        calendarLayout: $draftCalendarLayout,
+                        showSidebarToggles: true,
+                        showMatchingCount: $draftShowCount,
+                        showUnreadIndicator: $draftShowUnread
                     )
-                case .contacts:
-                    ContactsTabView(
-                        store: store,
-                        sync: sync,
-                        navPath: $dummyNavPath,
-                        activeScope: .home,
-                        onOpenTagSearch: onOpenTagSearch,
-                        onOpenTreeSheet: onOpenTreeSheet,
-                        embedInNavigationStack: false,
-                        customTitle: view.title,
-                        overrideContacts: evaluation.entries,
-                        onSelectContact: onOpenPage,
-                        onOpenSearch: onOpenSearch,
-                        onEditView: { beginEditing(view) }
-                    )
-                case .notes:
-                    notesListView(view: view, evaluation: evaluation)
+
+                    if dirty {
+                        Button("Save") {
+                            saveChanges(to: original)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("saved-view-save-button")
+                    }
                 }
             }
-            .sheet(isPresented: $showingEditFilters, onDismiss: {
-                if pendingSaveViewAfterFilterDismiss {
-                    pendingSaveViewAfterFilterDismiss = false
-                    showingSaveView = true
-                }
-            }) {
-                SavedViewFilterSheet(
+            .sheet(item: $activeCriterionDraft) { draft in
+                FilterCriterionPickerSheet(
                     store: store,
-                    filter: $draftFilter,
-                    sort: $draftSort,
-                    viewAs: $draftViewAs,
-                    todoLayout: $draftTodoLayout,
-                    calendarLayout: $draftCalendarLayout,
-                    onSaveAsView: {
-                        pendingSaveViewAfterFilterDismiss = true
+                    draft: draft,
+                    onCommit: { rule in
+                        if let idx = draft.existingIndex, idx < draftFilter.children.count {
+                            draftFilter.children[idx] = .rule(rule)
+                        } else {
+                            draftFilter.children.append(.rule(rule))
+                        }
+                    },
+                    onRemove: draft.existingIndex.map { idx in
+                        {
+                            if idx < draftFilter.children.count {
+                                draftFilter.children.remove(at: idx)
+                            }
+                        }
                     }
                 )
             }
-            .sheet(isPresented: $showingSaveView) {
-                SaveViewSheet(
-                    existingView: view,
-                    filter: draftFilter,
-                    sort: draftSort,
-                    viewAs: draftViewAs,
-                    todoLayout: draftTodoLayout,
-                    calendarLayout: draftCalendarLayout
-                ) { title, pinForEverybody, pinForMe, showCount, showUnread, todoLayout, calendarLayout in
-                    persistEditedView(
-                        original: view,
-                        title: title,
-                        pinForEverybody: pinForEverybody,
-                        pinForMe: pinForMe,
-                        showCount: showCount,
-                        showUnread: showUnread,
-                        todoLayout: todoLayout,
-                        calendarLayout: calendarLayout
-                    )
+            .onAppear {
+                syncDraftFromStoreIfNeeded(original)
+            }
+            .onChange(of: viewID) { _, _ in
+                if let next = store.savedView(id: viewID) {
+                    loadDraft(from: next)
                 }
             }
         } else {
@@ -135,22 +170,65 @@ struct SavedViewDetailView: View {
         }
     }
 
-    private func notesListView(view: SavedView, evaluation: SavedViewEvaluationResult) -> some View {
-        List {
+    @ViewBuilder
+    private func resultsContent(activeView: SavedView, evaluation: SavedViewEvaluationResult) -> some View {
+        switch activeView.viewAs {
+        case .todos:
+            let allowedIDs = Set(evaluation.todoGroups.flatMap(\.allItems).map(\.id))
+            let includesCompleted = evaluation.todoGroups.contains { $0.items.contains(where: \.isChecked) }
+            TodosView(
+                store: store,
+                sync: sync,
+                activeScope: .home,
+                onOpenPage: onOpenPage,
+                onOpenSubNote: onOpenSubNote,
+                onJumpToNotes: onJumpToHome,
+                onOpenTreeSheet: nil,
+                customTitle: "",
+                allowedItemIDs: allowedIDs,
+                includeMatchedCompletedInSections: includesCompleted,
+                initialSortOption: Self.todoSortOption(for: activeView.sort),
+                todoLayout: activeView.todoLayout
+            )
+        case .calendar:
+            CalendarView(
+                store: store,
+                sync: sync,
+                activeScope: .home,
+                onOpenPage: onOpenPage,
+                onJumpToHome: onJumpToHome,
+                onOpenTreeSheet: nil,
+                customTitle: "",
+                overrideItems: evaluation.calendarItems,
+                initialCalendarLayout: activeView.calendarLayout
+            )
+        case .contacts:
+            ContactsTabView(
+                store: store,
+                sync: sync,
+                navPath: $dummyNavPath,
+                activeScope: .home,
+                onOpenTagSearch: onOpenTagSearch,
+                onOpenTreeSheet: nil,
+                embedInNavigationStack: false,
+                customTitle: "",
+                overrideContacts: evaluation.entries,
+                onSelectContact: onOpenPage
+            )
+        case .notes:
             if evaluation.entries.isEmpty {
                 ContentUnavailableView {
-                    Label("No Matching Notes", systemImage: view.effectiveIcon)
+                    Label("No Matching Notes", systemImage: activeView.effectiveIcon)
                 } description: {
-                    Text("Try adjusting this view's filters.")
-                } actions: {
-                    Button("Edit Filters") {
-                        beginEditing(view)
-                    }
-                    .buttonStyle(.borderedProminent)
+                    Text("Adjust or remove a filter above to see more notes.")
                 }
-                .listRowBackground(Color.clear)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if activeView.notesLayout == .cards {
+                ScrollView {
+                    NotesCardGridView(entries: evaluation.entries, onSelectPath: onOpenPage)
+                }
             } else {
-                Section {
+                List {
                     ForEach(evaluation.entries) { entry in
                         Button {
                             onOpenPage(entry.path)
@@ -160,90 +238,36 @@ struct SavedViewDetailView: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("saved-view-note-\(entry.path)")
                     }
-                } header: {
-                    Text("\(evaluation.entries.count) \(evaluation.entries.count == 1 ? "item" : "items")")
-                        .foregroundStyle(HighContrastTint.secondaryText)
                 }
-            }
-        }
-        .listStyle(.insetGrouped)
-        .navigationTitle(view.title)
-        .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .large : .inline)
-        .searchable(text: $extraSearchQuery, prompt: "Filter \(view.title)")
-        .toolbar {
-            if let onOpenTreeSheet {
-                ToolbarItem(placement: .topBarLeading) {
-                    WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
-                }
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if let onOpenSearch {
-                    Button(action: onOpenSearch) {
-                        Label("Search", systemImage: "magnifyingglass")
-                    }
-                    .accessibilityIdentifier("open-search-button")
-                }
-                Button {
-                    beginEditing(view)
-                } label: {
-                    Label("Edit View", systemImage: "slider.horizontal.3")
-                }
-                .accessibilityIdentifier("saved-view-edit-button")
+                .listStyle(.insetGrouped)
             }
         }
     }
 
-    private func beginEditing(_ view: SavedView) {
+    private func syncDraftFromStoreIfNeeded(_ view: SavedView) {
+        guard loadedViewID != view.id else { return }
+        loadDraft(from: view)
+    }
+
+    private func loadDraft(from view: SavedView) {
+        loadedViewID = view.id
+        draftTitle = view.title
         draftFilter = view.filter
         draftSort = view.sort
         draftViewAs = view.viewAs
+        draftNotesLayout = view.notesLayout
         draftTodoLayout = view.todoLayout
         draftCalendarLayout = view.calendarLayout
-        showingEditFilters = true
+        draftShowCount = view.showMatchingCount
+        draftShowUnread = view.showUnreadIndicator
     }
 
-    private func persistEditedView(
-        original: SavedView,
-        title: String,
-        pinForEverybody: Bool,
-        pinForMe: Bool,
-        showCount: Bool,
-        showUnread: Bool,
-        todoLayout: TodoViewLayout,
-        calendarLayout: CalendarViewLayout
-    ) {
-        var updated = original
-        updated.title = title
-        updated.filter = draftFilter
-        updated.sort = draftSort
-        updated.viewAs = draftViewAs
-        updated.todoLayout = todoLayout
-        updated.calendarLayout = calendarLayout
-        updated.showMatchingCount = showCount
-        updated.showUnreadIndicator = showUnread
-
-        if pinForEverybody {
-            var householdCopy = updated
-            householdCopy.scope = .household
-            householdCopy.isPinned = true
-            if pinForMe && original.scope == .personal {
-                householdCopy.id = UUID().uuidString
-            }
-            try? sync.upsertHouseholdSavedView(householdCopy)
-        } else if original.scope == .household {
-            try? sync.deleteHouseholdSavedView(id: original.id)
-        }
-
-        if pinForMe {
-            var personalCopy = updated
-            personalCopy.scope = .personal
-            personalCopy.isPinned = true
-            if pinForEverybody && original.scope == .household {
-                personalCopy.id = UUID().uuidString
-            }
-            store.upsertPersonalSavedView(personalCopy)
-        } else if original.scope == .personal {
-            store.deletePersonalSavedView(id: original.id)
+    private func saveChanges(to original: SavedView) {
+        guard let updated = liveDraftView else { return }
+        if original.scope == .household {
+            try? sync.upsertHouseholdSavedView(updated)
+        } else {
+            store.upsertPersonalSavedView(updated)
         }
     }
 

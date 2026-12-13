@@ -14,45 +14,16 @@ struct WorkspaceSearchView: View {
     var onSavedViewCreated: ((SavedView) -> Void)? = nil
 
     @State private var isSearchFieldPresented = false
-    @State private var showingFilterSheet = false
+    @State private var activeCriterionDraft: FilterCriterionDraft?
     @State private var showingSaveViewSheet = false
-    @State private var pendingSaveViewAfterFilterDismiss = false
-    @State private var selectedTypePill: SearchTypePill = .all
     @State private var filterGroup = FilterGroup()
     @State private var sort = SavedViewSort.defaultRecent
     @State private var viewAs = SavedViewPresentation.notes
+    @State private var notesLayout = NotesViewLayout.list
     @State private var todoLayout = TodoViewLayout.nested
     @State private var calendarLayout = CalendarViewLayout.month
-
-    enum SearchTypePill: String, CaseIterable, Identifiable {
-        case all
-        case notes
-        case todos
-        case calendar
-        case contacts
-
-        var id: String { rawValue }
-
-        var label: String {
-            switch self {
-            case .all: return "All"
-            case .notes: return "Notes"
-            case .todos: return "Todos"
-            case .calendar: return "Calendar"
-            case .contacts: return "Contacts"
-            }
-        }
-
-        var systemImage: String {
-            switch self {
-            case .all: return "square.grid.2x2"
-            case .notes: return "doc.text"
-            case .todos: return "checklist"
-            case .calendar: return "calendar"
-            case .contacts: return "person.crop.circle"
-            }
-        }
-    }
+    @State private var dummyShowCount = true
+    @State private var dummyShowUnread = false
 
     init(
         store: WorkspaceStore,
@@ -82,239 +53,83 @@ struct WorkspaceSearchView: View {
 
     private func composedFilterGroup(includingTextQuery textQuery: String? = nil) -> FilterGroup {
         var extraRules: [FilterNode] = []
-
-        if !selectedTags.isEmpty {
-            let existingTagIndex = filterGroup.match == .all
-                ? filterGroup.children.firstIndex(where: {
-                    if case .rule(let r) = $0, r.field == .tags, r.op == .inList { return true }
-                    return false
-                })
-                : nil
-            if existingTagIndex == nil {
-                extraRules.append(.rule(FilterRule(id: "__quick_tags__", field: .tags, op: .inList, value: .stringList(selectedTags.sorted()))))
-            }
-        }
-
-        let hasExplicitTypeRule = filterGroup.match == .all && filterGroup.children.contains {
-            if case .rule(let r) = $0, r.field == .type { return true }
-            return false
-        }
-        if !hasExplicitTypeRule {
-            switch selectedTypePill {
-            case .all:
-                break
-            case .notes:
-                extraRules.append(.rule(FilterRule(id: "__pill_type__", field: .type, op: .equals, value: .string("note"))))
-            case .todos:
-                extraRules.append(.rule(FilterRule(id: "__pill_type__", field: .type, op: .equals, value: .string("todo"))))
-            case .calendar:
-                extraRules.append(.rule(FilterRule(id: "__pill_type__", field: .type, op: .equals, value: .string("calendar"))))
-            case .contacts:
-                extraRules.append(.rule(FilterRule(id: "__pill_type__", field: .type, op: .equals, value: .string("contact"))))
-            }
-        }
-
         if !activeScope.isHome {
             extraRules.append(.rule(FilterRule(id: "__active_scope__", field: .path, op: .startsWith, value: .string(activeScope.companionDirectory))))
         }
-
         if let textQuery {
             let trimmed = textQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 extraRules.append(.rule(FilterRule(field: .text, op: .contains, value: .string(trimmed))))
             }
         }
-
-        var baseGroup = filterGroup
-        // Merge selectedTags into existing top-level tags inList rule when baseGroup is .all
-        if baseGroup.match == .all, !selectedTags.isEmpty,
-           let idx = baseGroup.children.firstIndex(where: {
-               if case .rule(let r) = $0, r.field == .tags, r.op == .inList { return true }
-               return false
-           }),
-           case .rule(var existingRule) = baseGroup.children[idx] {
-            let merged = Set(existingRule.value.listValue).union(selectedTags).sorted()
-            existingRule.value = .stringList(merged)
-            baseGroup.children[idx] = .rule(existingRule)
+        guard !extraRules.isEmpty else { return filterGroup }
+        if filterGroup.match == .all {
+            return FilterGroup(id: filterGroup.id, match: .all, children: filterGroup.children + extraRules)
         }
-
-        guard !extraRules.isEmpty else { return baseGroup }
-        if baseGroup.match == .all {
-            return FilterGroup(id: baseGroup.id, match: .all, children: baseGroup.children + extraRules)
-        }
-        // Preserve OR semantics: wrap the OR group inside an outer AND group with extraRules.
-        return FilterGroup(id: "__wrapped_search__", match: .all, children: [.group(baseGroup)] + extraRules)
+        return FilterGroup(id: "__wrapped_search__", match: .all, children: [.group(filterGroup)] + extraRules)
     }
 
-    private var effectiveFilterGroup: FilterGroup {
-        composedFilterGroup()
-    }
-
-    private var effectivePresentation: SavedViewPresentation {
-        viewAs
-    }
-
-    private var hasActiveFilter: Bool {
+    private var hasActiveSearch: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !selectedTags.isEmpty
-            || selectedTypePill != .all
             || !filterGroup.isEmpty
+            || viewAs != .notes
+            || notesLayout != .list
+            || sort != .defaultRecent
     }
 
-    private var activeAdvancedRuleCount: Int {
-        filterGroup.ruleCount
+    private var englishSummary: String {
+        SavedViewRuleFormatter.englishSummary(for: filterGroup, query: query, roster: store.roster)
     }
 
     var body: some View {
         let _ = store.revisionTick
-        let index = store.index
-        let scopedTags = index.tags(in: activeScope)
-        let sortedSelectedTags = selectedTags.sorted()
+        let _ = store.recentSearches
         let previewView = SavedView(
             id: "__search_preview__",
             title: "Search",
-            filter: effectiveFilterGroup,
+            filter: composedFilterGroup(),
             sort: sort,
-            viewAs: effectivePresentation,
+            viewAs: viewAs,
+            notesLayout: notesLayout,
             todoLayout: todoLayout,
             calendarLayout: calendarLayout
         )
-        let evaluation = hasActiveFilter
+        let evaluation = hasActiveSearch
             ? store.evaluateSavedView(previewView, extraSearchText: query)
             : .empty
 
-        List {
-            // Tier 1: Casual quick type pills (zero operators visible)
-            Section {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(SearchTypePill.allCases) { pill in
-                            let isSelected = selectedTypePill == pill
-                            Button {
-                                selectedTypePill = pill
-                                switch pill {
-                                case .todos: viewAs = .todos
-                                case .calendar: viewAs = .calendar
-                                case .contacts: viewAs = .contacts
-                                case .all, .notes: viewAs = .notes
-                                }
-                            } label: {
-                                Label(pill.label, systemImage: pill.systemImage)
-                                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(
-                                        isSelected ? Color.spitiAccent.opacity(0.18) : Color(.secondarySystemGroupedBackground),
-                                        in: Capsule()
-                                    )
-                                    .foregroundStyle(isSelected ? Color.spitiAccent : .primary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("search-type-pill-\(pill.rawValue)")
-                        }
-                    }
-                    .padding(.vertical, 2)
+        VStack(spacing: 0) {
+            ActiveFilterPillsBar(
+                store: store,
+                filter: $filterGroup,
+                onAddCriterion: { field in
+                    activeCriterionDraft = .new(for: field)
+                },
+                onEditRule: { index, rule in
+                    activeCriterionDraft = FilterCriterionDraft(existingIndex: index, rule: rule)
                 }
-                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                .listRowBackground(Color.clear)
-            }
+            )
+            .background(Color(.systemGroupedBackground))
 
-            if !sortedSelectedTags.isEmpty || activeAdvancedRuleCount > 0 {
-                Section {
-                    EmptyView()
-                } header: {
-                    TagFlowLayout(spacing: 8) {
-                        ForEach(sortedSelectedTags, id: \.self) { tag in
-                            ActiveFilterChip(
-                                title: "#\(tag)",
-                                accessibilityID: "search-active-tag-\(tag)",
-                                tint: HashtagColor.solidColor(for: tag)
-                            ) {
-                                selectedTags.remove(tag)
-                            }
-                        }
-                        if activeAdvancedRuleCount > 0 {
-                            ActiveFilterChip(
-                                title: "\(activeAdvancedRuleCount) \(activeAdvancedRuleCount == 1 ? "filter" : "filters")",
-                                accessibilityID: "search-active-rules-chip",
-                                tint: HighContrastTint.accent
-                            ) {
-                                filterGroup = FilterGroup()
-                            }
-                        }
-                        Button {
-                            selectedTags.removeAll()
-                            filterGroup = FilterGroup()
-                            selectedTypePill = .all
-                            viewAs = .notes
-                        } label: {
-                            Text("Clear")
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(HighContrastTint.accent)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Clear all filters")
-                        .accessibilityIdentifier("search-active-clear")
-                    }
-                    .textCase(nil)
-                    .padding(.vertical, 2)
-                }
-            }
+            Divider()
 
-            if hasActiveFilter {
-                resultsSection(evaluation: evaluation, sortedSelectedTags: sortedSelectedTags)
+            if hasActiveSearch {
+                activeResultsBody(evaluation: evaluation)
             } else {
-                if !scopedTags.isEmpty {
-                    Section {
-                        TagFlowLayout(spacing: 8) {
-                            ForEach(scopedTags.prefix(12)) { tagSummary in
-                                Button {
-                                    selectedTags.insert(tagSummary.tag)
-                                } label: {
-                                    Text(tagSummary.display)
-                                        .font(.subheadline)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(HashtagColor.solidColor(for: tagSummary.tag).opacity(0.14), in: Capsule())
-                                        .foregroundStyle(HashtagColor.color(for: tagSummary.tag))
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("search-quick-tag-\(tagSummary.tag)")
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    } header: {
-                        Text("Tags")
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                    }
-                }
-
-                Section {
-                    ForEach(index.recentItems(limit: 12, scope: activeScope)) { entry in
-                        Button {
-                            onSelectPath(entry.path)
-                        } label: {
-                            WorkspaceEntryRow(entry: entry)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                } header: {
-                    Text("Recent")
-                        .foregroundStyle(HighContrastTint.secondaryText)
-                }
+                recentSearchesList
             }
         }
-        .id(activeScope.rootPath)
-        .listStyle(.insetGrouped)
+        .background(Color(.systemGroupedBackground))
         .navigationTitle("Search")
-        .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .large : .automatic)
+        .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .large : .inline)
         .modifier(SearchTitleAndFieldModifier(
             query: $query,
             isSearchFieldPresented: $isSearchFieldPresented,
             usesBottomSearchTabPlacement: usesBottomSearchTabPlacement
         ))
+        .onSubmit(of: .search) {
+            recordCurrentSearchIfMeaningful()
+        }
         .toolbar {
             if let onOpenTreeSheet {
                 ToolbarItem(placement: .topBarLeading) {
@@ -322,57 +137,55 @@ struct WorkspaceSearchView: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if hasActiveFilter {
-                    Button {
+                ViewDisplayToolbarControls(
+                    sort: $sort,
+                    viewAs: $viewAs,
+                    notesLayout: $notesLayout,
+                    todoLayout: $todoLayout,
+                    calendarLayout: $calendarLayout,
+                    showSidebarToggles: false,
+                    showMatchingCount: $dummyShowCount,
+                    showUnreadIndicator: $dummyShowUnread
+                )
+
+                if hasActiveSearch {
+                    Button("Save") {
+                        recordCurrentSearchIfMeaningful()
                         showingSaveViewSheet = true
-                    } label: {
-                        Label("Save View", systemImage: "pin")
                     }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                     .accessibilityIdentifier("search-save-view-button")
                 }
-
-                Button {
-                    showingFilterSheet = true
-                } label: {
-                    Label(
-                        "Filter",
-                        systemImage: (selectedTags.isEmpty && activeAdvancedRuleCount == 0)
-                            ? "line.3.horizontal.decrease.circle"
-                            : "line.3.horizontal.decrease.circle.fill"
-                    )
-                }
-                .tint((selectedTags.isEmpty && activeAdvancedRuleCount == 0) ? nil : HighContrastTint.accent)
-                .accessibilityValue(activeAdvancedRuleCount == 0 ? "None" : "\(activeAdvancedRuleCount) active")
-                .accessibilityIdentifier("search-filter-button")
             }
         }
-        .sheet(isPresented: $showingFilterSheet, onDismiss: {
-            if pendingSaveViewAfterFilterDismiss {
-                pendingSaveViewAfterFilterDismiss = false
-                showingSaveViewSheet = true
-            }
-        }) {
-            SavedViewFilterSheet(
+        .sheet(item: $activeCriterionDraft) { draft in
+            FilterCriterionPickerSheet(
                 store: store,
-                filter: $filterGroup,
-                sort: $sort,
-                viewAs: $viewAs,
-                todoLayout: $todoLayout,
-                calendarLayout: $calendarLayout,
-                onSaveAsView: {
-                    pendingSaveViewAfterFilterDismiss = true
+                draft: draft,
+                onCommit: { rule in
+                    if let idx = draft.existingIndex, idx < filterGroup.children.count {
+                        filterGroup.children[idx] = .rule(rule)
+                    } else {
+                        filterGroup.children.append(.rule(rule))
+                    }
+                    recordCurrentSearchIfMeaningful()
+                },
+                onRemove: draft.existingIndex.map { idx in
+                    {
+                        if idx < filterGroup.children.count {
+                            filterGroup.children.remove(at: idx)
+                        }
+                    }
                 }
             )
         }
         .sheet(isPresented: $showingSaveViewSheet) {
-            let finalGroup = composedFilterGroup(includingTextQuery: query)
-            SaveViewSheet(
-                filter: finalGroup,
-                sort: sort,
-                viewAs: effectivePresentation,
-                todoLayout: todoLayout,
-                calendarLayout: calendarLayout
-            ) { title, pinForEverybody, pinForMe, showCount, showUnread, savedTodoLayout, savedCalendarLayout in
+            SaveViewNameSheet(
+                initialTitle: "",
+                englishSummary: englishSummary
+            ) { title, pinForEverybody, pinForMe, showCount, showUnread in
+                let finalGroup = composedFilterGroup(includingTextQuery: query)
                 var createdView: SavedView?
                 if pinForEverybody {
                     let view = SavedView(
@@ -381,9 +194,10 @@ struct WorkspaceSearchView: View {
                         isPinned: true,
                         filter: finalGroup,
                         sort: sort,
-                        viewAs: effectivePresentation,
-                        todoLayout: savedTodoLayout,
-                        calendarLayout: savedCalendarLayout,
+                        viewAs: viewAs,
+                        notesLayout: notesLayout,
+                        todoLayout: todoLayout,
+                        calendarLayout: calendarLayout,
                         showMatchingCount: showCount,
                         showUnreadIndicator: showUnread
                     )
@@ -403,9 +217,10 @@ struct WorkspaceSearchView: View {
                         isPinned: true,
                         filter: finalGroup,
                         sort: sort,
-                        viewAs: effectivePresentation,
-                        todoLayout: savedTodoLayout,
-                        calendarLayout: savedCalendarLayout,
+                        viewAs: viewAs,
+                        notesLayout: notesLayout,
+                        todoLayout: todoLayout,
+                        calendarLayout: calendarLayout,
                         showMatchingCount: showCount,
                         showUnreadIndicator: showUnread
                     )
@@ -418,10 +233,14 @@ struct WorkspaceSearchView: View {
             }
         }
         .onAppear {
+            absorbIncomingSelectedTags()
             if pendingFocus {
                 pendingFocus = false
                 isSearchFieldPresented = true
             }
+        }
+        .onChange(of: selectedTags) { _, _ in
+            absorbIncomingSelectedTags()
         }
         .onChange(of: pendingFocus) { _, shouldFocus in
             if shouldFocus {
@@ -431,21 +250,119 @@ struct WorkspaceSearchView: View {
         }
     }
 
+    private func absorbIncomingSelectedTags() {
+        guard !selectedTags.isEmpty else { return }
+        let incoming = selectedTags.sorted()
+        selectedTags.removeAll()
+        if let idx = filterGroup.children.firstIndex(where: {
+            if case .rule(let r) = $0, r.field == .tags, r.op == .inList { return true }
+            return false
+        }), case .rule(var existing) = filterGroup.children[idx] {
+            let merged = Set(existing.value.listValue).union(incoming).sorted()
+            existing.value = .stringList(merged)
+            filterGroup.children[idx] = .rule(existing)
+        } else {
+            filterGroup.children.append(.rule(FilterRule(field: .tags, op: .inList, value: .stringList(incoming))))
+        }
+    }
+
+    private func recordCurrentSearchIfMeaningful() {
+        let summary = englishSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !summary.isEmpty else { return }
+        let entry = RecentSearchEntry(
+            summary: summary,
+            query: query,
+            filter: filterGroup,
+            sort: sort,
+            viewAs: viewAs,
+            notesLayout: notesLayout,
+            todoLayout: todoLayout,
+            calendarLayout: calendarLayout
+        )
+        store.recordRecentSearch(entry)
+    }
+
     @ViewBuilder
-    private func resultsSection(evaluation: SavedViewEvaluationResult, sortedSelectedTags: [String]) -> some View {
-        Section {
-            if evaluation.matchingCount == 0 {
-                let tagPrefix = sortedSelectedTags.map { "#\($0)" }.joined(separator: " ")
-                let searchSummary = [tagPrefix, query]
-                    .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-                    .joined(separator: " ")
-                ContentUnavailableView.search(text: searchSummary)
-                    .listRowBackground(Color.clear)
-            } else {
-                switch effectivePresentation {
+    private var recentSearchesList: some View {
+        if store.recentSearches.isEmpty {
+            ContentUnavailableView {
+                Label("Search Household", systemImage: "magnifyingglass")
+            } description: {
+                Text("Type above or tap + Filter to narrow by tags, person, path, or dates.")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            List {
+                Section {
+                    ForEach(store.recentSearches) { item in
+                        Button {
+                            query = item.query
+                            filterGroup = item.filter
+                            sort = item.sort
+                            viewAs = item.viewAs
+                            notesLayout = item.notesLayout
+                            todoLayout = item.todoLayout
+                            calendarLayout = item.calendarLayout
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
+                                Text(item.summary)
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                                Spacer()
+                            }
+                            .frame(minHeight: 40)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                store.deleteRecentSearch(id: item.id)
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                        .accessibilityIdentifier("recent-search-\(item.id)")
+                    }
+                } header: {
+                    HStack {
+                        Text("Recent Searches")
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                        Spacer()
+                        Button("Clear") {
+                            store.clearRecentSearches()
+                        }
+                        .font(.footnote)
+                        .textCase(nil)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+        }
+    }
+
+    @ViewBuilder
+    private func activeResultsBody(evaluation: SavedViewEvaluationResult) -> some View {
+        if evaluation.matchingCount == 0 {
+            ContentUnavailableView.search(text: englishSummary.isEmpty ? query : englishSummary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if viewAs == .notes && notesLayout == .cards {
+            ScrollView {
+                NotesCardGridView(entries: evaluation.entries) { path in
+                    recordCurrentSearchIfMeaningful()
+                    onSelectPath(path)
+                }
+            }
+        } else {
+            List {
+                switch viewAs {
                 case .todos:
                     ForEach(evaluation.todoGroups) { group in
                         Button {
+                            recordCurrentSearchIfMeaningful()
                             onSelectPath(group.pagePath)
                         } label: {
                             HStack(spacing: 12) {
@@ -473,6 +390,7 @@ struct WorkspaceSearchView: View {
                 case .calendar:
                     ForEach(evaluation.calendarItems) { item in
                         Button {
+                            recordCurrentSearchIfMeaningful()
                             onSelectPath(item.pagePath)
                         } label: {
                             HStack(spacing: 10) {
@@ -494,6 +412,7 @@ struct WorkspaceSearchView: View {
                 case .notes, .contacts:
                     ForEach(evaluation.entries) { entry in
                         Button {
+                            recordCurrentSearchIfMeaningful()
                             onSelectPath(entry.path)
                         } label: {
                             WorkspaceEntryRow(entry: entry)
@@ -503,9 +422,7 @@ struct WorkspaceSearchView: View {
                     }
                 }
             }
-        } header: {
-            Text(evaluation.matchingCount == 0 ? "Results" : "Results (\(evaluation.matchingCount))")
-                .foregroundStyle(HighContrastTint.secondaryText)
+            .listStyle(.insetGrouped)
         }
     }
 }

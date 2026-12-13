@@ -1,185 +1,663 @@
 import SwiftUI
 
-/// Progressive Filter Sheet (Tier 2 faceted pickers + Tier 3 collapsed Advanced Rules recursive builder)
-/// and Save/Edit View sheet ("Pin for everybody" / "Pin for me").
-struct SavedViewFilterSheet: View {
+/// Identifies a single criterion being added or edited in `FilterCriterionPickerSheet`.
+struct FilterCriterionDraft: Identifiable, Equatable {
+    let id: String
+    let existingIndex: Int?
+    var rule: FilterRule
+
+    init(existingIndex: Int? = nil, rule: FilterRule) {
+        self.id = rule.id
+        self.existingIndex = existingIndex
+        self.rule = rule
+    }
+
+    static func new(for field: FilterField) -> FilterCriterionDraft {
+        let rule: FilterRule
+        switch field {
+        case .tags:
+            rule = FilterRule(field: .tags, op: .inList, value: .stringList([]))
+        case .assigned:
+            rule = FilterRule(field: .assigned, op: .inList, value: .stringList([]))
+        case .type:
+            rule = FilterRule(field: .type, op: .inList, value: .stringList([]))
+        case .status:
+            rule = FilterRule(field: .status, op: .inList, value: .stringList(["open"]))
+        case .path:
+            rule = FilterRule(field: .path, op: .startsWith, value: .string(""))
+        case .text:
+            rule = FilterRule(field: .text, op: .contains, value: .string(""))
+        case .due:
+            rule = FilterRule(field: .due, op: .equals, value: .date(.preset(.next7Days)))
+        case .createdAt:
+            rule = FilterRule(field: .createdAt, op: .equals, value: .date(.preset(.past7Days)))
+        case .updatedAt:
+            rule = FilterRule(field: .updatedAt, op: .equals, value: .date(.preset(.past7Days)))
+        case .date:
+            rule = FilterRule(field: .date, op: .equals, value: .date(.preset(.today)))
+        case .dateRange:
+            rule = FilterRule(field: .dateRange, op: .equals, value: .date(.preset(.next7Days)))
+        case .property(let key):
+            rule = FilterRule(field: .property(key), op: .equals, value: .string(""))
+        }
+        return FilterCriterionDraft(existingIndex: nil, rule: rule)
+    }
+}
+
+/// Live WYSIWYG filter bar: `[+]` add-filter menu + editable natural-language pills + inline `and`/`or` connector.
+struct ActiveFilterPillsBar: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
+    let onAddCriterion: (FilterField) -> Void
+    let onEditRule: (Int, FilterRule) -> Void
+
+    private var topLevelRules: [(index: Int, rule: FilterRule)] {
+        filter.children.enumerated().compactMap { idx, node in
+            if case .rule(let r) = node { return (idx, r) }
+            return nil
+        }
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Menu {
+                    Button {
+                        onAddCriterion(.tags)
+                    } label: {
+                        Label("Tags", systemImage: "number")
+                    }
+                    Button {
+                        onAddCriterion(.assigned)
+                    } label: {
+                        Label("Assigned to", systemImage: "person")
+                    }
+                    Button {
+                        onAddCriterion(.status)
+                    } label: {
+                        Label("Todo status", systemImage: "checkmark.circle")
+                    }
+                    Button {
+                        onAddCriterion(.type)
+                    } label: {
+                        Label("Type", systemImage: "doc.on.doc")
+                    }
+                    Button {
+                        onAddCriterion(.path)
+                    } label: {
+                        Label("Folder / Path", systemImage: "folder")
+                    }
+                    Divider()
+                    Button {
+                        onAddCriterion(.due)
+                    } label: {
+                        Label("Due date", systemImage: "calendar.badge.clock")
+                    }
+                    Button {
+                        onAddCriterion(.createdAt)
+                    } label: {
+                        Label("Created date", systemImage: "clock")
+                    }
+                    Button {
+                        onAddCriterion(.updatedAt)
+                    } label: {
+                        Label("Updated date", systemImage: "clock.arrow.circlepath")
+                    }
+                    Divider()
+                    Button {
+                        onAddCriterion(.text)
+                    } label: {
+                        Label("Contains text", systemImage: "text.magnifyingglass")
+                    }
+                } label: {
+                    Label("Filter", systemImage: "plus")
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                        .foregroundStyle(.primary)
+                }
+                .accessibilityLabel("Add filter")
+                .accessibilityIdentifier("add-filter-menu-button")
+
+                ForEach(Array(topLevelRules.enumerated()), id: \.element.rule.id) { position, entry in
+                    if position > 0 {
+                        Button {
+                            filter.match = (filter.match == .all) ? .any : .all
+                        } label: {
+                            Text(filter.match == .all ? "and" : "or")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.spitiAccent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                                .background(Color.spitiAccent.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Switch filter connector, currently \(filter.match == .all ? "and" : "or")")
+                        .accessibilityIdentifier("filter-connector-\(position)")
+                    }
+
+                    FilterCriterionPill(
+                        phrase: SavedViewRuleFormatter.englishPhrase(for: entry.rule, roster: store.roster),
+                        isNegated: entry.rule.op == .notEquals || entry.rule.op == .notInList,
+                        onTap: {
+                            onEditRule(entry.index, entry.rule)
+                        },
+                        onRemove: {
+                            if entry.index < filter.children.count {
+                                filter.children.remove(at: entry.index)
+                            }
+                        }
+                    )
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+    }
+}
+
+private struct FilterCriterionPill: View {
+    let phrase: String
+    let isNegated: Bool
+    let onTap: () -> Void
+    let onRemove: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: onTap) {
+                Text(phrase)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(isNegated ? Color.red : Color.spitiAccent)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onRemove) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle((isNegated ? Color.red : Color.spitiAccent).opacity(0.75))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove \(phrase)")
+        }
+        .padding(.leading, 11)
+        .padding(.trailing, 8)
+        .padding(.vertical, 6)
+        .background(
+            (isNegated ? Color.red : Color.spitiAccent).opacity(0.13),
+            in: Capsule()
+        )
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// Compact toolbar Sort (field menu + single up/down direction toggle) and View Display menu.
+struct ViewDisplayToolbarControls: View {
     @Binding var sort: SavedViewSort
     @Binding var viewAs: SavedViewPresentation
+    @Binding var notesLayout: NotesViewLayout
     @Binding var todoLayout: TodoViewLayout
     @Binding var calendarLayout: CalendarViewLayout
-    let onSaveAsView: (() -> Void)?
+    var showSidebarToggles: Bool = false
+    @Binding var showMatchingCount: Bool
+    @Binding var showUnreadIndicator: Bool
+
+    init(
+        sort: Binding<SavedViewSort>,
+        viewAs: Binding<SavedViewPresentation>,
+        notesLayout: Binding<NotesViewLayout>,
+        todoLayout: Binding<TodoViewLayout>,
+        calendarLayout: Binding<CalendarViewLayout>,
+        showSidebarToggles: Bool = false,
+        showMatchingCount: Binding<Bool> = .constant(true),
+        showUnreadIndicator: Binding<Bool> = .constant(false)
+    ) {
+        self._sort = sort
+        self._viewAs = viewAs
+        self._notesLayout = notesLayout
+        self._todoLayout = todoLayout
+        self._calendarLayout = calendarLayout
+        self.showSidebarToggles = showSidebarToggles
+        self._showMatchingCount = showMatchingCount
+        self._showUnreadIndicator = showUnreadIndicator
+    }
+
+    var body: some View {
+        // Simple sort direction toggle button (arrow up / arrow down)
+        Button {
+            sort.direction = (sort.direction == .descending) ? .ascending : .descending
+        } label: {
+            Label(
+                sort.direction == .descending ? "Sort Descending" : "Sort Ascending",
+                systemImage: sort.direction == .descending ? "arrow.down" : "arrow.up"
+            )
+        }
+        .accessibilityLabel(sort.direction == .descending ? "Sort descending, tap for ascending" : "Sort ascending, tap for descending")
+        .accessibilityIdentifier("view-sort-direction-button")
+
+        // View options menu: Sort field, View As, Layout, and optional sidebar indicators
+        Menu {
+            Menu("Sort by: \(sort.field.label)") {
+                ForEach(SavedViewSortField.allCases) { field in
+                    Button {
+                        sort.field = field
+                    } label: {
+                        if sort.field == field {
+                            Label(field.label, systemImage: "checkmark")
+                        } else {
+                            Text(field.label)
+                        }
+                    }
+                }
+            }
+
+            Menu("View as: \(viewAs.label)") {
+                ForEach(SavedViewPresentation.allCases) { mode in
+                    Button {
+                        viewAs = mode
+                    } label: {
+                        if viewAs == mode {
+                            Label(mode.label, systemImage: "checkmark")
+                        } else {
+                            Label(mode.label, systemImage: mode.defaultIcon)
+                        }
+                    }
+                }
+            }
+
+            switch viewAs {
+            case .notes:
+                Menu("Layout: \(notesLayout.label)") {
+                    ForEach(NotesViewLayout.allCases) { layout in
+                        Button {
+                            notesLayout = layout
+                        } label: {
+                            if notesLayout == layout {
+                                Label(layout.label, systemImage: "checkmark")
+                            } else {
+                                Label(layout.label, systemImage: layout.systemImage)
+                            }
+                        }
+                    }
+                }
+            case .todos:
+                Menu("Layout: \(todoLayout.label)") {
+                    ForEach(TodoViewLayout.allCases) { layout in
+                        Button {
+                            todoLayout = layout
+                        } label: {
+                            if todoLayout == layout {
+                                Label(layout.label, systemImage: "checkmark")
+                            } else {
+                                Label(layout.label, systemImage: layout.systemImage)
+                            }
+                        }
+                    }
+                }
+            case .calendar:
+                Menu("Layout: \(calendarLayout.label)") {
+                    ForEach(CalendarViewLayout.allCases) { layout in
+                        Button {
+                            calendarLayout = layout
+                        } label: {
+                            if calendarLayout == layout {
+                                Label(layout.label, systemImage: "checkmark")
+                            } else {
+                                Text(layout.label)
+                            }
+                        }
+                    }
+                }
+            case .contacts:
+                EmptyView()
+            }
+
+            if showSidebarToggles {
+                Divider()
+                Toggle("Show item count in sidebar", isOn: $showMatchingCount)
+                Toggle("Show unread dot in sidebar", isOn: $showUnreadIndicator)
+            }
+        } label: {
+            Label("View Options", systemImage: viewOptionsIcon)
+        }
+        .accessibilityIdentifier("view-options-menu-button")
+    }
+
+    private var viewOptionsIcon: String {
+        switch viewAs {
+        case .notes:
+            return notesLayout == .cards ? "square.grid.2x2" : "list.bullet"
+        case .todos:
+            return todoLayout.systemImage
+        case .calendar:
+            return "calendar"
+        case .contacts:
+            return "person.crop.circle"
+        }
+    }
+}
+
+/// Focused single-criterion picker sheet with checkboxes, fuzzy search (for tags/paths),
+/// deterministic tag coloring, negative ("Not") toggle, and live English preview.
+struct FilterCriterionPickerSheet: View {
+    @ObservedObject var store: WorkspaceStore
+    let draft: FilterCriterionDraft
+    let onCommit: (FilterRule) -> Void
+    let onRemove: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
-    @State private var showAdvancedRules: Bool
+    @State private var rule: FilterRule
+    @State private var isNegated: Bool
+    @State private var searchText = ""
+    @State private var selectedValues: Set<String>
+    @State private var singleText: String
+    @State private var selectedDatePreset: DateFilterPreset?
+    @State private var useRelativeDays: Bool
+    @State private var relativeDays: Int
+    @State private var dateComparisonOp: FilterOperator
 
     init(
         store: WorkspaceStore,
-        filter: Binding<FilterGroup>,
-        sort: Binding<SavedViewSort>,
-        viewAs: Binding<SavedViewPresentation>,
-        todoLayout: Binding<TodoViewLayout>,
-        calendarLayout: Binding<CalendarViewLayout>,
-        onSaveAsView: (() -> Void)? = nil
+        draft: FilterCriterionDraft,
+        onCommit: @escaping (FilterRule) -> Void,
+        onRemove: (() -> Void)? = nil
     ) {
         self.store = store
-        self._filter = filter
-        self._sort = sort
-        self._viewAs = viewAs
-        self._todoLayout = todoLayout
-        self._calendarLayout = calendarLayout
-        self.onSaveAsView = onSaveAsView
-        _showAdvancedRules = State(initialValue: filter.wrappedValue.hasNestedGroups)
+        self.draft = draft
+        self.onCommit = onCommit
+        self.onRemove = onRemove
+
+        let r = draft.rule
+        _rule = State(initialValue: r)
+        _isNegated = State(initialValue: r.op == .notEquals || r.op == .notInList)
+        _selectedValues = State(initialValue: Set(r.value.listValue))
+        _singleText = State(initialValue: r.value.stringValue)
+
+        if case .date(let d) = r.value {
+            switch d {
+            case .preset(let preset):
+                _selectedDatePreset = State(initialValue: preset)
+                _useRelativeDays = State(initialValue: false)
+                _relativeDays = State(initialValue: 0)
+                _dateComparisonOp = State(initialValue: .lessThanOrEqual)
+            case .relativeDays(let days):
+                _selectedDatePreset = State(initialValue: nil)
+                _useRelativeDays = State(initialValue: true)
+                _relativeDays = State(initialValue: days)
+                _dateComparisonOp = State(initialValue: r.op.requiresValue ? r.op : .lessThanOrEqual)
+            case .absolute:
+                _selectedDatePreset = State(initialValue: .today)
+                _useRelativeDays = State(initialValue: false)
+                _relativeDays = State(initialValue: 0)
+                _dateComparisonOp = State(initialValue: .lessThanOrEqual)
+            }
+        } else {
+            _selectedDatePreset = State(initialValue: .past7Days)
+            _useRelativeDays = State(initialValue: false)
+            _relativeDays = State(initialValue: -7)
+            _dateComparisonOp = State(initialValue: .lessThanOrEqual)
+        }
+    }
+
+    private var builtRule: FilterRule {
+        var next = rule
+        switch rule.field {
+        case .tags, .assigned, .type, .status:
+            next.op = isNegated ? .notInList : .inList
+            next.value = .stringList(selectedValues.sorted())
+        case .path:
+            next.op = isNegated ? .notEquals : .startsWith
+            next.value = .string(singleText.trimmingCharacters(in: .whitespacesAndNewlines))
+        case .text:
+            next.op = isNegated ? .notEquals : .contains
+            next.value = .string(singleText.trimmingCharacters(in: .whitespacesAndNewlines))
+        case .due, .date, .dateRange, .createdAt, .updatedAt:
+            if useRelativeDays {
+                next.op = dateComparisonOp
+                next.value = .date(.relativeDays(relativeDays))
+            } else if let preset = selectedDatePreset {
+                next.op = isNegated ? .notEquals : .equals
+                next.value = .date(.preset(preset))
+            }
+        case .property:
+            next.op = isNegated ? .notEquals : .equals
+            next.value = .string(singleText.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return next
+    }
+
+    private var canCommit: Bool {
+        switch rule.field {
+        case .tags, .assigned, .type, .status:
+            return !selectedValues.isEmpty
+        case .path, .text, .property:
+            return !singleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .due, .date, .dateRange, .createdAt, .updatedAt:
+            return useRelativeDays || selectedDatePreset != nil
+        }
+    }
+
+    private var englishPreview: String {
+        SavedViewRuleFormatter.englishPhrase(for: builtRule, roster: store.roster)
     }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("View & Sort") {
-                    Picker("View As", selection: $viewAs) {
-                        ForEach(SavedViewPresentation.allCases) { mode in
-                            Label(mode.label, systemImage: mode.defaultIcon).tag(mode)
-                        }
-                    }
-                    .accessibilityIdentifier("filter-view-as-picker")
-
-                    if viewAs == .todos {
-                        Picker("Todo Layout", selection: $todoLayout) {
-                            ForEach(TodoViewLayout.allCases) { layout in
-                                Label(layout.label, systemImage: layout.systemImage).tag(layout)
-                            }
-                        }
-                        .accessibilityIdentifier("filter-todo-layout-picker")
-                    } else if viewAs == .calendar {
-                        Picker("Calendar Layout", selection: $calendarLayout) {
-                            ForEach(CalendarViewLayout.allCases) { layout in
-                                Text(layout.label).tag(layout)
-                            }
-                        }
-                    }
-
-                    Picker("Sort By", selection: $sort.field) {
-                        ForEach(SavedViewSortField.allCases) { field in
-                            Text(field.label).tag(field)
-                        }
-                    }
-
-                    Picker("Direction", selection: $sort.direction) {
-                        Text("Descending").tag(SavedViewSortDirection.descending)
-                        Text("Ascending").tag(SavedViewSortDirection.ascending)
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                if !filter.hasNestedGroups {
-                    simpleFacetsSection
-                } else {
-                    Section {
-                        Text("This view uses nested All / Any rules. Edit them in Advanced Rules below.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
+            List {
+                // Live English preview + negative toggle
                 Section {
-                    DisclosureGroup(isExpanded: $showAdvancedRules) {
-                        AdvancedFilterGroupEditor(
-                            group: $filter,
-                            store: store,
-                            depth: 0,
-                            onDeleteGroup: nil
-                        )
-                    } label: {
-                        Label("Advanced Rules (All / Any)", systemImage: "line.3.horizontal.decrease.circle")
+                    HStack(spacing: 10) {
+                        Image(systemName: isNegated ? "minus.circle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(isNegated ? Color.red : Color.spitiAccent)
+                            .accessibilityHidden(true)
+                        Text(englishPreview)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(canCommit ? .primary : .secondary)
                     }
-                    .accessibilityIdentifier("filter-advanced-disclosure")
+                    .accessibilityIdentifier("criterion-english-preview")
+
+                    if !useRelativeDays {
+                        Toggle(negationToggleLabel, isOn: $isNegated)
+                            .tint(.red)
+                            .accessibilityIdentifier("criterion-negate-toggle")
+                    }
                 }
 
-                if !filter.isEmpty {
+                criterionBody
+
+                if let onRemove {
                     Section {
-                        Button("Clear All Filters", role: .destructive) {
-                            filter = FilterGroup()
+                        Button("Remove Filter", role: .destructive) {
+                            onRemove()
+                            dismiss()
                         }
-                        .accessibilityIdentifier("filter-clear-all-button")
+                        .accessibilityIdentifier("criterion-remove-button")
                     }
                 }
             }
-            .navigationTitle("Filters")
+            .listStyle(.insetGrouped)
+            .navigationTitle(rule.field.label)
             .navigationBarTitleDisplayMode(.inline)
+            .modifier(OptionalCriterionSearchModifier(
+                showsSearch: rule.field == .tags || rule.field == .path || rule.field == .assigned,
+                query: $searchText,
+                prompt: searchPrompt
+            ))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                        .accessibilityIdentifier("filter-done-button")
+                    Button("Cancel") { dismiss() }
                 }
-                if let onSaveAsView {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Save View") {
-                            dismiss()
-                            onSaveAsView()
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(draft.existingIndex == nil ? "Add" : "Apply") {
+                        onCommit(builtRule)
+                        dismiss()
+                    }
+                    .disabled(!canCommit)
+                    .fontWeight(.semibold)
+                    .accessibilityIdentifier("criterion-apply-button")
+                }
+            }
+        }
+    }
+
+    private var negationToggleLabel: String {
+        switch rule.field {
+        case .tags: return "Not tagged (exclude)"
+        case .assigned: return "Not assigned to (exclude)"
+        case .path: return "Not in path (exclude)"
+        case .text: return "Does not contain (exclude)"
+        default: return "Negate (NOT)"
+        }
+    }
+
+    private var searchPrompt: String {
+        switch rule.field {
+        case .tags: return "Search tags"
+        case .path: return "Search paths"
+        case .assigned: return "Search people"
+        default: return "Search"
+        }
+    }
+
+    @ViewBuilder
+    private var criterionBody: some View {
+        switch rule.field {
+        case .tags:
+            tagsPickerSection
+        case .assigned:
+            assignedPickerSection
+        case .type:
+            typePickerSection
+        case .status:
+            statusPickerSection
+        case .path:
+            pathPickerSection
+        case .text:
+            textPickerSection
+        case .due, .date, .dateRange, .createdAt, .updatedAt:
+            datePickerSection
+        case .property:
+            textPickerSection
+        }
+    }
+
+    // MARK: - Tags (deterministic coloring + fuzzy search + checkboxes)
+
+    private var filteredTags: [WorkspaceTagSummary] {
+        let all = store.index.allTags
+        let trimmed = searchText.trimmingCharacters(in: CharacterSet(charactersIn: "# \t\n")).lowercased()
+        guard !trimmed.isEmpty else { return all }
+        let typo = TypoQuery(trimmed)
+        return all.filter { summary in
+            summary.tag.localizedCaseInsensitiveContains(trimmed)
+                || (typo?.matches(summary.tag) ?? false)
+        }
+    }
+
+    private var tagsPickerSection: some View {
+        Section {
+            if filteredTags.isEmpty {
+                let typed = searchText.trimmingCharacters(in: CharacterSet(charactersIn: "# \t\n")).lowercased()
+                if !typed.isEmpty {
+                    Button {
+                        toggleValue(typed)
+                    } label: {
+                        HStack(spacing: 12) {
+                            checkboxIcon(selectedValues.contains(typed))
+                            Text("#\(typed)")
+                                .font(.body)
+                                .foregroundStyle(HashtagColor.color(for: typed))
+                            Spacer()
+                            Text("Custom")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
-                        .accessibilityIdentifier("filter-save-view-button")
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text("No tags found in this household yet.")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                ForEach(filteredTags) { summary in
+                    TagCheckboxRow(
+                        tagSummary: summary,
+                        isSelected: selectedValues.contains(summary.tag),
+                        accessibilityID: "criterion-tag-\(summary.tag)"
+                    ) {
+                        toggleValue(summary.tag)
                     }
                 }
             }
         }
     }
 
-    // MARK: - Tier 2 Simple Facets (projected directly into FilterGroup)
+    // MARK: - Assigned to (checkboxes + avatars)
 
-    @ViewBuilder
-    private var simpleFacetsSection: some View {
-        Section("Filters") {
-            Picker("Todo Status", selection: statusBinding) {
-                Text("Any").tag("")
-                Text("Open").tag("open")
-                Text("Done").tag("done")
-            }
-
-            NavigationLink {
-                AssignedMultiSelectPicker(
-                    roster: store.roster,
-                    selectedTokens: assignedBinding
+    private var assignedPickerSection: some View {
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let members = (store.roster?.members ?? []).filter { member in
+            trimmed.isEmpty || member.name.lowercased().contains(trimmed)
+        }
+        return Section {
+            if trimmed.isEmpty || "me".contains(trimmed) {
+                checkboxRow(
+                    title: "Me (dynamic)",
+                    token: SavedViewAssigneeToken.currentUser,
+                    leadingIcon: "person.fill"
                 )
-            } label: {
-                LabeledContent("Assigned", value: assignedSummary)
             }
-
-            NavigationLink {
-                PathPrefixPicker(
-                    paths: availablePathPrefixes,
-                    selectedPrefix: pathBinding
+            if trimmed.isEmpty || "unassigned".contains(trimmed) {
+                checkboxRow(
+                    title: "Unassigned",
+                    token: SavedViewAssigneeToken.unassigned,
+                    leadingIcon: "person.slash"
                 )
-            } label: {
-                LabeledContent("Path", value: pathBinding.wrappedValue.isEmpty ? "Anywhere" : pathBinding.wrappedValue)
             }
-
-            Picker("Due Date", selection: datePresetBinding(for: .due)) {
-                Text("Any").tag(DateFilterPreset?.none)
-                ForEach(DateFilterPreset.allCases) { preset in
-                    Text(preset.label).tag(Optional(preset))
+            ForEach(members) { member in
+                Button {
+                    toggleValue(member.id.uuidString)
+                } label: {
+                    HStack(spacing: 12) {
+                        checkboxIcon(selectedValues.contains(member.id.uuidString))
+                        ContactAvatarBadge(name: member.name, size: 26)
+                        Text(member.name)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                    }
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
                 }
-            }
-
-            Picker("Created", selection: datePresetBinding(for: .createdAt)) {
-                Text("Any").tag(DateFilterPreset?.none)
-                Text("Today").tag(Optional(DateFilterPreset.today))
-                Text("Past 7 Days").tag(Optional(DateFilterPreset.past7Days))
-            }
-
-            NavigationLink {
-                TagIncludeExcludePicker(
-                    allTags: store.index.allTags.map(\.tag),
-                    included: includedTagsBinding,
-                    excluded: excludedTagsBinding
-                )
-            } label: {
-                LabeledContent("Tags", value: tagsSummary)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("criterion-member-\(member.name)")
             }
         }
     }
 
-    private var availablePathPrefixes: [String] {
+    // MARK: - Type (checkboxes)
+
+    private var typePickerSection: some View {
+        Section {
+            checkboxRow(title: "Notes", token: "note", leadingIcon: "doc.text")
+            checkboxRow(title: "Todos", token: "todo", leadingIcon: "checklist")
+            checkboxRow(title: "Calendar", token: "calendar", leadingIcon: "calendar")
+            checkboxRow(title: "Contacts", token: "contact", leadingIcon: "person.crop.circle")
+        }
+    }
+
+    // MARK: - Todo Status (checkboxes)
+
+    private var statusPickerSection: some View {
+        Section {
+            checkboxRow(title: "Open", token: "open", leadingIcon: "circle")
+            checkboxRow(title: "Done", token: "done", leadingIcon: "checkmark.circle.fill")
+        }
+    }
+
+    // MARK: - Path prefix
+
+    private var availablePaths: [String] {
         var prefixes = Set<String>()
         for entry in store.index.entries {
             let dir = WorkspacePath.parentDirectory(of: entry.path)
@@ -196,585 +674,169 @@ struct SavedViewFilterSheet: View {
                 prefixes.insert("/\(stem)")
             }
         }
-        return prefixes.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        let sorted = prefixes.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return sorted }
+        return sorted.filter { $0.localizedCaseInsensitiveContains(trimmed) }
     }
 
-    private var statusBinding: Binding<String> {
-        Binding(
-            get: {
-                guard let rule = topLevelRule(field: .status) else { return "" }
-                if rule.op == .notEquals && rule.value.stringValue.lowercased() == "done" {
-                    return "open"
-                }
-                return rule.value.stringValue.lowercased()
-            },
-            set: { newValue in
-                if newValue.isEmpty {
-                    removeTopLevelRule(field: .status)
-                } else if newValue == "open" {
-                    setTopLevelRule(FilterRule(field: .status, op: .notEquals, value: .string("done")))
-                } else {
-                    setTopLevelRule(FilterRule(field: .status, op: .equals, value: .string(newValue)))
-                }
-            }
-        )
-    }
-
-    private var assignedBinding: Binding<Set<String>> {
-        Binding(
-            get: {
-                Set(topLevelRule(field: .assigned)?.value.listValue ?? [])
-            },
-            set: { newSet in
-                if newSet.isEmpty {
-                    removeTopLevelRule(field: .assigned)
-                } else {
-                    setTopLevelRule(FilterRule(field: .assigned, op: .inList, value: .stringList(newSet.sorted())))
-                }
-            }
-        )
-    }
-
-    private var assignedSummary: String {
-        let tokens = assignedBinding.wrappedValue
-        if tokens.isEmpty { return "Anyone" }
-        return tokens.sorted().map { token -> String in
-            if token == SavedViewAssigneeToken.currentUser { return "Me" }
-            if token == SavedViewAssigneeToken.unassigned { return "Unassigned" }
-            if let uuid = UUID(uuidString: token),
-               let member = store.roster?.members.first(where: { $0.id == uuid }) {
-                return member.name
-            }
-            return token
-        }.joined(separator: ", ")
-    }
-
-    private var pathBinding: Binding<String> {
-        Binding(
-            get: { topLevelRule(field: .path)?.value.stringValue ?? "" },
-            set: { newValue in
-                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.isEmpty {
-                    removeTopLevelRule(field: .path)
-                } else {
-                    setTopLevelRule(FilterRule(field: .path, op: .startsWith, value: .string(trimmed)))
-                }
-            }
-        )
-    }
-
-    private func datePresetBinding(for field: FilterField) -> Binding<DateFilterPreset?> {
-        Binding(
-            get: {
-                guard let rule = topLevelRule(field: field) else { return nil }
-                if case .date(.preset(let preset)) = rule.value { return preset }
-                return nil
-            },
-            set: { preset in
-                if let preset {
-                    setTopLevelRule(FilterRule(field: field, op: .equals, value: .date(.preset(preset))))
-                } else {
-                    removeTopLevelRule(field: field)
-                }
-            }
-        )
-    }
-
-    private var includedTagsBinding: Binding<Set<String>> {
-        Binding(
-            get: {
-                Set(topLevelRule(field: .tags, op: .inList)?.value.listValue ?? [])
-            },
-            set: { newSet in
-                if newSet.isEmpty {
-                    removeTopLevelRule(field: .tags, op: .inList)
-                } else {
-                    setTopLevelRule(FilterRule(field: .tags, op: .inList, value: .stringList(newSet.sorted())), matchingOp: .inList)
-                }
-            }
-        )
-    }
-
-    private var excludedTagsBinding: Binding<Set<String>> {
-        Binding(
-            get: {
-                Set(topLevelRule(field: .tags, op: .notInList)?.value.listValue ?? [])
-            },
-            set: { newSet in
-                if newSet.isEmpty {
-                    removeTopLevelRule(field: .tags, op: .notInList)
-                } else {
-                    setTopLevelRule(FilterRule(field: .tags, op: .notInList, value: .stringList(newSet.sorted())), matchingOp: .notInList)
-                }
-            }
-        )
-    }
-
-    private var tagsSummary: String {
-        let inc = includedTagsBinding.wrappedValue.sorted().map { "#\($0)" }
-        let exc = excludedTagsBinding.wrappedValue.sorted().map { "-#\($0)" }
-        let all = inc + exc
-        return all.isEmpty ? "Any" : all.joined(separator: ", ")
-    }
-
-    private func topLevelRule(field: FilterField, op: FilterOperator? = nil) -> FilterRule? {
-        for node in filter.children {
-            if case .rule(let r) = node, r.field == field {
-                if let op, r.op != op { continue }
-                return r
-            }
-        }
-        return nil
-    }
-
-    private func setTopLevelRule(_ rule: FilterRule, matchingOp: FilterOperator? = nil) {
-        if let idx = filter.children.firstIndex(where: {
-            if case .rule(let r) = $0, r.field == rule.field {
-                if let matchingOp { return r.op == matchingOp }
-                return true
-            }
-            return false
-        }) {
-            filter.children[idx] = .rule(rule)
-        } else {
-            filter.children.append(.rule(rule))
-        }
-    }
-
-    private func removeTopLevelRule(field: FilterField, op: FilterOperator? = nil) {
-        filter.children.removeAll { node in
-            if case .rule(let r) = node, r.field == field {
-                if let op { return r.op == op }
-                return true
-            }
-            return false
-        }
-    }
-}
-
-// MARK: - Tier 2 Supporting Pickers
-
-private struct AssignedMultiSelectPicker: View {
-    let roster: HouseholdRoster?
-    @Binding var selectedTokens: Set<String>
-
-    var body: some View {
-        List {
-            toggleRow(title: "Me (dynamic)", token: SavedViewAssigneeToken.currentUser)
-            toggleRow(title: "Unassigned", token: SavedViewAssigneeToken.unassigned)
-            if let members = roster?.members, !members.isEmpty {
-                Section("Household Members") {
-                    ForEach(members) { member in
-                        toggleRow(title: member.name, token: member.id.uuidString)
-                    }
-                }
-            }
-        }
-        .navigationTitle("Assigned")
-    }
-
-    private func toggleRow(title: String, token: String) -> some View {
-        Button {
-            if selectedTokens.contains(token) {
-                selectedTokens.remove(token)
-            } else {
-                selectedTokens.insert(token)
-            }
-        } label: {
-            HStack {
-                Text(title).foregroundStyle(.primary)
-                Spacer()
-                if selectedTokens.contains(token) {
-                    Image(systemName: "checkmark").foregroundStyle(Color.spitiAccent)
-                }
-            }
-        }
-    }
-}
-
-private struct PathPrefixPicker: View {
-    let paths: [String]
-    @Binding var selectedPrefix: String
-
-    var body: some View {
-        List {
-            Section {
-                TextField("/projects/move-to-platy-gialos", text: $selectedPrefix)
+    private var pathPickerSection: some View {
+        Group {
+            Section("Path Prefix") {
+                TextField("/projects/move-to-platy-gialos", text: $singleText)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                if !selectedPrefix.isEmpty {
-                    Button("Clear Path Filter", role: .destructive) {
-                        selectedPrefix = ""
-                    }
-                }
+                    .accessibilityIdentifier("criterion-path-textfield")
             }
-            if !paths.isEmpty {
-                Section("Existing Paths") {
-                    ForEach(paths, id: \.self) { path in
+            if !availablePaths.isEmpty {
+                Section("Folders & Notes") {
+                    ForEach(availablePaths, id: \.self) { path in
                         Button {
-                            selectedPrefix = path
+                            singleText = path
                         } label: {
                             HStack {
-                                Text(path).foregroundStyle(.primary)
+                                Image(systemName: "folder")
+                                    .foregroundStyle(.secondary)
+                                Text(path)
+                                    .foregroundStyle(.primary)
                                 Spacer()
-                                if selectedPrefix.caseInsensitiveCompare(path) == .orderedSame {
-                                    Image(systemName: "checkmark").foregroundStyle(Color.spitiAccent)
+                                if singleText.caseInsensitiveCompare(path) == .orderedSame {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(Color.spitiAccent)
                                 }
                             }
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
         }
-        .navigationTitle("Path Starts With")
-    }
-}
-
-private struct TagIncludeExcludePicker: View {
-    let allTags: [String]
-    @Binding var included: Set<String>
-    @Binding var excluded: Set<String>
-
-    var body: some View {
-        List {
-            if allTags.isEmpty {
-                Text("No tags found in this household yet.")
-                    .foregroundStyle(.secondary)
-            } else {
-                Section("Include Any Of") {
-                    ForEach(allTags, id: \.self) { tag in
-                        Button {
-                            if included.contains(tag) {
-                                included.remove(tag)
-                            } else {
-                                included.insert(tag)
-                                excluded.remove(tag)
-                            }
-                        } label: {
-                            HStack {
-                                Text("#\(tag)").foregroundStyle(.primary)
-                                Spacer()
-                                if included.contains(tag) {
-                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.spitiAccent)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Section("Exclude Any Of") {
-                    ForEach(allTags, id: \.self) { tag in
-                        Button {
-                            if excluded.contains(tag) {
-                                excluded.remove(tag)
-                            } else {
-                                excluded.insert(tag)
-                                included.remove(tag)
-                            }
-                        } label: {
-                            HStack {
-                                Text("#\(tag)").foregroundStyle(.primary)
-                                Spacer()
-                                if excluded.contains(tag) {
-                                    Image(systemName: "minus.circle.fill").foregroundStyle(.red)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .navigationTitle("Tags")
-    }
-}
-
-// MARK: - Tier 3 Recursive All / Any Rule Builder
-
-struct AdvancedFilterGroupEditor: View {
-    @Binding var group: FilterGroup
-    @ObservedObject var store: WorkspaceStore
-    let depth: Int
-    let onDeleteGroup: (() -> Void)?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(depth == 0 ? "Match" : "Nested group")
-                    .font(.subheadline.weight(.semibold))
-                Picker("Match", selection: $group.match) {
-                    Text("All (AND)").tag(FilterMatchMode.all)
-                    Text("Any (OR)").tag(FilterMatchMode.any)
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 200)
-
-                Spacer()
-
-                if let onDeleteGroup {
-                    Button(role: .destructive, action: onDeleteGroup) {
-                        Image(systemName: "trash")
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Remove group")
-                }
-            }
-
-            ForEach(group.children.indices, id: \.self) { index in
-                childView(at: index)
-            }
-
-            HStack(spacing: 12) {
-                Button {
-                    group.children.append(.rule(FilterRule(field: .tags, op: .inList, value: .stringList([]))))
-                } label: {
-                    Label("Add Rule", systemImage: "plus.circle")
-                        .font(.footnote.weight(.medium))
-                }
-                .buttonStyle(.borderless)
-                .accessibilityIdentifier("advanced-add-rule-\(depth)")
-
-                Button {
-                    let opposite: FilterMatchMode = group.match == .all ? .any : .all
-                    group.children.append(.group(FilterGroup(match: opposite, children: [
-                        .rule(FilterRule(field: .due, op: .lessThanOrEqual, value: .date(.relativeDays(7))))
-                    ])))
-                } label: {
-                    Label("Add Group", systemImage: "folder.badge.plus")
-                        .font(.footnote.weight(.medium))
-                }
-                .buttonStyle(.borderless)
-                .accessibilityIdentifier("advanced-add-group-\(depth)")
-            }
-            .padding(.top, 4)
-        }
-        .padding(.vertical, 6)
-        .padding(.leading, depth > 0 ? 10 : 0)
-        .overlay(alignment: .leading) {
-            if depth > 0 {
-                RoundedRectangle(cornerRadius: 1)
-                    .fill(Color.spitiAccent.opacity(0.45))
-                    .frame(width: 2)
-            }
-        }
     }
 
-    @ViewBuilder
-    private func childView(at index: Int) -> some View {
-        if index < group.children.count {
-            switch group.children[index] {
-            case .rule:
-                let ruleBinding = Binding<FilterRule>(
-                    get: {
-                        if index < group.children.count, case .rule(let r) = group.children[index] {
-                            return r
-                        }
-                        return FilterRule(field: .text, op: .contains, value: .string(""))
-                    },
-                    set: { newRule in
-                        if index < group.children.count {
-                            group.children[index] = .rule(newRule)
-                        }
-                    }
-                )
-                AdvancedFilterRuleRow(rule: ruleBinding) {
-                    if index < group.children.count {
-                        group.children.remove(at: index)
-                    }
-                }
-            case .group:
-                let subGroupBinding = Binding<FilterGroup>(
-                    get: {
-                        if index < group.children.count, case .group(let g) = group.children[index] {
-                            return g
-                        }
-                        return FilterGroup()
-                    },
-                    set: { newGroup in
-                        if index < group.children.count {
-                            group.children[index] = .group(newGroup)
-                        }
-                    }
-                )
-                AdvancedFilterGroupEditor(
-                    group: subGroupBinding,
-                    store: store,
-                    depth: depth + 1,
-                    onDeleteGroup: {
-                        if index < group.children.count {
-                            group.children.remove(at: index)
-                        }
-                    }
-                )
-            }
-        }
-    }
-}
+    // MARK: - Contains text
 
-private struct AdvancedFilterRuleRow: View {
-    @Binding var rule: FilterRule
-    let onDelete: () -> Void
-    @State private var rawTextInput: String
-
-    init(rule: Binding<FilterRule>, onDelete: @escaping () -> Void) {
-        self._rule = rule
-        self.onDelete = onDelete
-        self._rawTextInput = State(initialValue: rule.wrappedValue.value.stringValue)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Picker("Field", selection: fieldBinding) {
-                    ForEach(FilterField.standardFields, id: \.self) { field in
-                        Text(field.label).tag(field)
-                    }
-                }
-                .labelsHidden()
-
-                Picker("Operator", selection: $rule.op) {
-                    ForEach(rule.field.allowedOperators, id: \.self) { op in
-                        Text(op.label).tag(op)
-                    }
-                }
-                .labelsHidden()
-
-                Spacer()
-
-                Button(role: .destructive, action: onDelete) {
-                    Image(systemName: "minus.circle")
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Remove rule")
-            }
-
-            if rule.op.requiresValue {
-                valueEditor
-            }
-        }
-        .padding(8)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private var fieldBinding: Binding<FilterField> {
-        Binding(
-            get: { rule.field },
-            set: { nextField in
-                rule.field = nextField
-                if !nextField.allowedOperators.contains(rule.op) {
-                    rule.op = nextField.defaultOperator
-                }
-                if nextField.isDateField {
-                    rule.value = .date(.relativeDays(0))
-                    rawTextInput = ""
-                } else if nextField == .tags || nextField == .assigned {
-                    rule.value = .stringList([])
-                    rawTextInput = ""
-                } else {
-                    rule.value = .string("")
-                    rawTextInput = ""
-                }
-            }
-        )
-    }
-
-    @ViewBuilder
-    private var valueEditor: some View {
-        if rule.field.isDateField {
-            HStack(spacing: 8) {
-                Stepper(value: relativeDaysBinding, in: -365...365) {
-                    Text(dateLabel)
-                        .font(.footnote.monospacedDigit())
-                }
-            }
-        } else {
-            TextField(placeholderText, text: $rawTextInput)
-                .textFieldStyle(.roundedBorder)
-                .font(.footnote)
-                .textInputAutocapitalization(.never)
+    private var textPickerSection: some View {
+        Section("Match Text") {
+            TextField("Type words to match…", text: $singleText)
                 .autocorrectionDisabled()
-                .onChange(of: rawTextInput) { _, newText in
-                    if rule.field == .tags || rule.field == .assigned || rule.op == .inList || rule.op == .notInList {
-                        let parts = newText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                        rule.value = .stringList(parts)
-                    } else {
-                        rule.value = .string(newText)
+                .accessibilityIdentifier("criterion-text-textfield")
+        }
+    }
+
+    // MARK: - Dates
+
+    private var datePickerSection: some View {
+        Group {
+            Section("Quick Presets") {
+                ForEach(DateFilterPreset.allCases) { preset in
+                    Button {
+                        useRelativeDays = false
+                        selectedDatePreset = preset
+                    } label: {
+                        HStack {
+                            Text(preset.label)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if !useRelativeDays && selectedDatePreset == preset {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(Color.spitiAccent)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Section("Custom Relative Date") {
+                Toggle("Use relative days from today", isOn: $useRelativeDays)
+                if useRelativeDays {
+                    Picker("Comparison", selection: $dateComparisonOp) {
+                        Text("On or before").tag(FilterOperator.lessThanOrEqual)
+                        Text("Before").tag(FilterOperator.lessThan)
+                        Text("On or after").tag(FilterOperator.greaterThanOrEqual)
+                        Text("After").tag(FilterOperator.greaterThan)
+                        Text("On").tag(FilterOperator.equals)
+                    }
+                    Stepper(value: $relativeDays, in: -365...365) {
+                        Text(FilterDateValue.relativeDays(relativeDays).displayLabel)
+                            .monospacedDigit()
                     }
                 }
-        }
-    }
-
-    private var placeholderText: String {
-        switch rule.field {
-        case .tags: return "tag1, tag2"
-        case .assigned: return "current_user, unassigned"
-        case .path: return "/projects/move-to-platy-gialos"
-        case .type: return "todo, note, calendar, contact"
-        case .status: return "open, done"
-        default: return "value"
-        }
-    }
-
-    private var dateLabel: String {
-        if case .date(let d) = rule.value { return d.displayLabel }
-        return "Today"
-    }
-
-    private var relativeDaysBinding: Binding<Int> {
-        Binding(
-            get: {
-                if case .date(.relativeDays(let days)) = rule.value { return days }
-                return 0
-            },
-            set: { days in
-                rule.value = .date(.relativeDays(days))
             }
-        )
+        }
+    }
+
+    private func toggleValue(_ token: String) {
+        if selectedValues.contains(token) {
+            selectedValues.remove(token)
+        } else {
+            selectedValues.insert(token)
+        }
+    }
+
+    private func checkboxRow(title: String, token: String, leadingIcon: String) -> some View {
+        Button {
+            toggleValue(token)
+        } label: {
+            HStack(spacing: 12) {
+                checkboxIcon(selectedValues.contains(token))
+                Image(systemName: leadingIcon)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20)
+                Text(title)
+                    .foregroundStyle(.primary)
+                Spacer()
+            }
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("criterion-option-\(token)")
+    }
+
+    private func checkboxIcon(_ checked: Bool) -> some View {
+        Image(systemName: checked ? "checkmark.square.fill" : "square")
+            .font(.title3)
+            .foregroundStyle(checked ? Color.spitiAccent : Color(.tertiaryLabel))
     }
 }
 
-// MARK: - Save / Edit View Sheet ("Pin for everybody" / "Pin for me")
+private struct OptionalCriterionSearchModifier: ViewModifier {
+    let showsSearch: Bool
+    @Binding var query: String
+    let prompt: String
 
-struct SaveViewSheet: View {
-    let existingView: SavedView?
-    let filter: FilterGroup
-    let sort: SavedViewSort
-    let viewAs: SavedViewPresentation
-    let todoLayout: TodoViewLayout
-    let calendarLayout: CalendarViewLayout
-    let onSave: (_ title: String, _ pinForEverybody: Bool, _ pinForMe: Bool, _ showCount: Bool, _ showUnread: Bool, _ todoLayout: TodoViewLayout, _ calendarLayout: CalendarViewLayout) -> Void
+    func body(content: Content) -> some View {
+        if showsSearch {
+            content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
+        } else {
+            content
+        }
+    }
+}
+
+/// Minimal save sheet used ONLY when saving a brand-new search as a pinned View.
+struct SaveViewNameSheet: View {
+    let initialTitle: String
+    let englishSummary: String
+    let onSave: (_ title: String, _ pinForEverybody: Bool, _ pinForMe: Bool, _ showCount: Bool, _ showUnread: Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
-    @State private var pinForEverybody: Bool
-    @State private var pinForMe: Bool
-    @State private var showMatchingCount: Bool
-    @State private var showUnreadIndicator: Bool
-    @State private var selectedTodoLayout: TodoViewLayout
-    @State private var selectedCalendarLayout: CalendarViewLayout
+    @State private var pinForEverybody = true
+    @State private var pinForMe = false
+    @State private var showMatchingCount = true
+    @State private var showUnreadIndicator = false
 
     init(
-        existingView: SavedView? = nil,
-        filter: FilterGroup,
-        sort: SavedViewSort,
-        viewAs: SavedViewPresentation,
-        todoLayout: TodoViewLayout,
-        calendarLayout: CalendarViewLayout,
-        onSave: @escaping (_ title: String, _ pinForEverybody: Bool, _ pinForMe: Bool, _ showCount: Bool, _ showUnread: Bool, _ todoLayout: TodoViewLayout, _ calendarLayout: CalendarViewLayout) -> Void
+        initialTitle: String = "",
+        englishSummary: String = "",
+        onSave: @escaping (_ title: String, _ pinForEverybody: Bool, _ pinForMe: Bool, _ showCount: Bool, _ showUnread: Bool) -> Void
     ) {
-        self.existingView = existingView
-        self.filter = filter
-        self.sort = sort
-        self.viewAs = viewAs
-        self.todoLayout = todoLayout
-        self.calendarLayout = calendarLayout
+        self.initialTitle = initialTitle
+        self.englishSummary = englishSummary
         self.onSave = onSave
-        _title = State(initialValue: existingView?.title ?? "")
-        _pinForEverybody = State(initialValue: existingView.map { $0.scope == .household } ?? true)
-        _pinForMe = State(initialValue: existingView.map { $0.scope == .personal } ?? false)
-        _showMatchingCount = State(initialValue: existingView?.showMatchingCount ?? true)
-        _showUnreadIndicator = State(initialValue: existingView?.showUnreadIndicator ?? false)
-        _selectedTodoLayout = State(initialValue: existingView?.todoLayout ?? todoLayout)
-        _selectedCalendarLayout = State(initialValue: existingView?.calendarLayout ?? calendarLayout)
+        _title = State(initialValue: initialTitle)
     }
 
     private var canSave: Bool {
@@ -785,8 +847,13 @@ struct SaveViewSheet: View {
         NavigationStack {
             Form {
                 Section("View Name") {
-                    TextField("e.g. My Move Tasks", text: $title)
+                    TextField("e.g. Move Tasks", text: $title)
                         .accessibilityIdentifier("save-view-title-field")
+                    if !englishSummary.isEmpty {
+                        Text(englishSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 Section("Pin To Sidebar") {
@@ -797,33 +864,13 @@ struct SaveViewSheet: View {
                 }
 
                 Section("Sidebar Indicators") {
-                    Toggle("Show matching items count", isOn: $showMatchingCount)
+                    Toggle("Show item count", isOn: $showMatchingCount)
                         .accessibilityIdentifier("save-view-show-count")
-                    Toggle("Show unread items indicator", isOn: $showUnreadIndicator)
+                    Toggle("Show unread dot", isOn: $showUnreadIndicator)
                         .accessibilityIdentifier("save-view-show-unread")
                 }
-
-                if viewAs == .todos {
-                    Section("Todo Layout") {
-                        Picker("Layout", selection: $selectedTodoLayout) {
-                            ForEach(TodoViewLayout.allCases) { layout in
-                                Label(layout.label, systemImage: layout.systemImage).tag(layout)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                } else if viewAs == .calendar {
-                    Section("Calendar Layout") {
-                        Picker("Layout", selection: $selectedCalendarLayout) {
-                            ForEach(CalendarViewLayout.allCases) { layout in
-                                Text(layout.label).tag(layout)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                }
             }
-            .navigationTitle(existingView == nil ? "Save View" : "Edit View")
+            .navigationTitle("Save View")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -836,13 +883,12 @@ struct SaveViewSheet: View {
                             pinForEverybody,
                             pinForMe,
                             showMatchingCount,
-                            showUnreadIndicator,
-                            selectedTodoLayout,
-                            selectedCalendarLayout
+                            showUnreadIndicator
                         )
                         dismiss()
                     }
                     .disabled(!canSave)
+                    .fontWeight(.semibold)
                     .accessibilityIdentifier("save-view-confirm-button")
                 }
             }

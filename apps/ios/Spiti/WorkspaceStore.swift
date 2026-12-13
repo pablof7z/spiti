@@ -29,6 +29,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var sharedPathSettings: [String: SettingsNode] = [:]
     @Published private(set) var localSettings: LocalSettingsDocument = LocalSettingsDocument()
     @Published private(set) var personalSavedViews: [SavedView] = []
+    @Published private(set) var recentSearches: [RecentSearchEntry] = []
     @Published private(set) var pendingPaths: Set<String> = []
     @Published private(set) var unseenPaths: Set<String> = []
 
@@ -42,6 +43,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var folderUnavailable = false
     private let seenStore: SeenChangeStore
     private let personalViewsStore: PersonalViewsStore
+    private let recentSearchesStore: RecentSearchesStore
     private var latestNoteFingerprints: [String: SeenNoteFingerprint] = [:]
     private var visibleNoteStack: [(token: UUID, path: String)] = []
     private(set) var isAppActive: Bool = true
@@ -95,6 +97,9 @@ final class WorkspaceStore: ObservableObject {
         let resolvedPersonalViews = PersonalViewsStore(rootDirectory: directory)
         self.personalViewsStore = resolvedPersonalViews
         self.personalSavedViews = resolvedPersonalViews.views
+        let resolvedRecentSearches = RecentSearchesStore(rootDirectory: directory)
+        self.recentSearchesStore = resolvedRecentSearches
+        self.recentSearches = resolvedRecentSearches.entries
         self.folder = folder
         self.markdownFolderURL = markdownFolderURL
         self.cacheNamespace = cacheNamespace
@@ -1419,5 +1424,17 @@ final class WorkspaceStore: ObservableObject {
 
     func savePersonalSavedViews(_ views: [SavedView]) {
         personalSavedViews = personalViewsStore.setViews(views)
+    }
+
+    func recordRecentSearch(_ entry: RecentSearchEntry) {
+        recentSearches = recentSearchesStore.record(entry)
+    }
+
+    func deleteRecentSearch(id: String) {
+        recentSearches = recentSearchesStore.delete(id: id)
+    }
+
+    func clearRecentSearches() {
+        recentSearches = recentSearchesStore.clear()
     }
 }
