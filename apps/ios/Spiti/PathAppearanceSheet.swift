@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 
+/// Path Settings sheet opened from `... > Settings` or sidebar context menu `Settings`.
 struct PathAppearanceSheet: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
@@ -10,12 +11,28 @@ struct PathAppearanceSheet: View {
 
     var body: some View {
         NavigationStack {
-            PathAppearanceContentView(
-                store: store,
-                sync: sync,
-                target: target,
-                defaultScope: defaultScope
-            )
+            List {
+                Section {
+                    NavigationLink {
+                        PathAppearanceContentView(
+                            store: store,
+                            sync: sync,
+                            target: target,
+                            defaultScope: defaultScope
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 26)
+                            Text("Appearance")
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                    .accessibilityIdentifier("path-settings-appearance-row")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -36,7 +53,7 @@ struct PathAppearanceContentView: View {
     let target: SettingsPathTarget
     let defaultScope: SettingsWriteScope
 
-    @State private var scope: SettingsWriteScope
+    @State private var onlyForMe: Bool
     @State private var errorMessage: String?
 
     init(
@@ -49,10 +66,8 @@ struct PathAppearanceContentView: View {
         self.sync = sync
         self.target = target
         self.defaultScope = defaultScope
-        let initialScope: SettingsWriteScope = (defaultScope == .everyoneInGroup && !sync.isLinked && store.folder == nil)
-            ? .onlyForMe
-            : defaultScope
-        _scope = State(initialValue: initialScope)
+        let forcePersonal = (!sync.isLinked && store.folder == nil)
+        _onlyForMe = State(initialValue: forcePersonal || defaultScope == .onlyForMe)
     }
 
     private var canEditShared: Bool {
@@ -60,6 +75,10 @@ struct PathAppearanceContentView: View {
             return sync.canRenameGroup
         }
         return store.folder != nil
+    }
+
+    private var scope: SettingsWriteScope {
+        onlyForMe ? .onlyForMe : .everyoneInGroup
     }
 
     private var resolved: ResolvedFont {
@@ -75,37 +94,8 @@ struct PathAppearanceContentView: View {
         }
     }
 
-    private var inheritedFontForScope: FontSetting {
-        switch scope {
-        case .everyoneInGroup:
-            return resolved.inheritedForShared
-        case .onlyForMe:
-            return resolved.inheritedForPersonal
-        }
-    }
-
-    private var hasExplicitOverrideForScope: Bool {
-        switch scope {
-        case .everyoneInGroup:
-            return resolved.explicitShared != nil
-        case .onlyForMe:
-            return resolved.explicitPersonal != nil
-        }
-    }
-
     var body: some View {
         List {
-            Section {
-                Picker("Applies To", selection: $scope) {
-                    ForEach(SettingsWriteScope.allCases) { option in
-                        Text(option.title).tag(option)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .disabled(!canEditShared)
-                .accessibilityIdentifier("path-appearance-scope-picker")
-            }
-
             Section {
                 NavigationLink {
                     FontPickerView(selectedFont: selectedFontForScope) { font in
@@ -123,14 +113,10 @@ struct PathAppearanceContentView: View {
                 }
             }
 
-            if hasExplicitOverrideForScope {
+            if canEditShared {
                 Section {
-                    Button("Reset to \(inheritedFontForScope.displayName)") {
-                        applyFont(inheritedFontForScope)
-                    }
-                    .foregroundStyle(.primary)
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("path-appearance-reset-button")
+                    Toggle("Change only for me", isOn: $onlyForMe)
+                        .accessibilityIdentifier("path-appearance-scope-toggle")
                 }
             }
 

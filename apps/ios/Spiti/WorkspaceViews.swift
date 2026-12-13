@@ -1208,7 +1208,7 @@ struct WorkspaceDocumentScreen: View {
                                 .accessibilityIdentifier("note-changes")
                             }
                             Button { showsAppearance = true } label: {
-                                Label("Appearance…", systemImage: "textformat")
+                                Label("Settings", systemImage: "gearshape")
                             }
                             .accessibilityIdentifier("note-appearance-action")
                             if hasSavedDocument && !isLocked {

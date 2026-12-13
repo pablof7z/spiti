@@ -1696,7 +1696,7 @@ struct AppearanceSettingsView: View {
                                     },
                                     displayTitle: entry.scopePath == "/" ? (store.groupName ?? "Group") : entry.scopePath
                                 ),
-                                defaultScope: .onlyForMe
+                                defaultScope: .everyoneInGroup
                             )
                         } label: {
                             HStack(spacing: 12) {
