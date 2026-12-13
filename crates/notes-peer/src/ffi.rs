@@ -100,6 +100,15 @@ pub struct PeerRoster {
     pub members: Vec<PeerPerson>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PeerDevice {
+    pub endpoint: String,
+    pub device_id: Option<String>,
+    pub device_name: Option<String>,
+    pub device_class: Option<String>,
+    pub is_current_endpoint: bool,
+}
+
 #[derive(uniffi::Record)]
 pub struct PeerInviteInfo {
     pub group_id: String,
@@ -319,6 +328,82 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)?;
         self.peer.nudge_sync();
         Ok(())
+    }
+
+    pub fn set_device_metadata(
+        &self,
+        device_id: String,
+        device_name: String,
+        device_class: Option<String>,
+    ) -> Result<(), WorkspaceError> {
+        let uuid = Uuid::parse_str(&device_id).map_err(|_| WorkspaceError::Save)?;
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        let changed = self
+            .peer
+            .set_device_metadata(&mut store, uuid, &device_name, device_class.as_deref())
+            .map_err(|_| WorkspaceError::Save)?;
+        if changed {
+            self.peer.nudge_sync();
+        }
+        Ok(())
+    }
+
+    pub fn linked_devices(&self) -> Result<Vec<PeerDevice>, WorkspaceError> {
+        let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        collect_linked_devices(&store, self.peer.endpoint_id()).map_err(|_| WorkspaceError::Read)
+    }
+
+    pub fn remove_device(
+        &self,
+        device_id: Option<String>,
+        endpoint: Option<String>,
+    ) -> Result<bool, WorkspaceError> {
+        let parsed_id = device_id
+            .as_deref()
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(|_| WorkspaceError::Save)?;
+        let parsed_ep = endpoint
+            .as_deref()
+            .map(str::parse::<iroh::EndpointId>)
+            .transpose()
+            .map_err(|_| WorkspaceError::Save)?;
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        let removed = self
+            .peer
+            .remove_device(&mut store, parsed_id, parsed_ep)
+            .map_err(|_| WorkspaceError::Save)?;
+        if removed {
+            self.peer.nudge_sync();
+        }
+        Ok(removed)
+    }
+
+    pub fn enroll_paired(
+        &self,
+        secret_key: Vec<u8>,
+        people_snapshot: Vec<u8>,
+        device_id: String,
+        device_name: String,
+        device_class: Option<String>,
+        local_fixture: bool,
+    ) -> Result<(), WorkspaceError> {
+        let key_bytes: [u8; 32] = secret_key
+            .try_into()
+            .map_err(|_| WorkspaceError::InvalidInvite)?;
+        let parsed_id = Uuid::parse_str(&device_id).map_err(|_| WorkspaceError::Save)?;
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        self.peer
+            .enroll_paired(
+                &mut store,
+                key_bytes,
+                &people_snapshot,
+                parsed_id,
+                &device_name,
+                device_class.as_deref(),
+                local_fixture,
+            )
+            .map_err(|_| WorkspaceError::Save)
     }
 
     pub async fn enroll(&self, token: String, local_fixture: bool) -> Result<(), WorkspaceError> {
@@ -892,6 +977,107 @@ impl LocalNotes {
         }
         Ok(())
     }
+    pub(crate) fn issue_paired_bundle(
+        &self,
+        device_id: Uuid,
+        device_name: &str,
+        device_class: Option<&str>,
+        existing: &std::collections::BTreeSet<Uuid>,
+        is_active: bool,
+    ) -> Result<Option<(Option<Uuid>, Option<crate::pairing::PairedGroupBundle>)>> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("store unavailable"))?;
+        let result = crate::pairing::issue_paired_bundle_in_store(
+            &mut store,
+            self.peer.endpoint_id(),
+            device_id,
+            device_name,
+            device_class,
+            existing,
+            is_active,
+        )?;
+        if result.as_ref().is_some_and(|(_, bundle)| bundle.is_some()) {
+            self.peer.nudge_sync();
+        }
+        Ok(result)
+    }
+}
+
+fn collect_linked_devices(
+    store: &CheckpointStore,
+    own_endpoint: iroh::EndpointId,
+) -> Result<Vec<PeerDevice>> {
+    let Some(roster) = GroupMobile::people(store)? else {
+        return Ok(Vec::new());
+    };
+    let Some(current_person) = roster
+        .peers
+        .get(&own_endpoint)
+        .and_then(|peer| peer.person)
+    else {
+        return Ok(Vec::new());
+    };
+    let devices = roster
+        .peers
+        .values()
+        .filter(|peer| {
+            peer.person == Some(current_person) && roster.is_active_peer(&peer.endpoint)
+        })
+        .map(|peer| PeerDevice {
+            endpoint: peer.endpoint.to_string(),
+            device_id: peer.device_id.map(|id| id.to_string()),
+            device_name: peer.device_name.clone(),
+            device_class: peer.device_class.clone(),
+            is_current_endpoint: peer.endpoint == own_endpoint,
+        })
+        .collect();
+    Ok(devices)
+}
+
+fn endpoint_id_from_store(store: &CheckpointStore) -> Result<Option<iroh::EndpointId>> {
+    let Some(bytes) = store.setting("endpoint_key")? else {
+        return Ok(None);
+    };
+    let arr: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid endpoint key"))?;
+    Ok(Some(iroh::SecretKey::from_bytes(&arr).public()))
+}
+
+#[uniffi::export]
+pub fn linked_devices_at_state_path(state_path: String) -> Result<Vec<PeerDevice>, WorkspaceError> {
+    let store = CheckpointStore::open(Path::new(&state_path)).map_err(|_| WorkspaceError::Open)?;
+    let Some(own) = endpoint_id_from_store(&store).map_err(|_| WorkspaceError::Read)? else {
+        return Ok(Vec::new());
+    };
+    collect_linked_devices(&store, own).map_err(|_| WorkspaceError::Read)
+}
+
+#[uniffi::export]
+pub fn remove_device_at_state_path(
+    state_path: String,
+    device_id: Option<String>,
+    endpoint: Option<String>,
+) -> Result<bool, WorkspaceError> {
+    let parsed_id = device_id
+        .as_deref()
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|_| WorkspaceError::Save)?;
+    let parsed_ep = endpoint
+        .as_deref()
+        .map(str::parse::<iroh::EndpointId>)
+        .transpose()
+        .map_err(|_| WorkspaceError::Save)?;
+    let mut store =
+        CheckpointStore::open(Path::new(&state_path)).map_err(|_| WorkspaceError::Open)?;
+    let Some(own) = endpoint_id_from_store(&store).map_err(|_| WorkspaceError::Read)? else {
+        return Ok(false);
+    };
+    group::revoke_device_peers(&mut store, own, parsed_id, parsed_ep)
+        .map_err(|_| WorkspaceError::Save)
 }
 
 fn unix_timestamp_ms() -> i64 {

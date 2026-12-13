@@ -92,6 +92,15 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         #endif
     }
 
+    func stampDeviceMetadata(_ identity: DeviceIdentity) {
+        guard isLinked else { return }
+        try? store.notes.setDeviceMetadata(
+            deviceId: identity.deviceID.uuidString.lowercased(),
+            deviceName: identity.deviceName,
+            deviceClass: identity.deviceClass
+        )
+    }
+
     func createGroup(name: String, displayName: String) throws {
         let notes = store.notes
         try store.setDisplayName(displayName)
@@ -259,7 +268,8 @@ final class WorkspaceSyncCoordinator: ObservableObject {
 
     private func applyPresence(from notes: LocalNotes) {
         guard openPath != nil, reviewOverridePath == nil || reviewOverridePath != openPath else { return }
-        let peers = notes.collaborators()
+        let rawPeers = notes.collaborators()
+        let peers = store.roster?.deduplicatedPresence(rawPeers) ?? rawPeers
         guard collaborators != peers else { return }
         collaborators = peers
         updateLiveMarkers(from: peers)

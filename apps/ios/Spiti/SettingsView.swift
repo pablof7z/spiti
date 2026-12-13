@@ -23,10 +23,10 @@ enum AvatarInitials {
 enum SettingsDestination: Hashable {
     case profile
     case groups
+    case devices
     case storage // Mac Catalyst only
     // Reserved sibling cases for concurrent specs:
     // case appearance  // Spec 031-layered-appearance-settings
-    // case devices     // Spec 033-multi-device-identity
 }
 
 struct SettingsView: View {
@@ -40,6 +40,8 @@ struct SettingsView: View {
     let createGroup: (String, String) throws -> Void
     let joinGroup: (NotesInvite) async throws -> Void
     let leaveGroup: (JoinedGroupEntry) async throws -> Void
+    let pairingCoordinator: DevicePairingCoordinator
+    let acceptPairingLink: (DevicePairingLink) async throws -> Int
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dismiss) private var dismiss
@@ -119,6 +121,16 @@ struct SettingsView: View {
                             .padding(.vertical, 1)
                         }
                         .accessibilityIdentifier("settings-groups-row")
+
+                        NavigationLink(value: SettingsDestination.devices) {
+                            Label {
+                                Text("Devices")
+                                    .foregroundStyle(.primary)
+                            } icon: {
+                                SettingsIconBadge(systemImage: "laptopcomputer.and.iphone", color: .teal, size: 24)
+                            }
+                        }
+                        .accessibilityIdentifier("settings-devices-row")
                     }
 
                     if DevicePlatform.isMac {
@@ -174,6 +186,15 @@ struct SettingsView: View {
                 createGroup: createGroup,
                 joinGroup: joinGroup,
                 leaveGroup: leaveGroup
+            )
+        case .devices:
+            DevicesSettingsView(
+                store: store,
+                sync: sync,
+                joinedGroups: joinedGroups,
+                activeGroupLocation: activeGroupLocation,
+                pairingCoordinator: pairingCoordinator,
+                acceptPairingLink: acceptPairingLink
             )
         case .storage:
             StorageSettingsView(store: store, changeFolder: changeFolder)
@@ -237,6 +258,25 @@ struct SettingsView: View {
                             }
                         }
                         .accessibilityIdentifier("settings-groups-row")
+
+                        NavigationLink {
+                            DevicesSettingsView(
+                                store: store,
+                                sync: sync,
+                                joinedGroups: joinedGroups,
+                                activeGroupLocation: activeGroupLocation,
+                                pairingCoordinator: pairingCoordinator,
+                                acceptPairingLink: acceptPairingLink
+                            )
+                        } label: {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(systemImage: "laptopcomputer.and.iphone", color: .teal)
+                                Text("Devices")
+                                    .foregroundStyle(.primary)
+                                    .padding(.vertical, 2)
+                            }
+                        }
+                        .accessibilityIdentifier("settings-devices-row")
                     }
                 }
             }

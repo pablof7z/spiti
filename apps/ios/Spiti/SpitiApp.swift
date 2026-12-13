@@ -363,6 +363,10 @@ struct SpitiApp: App {
         #endif
     }
 
+    private var pairingCoordinator: DevicePairingCoordinator {
+        DevicePairingCoordinator(storageDirectory: storageDirectory)
+    }
+
     @ViewBuilder
     private var settingsWindowContent: some View {
         if case .ready(let sync) = loadState, !needsOnboarding(sync) {
@@ -378,7 +382,9 @@ struct SpitiApp: App {
                     try createGroup(name: name, displayName: displayName)
                 },
                 joinGroup: { invite in try await join(invite, from: sync) },
-                leaveGroup: { entry in try await leaveGroup(entry, current: sync) }
+                leaveGroup: { entry in try await leaveGroup(entry, current: sync) },
+                pairingCoordinator: pairingCoordinator,
+                acceptPairingLink: { link in try await acceptPairing(link, from: sync) }
             )
         } else {
             ContentUnavailableView("No Active Group", systemImage: "house")
@@ -419,6 +425,7 @@ struct SpitiApp: App {
                 changeFolder: changeFolder,
                 switchGroup: switchGroup(to:),
                 join: { invite in try await join(invite, from: sync) },
+                pair: { link in try await acceptPairing(link, from: sync) },
                 create: { name, displayName in
                     try createGroup(name: name, displayName: displayName)
                 },
@@ -438,7 +445,9 @@ struct SpitiApp: App {
                         try createGroup(name: name, displayName: displayName)
                     },
                     joinGroup: { invite in try await join(invite, from: sync) },
-                    leaveGroup: { entry in try await leaveGroup(entry, current: sync) }
+                    leaveGroup: { entry in try await leaveGroup(entry, current: sync) },
+                    pairingCoordinator: pairingCoordinator,
+                    acceptPairingLink: { link in try await acceptPairing(link, from: sync) }
                 )
             }
         case .failed:
@@ -1236,8 +1245,113 @@ struct SpitiApp: App {
             )
         }
         #endif
+        coordinator.stampDeviceMetadata(pairingCoordinator.localIdentity)
         loadState = .ready(coordinator)
         coordinator.setActive(phase == .active)
+    }
+
+    private func acceptPairing(
+        _ link: DevicePairingLink,
+        from current: WorkspaceSyncCoordinator
+    ) async throws -> Int {
+        if current.store.hasUnsavedDrafts {
+            throw GroupSwitchError.unsavedDraft
+        }
+        let localFixture: Bool = {
+            #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+            return ProcessInfo.processInfo.environment["SPITI_PEER_REVIEW"] == "1"
+            #else
+            return false
+            #endif
+        }()
+        let coordinatorHelper = pairingCoordinator
+        let existingIDs = groupRegistry.groups.map(\.groupID)
+        let transfer = try await coordinatorHelper.pairWithHost(
+            link: link,
+            existingGroupIDs: existingIDs,
+            localFixture: localFixture
+        )
+        guard !transfer.groups.isEmpty else {
+            return 0
+        }
+
+        var stagedDirectories: [URL] = []
+        struct StagedGroup {
+            let location: WorkspaceLocation
+            let store: WorkspaceStore
+            let coordinator: WorkspaceSyncCoordinator
+            let groupID: UUID
+            let groupName: String
+            let isActive: Bool
+        }
+        var staged: [StagedGroup] = []
+
+        do {
+            let identity = coordinatorHelper.localIdentity
+            for bundle in transfer.groups {
+                guard let groupID = UUID(uuidString: bundle.groupId) else {
+                    throw WorkspaceError.InvalidInvite
+                }
+                let location = WorkspaceLocation.workspace(UUID())
+                let directory = location.directory(in: storageDirectory)
+                stagedDirectories.append(directory)
+                let store = try WorkspaceStore(
+                    rootDirectory: directory,
+                    cacheNamespace: location.storageIdentifier,
+                    profileStore: profileStore
+                )
+                try store.notes.enrollPaired(
+                    secretKey: bundle.secretKey,
+                    peopleSnapshot: bundle.peopleSnapshot,
+                    deviceId: identity.deviceID.uuidString.lowercased(),
+                    deviceName: identity.deviceName,
+                    deviceClass: identity.deviceClass,
+                    localFixture: localFixture
+                )
+                try store.reload()
+                let coord = makeCoordinator(store: store, location: location)
+                staged.append(StagedGroup(
+                    location: location,
+                    store: store,
+                    coordinator: coord,
+                    groupID: groupID,
+                    groupName: store.groupName ?? bundle.groupName,
+                    isActive: bundle.isActive
+                ))
+            }
+
+            let trimmedName = transfer.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedName.isEmpty {
+                try? profileStore.saveDisplayName(trimmedName)
+            }
+            if let avatar = transfer.avatar {
+                try? profileStore.saveAvatarData(avatar)
+            }
+
+            var nextRegistry = groupRegistry
+            for item in staged {
+                nextRegistry.upsert(
+                    location: item.location,
+                    groupID: item.groupID,
+                    name: item.groupName,
+                    memberCount: item.store.roster?.choices.count ?? 1,
+                    activatedAt: Date()
+                )
+            }
+            try persistRegistry(nextRegistry)
+
+            if let target = staged.first(where: \.isActive) ?? staged.first {
+                await current.stopSharing()
+                attachMetadataObserver(to: target.store, location: target.location)
+                try activeWorkspace(target.coordinator, location: target.location)
+            }
+            return staged.count
+        } catch {
+            for dir in stagedDirectories {
+                try? FileManager.default.removeItem(at: dir)
+            }
+            throw error
+        }
     }
 
     private func switchGroup(to entry: JoinedGroupEntry) async throws {
@@ -1599,6 +1713,7 @@ private struct SpitiRoot: View {
     let changeFolder: (URL?) throws -> Void
     let switchGroup: (JoinedGroupEntry) async throws -> Void
     let join: (NotesInvite) async throws -> Void
+    let pair: (DevicePairingLink) async throws -> Int
     let create: (String, String) throws -> Void
     let openSettings: () -> Void
     @State private var joining = false
@@ -1722,6 +1837,10 @@ private struct SpitiRoot: View {
 
     private func handleExternalInviteURL(_ url: URL) {
         guard !joining else { return }
+        if sync.sharingEnabled, let pairingLink = DevicePairingLink(url: url) {
+            performPair(pairingLink)
+            return
+        }
         guard sync.sharingEnabled, let invite = NotesInvite(url: url) else {
             message = "This code or link isn’t a Spiti+ invite."
             return
@@ -1747,12 +1866,34 @@ private struct SpitiRoot: View {
     @discardableResult
     private func accept(_ url: URL) -> Bool {
         guard !joining else { return false }
+        if sync.sharingEnabled, let pairingLink = DevicePairingLink(url: url) {
+            performPair(pairingLink)
+            return true
+        }
         guard sync.sharingEnabled, let invite = NotesInvite(url: url) else {
             message = "This code or link isn’t a Spiti+ invite."
             return false
         }
         performJoin(invite)
         return true
+    }
+
+    private func performPair(_ link: DevicePairingLink) {
+        guard !joining else { return }
+        joining = true
+        Task {
+            defer { joining = false }
+            do {
+                let added = try await pair(link)
+                if added == 0 {
+                    message = "This device is already linked to all of those groups."
+                }
+            } catch let switchError as GroupSwitchError {
+                message = switchError.errorDescription
+            } catch {
+                message = "Couldn’t link with that device. Keep Add a Device open on your other device and try again."
+            }
+        }
     }
 
     private func performJoin(_ invite: NotesInvite) {

@@ -5,8 +5,14 @@ pub mod group;
 mod group_mobile;
 pub mod history;
 pub mod markdown;
+pub mod pairing;
 pub use ffi::{
-    LocalNotes, PeerInviteInfo, PeerNoteChange, PeerNoteWrite, WorkspaceError, inspect_invite,
+    LocalNotes, PeerDevice, PeerInviteInfo, PeerNoteChange, PeerNoteWrite, WorkspaceError,
+    inspect_invite, linked_devices_at_state_path, remove_device_at_state_path,
+};
+pub use pairing::{
+    DevicePairingHost, PairedGroupResult, PairingTransferResult, is_valid_pairing_token,
+    pair_with_device,
 };
 mod presence;
 pub mod session;

@@ -134,6 +134,7 @@ private struct InviteQRCode: View {
 }
 
 struct DirectQRScannerSheet: View {
+    var title: String = "Join a Group"
     let accept: (URL) -> Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -191,7 +192,7 @@ struct DirectQRScannerSheet: View {
                 }
             }
             .ignoresSafeArea(edges: .bottom)
-            .navigationTitle("Join a Group")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -224,7 +225,7 @@ struct DirectQRScannerSheet: View {
     }
 
     private func handleScanned(_ url: URL) -> Bool {
-        guard NotesInvite(url: url) != nil else { return false }
+        guard NotesInvite(url: url) != nil || DevicePairingLink(url: url) != nil else { return false }
         dismiss()
         _ = accept(url)
         return true
@@ -372,7 +373,7 @@ struct InviteWelcomeView: View {
     }
 
     private func handleScanned(_ url: URL) -> Bool {
-        guard NotesInvite(url: url) != nil else { return false }
+        guard NotesInvite(url: url) != nil || DevicePairingLink(url: url) != nil else { return false }
         scanning = false
         _ = accept(url)
         return true
