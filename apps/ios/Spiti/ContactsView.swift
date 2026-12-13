@@ -12,6 +12,7 @@ struct ContactsTabView: View {
     let customTitle: String?
     let overrideContacts: [WorkspaceEntrySummary]?
     let embeddedInSavedView: Bool
+    let editableTitle: Binding<String>?
     let onSelectContact: ((String) -> Void)?
     let onOpenSearch: (() -> Void)?
     let onEditView: (() -> Void)?
@@ -35,6 +36,7 @@ struct ContactsTabView: View {
         customTitle: String? = nil,
         overrideContacts: [WorkspaceEntrySummary]? = nil,
         embeddedInSavedView: Bool = false,
+        editableTitle: Binding<String>? = nil,
         onSelectContact: ((String) -> Void)? = nil,
         onOpenSearch: (() -> Void)? = nil,
         onEditView: (() -> Void)? = nil
@@ -50,6 +52,7 @@ struct ContactsTabView: View {
         self.customTitle = customTitle
         self.overrideContacts = overrideContacts
         self.embeddedInSavedView = embeddedInSavedView
+        self.editableTitle = editableTitle
         self.onSelectContact = onSelectContact
         self.onOpenSearch = onOpenSearch
         self.onEditView = onEditView
@@ -117,6 +120,11 @@ struct ContactsTabView: View {
                     }
                 } else {
                     List {
+                        if let editableTitle {
+                            SavedViewInlineTitleField(title: editableTitle)
+                                .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
+                                .listRowSeparator(.hidden)
+                        }
                         if !sortedSelectedTags.isEmpty {
                             Section {
                                 EmptyView()

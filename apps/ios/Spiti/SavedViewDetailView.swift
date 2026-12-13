@@ -93,9 +93,9 @@ struct SavedViewDetailView: View {
                     resultsContent(activeView: activeView, evaluation: evaluation)
                 }
             }
-                .navigationTitle($draftTitle)
-                .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .large : .inline)
-                .searchable(text: $inlineSearchQuery, placement: .automatic, prompt: "Search")
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $inlineSearchQuery, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search")
                 .toolbar {
                     if let onOpenTreeSheet {
                         ToolbarItem(placement: .topBarLeading) {
@@ -103,13 +103,6 @@ struct SavedViewDetailView: View {
                         }
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        if let onOpenSearch {
-                            Button(action: onOpenSearch) {
-                                Label("Search", systemImage: "magnifyingglass")
-                            }
-                            .accessibilityIdentifier("open-search-button")
-                        }
-
                         ViewDisplayToolbarControls(
                             sort: $draftSort,
                             viewAs: $draftViewAs,
@@ -196,7 +189,8 @@ struct SavedViewDetailView: View {
                 includeMatchedCompletedInSections: includesCompleted,
                 initialSortOption: Self.todoSortOption(for: activeView.sort),
                 todoLayout: activeView.todoLayout,
-                embeddedInSavedView: true
+                embeddedInSavedView: true,
+                editableTitle: $draftTitle
             )
         case .calendar:
             CalendarView(
@@ -209,7 +203,8 @@ struct SavedViewDetailView: View {
                 customTitle: activeView.title,
                 overrideItems: evaluation.calendarItems,
                 initialCalendarLayout: activeView.calendarLayout,
-                embeddedInSavedView: true
+                embeddedInSavedView: true,
+                editableTitle: $draftTitle
             )
         case .contacts:
             ContactsTabView(
@@ -223,17 +218,15 @@ struct SavedViewDetailView: View {
                 customTitle: activeView.title,
                 overrideContacts: evaluation.entries,
                 embeddedInSavedView: true,
+                editableTitle: $draftTitle,
                 onSelectContact: onOpenPage
             )
         case .notes:
             if evaluation.entries.isEmpty {
-                ContentUnavailableView {
-                    Label("No Matching Notes", systemImage: activeView.effectiveIcon)
-                } description: {
-                    Text("Adjust filters to see more notes.")
-                }
-            } else if activeView.notesLayout == .cards {
-                ScrollView {
+                List {
+                    SavedViewInlineTitleField(title: $draftTitle)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
+                        .listRowSeparator(.hidden)
                     if isShowingFilterPills && !draftFilter.isEmpty {
                         ActiveFilterPillsBar(
                             store: store,
@@ -241,24 +234,46 @@ struct SavedViewDetailView: View {
                             onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
                             onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
                         )
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
+                        .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 20))
+                        .listRowSeparator(.hidden)
+                    }
+                    ContentUnavailableView {
+                        Label("No Matching Notes", systemImage: activeView.effectiveIcon)
+                    }
+                    .listRowSeparator(.hidden)
+                }
+                .listStyle(.plain)
+            } else if activeView.notesLayout == .cards {
+                ScrollView {
+                    SavedViewInlineTitleField(title: $draftTitle)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 4)
+                    if isShowingFilterPills && !draftFilter.isEmpty {
+                        ActiveFilterPillsBar(
+                            store: store,
+                            filter: $draftFilter,
+                            onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
+                            onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
+                        )
+                        .padding(.horizontal, 20)
+                        .padding(.top, 4)
                     }
                     NotesCardGridView(entries: evaluation.entries, onSelectPath: onOpenPage)
                 }
             } else {
                 List {
+                    SavedViewInlineTitleField(title: $draftTitle)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
+                        .listRowSeparator(.hidden)
                     if isShowingFilterPills && !draftFilter.isEmpty {
-                        Section {
-                            ActiveFilterPillsBar(
-                                store: store,
-                                filter: $draftFilter,
-                                onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
-                                onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
-                            )
-                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                            .listRowSeparator(.hidden)
-                        }
+                        ActiveFilterPillsBar(
+                            store: store,
+                            filter: $draftFilter,
+                            onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
+                            onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
+                        )
+                        .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 20))
+                        .listRowSeparator(.hidden)
                     }
                     ForEach(evaluation.entries) { entry in
                         Button {
@@ -311,5 +326,19 @@ struct SavedViewDetailView: View {
         case .updatedAt, .createdAt:
             return sort.direction == .ascending ? .oldestFirst : .mostRecent
         }
+    }
+}
+
+/// Inline editable large title matching Spiti+ note titles: tap directly to rename with no dropdown caret.
+struct SavedViewInlineTitleField: View {
+    @Binding var title: String
+
+    var body: some View {
+        TextField("Title", text: $title)
+            .font(.largeTitle.bold())
+            .foregroundStyle(.primary)
+            .textFieldStyle(.plain)
+            .submitLabel(.done)
+            .accessibilityIdentifier("saved-view-title-field")
     }
 }

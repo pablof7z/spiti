@@ -15,6 +15,7 @@ struct TodosView: View {
     let includeMatchedCompletedInSections: Bool
     let todoLayout: TodoViewLayout
     let embeddedInSavedView: Bool
+    let editableTitle: Binding<String>?
     let onOpenSearch: (() -> Void)?
     let onEditView: (() -> Void)?
 
@@ -60,6 +61,7 @@ struct TodosView: View {
         initialSortOption: TodoSortOption? = nil,
         todoLayout: TodoViewLayout = .nested,
         embeddedInSavedView: Bool = false,
+        editableTitle: Binding<String>? = nil,
         onOpenSearch: (() -> Void)? = nil,
         onEditView: (() -> Void)? = nil
     ) {
@@ -76,6 +78,7 @@ struct TodosView: View {
         self.includeMatchedCompletedInSections = includeMatchedCompletedInSections
         self.todoLayout = todoLayout
         self.embeddedInSavedView = embeddedInSavedView
+        self.editableTitle = editableTitle
         self.onOpenSearch = onOpenSearch
         self.onEditView = onEditView
         _filter = State(initialValue: WorkspaceFilterState())
@@ -137,6 +140,11 @@ struct TodosView: View {
         )
 
         List {
+            if let editableTitle {
+                SavedViewInlineTitleField(title: editableTitle)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
+                    .listRowSeparator(.hidden)
+            }
             if store.folderUnavailable || sync.status == .approvalRequired {
                 Section {
                     Label(

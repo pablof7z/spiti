@@ -12,6 +12,7 @@ struct CalendarView: View {
     let customTitle: String?
     let overrideItems: [WorkspaceCalendarItem]?
     let embeddedInSavedView: Bool
+    let editableTitle: Binding<String>?
     let onOpenSearch: (() -> Void)?
     let onEditView: (() -> Void)?
 
@@ -37,6 +38,7 @@ struct CalendarView: View {
         overrideItems: [WorkspaceCalendarItem]? = nil,
         initialCalendarLayout: CalendarViewLayout? = nil,
         embeddedInSavedView: Bool = false,
+        editableTitle: Binding<String>? = nil,
         onOpenSearch: (() -> Void)? = nil,
         onEditView: (() -> Void)? = nil
     ) {
@@ -50,6 +52,7 @@ struct CalendarView: View {
         self.customTitle = customTitle
         self.overrideItems = overrideItems
         self.embeddedInSavedView = embeddedInSavedView
+        self.editableTitle = editableTitle
         self.onOpenSearch = onOpenSearch
         self.onEditView = onEditView
         let today = Calendar.current.startOfDay(for: Date())
@@ -123,7 +126,14 @@ struct CalendarView: View {
         )
         let showsPersonFilter = store.roster != nil || !snapshot.facets.mentionedMemberIDs.isEmpty
 
-        let baseContent = Group {
+        let baseContent = VStack(spacing: 0) {
+            if let editableTitle {
+                SavedViewInlineTitleField(title: editableTitle)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 4)
+                    .padding(.bottom, 6)
+            }
+            Group {
             if scopedTotalItemCount == 0 {
                 ContentUnavailableView {
                     Label("No Scheduled Items", systemImage: "calendar")
@@ -216,6 +226,7 @@ struct CalendarView: View {
                     now: now,
                     calendar: calendar
                 )
+            }
             }
         }
         Group {
