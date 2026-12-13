@@ -108,7 +108,12 @@ struct SavedViewDetailView: View {
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $inlineSearchQuery, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search")
+            .searchable(
+                text: $inlineSearchQuery,
+                placement: onOpenTreeSheet == nil ? .toolbar : .automatic,
+                prompt: "Search"
+            )
+            .searchToolbarBehavior(.minimize)
                 .toolbar {
                     if let onOpenTreeSheet {
                         ToolbarItem(placement: .topBarLeading) {

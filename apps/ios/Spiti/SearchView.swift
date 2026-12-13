@@ -677,14 +677,25 @@ private struct SearchTitleAndFieldModifier: ViewModifier {
                     prompt: "Notes, contacts, or #tags"
                 )
         } else {
+            #if targetEnvironment(macCatalyst)
             content
                 .navigationBarTitleDisplayMode(.inline)
                 .searchable(
                     text: $query,
                     isPresented: $isSearchFieldPresented,
-                    placement: .navigationBarDrawer(displayMode: .always),
+                    placement: .toolbar,
                     prompt: "Notes, contacts, or #tags"
                 )
+            #else
+            content
+                .navigationBarTitleDisplayMode(.inline)
+                .searchable(
+                    text: $query,
+                    isPresented: $isSearchFieldPresented,
+                    placement: .automatic,
+                    prompt: "Notes, contacts, or #tags"
+                )
+            #endif
         }
     }
 }
