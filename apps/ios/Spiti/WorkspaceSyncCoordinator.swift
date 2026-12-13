@@ -362,6 +362,10 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 }
             }
+            #if DEBUG && targetEnvironment(simulator)
+            let reviewPoll = self?.localFixture == true ? Task { await IdleRenderReview.pollSync(with: notes) } : nil
+            defer { reviewPoll?.cancel() }
+            #endif
             var revision: UInt64 = 0
             while !Task.isCancelled {
                 guard let self else { break }
@@ -400,9 +404,6 @@ final class WorkspaceSyncCoordinator: ObservableObject {
             handleApprovalRequired()
             return true
         case .synced:
-            #if DEBUG && targetEnvironment(simulator)
-            IdleRenderReview.record("sync-completed")
-            #endif
             updateDownload(from: snapshot)
             updateStatus(store.hasPendingChanges ? .waiting : .synced)
             return false

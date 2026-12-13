@@ -1,5 +1,6 @@
 #if DEBUG && targetEnvironment(simulator)
 import Foundation
+import NotesPeer
 import os
 
 enum IdleRenderReview {
@@ -10,6 +11,25 @@ enum IdleRenderReview {
     static func record(_ event: StaticString) {
         guard let log else { return }
         os_signpost(.event, log: log, name: event)
+    }
+
+    static func pollSync(with notes: LocalNotes) async {
+        guard log != nil else { return }
+        while !Task.isCancelled {
+            do {
+                try await Task.sleep(for: .seconds(2))
+                let snapshot = notes.syncSnapshot()
+                guard snapshot.phase == .synced, snapshot.connectedPeers > 0 else { continue }
+                try await notes.synchronize()
+                try Task.checkCancellation()
+                record("sync-completed")
+            } catch is CancellationError {
+                return
+            } catch {
+                // Only successful rounds count toward the idle window.
+                continue
+            }
+        }
     }
 }
 #endif
