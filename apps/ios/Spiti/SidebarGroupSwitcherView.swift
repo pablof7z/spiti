@@ -1,11 +1,17 @@
 import SwiftUI
 
 struct SidebarGroupSwitcherView: View {
+    enum Style {
+        case compactDrawer
+        case macHeader
+    }
+
     let groupTitle: String
     let rootIcon: String?
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     let hasUnreadRoot: Bool
+    var style: Style = .compactDrawer
     let accessibilityID: String
     let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
     let onOpenSettings: () -> Void
@@ -71,35 +77,69 @@ struct SidebarGroupSwitcherView: View {
         }
     }
 
+    @ViewBuilder
     private var switcherLabel: some View {
-        HStack(spacing: 8) {
-            if let rootIcon, !rootIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rootIcon) {
-                Text(rootIcon)
-                    .font(.headline)
+        switch style {
+        case .compactDrawer:
+            HStack(spacing: 8) {
+                if let rootIcon, !rootIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rootIcon) {
+                    Text(rootIcon)
+                        .font(.headline)
+                        .accessibilityHidden(true)
+                }
+                Text(groupTitle)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(Color(.label))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if hasUnreadRoot {
+                    Circle()
+                        .fill(Color.spitiAccent)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                }
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color(.secondaryLabel))
                     .accessibilityHidden(true)
             }
-            Text(groupTitle)
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(Color(.label))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if hasUnreadRoot {
-                Circle()
-                    .fill(Color.spitiAccent)
-                    .frame(width: 7, height: 7)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .contentShape(Capsule())
+
+        case .macHeader:
+            HStack(spacing: 6) {
+                if let rootIcon, !rootIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rootIcon) {
+                    Text(rootIcon)
+                        .font(.system(size: 16))
+                        .accessibilityHidden(true)
+                }
+                Text(groupTitle)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color(.label))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if hasUnreadRoot {
+                    Circle()
+                        .fill(Color.spitiAccent)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color(.secondaryLabel))
                     .accessibilityHidden(true)
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 6)
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color(.secondaryLabel))
-                .accessibilityHidden(true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .hoverEffect(.highlight)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .contentShape(Capsule())
     }
 
     @MainActor

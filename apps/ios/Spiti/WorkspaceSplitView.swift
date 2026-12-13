@@ -171,11 +171,65 @@ struct WorkspaceSplitView: View {
         return "Spiti+"
     }
 
+    #if targetEnvironment(macCatalyst)
+    private var profileDisplayName: String {
+        let local = store.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !local.isEmpty { return local }
+        let rosterName = store.roster?.currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return rosterName.isEmpty ? "Household Member" : rosterName
+    }
+
+    private var macProfileSettingsFooter: some View {
+        VStack(spacing: 0) {
+            Divider()
+                .opacity(0.45)
+
+            Button(action: onShowSettings) {
+                HStack(spacing: 10) {
+                    if let avatar = WorkspaceMedia.avatarImage(for: store.avatarData) {
+                        Image(uiImage: avatar)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 26, height: 26)
+                            .clipShape(Circle())
+                            .accessibilityHidden(true)
+                    } else {
+                        ContactAvatarBadge(name: profileDisplayName, size: 26)
+                    }
+
+                    Text(profileDisplayName)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color(.label))
+                        .lineLimit(1)
+
+                    Spacer(minLength: 8)
+
+                    Image(systemName: "gearshape")
+                        .font(.subheadline)
+                        .foregroundStyle(Color(.secondaryLabel))
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .hoverEffect(.highlight)
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .accessibilityLabel("Settings, \(profileDisplayName), \(resolvedGroupTitle)")
+            .accessibilityIdentifier("sidebar-settings-button")
+        }
+    }
+    #endif
+
     @ViewBuilder
     private func sidebar(tree: [WorkspaceSidebarNode]) -> some View {
         let rootIcon = store.index.iconsByPath[WorkspacePath.rootReadme.lowercased()]
+        let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootReadme.lowercased())
 
-        WorkspaceSidebarOutlineView(
+        let outline = WorkspaceSidebarOutlineView(
             tree: tree,
             savedViews: store.savedViewSidebarSummaries,
             pinnedItems: store.index.pinnedItems,
@@ -225,35 +279,80 @@ struct WorkspaceSplitView: View {
                 appearanceTarget = LayeredSettingsResolver.target(forNotePath: path, title: title)
             }
         )
+
+        #if targetEnvironment(macCatalyst)
+        VStack(spacing: 0) {
+            SidebarGroupSwitcherView(
+                groupTitle: resolvedGroupTitle,
+                rootIcon: rootIcon,
+                joinedGroups: joinedGroups,
+                activeGroupLocation: activeGroupLocation,
+                hasUnreadRoot: isRootUnseen,
+                style: .macHeader,
+                accessibilityID: "sidebar-group-switcher",
+                onSwitchGroup: onSwitchGroup,
+                onOpenSettings: onShowSettings
+            )
+            .padding(.horizontal, 8)
+            .padding(.top, 2)
+            .padding(.bottom, 4)
+
+            outline
+
+            macProfileSettingsFooter
+        }
         .ignoresSafeArea(edges: .bottom)
-        #if !targetEnvironment(macCatalyst)
-        .navigationTitle(resolvedGroupTitle)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarTitleMenu {
-            if !joinedGroups.isEmpty {
-                Picker("Groups", selection: toolbarGroupSelectionBinding) {
-                    ForEach(joinedGroups) { entry in
-                        Text(entry.name)
-                            .tag(Optional(entry.location))
-                    }
-                }
-            } else {
-                Text(resolvedGroupTitle)
-            }
-            Divider()
-            Button(action: onShowSettings) {
-                Label("Manage Groups…", systemImage: "gearshape")
-            }
-        }
-        #endif
+        .toolbar(removing: .sidebarToggle)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(action: onShowSettings) {
-                    Label("Settings", systemImage: "gearshape")
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    withAnimation {
+                        columnVisibility = .detailOnly
+                    }
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                .accessibilityIdentifier("sidebar-settings-button")
+                .buttonStyle(.plain)
+                .help("Hide Sidebar")
+                .accessibilityLabel("Hide Sidebar")
+                .accessibilityIdentifier("mac-sidebar-toggle")
             }
+            .sharedBackgroundVisibility(.hidden)
         }
+        #else
+        outline
+            .ignoresSafeArea(edges: .bottom)
+            .navigationTitle(resolvedGroupTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleMenu {
+                if !joinedGroups.isEmpty {
+                    Picker("Groups", selection: toolbarGroupSelectionBinding) {
+                        ForEach(joinedGroups) { entry in
+                            Text(entry.name)
+                                .tag(Optional(entry.location))
+                        }
+                    }
+                } else {
+                    Text(resolvedGroupTitle)
+                }
+                Divider()
+                Button(action: onShowSettings) {
+                    Label("Manage Groups…", systemImage: "gearshape")
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: onShowSettings) {
+                        Label("Settings", systemImage: "gearshape")
+                    }
+                    .accessibilityIdentifier("sidebar-settings-button")
+                }
+            }
+        #endif
     }
 
     #if targetEnvironment(macCatalyst)
@@ -402,6 +501,21 @@ struct WorkspaceSplitView: View {
     }
     #endif
 
+    private var detailHistoryToolbarModifier: DetailHistoryToolbarModifier {
+        DetailHistoryToolbarModifier(
+            showsSidebarToggle: columnVisibility == .detailOnly,
+            onShowSidebar: {
+                withAnimation {
+                    columnVisibility = .all
+                }
+            },
+            canGoBack: canGoBack,
+            canGoForward: canGoForward,
+            onGoBack: onGoBack,
+            onGoForward: onGoForward
+        )
+    }
+
     @ViewBuilder
     private var detailPane: some View {
         switch selection ?? .home {
@@ -420,12 +534,7 @@ struct WorkspaceSplitView: View {
                     onOpenTagSearch: { tag in onShowSearch(tag, false) }
                 )
                 .id(WorkspacePath.rootReadme)
-                .modifier(DetailHistoryToolbarModifier(
-                    canGoBack: canGoBack,
-                    canGoForward: canGoForward,
-                    onGoBack: onGoBack,
-                    onGoForward: onGoForward
-                ))
+                .modifier(detailHistoryToolbarModifier)
                 .navigationDestination(for: WorkspaceDestination.self) { destination in
                     detailDestinationRouter(for: destination)
                 }
@@ -442,12 +551,7 @@ struct WorkspaceSplitView: View {
                         agentNavPath.append(route)
                     }
                 )
-                .modifier(DetailHistoryToolbarModifier(
-                    canGoBack: canGoBack,
-                    canGoForward: canGoForward,
-                    onGoBack: onGoBack,
-                    onGoForward: onGoForward
-                ))
+                .modifier(detailHistoryToolbarModifier)
                 .navigationDestination(for: AgentSessionsView.AgentSessionRoute.self) { route in
                     AgentChatView(
                         agentStore: agentStore,
@@ -485,12 +589,7 @@ struct WorkspaceSplitView: View {
                     onOpenSearch: nil
                 )
                 .id(id)
-                .modifier(DetailHistoryToolbarModifier(
-                    canGoBack: canGoBack,
-                    canGoForward: canGoForward,
-                    onGoBack: onGoBack,
-                    onGoForward: onGoForward
-                ))
+                .modifier(detailHistoryToolbarModifier)
                 .navigationDestination(for: WorkspaceDestination.self) { destination in
                     detailDestinationRouter(for: destination)
                 }
@@ -510,12 +609,7 @@ struct WorkspaceSplitView: View {
                         onSelectHistoryTarget(.savedView(id: created.id))
                     }
                 )
-                .modifier(DetailHistoryToolbarModifier(
-                    canGoBack: canGoBack,
-                    canGoForward: canGoForward,
-                    onGoBack: onGoBack,
-                    onGoForward: onGoForward
-                ))
+                .modifier(detailHistoryToolbarModifier)
                 .navigationDestination(for: WorkspaceDestination.self) { destination in
                     detailDestinationRouter(for: destination)
                 }
@@ -536,12 +630,7 @@ struct WorkspaceSplitView: View {
                     onOpenTagSearch: { tag in onShowSearch(tag, false) }
                 )
                 .id(path)
-                .modifier(DetailHistoryToolbarModifier(
-                    canGoBack: canGoBack,
-                    canGoForward: canGoForward,
-                    onGoBack: onGoBack,
-                    onGoForward: onGoForward
-                ))
+                .modifier(detailHistoryToolbarModifier)
                 .navigationDestination(for: WorkspaceDestination.self) { destination in
                     detailDestinationRouter(for: destination)
                 }
@@ -567,12 +656,7 @@ struct WorkspaceSplitView: View {
                     }
                 )
                 .id("draft::\(directory)")
-                .modifier(DetailHistoryToolbarModifier(
-                    canGoBack: canGoBack,
-                    canGoForward: canGoForward,
-                    onGoBack: onGoBack,
-                    onGoForward: onGoForward
-                ))
+                .modifier(detailHistoryToolbarModifier)
                 .navigationDestination(for: WorkspaceDestination.self) { destination in
                     detailDestinationRouter(for: destination)
                 }
@@ -692,6 +776,8 @@ extension EnvironmentValues {
 #endif
 
 private struct DetailHistoryToolbarModifier: ViewModifier {
+    let showsSidebarToggle: Bool
+    let onShowSidebar: () -> Void
     let canGoBack: Bool
     let canGoForward: Bool
     let onGoBack: () -> Void
@@ -703,29 +789,47 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         #if targetEnvironment(macCatalyst)
-        content.toolbar {
-            if canGoBack || canGoForward {
-                ToolbarItemGroup(placement: .topBarLeading) {
-                    if canGoBack {
-                        Button(action: onGoBack) {
-                            Label("Back", systemImage: "chevron.backward")
+        content
+            .toolbar(removing: .sidebarToggle)
+            .toolbar {
+                if showsSidebarToggle {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: onShowSidebar) {
+                            Image(systemName: "sidebar.left")
+                                .font(.system(size: 15, weight: .regular))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 28, height: 28)
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
-                        .accessibilityIdentifier("mac-history-back")
+                        .buttonStyle(.plain)
+                        .help("Show Sidebar")
+                        .accessibilityLabel("Show Sidebar")
+                        .accessibilityIdentifier("mac-sidebar-toggle")
                     }
-
-                    if canGoForward {
-                        Button(action: onGoForward) {
-                            Label("Forward", systemImage: "chevron.forward")
+                    .sharedBackgroundVisibility(.hidden)
+                }
+                if canGoBack || canGoForward {
+                    ToolbarItemGroup(placement: .topBarLeading) {
+                        if canGoBack {
+                            Button(action: onGoBack) {
+                                Label("Back", systemImage: "chevron.backward")
+                            }
+                            .accessibilityIdentifier("mac-history-back")
                         }
-                        .accessibilityIdentifier("mac-history-forward")
+
+                        if canGoForward {
+                            Button(action: onGoForward) {
+                                Label("Forward", systemImage: "chevron.forward")
+                            }
+                            .accessibilityIdentifier("mac-history-forward")
+                        }
                     }
                 }
+                if let breadcrumbTitle {
+                    ToolbarItem(placement: .topBarLeading) { breadcrumbTitle }
+                        .sharedBackgroundVisibility(.hidden)
+                }
             }
-            if let breadcrumbTitle {
-                ToolbarItem(placement: .topBarLeading) { breadcrumbTitle }
-                    .sharedBackgroundVisibility(.hidden)
-            }
-        }
         #else
         content
         #endif
