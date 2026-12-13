@@ -579,9 +579,10 @@ enum MarkdownProseStyler {
 
     static func style(
         markdown: String,
-        accentColor: UIColor
+        accentColor: UIColor,
+        fontSetting: FontSetting = .default
     ) -> StyledResult {
-        let bodyFont = UIFont.preferredFont(forTextStyle: .body)
+        let bodyFont = AppearanceTypography.uiFont(for: fontSetting, textStyle: .body)
         let monoFont = UIFont.monospacedSystemFont(ofSize: max(12, bodyFont.pointSize - 1.5), weight: .regular)
         let baseParagraph = NSMutableParagraphStyle()
         baseParagraph.lineSpacing = 4
@@ -638,11 +639,11 @@ enum MarkdownProseStyler {
                 if let sr = heading.range, let range = clamped(mapper.nsRange(for: sr)) {
                     let font: UIFont
                     switch heading.level {
-                    case 1: font = UIFont.systemFont(ofSize: bodyFont.pointSize + 9, weight: .bold)
-                    case 2: font = UIFont.systemFont(ofSize: bodyFont.pointSize + 4, weight: .bold)
-                    case 3: font = UIFont.systemFont(ofSize: bodyFont.pointSize + 2, weight: .semibold)
-                    case 4: font = UIFont.systemFont(ofSize: bodyFont.pointSize + 1, weight: .semibold)
-                    default: font = UIFont.systemFont(ofSize: bodyFont.pointSize, weight: .semibold)
+                    case 1: font = AppearanceTypography.uiFont(for: fontSetting, pointSize: bodyFont.pointSize + 9, weight: .bold)
+                    case 2: font = AppearanceTypography.uiFont(for: fontSetting, pointSize: bodyFont.pointSize + 4, weight: .bold)
+                    case 3: font = AppearanceTypography.uiFont(for: fontSetting, pointSize: bodyFont.pointSize + 2, weight: .semibold)
+                    case 4: font = AppearanceTypography.uiFont(for: fontSetting, pointSize: bodyFont.pointSize + 1, weight: .semibold)
+                    default: font = AppearanceTypography.uiFont(for: fontSetting, pointSize: bodyFont.pointSize, weight: .semibold)
                     }
                     let para = NSMutableParagraphStyle()
                     para.lineSpacing = 4

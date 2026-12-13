@@ -204,9 +204,15 @@ final class FolderWatcher: @unchecked Sendable {
         if let enumerator = manager.enumerator(
             at: rootURL,
             includingPropertiesForKeys: Array(keys),
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            options: [.skipsPackageDescendants]
         ) {
             for case let item as URL in enumerator {
+                let name = item.lastPathComponent
+                let isSettingsFile = (name == ".settings.json")
+                if name.hasPrefix(".") && !isSettingsFile {
+                    enumerator.skipDescendants()
+                    continue
+                }
                 guard let values = try? item.resourceValues(forKeys: keys) else { continue }
                 if values.isSymbolicLink == true {
                     enumerator.skipDescendants()
@@ -214,6 +220,10 @@ final class FolderWatcher: @unchecked Sendable {
                 }
                 let path = item.standardizedFileURL.path
                 if values.isDirectory == true {
+                    if isSettingsFile {
+                        enumerator.skipDescendants()
+                        continue
+                    }
                     directories.append(path)
                     directorySet.insert(path)
                     entries[path] = EntrySignature(

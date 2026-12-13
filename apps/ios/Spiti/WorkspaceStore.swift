@@ -26,6 +26,8 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var groupID: UUID?
     @Published private(set) var groupName: String?
     @Published private(set) var autoHidePropertyKeys: [String] = WorkspaceStore.defaultAutoHidePropertyKeys
+    @Published private(set) var sharedPathSettings: [String: SettingsNode] = [:]
+    @Published private(set) var localSettings: LocalSettingsDocument = LocalSettingsDocument()
     @Published private(set) var pendingPaths: Set<String> = []
     @Published private(set) var unseenPaths: Set<String> = []
 
@@ -34,6 +36,7 @@ final class WorkspaceStore: ObservableObject {
     let markdownFolderURL: URL
     let cacheNamespace: String
     let profileStore: UserProfileStore
+    let localSettingsStore: LocalSettingsStore
     let quickOpenHistory: QuickOpenHistoryStore
     @Published private(set) var folderUnavailable = false
     private let seenStore: SeenChangeStore
@@ -83,6 +86,9 @@ final class WorkspaceStore: ObservableObject {
         let markdownFolderURL = folder?.url ?? directory.appendingPathComponent("notes", isDirectory: true)
         let resolvedProfileStore = profileStore ?? UserProfileStore(storageDirectory: directory)
         self.profileStore = resolvedProfileStore
+        let resolvedSettingsStore = LocalSettingsStore(storageDirectory: resolvedProfileStore.storageDirectory)
+        self.localSettingsStore = resolvedSettingsStore
+        self.localSettings = resolvedSettingsStore.load()
         self.seenStore = SeenChangeStore(rootDirectory: directory)
         self.folder = folder
         self.markdownFolderURL = markdownFolderURL
@@ -108,6 +114,58 @@ final class WorkspaceStore: ObservableObject {
 
     deinit {
         folderWatcher?.stop()
+    }
+
+    // MARK: - Layered Appearance Settings
+
+    var settingsGroupKey: String {
+        groupID?.uuidString ?? LocalSettingsDocument.localGroupKey
+    }
+
+    var appFontSetting: FontSetting {
+        localSettings.app.appearanceFont ?? .default
+    }
+
+    func resolvedFont(forNotePath notePath: String?) -> ResolvedFont {
+        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0) } ?? "/"
+        return resolvedFont(forScopePath: scope)
+    }
+
+    func resolvedFont(forScopePath scopePath: String) -> ResolvedFont {
+        LayeredSettingsResolver.resolveFont(
+            groupKey: settingsGroupKey,
+            path: scopePath,
+            local: localSettings,
+            shared: sharedPathSettings
+        )
+    }
+
+    func setAppFont(_ font: FontSetting) throws {
+        var next = localSettingsStore.load()
+        LayeredSettingsResolver.setAppFont(font, in: &next)
+        try localSettingsStore.save(next)
+        localSettings = next
+    }
+
+    func setPersonalPathFont(_ font: FontSetting, forScopePath scopePath: String) throws {
+        var next = localSettingsStore.load()
+        LayeredSettingsResolver.setPersonalPathFont(
+            font,
+            groupKey: settingsGroupKey,
+            path: scopePath,
+            local: &next,
+            shared: sharedPathSettings
+        )
+        try localSettingsStore.save(next)
+        localSettings = next
+    }
+
+    func prunePersonalSettings(forGroupID removedGroupID: UUID) {
+        var next = localSettingsStore.load()
+        let key = removedGroupID.uuidString
+        guard next.groupPaths.removeValue(forKey: key) != nil else { return }
+        try? localSettingsStore.save(next)
+        localSettings = next
     }
 
     func reload() throws {
@@ -149,6 +207,20 @@ final class WorkspaceStore: ObservableObject {
         if groupName != name { groupName = name }
         let hiddenProperties = (try? notes.autoHideProperties()) ?? Self.defaultAutoHidePropertyKeys
         if autoHidePropertyKeys != hiddenProperties { autoHidePropertyKeys = hiddenProperties }
+        let rawPathSettings = (try? notes.pathSettings()) ?? [:]
+        var decodedPathSettings: [String: SettingsNode] = [:]
+        for (path, json) in rawPathSettings {
+            if let node = SettingsNode.fromJSON(json), !node.isEmpty {
+                decodedPathSettings[path] = node
+            }
+        }
+        if sharedPathSettings != decodedPathSettings {
+            sharedPathSettings = decodedPathSettings
+        }
+        let latestLocal = localSettingsStore.load()
+        if localSettings != latestLocal {
+            localSettings = latestLocal
+        }
         let changed = (previous != files)
         updateFiles(files, modifiedAt: dates)
         if changed {

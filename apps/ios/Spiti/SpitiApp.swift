@@ -1375,16 +1375,15 @@ struct SpitiApp: App {
         }
     }
 
-    private func cleanupRemovedGroup(groupID: UUID) {
-        // Extension hook for per-group local cleanup (e.g. Spec 031 personal path overrides).
-        _ = groupID
+    private func cleanupRemovedGroup(groupID: UUID, store: WorkspaceStore) {
+        store.prunePersonalSettings(forGroupID: groupID)
     }
 
     private func leaveGroup(_ entry: JoinedGroupEntry, current: WorkspaceSyncCoordinator) async throws {
         if entry.location == activeLocation {
             let hadFallback = groupRegistry.fallbackEntry(excluding: activeLocation) != nil
             try await unlink(current)
-            cleanupRemovedGroup(groupID: entry.groupID)
+            cleanupRemovedGroup(groupID: entry.groupID, store: current.store)
             if !hadFallback {
                 closeSettings()
             }
@@ -1394,11 +1393,12 @@ struct SpitiApp: App {
         nextRegistry.remove(location: entry.location)
         try persistRegistry(nextRegistry)
         setBookmark(nil, for: entry.location)
-        cleanupRemovedGroup(groupID: entry.groupID)
+        cleanupRemovedGroup(groupID: entry.groupID, store: current.store)
     }
 
     private func unlink(_ current: WorkspaceSyncCoordinator) async throws {
         let unlinkingLocation = activeLocation
+        let unlinkingGroupID = current.store.groupID ?? groupRegistry.entry(forLocation: unlinkingLocation)?.groupID
         let backupID = UUID()
         let backupLocation = WorkspaceLocation.workspace(backupID)
         let backupStore = try WorkspaceStore(
@@ -1411,6 +1411,9 @@ struct SpitiApp: App {
             try current.store.copyNotesForOfflineUse(to: backupStore)
             var nextRegistry = groupRegistry
             nextRegistry.remove(location: unlinkingLocation)
+            if let unlinkingGroupID {
+                current.store.prunePersonalSettings(forGroupID: unlinkingGroupID)
+            }
 
             if let fallback = nextRegistry.fallbackEntry(excluding: unlinkingLocation) {
                 let fallbackDir = fallback.location.directory(in: storageDirectory)

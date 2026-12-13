@@ -47,6 +47,7 @@ struct WorkspaceSplitView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var expandedNodeIDs: Set<String> = []
     @State private var pendingDeletePaths: [String] = []
+    @State private var appearanceTarget: SettingsPathTarget?
     @State private var deleteErrorMessage: String?
     @State private var agentNavPath: [AgentSessionsView.AgentSessionRoute] = []
 
@@ -100,6 +101,19 @@ struct WorkspaceSplitView: View {
         } message: {
             Text("Linked notes will stay in the workspace.")
         }
+        .sheet(isPresented: Binding(
+            get: { appearanceTarget != nil },
+            set: { if !$0 { appearanceTarget = nil } }
+        )) {
+            if let target = appearanceTarget {
+                PathAppearanceSheet(
+                    store: store,
+                    sync: sync,
+                    target: target,
+                    defaultScope: .everyoneInGroup
+                )
+            }
+        }
         .alert("Couldn’t delete notes", isPresented: Binding(
             get: { deleteErrorMessage != nil },
             set: { if !$0 { deleteErrorMessage = nil } }
@@ -145,6 +159,9 @@ struct WorkspaceSplitView: View {
             },
             onMarkSeen: { paths in
                 store.markNotesSeen(paths: paths)
+            },
+            onOpenAppearance: { path, title in
+                appearanceTarget = LayeredSettingsResolver.target(forNotePath: path, title: title)
             }
         )
         .ignoresSafeArea(edges: .bottom)

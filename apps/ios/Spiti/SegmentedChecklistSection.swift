@@ -8,6 +8,7 @@ struct SegmentedChecklistSection: View {
     let store: WorkspaceStore
     let parentPath: String
     let accent: Color
+    var fontSetting: FontSetting = .default
     let allowsChecklistEditing: Bool
     let allowsDocumentEditing: Bool
     let focusedItemID: UUID?
@@ -58,6 +59,7 @@ struct SegmentedChecklistSection: View {
                     rosterMembers: store.roster?.members ?? [],
                     preview: preview,
                     accent: accent,
+                    fontSetting: fontSetting,
                     allowsChecklistEditing: allowsChecklistEditing,
                     allowsDocumentEditing: allowsDocumentEditing,
                     isFocused: isFocused,
@@ -205,6 +207,7 @@ private struct SegmentedChecklistRow: View {
     let rosterMembers: [HouseholdMember]
     let preview: String?
     let accent: Color
+    var fontSetting: FontSetting = .default
     let allowsChecklistEditing: Bool
     let allowsDocumentEditing: Bool
     let isFocused: Bool
@@ -279,6 +282,7 @@ private struct SegmentedChecklistRow: View {
                         isChecked: item.isChecked,
                         isEditable: allowsChecklistEditing,
                         allowsDocumentEditing: allowsDocumentEditing,
+                        fontSetting: fontSetting,
                         focusToken: focusToken,
                         onBeginEditing: onFocus,
                         onReturn: onReturnKey,
@@ -296,7 +300,7 @@ private struct SegmentedChecklistRow: View {
 
                     if let preview, !isFocused {
                         Text(preview)
-                            .font(.subheadline)
+                            .font(AppearanceTypography.swiftUIFont(for: fontSetting, textStyle: .subheadline))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -621,6 +625,7 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
     let isChecked: Bool
     let isEditable: Bool
     let allowsDocumentEditing: Bool
+    var fontSetting: FontSetting = .default
     let focusToken: Int
     let onBeginEditing: () -> Void
     let onReturn: () -> Void
@@ -641,7 +646,7 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
         let tf = BackspaceAwareUITextField()
         tf.delegate = context.coordinator
         tf.placeholder = placeholder
-        tf.font = .preferredFont(forTextStyle: .body)
+        tf.font = AppearanceTypography.uiFont(for: fontSetting, textStyle: .body)
         tf.adjustsFontForContentSizeCategory = true
         tf.returnKeyType = .next
         tf.borderStyle = .none
@@ -715,7 +720,7 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
     }
 
     private func applyStyle(to tf: UITextField) {
-        let font = UIFont.preferredFont(forTextStyle: .body)
+        let font = AppearanceTypography.uiFont(for: fontSetting, textStyle: .body)
         var attrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: isChecked ? UIColor.secondaryLabel : UIColor.label
@@ -851,7 +856,7 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
             parent.text = current
             guard textField.markedTextRange == nil else { return }
             let sel = textField.selectedTextRange
-            let font = UIFont.preferredFont(forTextStyle: .body)
+            let font = AppearanceTypography.uiFont(for: parent.fontSetting, textStyle: .body)
             var attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
                 .foregroundColor: parent.isChecked ? UIColor.secondaryLabel : UIColor.label
