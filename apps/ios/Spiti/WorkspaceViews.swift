@@ -923,6 +923,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var showsProperties = false
     @State private var showsIconEditor = false
     @State private var showsChanges = false
+    @State private var showsAppearance = false
     @State private var confirmsDelete = false
     @State private var noteActionIssue: String?
     @State private var lockToggleTrigger = 0
@@ -1224,6 +1225,10 @@ struct WorkspaceDocumentScreen: View {
                                 }
                                 .accessibilityIdentifier("note-changes")
                             }
+                            Button { showsAppearance = true } label: {
+                                Label("Appearance…", systemImage: "textformat")
+                            }
+                            .accessibilityIdentifier("note-appearance-action")
                             if hasSavedDocument && !isLocked {
                                 Divider()
                                 Button(role: .destructive) { confirmsDelete = true } label: {
@@ -1262,6 +1267,16 @@ struct WorkspaceDocumentScreen: View {
                 ) { restored in
                     try store.restoreVersion(of: activePath, markdown: restored)
                 }
+            }
+        }
+        .sheet(isPresented: $showsAppearance) {
+            if let activePath {
+                PathAppearanceSheet(
+                    store: store,
+                    sync: sync,
+                    target: LayeredSettingsResolver.target(forNotePath: activePath, title: titleText),
+                    defaultScope: .everyoneInGroup
+                )
             }
         }
         .confirmationDialog("Delete this note?", isPresented: $confirmsDelete, titleVisibility: .visible) {
@@ -1404,6 +1419,7 @@ struct WorkspaceDocumentScreen: View {
             propertiesSource: document.propertiesSource,
             workspacePropertyKeys: (!isDraft && showsProperties && (!isLocked || isContact)) ? store.index.allPropertyKeys : [],
             autoHiddenPropertyKeys: store.autoHidePropertyKeys,
+            fontSetting: store.resolvedFont(forNotePath: activePath).value,
             roster: store.roster,
             isContact: isContact,
             pageIcon: document.icon,

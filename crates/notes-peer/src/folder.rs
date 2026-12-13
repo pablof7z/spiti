@@ -11,8 +11,11 @@ use crate::{
     checkpoint::{CheckpointStore, FileProjection, RoomCheckpoint, RoomStore},
     group::{PEOPLE_ROOM, People, PeopleFile},
     markdown::{MarkdownRoot, ProjectionOutcome},
-    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog},
-    workspace_path::{AssetPath, WorkspacePath},
+    workspace::{
+        ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
+        apply_settings_json, merge_settings_json, read_settings_json,
+    },
+    workspace_path::{AssetPath, SettingsPath, WorkspacePath},
 };
 
 pub struct FolderProjection<'a> {
@@ -129,6 +132,7 @@ impl<'a> FolderProjection<'a> {
             }
         }
         changed |= self.reconcile_assets()?;
+        changed |= self.reconcile_settings()?;
         Ok(changed)
     }
 
@@ -468,6 +472,322 @@ impl<'a> FolderProjection<'a> {
             expected_version: Vec::new(),
             pending: false,
         };
+        self.store.save_with_projection(&[], Some(&job))
+    }
+
+    /// Reconciles per-directory `.settings.json` files between disk and `SETTINGS_ROOM`.
+    pub fn reconcile_settings(&mut self) -> Result<bool> {
+        let mut changed = false;
+        let mut catalog_doc = self.store.load(SETTINGS_ROOM)?;
+        let catalog = SettingsCatalog::load(&catalog_doc.document)?;
+        let active_claims = catalog.claims();
+
+        // 1. Remove tombstoned `.settings.json` files on disk if unmodified.
+        for entry in catalog.tombstoned_entries() {
+            let room = format!("settings/{}", entry.document);
+            let Some(mut job) = self.store.projection(&room)? else {
+                continue;
+            };
+            let Some(expected_hex) = job.expected.as_deref() else {
+                continue;
+            };
+            let key = entry.path.comparison_key();
+            let active_owns_disk = active_claims.get(&key).is_some_and(|claims| {
+                claims.iter().any(|active| {
+                    self.store
+                        .projection(&format!("settings/{}", active.document))
+                        .ok()
+                        .flatten()
+                        .and_then(|j| j.expected)
+                        .is_some()
+                })
+            });
+            if active_owns_disk {
+                job.expected = None;
+                job.pending = false;
+                self.store.save_with_projection(&[], Some(&job))?;
+                continue;
+            }
+            let expected = blake3::Hash::from_hex(expected_hex)?;
+            match self.files.remove_settings_if_unmodified(&entry.path, expected) {
+                Ok(true) => {
+                    job.expected = None;
+                    job.pending = false;
+                    self.store.save_with_projection(&[], Some(&job))?;
+                    changed = true;
+                }
+                Ok(false) => {
+                    if active_claims.contains_key(&key) {
+                        job.expected = None;
+                        job.pending = false;
+                        self.store.save_with_projection(&[], Some(&job))?;
+                    }
+                }
+                Err(_) => {
+                    eprintln!("Deferred tombstoned settings cleanup");
+                }
+            }
+        }
+
+        // 2. Deterministically deduplicate concurrent active claims by merging
+        // losing rooms' keys into `min(uuid)` BEFORE tombstoning losing entries.
+        for group in active_claims.values() {
+            if group.len() <= 1 {
+                continue;
+            }
+            let Some(winner_id) = group.iter().map(|entry| entry.document).min() else {
+                continue;
+            };
+            let winner_room = format!("settings/{winner_id}");
+            if !self.store.contains(&winner_room)? {
+                continue;
+            }
+            let winner_doc = self.store.load(&winner_room)?;
+            let mut merged_any = false;
+            for entry in group {
+                if entry.document == winner_id {
+                    continue;
+                }
+                let loser_room = format!("settings/{}", entry.document);
+                if !self.store.contains(&loser_room)? {
+                    // Wait until losing room is downloaded so we never drop disjoint keys.
+                    continue;
+                }
+                let loser_doc = self.store.load(&loser_room)?;
+                merged_any |= merge_settings_json(&winner_doc.document, &loser_doc.document)?;
+                let current_catalog = SettingsCatalog::load(&catalog_doc.document)?;
+                current_catalog.tombstone(&catalog_doc.document, entry.document)?;
+                let cleared = self.store.projection(&loser_room)?.map(|mut job| {
+                    job.expected = None;
+                    job.pending = false;
+                    job
+                });
+                let saves: Vec<(&str, &RoomCheckpoint)> = if merged_any {
+                    vec![
+                        (winner_room.as_str(), &winner_doc),
+                        (SETTINGS_ROOM, &catalog_doc),
+                    ]
+                } else {
+                    vec![(SETTINGS_ROOM, &catalog_doc)]
+                };
+                self.store.save_with_projection(&saves, cleared.as_ref())?;
+                merged_any = false;
+                changed = true;
+            }
+        }
+
+        // 3. Reconcile disk `.settings.json` files with live `SETTINGS_ROOM` entries.
+        catalog_doc = self.store.load(SETTINGS_ROOM)?;
+        let catalog = SettingsCatalog::load(&catalog_doc.document)?;
+        let disk_paths = self.files.list_settings()?;
+        let mut disk_keys = BTreeSet::new();
+        for path in &disk_paths {
+            if let Ok(parsed) = SettingsPath::parse(path) {
+                disk_keys.insert(parsed.comparison_key());
+            }
+        }
+        let mut paths = disk_paths;
+        for entry in catalog.entries() {
+            if !disk_keys.contains(&entry.path.comparison_key()) {
+                paths.insert(entry.path.as_str().to_owned());
+            }
+        }
+
+        for raw_path in paths {
+            let Ok(path) = SettingsPath::parse(&raw_path) else {
+                continue;
+            };
+            let key = path.comparison_key();
+            let active_entry = SettingsCatalog::load(&self.store.load(SETTINGS_ROOM)?.document)?
+                .entries()
+                .filter(|entry| entry.path.comparison_key() == key)
+                .min_by_key(|entry| entry.document);
+            let disk_text = self.files.read_settings(&path)?;
+
+            match (active_entry, disk_text) {
+                (None, Some(text)) => {
+                    let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&text) else {
+                        continue;
+                    };
+                    if map.is_empty() {
+                        continue;
+                    }
+                    let id = Uuid::new_v4();
+                    let room = format!("settings/{id}");
+                    let cat_doc = self.store.load(SETTINGS_ROOM)?;
+                    let cat = SettingsCatalog::load(&cat_doc.document)?;
+                    cat.insert(&cat_doc.document, id, &path)?;
+                    let checkpoint = self.store.load(&room)?;
+                    apply_settings_json(&checkpoint.document, &map)?;
+                    let job = FileProjection {
+                        room: room.clone(),
+                        path: path.as_str().to_owned(),
+                        job: Uuid::new_v4(),
+                        expected: Some(blake3::hash(text.as_bytes()).to_hex().to_string()),
+                        expected_version: Vec::new(),
+                        pending: false,
+                    };
+                    self.store.save_with_projection(
+                        &[(room.as_str(), &checkpoint), (SETTINGS_ROOM, &cat_doc)],
+                        Some(&job),
+                    )?;
+                    changed = true;
+                }
+                (Some(entry), None) => {
+                    let room = format!("settings/{}", entry.document);
+                    let projection = self.store.projection(&room)?;
+                    if projection
+                        .as_ref()
+                        .and_then(|job| job.expected.as_deref())
+                        .is_some()
+                    {
+                        // Previously projected to disk, now deleted externally -> tombstone.
+                        let cat_doc = self.store.load(SETTINGS_ROOM)?;
+                        let cat = SettingsCatalog::load(&cat_doc.document)?;
+                        cat.tombstone(&cat_doc.document, entry.document)?;
+                        let cleared = projection.map(|mut job| {
+                            job.expected = None;
+                            job.pending = false;
+                            job
+                        });
+                        self.store.save_with_projection(
+                            &[(SETTINGS_ROOM, &cat_doc)],
+                            cleared.as_ref(),
+                        )?;
+                        changed = true;
+                    } else if self.store.contains(&room)? {
+                        // Synced from peer, not yet projected to disk -> write `.settings.json`.
+                        let checkpoint = self.store.load(&room)?;
+                        let map = read_settings_json(&checkpoint.document)?;
+                        if map.is_empty() {
+                            continue;
+                        }
+                        let formatted = serde_json::to_string_pretty(&serde_json::Value::Object(map))?;
+                        self.project_settings_room(&room, &entry.path, &formatted)?;
+                        changed = true;
+                    }
+                }
+                (Some(entry), Some(text)) => {
+                    let room = format!("settings/{}", entry.document);
+                    let projection = self.store.projection(&room)?;
+                    let expected_hex = projection.as_ref().and_then(|j| j.expected.as_deref());
+                    let disk_hex = blake3::hash(text.as_bytes()).to_hex().to_string();
+                    if expected_hex != Some(disk_hex.as_str()) {
+                        // External edit on disk -> import valid JSON object into CRDT room.
+                        let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&text) else {
+                            continue;
+                        };
+                        if map.is_empty() {
+                            let cat_doc = self.store.load(SETTINGS_ROOM)?;
+                            let cat = SettingsCatalog::load(&cat_doc.document)?;
+                            cat.tombstone(&cat_doc.document, entry.document)?;
+                            let cleared = projection.map(|mut job| {
+                                job.expected = None;
+                                job.pending = false;
+                                job
+                            });
+                            self.store.save_with_projection(
+                                &[(SETTINGS_ROOM, &cat_doc)],
+                                cleared.as_ref(),
+                            )?;
+                            changed = true;
+                        } else {
+                            let checkpoint = self.store.load(&room)?;
+                            apply_settings_json(&checkpoint.document, &map)?;
+                            let job = FileProjection {
+                                room: room.clone(),
+                                path: entry.path.as_str().to_owned(),
+                                job: projection.map(|j| j.job).unwrap_or_else(Uuid::new_v4),
+                                expected: Some(disk_hex),
+                                expected_version: Vec::new(),
+                                pending: false,
+                            };
+                            self.store
+                                .save_with_projection(&[(room.as_str(), &checkpoint)], Some(&job))?;
+                            changed = true;
+                        }
+                    } else if self.store.contains(&room)? {
+                        // Disk unchanged since last projection -> project if CRDT content changed.
+                        let checkpoint = self.store.load(&room)?;
+                        let map = read_settings_json(&checkpoint.document)?;
+                        if map.is_empty() {
+                            continue;
+                        }
+                        let formatted = serde_json::to_string_pretty(&serde_json::Value::Object(map))?;
+                        let crdt_hex = blake3::hash(formatted.as_bytes()).to_hex().to_string();
+                        if crdt_hex != disk_hex {
+                            self.project_settings_room(&room, &entry.path, &formatted)?;
+                            changed = true;
+                        }
+                    }
+                }
+                (None, None) => {}
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Projects an in-app `.settings.json` write immediately to disk and updates its projection.
+    pub fn project_settings_room(
+        &mut self,
+        room: &str,
+        path: &SettingsPath,
+        text: &str,
+    ) -> Result<()> {
+        let previous = self.store.projection(room)?;
+        let expected_hash = previous
+            .as_ref()
+            .and_then(|j| j.expected.as_deref())
+            .and_then(|hex| blake3::Hash::from_hex(hex).ok());
+        let job_id = previous.map(|j| j.job).unwrap_or_else(Uuid::new_v4);
+        let outcome = self.files.project_settings(job_id, path, expected_hash, text)?;
+        let final_job_id = match outcome {
+            ProjectionOutcome::Complete => job_id,
+            ProjectionOutcome::ExternalEdit | ProjectionOutcome::DisplacedExternalEdit { .. } => {
+                let current_hash = self
+                    .files
+                    .read_settings(path)?
+                    .map(|existing| blake3::hash(existing.as_bytes()));
+                let retry_id = Uuid::new_v4();
+                ensure!(
+                    matches!(
+                        self.files
+                            .project_settings(retry_id, path, current_hash, text)?,
+                        ProjectionOutcome::Complete
+                    ),
+                    "settings file changed concurrently during projection"
+                );
+                retry_id
+            }
+        };
+        let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
+        let job = FileProjection {
+            room: room.to_owned(),
+            path: path.as_str().to_owned(),
+            job: final_job_id,
+            expected: Some(hash),
+            expected_version: Vec::new(),
+            pending: false,
+        };
+        self.store.save_with_projection(&[], Some(&job))
+    }
+
+    /// Removes a tombstoned `.settings.json` file from disk immediately when pruned in-app.
+    pub fn remove_projected_settings_room(
+        &mut self,
+        room: &str,
+        path: &SettingsPath,
+    ) -> Result<()> {
+        let Some(mut job) = self.store.projection(room)? else {
+            return Ok(());
+        };
+        if let Some(expected_hex) = job.expected.as_deref()
+            && let Ok(expected) = blake3::Hash::from_hex(expected_hex)
+        {
+            let _ = self.files.remove_settings_if_unmodified(path, expected);
+        }
+        job.expected = None;
+        job.pending = false;
         self.store.save_with_projection(&[], Some(&job))
     }
 

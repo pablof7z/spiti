@@ -31,6 +31,7 @@ struct SegmentedNoteEditor: View {
     let propertiesSource: String
     let workspacePropertyKeys: [String]
     var autoHiddenPropertyKeys: [String] = WorkspaceStore.defaultAutoHidePropertyKeys
+    var fontSetting: FontSetting = .default
     let roster: HouseholdRoster?
     let isContact: Bool
     let pageIcon: String?
@@ -141,7 +142,7 @@ struct SegmentedNoteEditor: View {
                                 get: { session.parsed.title },
                                 set: { session.updateTitle($0) }
                             ), axis: .vertical)
-                                .font(.system(.largeTitle, design: .default, weight: .bold))
+                                .font(AppearanceTypography.swiftUIFont(for: fontSetting, textStyle: .largeTitle, weight: .bold))
                                 .foregroundStyle(.primary)
                                 .disabled(!allowsDocumentEditing)
                                 .focused($activeField, equals: .title)
@@ -202,6 +203,7 @@ struct SegmentedNoteEditor: View {
                                     ),
                                     isEditable: allowsDocumentEditing,
                                     accentUIColor: UIColor(accent),
+                                    fontSetting: fontSetting,
                                     requestFocusToken: session.proseFocusTokens[blockID] ?? 0,
                                     workspaceRevisionTick: store.revisionTick,
                                     resolveLinkedEntry: { target in
@@ -277,6 +279,7 @@ struct SegmentedNoteEditor: View {
                                     MarkdownReadView(
                                         markdown: text,
                                         accentColor: accent,
+                                        fontSetting: fontSetting,
                                         workspaceRevisionTick: store.revisionTick,
                                         liveMarkers: session.markers(for: blockID),
                                         liveHighlights: session.highlights(for: blockID),
@@ -298,6 +301,7 @@ struct SegmentedNoteEditor: View {
                                     store: store,
                                     parentPath: path,
                                     accent: accent,
+                                    fontSetting: fontSetting,
                                     allowsChecklistEditing: interactionMode.allowsChecklistEditing,
                                     allowsDocumentEditing: allowsDocumentEditing,
                                     focusedItemID: session.focusedItemID,

@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     checkpoint::RoomStore,
     transport::PeerStream,
-    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog},
+    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog},
 };
 
 const FRAGMENT_SIZE: usize = 240 * 1024;
@@ -299,12 +299,20 @@ fn import_batch(
     } else {
         None
     };
+    let before_settings = if room == SETTINGS_ROOM {
+        Some(SettingsCatalog::load(document)?)
+    } else {
+        None
+    };
     let imported = document.import_batch(updates)?;
     if let Some(before) = before_catalog {
         before.validate_successor(&Catalog::load(document)?)?;
     }
     if let Some(before) = before_assets {
         before.validate_successor(&AssetsCatalog::load(document)?)?;
+    }
+    if let Some(before) = before_settings {
+        before.validate_successor(&SettingsCatalog::load(document)?)?;
     }
     Ok(imported)
 }

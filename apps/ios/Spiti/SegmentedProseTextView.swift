@@ -143,6 +143,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     @Binding var actionTrigger: SegmentedProseAction
     let isEditable: Bool
     let accentUIColor: UIColor
+    var fontSetting: FontSetting = .default
     let requestFocusToken: Int
     let workspaceRevisionTick: Int
     let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
@@ -194,7 +195,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.isEditable = isEditable
         tv.backgroundColor = .clear
         tv.textContainerInset = UIEdgeInsets(top: 2, left: 4, bottom: 2, right: 4)
-        tv.font = .preferredFont(forTextStyle: .body)
+        tv.font = AppearanceTypography.uiFont(for: fontSetting, textStyle: .body)
         tv.textColor = .label
         tv.adjustsFontForContentSizeCategory = true
         tv.tintColor = accentUIColor
@@ -242,6 +243,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         context.coordinator.lastFocusToken = requestFocusToken
         context.coordinator.lastRevisionTick = workspaceRevisionTick
         context.coordinator.lastIsEditable = isEditable
+        context.coordinator.lastFontSetting = fontSetting
         context.coordinator.loadMarkdown(markdown)
         if requestFocusToken > 0 && isEditable {
             DispatchQueue.main.async {
@@ -266,8 +268,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
         let markdownChangedExternally = context.coordinator.lastSyncedMarkdown != markdown
         let revisionChangedWhileIdle = !isActivelyEditing && context.coordinator.lastRevisionTick != workspaceRevisionTick
         let editabilityChanged = context.coordinator.lastIsEditable != isEditable
+        let fontChanged = context.coordinator.lastFontSetting != fontSetting
         context.coordinator.lastIsEditable = isEditable
-        if !context.coordinator.isApplyingInternalEdit && (markdownChangedExternally || revisionChangedWhileIdle) {
+        context.coordinator.lastFontSetting = fontSetting
+        if !context.coordinator.isApplyingInternalEdit && (markdownChangedExternally || revisionChangedWhileIdle || fontChanged) {
             context.coordinator.lastRevisionTick = workspaceRevisionTick
             context.coordinator.loadMarkdown(markdown, preservingCursor: isActivelyEditing)
         } else {
@@ -310,6 +314,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         weak var markerOverlay: CollaboratorMarkerOverlay?
         var lastSyncedMarkdown: String = ""
         var lastIsEditable: Bool = false
+        var lastFontSetting: FontSetting = .default
         var lastRevisionTick: Int = 0
         var isApplyingInternalEdit = false
         var lastFocusToken: Int = 0
@@ -371,7 +376,11 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private func applyStyling(to md: String, targetSelection: NSRange?) {
             guard let tv = textView else { return }
             let saved = targetSelection ?? tv.selectedRange
-            let styled = MarkdownProseStyler.style(markdown: md, accentColor: parent.accentUIColor)
+            let styled = MarkdownProseStyler.style(
+                markdown: md,
+                accentColor: parent.accentUIColor,
+                fontSetting: parent.fontSetting
+            )
             styledLinks = styled.links
             styledHashtags = styled.hashtags
 
@@ -382,7 +391,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let safeLen = max(0, min(saved.length, maxLen - safeLoc))
             tv.selectedRange = NSRange(location: safeLoc, length: safeLen)
             tv.typingAttributes = [
-                .font: UIFont.preferredFont(forTextStyle: .body),
+                .font: AppearanceTypography.uiFont(for: parent.fontSetting, textStyle: .body),
                 .foregroundColor: UIColor.label
             ]
             isApplyingInternalEdit = false

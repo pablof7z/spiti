@@ -24,7 +24,7 @@ use crate::{
     presence::{self, Presence},
     session::{RoomDeclined, accept_join, accept_next_join, exchange, receive_document},
     transport::{ALPN, PeerNetwork},
-    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog},
+    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog},
 };
 
 const ENDPOINT_KEY: &str = "endpoint_key";
@@ -687,6 +687,33 @@ async fn catch_up(
             return Err(err);
         }
     }
+    match exchange(conn, SETTINGS_ROOM, auth, true, &mut rooms).await {
+        Ok(()) => {
+            let settings = SettingsCatalog::load(&rooms.load_room(SETTINGS_ROOM)?.document)?;
+            for entry in settings.entries() {
+                if let Err(err) = exchange(
+                    conn,
+                    &format!("settings/{}", entry.document),
+                    auth,
+                    true,
+                    &mut rooms,
+                )
+                .await
+                {
+                    if is_approval_required(&err) {
+                        // Settings entry may have been tombstoned/pruned on the remote peer.
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Err(err) if is_approval_required(&err) => {
+            // Remote peer is an older version that does not know SETTINGS_ROOM yet;
+            // PEOPLE_ROOM and CATALOG_ROOM already verified group membership.
+        }
+        Err(err) => return Err(err),
+    }
     Ok(())
 }
 
@@ -708,8 +735,31 @@ async fn push_rooms(
     };
     let auth = group_id.as_bytes();
     for room in dirty_rooms {
+        if let Some(id) = room
+            .strip_prefix("settings/")
+            .and_then(|id| Uuid::parse_str(id).ok())
+        {
+            let active = {
+                let storage = lock(store)?;
+                storage.contains(SETTINGS_ROOM)?
+                    && SettingsCatalog::load(&storage.load(SETTINGS_ROOM)?.document)?
+                        .entries()
+                        .any(|entry| entry.document == id)
+            };
+            if !active {
+                continue;
+            }
+        }
         let confirm = room != PEOPLE_ROOM;
-        exchange(conn, room, auth, confirm, &mut rooms).await?;
+        if let Err(err) = exchange(conn, room, auth, confirm, &mut rooms).await {
+            if is_approval_required(&err)
+                && (room == SETTINGS_ROOM || room.starts_with("settings/"))
+            {
+                // Older peers reject SETTINGS_ROOM; tombstoned settings/<uuid> rooms are skipped.
+                continue;
+            }
+            return Err(err);
+        }
         if room == PEOPLE_ROOM {
             let storage = lock(store)?;
             let people = GroupMobile::people(&storage)?.context("missing people file")?;
@@ -1179,7 +1229,11 @@ fn room_permission(
     {
         return Ok(None);
     }
-    if room == PEOPLE_ROOM || room == CATALOG_ROOM || room == ASSETS_ROOM {
+    if room == PEOPLE_ROOM
+        || room == CATALOG_ROOM
+        || room == ASSETS_ROOM
+        || room == SETTINGS_ROOM
+    {
         return Ok(Some(Permission::Write));
     }
     if let Some(id) = room
@@ -1200,6 +1254,16 @@ fn room_permission(
         return Ok(assets
             .entries()
             .any(|entry| entry.document == id && room == format!("asset/{id}"))
+            .then_some(Permission::Write));
+    }
+    if let Some(id) = room
+        .strip_prefix("settings/")
+        .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        let settings = SettingsCatalog::load(&storage.load(SETTINGS_ROOM)?.document)?;
+        return Ok(settings
+            .entries()
+            .any(|entry| entry.document == id && room == format!("settings/{id}"))
             .then_some(Permission::Write));
     }
     Ok(None)
@@ -1287,6 +1351,9 @@ impl RoomStore for SharedRooms<'_> {
         let before_assets = (room == ASSETS_ROOM)
             .then(|| AssetsCatalog::load(&current.document))
             .transpose()?;
+        let before_settings = (room == SETTINGS_ROOM)
+            .then(|| SettingsCatalog::load(&current.document))
+            .transpose()?;
         if !version.includes_vv(&candidate.document.oplog_vv()) {
             current
                 .document
@@ -1301,6 +1368,9 @@ impl RoomStore for SharedRooms<'_> {
         }
         if let Some(before) = before_assets {
             before.validate_successor(&AssetsCatalog::load(&current.document)?)?;
+        }
+        if let Some(before) = before_settings {
+            before.validate_successor(&SettingsCatalog::load(&current.document)?)?;
         }
         if room == PEOPLE_ROOM {
             let people = People::load(&current.document)?;
