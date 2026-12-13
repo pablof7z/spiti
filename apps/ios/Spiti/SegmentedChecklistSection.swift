@@ -448,7 +448,7 @@ private struct SegmentedChecklistRow: View {
     }
 }
 
-private struct SegmentedCircularCheckbox: View {
+struct SegmentedCircularCheckbox: View {
     let isChecked: Bool
     let tint: Color
     let isEnabled: Bool

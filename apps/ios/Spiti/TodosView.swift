@@ -288,16 +288,19 @@ struct TodosView: View {
                                     quickAddPagePath = section.page.pagePath
                                     quickAddFocusedPath = section.page.pagePath
                                 } label: {
-                                    HStack {
+                                    HStack(spacing: 4) {
                                         Image(systemName: "plus")
                                             .font(.subheadline.weight(.medium))
                                             .foregroundStyle(.secondary)
+                                            .frame(width: 44, height: 36)
                                         Spacer()
                                     }
-                                    .frame(minHeight: 32)
+                                    .padding(.horizontal, 10)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                                .listRowSeparator(.hidden)
                                 .deleteDisabled(true)
                                 .moveDisabled(true)
                                 .accessibilityLabel("Add todo to \(section.page.title)")
@@ -705,7 +708,7 @@ struct TodosView: View {
     ) -> some View {
         let item = row.item
         let effectiveDepth = todoLayout == .grouped ? 0 : row.depth
-        let cappedIndent = CGFloat(min(effectiveDepth, 4)) * (typeSize.isAccessibilitySize ? 9 : 18)
+        let cappedIndent = CGFloat(min(effectiveDepth, 4)) * (typeSize.isAccessibilitySize ? 12 : 24)
         let source = store.text(for: item.pagePath)
         let editable = !store.folderUnavailable && !NoteDocument(source).isLocked && !store.didFailSave(item.pagePath)
         let siblings = isRecentlyCompleted ? [] : section.rows.map(\.item).filter {
@@ -722,134 +725,166 @@ struct TodosView: View {
         let itemDueLabel = row.linkedNote?.dueLabel()
 
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: 10) {
-                Button {
-                    editBranch(item, action: .toggle, source: source)
-                } label: {
-                    Image(systemName: item.isChecked ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(item.isChecked ? Color.spitiAccent : Color(.tertiaryLabel))
-                        .frame(minWidth: 28, minHeight: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!editable)
+            HStack(alignment: .top, spacing: 4) {
+                SegmentedCircularCheckbox(
+                    isChecked: item.isChecked,
+                    tint: Color.spitiAccent,
+                    isEnabled: editable,
+                    action: {
+                        editBranch(item, action: .toggle, source: source)
+                    }
+                )
+                .padding(.top, 2)
                 .accessibilityLabel(item.isChecked ? "Reopen \(item.displayText)" : "Complete \(item.displayText)")
                 .accessibilityIdentifier("todo-checkbox-\(item.pagePath)-\(rowID)")
 
-                Button {
-                    if editable && !isRecentlyCompleted {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
-                            if focusedRowID == row.id {
-                                focusedRowID = nil
-                                focusedSectionPath = nil
-                            } else {
-                                focusedRowID = row.id
-                                focusedSectionPath = section.page.pagePath
+                VStack(alignment: .leading, spacing: 4) {
+                    Button {
+                        if editable && !isRecentlyCompleted {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82)) {
+                                if focusedRowID == row.id {
+                                    focusedRowID = nil
+                                    focusedSectionPath = nil
+                                } else {
+                                    focusedRowID = row.id
+                                    focusedSectionPath = section.page.pagePath
+                                }
+                            }
+                        } else {
+                            openTodoRow(row)
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            todoItemText(for: item)
+                                .font(.body)
+                                .foregroundStyle(item.isChecked ? .secondary : .primary)
+                                .strikethrough(item.isChecked)
+                                .padding(.top, 10)
+                            if let preview, !isFocused {
+                                Text(preview)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            if let itemDueLabel {
+                                Label(itemDueLabel.text, systemImage: "calendar")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(
+                                        itemDueLabel.isOverdue || itemDueLabel.isToday
+                                            ? HighContrastTint.overdueText
+                                            : .secondary
+                                    )
+                                    .padding(.top, 1)
                             }
                         }
-                    } else {
-                        openTodoRow(row)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        todoItemText(for: item)
-                            .font(.body)
-                            .foregroundStyle(item.isChecked ? .secondary : .primary)
-                            .strikethrough(item.isChecked)
-                        if let preview, !isFocused {
-                            Text(preview)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        if let itemDueLabel {
-                            Label(itemDueLabel.text, systemImage: "calendar")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(
-                                    itemDueLabel.isOverdue || itemDueLabel.isToday
-                                        ? HighContrastTint.overdueText
-                                        : .secondary
-                                )
-                        }
-                    }
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityValue(row.parentTitle.map { "Child of \($0)" } ?? "")
-                .accessibilityHint("Tap to edit due date or add to \(section.page.title)")
-                .accessibilityIdentifier("todo-row-\(item.pagePath)-\(rowID)")
+                    .buttonStyle(.plain)
+                    .accessibilityValue(row.parentTitle.map { "Child of \($0)" } ?? "")
+                    .accessibilityHint("Tap to edit due date or add to \(section.page.title)")
+                    .accessibilityIdentifier("todo-row-\(item.pagePath)-\(rowID)")
 
-                if isFocused {
+                    if isFocused && editable {
+                        HStack(spacing: 10) {
+                            SegmentedQuickPill(
+                                icon: "calendar",
+                                isActive: itemDueDate != nil,
+                                activeTint: .red,
+                                accessibility: "Due Date",
+                                action: {
+                                    UISelectionFeedbackGenerator().selectionChanged()
+                                    duePickerDate = itemDueDate ?? Date()
+                                    duePickerRowID = row.id
+                                }
+                            )
+                            .popover(
+                                isPresented: Binding(
+                                    get: { duePickerRowID == row.id },
+                                    set: { showing in duePickerRowID = showing ? row.id : nil }
+                                ),
+                                arrowEdge: .top
+                            ) {
+                                SegmentedDueDatePopover(
+                                    selectedDate: $duePickerDate,
+                                    hasExistingDue: itemDueDate != nil,
+                                    accent: Color.spitiAccent,
+                                    onSelectDate: { picked in
+                                        setDueDate(for: row, date: picked)
+                                        duePickerRowID = nil
+                                    }
+                                )
+                                .presentationCompactAdaptation(.popover)
+                            }
+
+                            Spacer()
+                        }
+                        .padding(.top, 8)
+                        .padding(.bottom, 6)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                }
+                .padding(.bottom, 8)
+
+                Spacer(minLength: 4)
+
+                if row.linkedNote != nil && !isFocused {
+                    Button {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        openTodoRow(row)
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open \(row.linkedNote?.title ?? sourceTitle)")
+                    .padding(.top, 2)
+                    .padding(.trailing, 4)
+                } else if isFocused {
                     Button {
                         openTodoRow(row)
                     } label: {
                         Image(systemName: "info.circle")
                             .font(.system(size: 19))
                             .foregroundStyle(.primary)
-                            .frame(width: 36, height: 36)
+                            .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Details")
                     .accessibilityIdentifier("todo-details-\(item.pagePath)-\(rowID)")
-                } else if row.linkedNote != nil {
-                    Button {
-                        openTodoRow(row)
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                            .frame(width: 28, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Open \(row.linkedNote?.title ?? sourceTitle)")
+                    .padding(.trailing, 4)
                 }
             }
-
-            if isFocused && editable {
-                HStack(spacing: 10) {
-                    SegmentedQuickPill(
-                        icon: "calendar",
-                        isActive: itemDueDate != nil,
-                        activeTint: .red,
-                        accessibility: "Due Date",
-                        action: {
-                            duePickerDate = itemDueDate ?? Date()
-                            duePickerRowID = row.id
-                        }
-                    )
-                    .popover(
-                        isPresented: Binding(
-                            get: { duePickerRowID == row.id },
-                            set: { showing in duePickerRowID = showing ? row.id : nil }
-                        ),
-                        arrowEdge: .top
-                    ) {
-                        SegmentedDueDatePopover(
-                            selectedDate: $duePickerDate,
-                            hasExistingDue: itemDueDate != nil,
-                            accent: Color.spitiAccent,
-                            onSelectDate: { picked in
-                                setDueDate(for: row, date: picked)
-                                duePickerRowID = nil
-                            }
-                        )
-                        .presentationCompactAdaptation(.popover)
+            .padding(.leading, cappedIndent)
+            .padding(.horizontal, isFocused ? 6 : 10)
+            .background(
+                Group {
+                    if isFocused {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                            .shadow(color: .black.opacity(0.08), radius: 12, x: 0, y: 4)
+                    } else {
+                        Color.clear
                     }
-
-                    Spacer()
                 }
-                .padding(.leading, 38)
-                .padding(.top, 6)
-                .padding(.bottom, 4)
+            )
+            .padding(.horizontal, isFocused ? 10 : 0)
+
+            if !isFocused {
+                Divider()
+                    .padding(.leading, 58 + cappedIndent)
+                    .opacity(0.5)
             }
         }
-        .padding(.leading, cappedIndent)
-        .padding(.vertical, 2)
+        .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82), value: isFocused)
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
         .deleteDisabled(true)
         .moveDisabled(isRecentlyCompleted || !editable || siblings.count < 2)
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
