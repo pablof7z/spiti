@@ -156,15 +156,16 @@ enum MarkdownProseParser {
         guard !markdown.isEmpty else { return [] }
 
         let mask = maskWikilinksOutsideCode(in: markdown)
-        let document = Document(parsing: mask.maskedSource, options: [.disableSmartOpts])
-        let mapper = UTF8ToUTF16SourceMapper(source: mask.maskedSource)
+        let normalizedSource = normalizeSpacedLinkDestinationsOutsideCode(in: mask.maskedSource)
+        let document = Document(parsing: normalizedSource, options: [.disableSmartOpts])
+        let mapper = UTF8ToUTF16SourceMapper(source: normalizedSource)
 
         // Compute valid hashtag ranges on the whole masked source (matching WorkspaceIndex semantics),
         // then filter out any span inside code, links, or wikilinks.
         let excludedRanges = collectExcludedHashtagRanges(in: document, mapper: mapper)
         let validTagRanges: [NSRange: String] = {
             var map: [NSRange: String] = [:]
-            for span in WorkspaceHashtags.spans(in: mask.maskedSource) {
+            for span in WorkspaceHashtags.spans(in: normalizedSource) {
                 if excludedRanges.contains(where: { NSIntersectionRange($0, span.range).length > 0 }) {
                     continue
                 }
@@ -498,6 +499,37 @@ enum MarkdownProseParser {
             linksByToken: linksByToken,
             originalRanges: originalRanges.reversed()
         )
+    }
+
+    private static let spacedMarkdownLinkRegex = try! NSRegularExpression(
+        pattern: #"(?<!!)\[([^\]\r\n]+)\]\(([^()\r\n<>\"']+\s[^()\r\n<>\"']+)\)"#
+    )
+
+    /// Wraps relative Markdown link destinations containing unencoded spaces (e.g. `[This week](this week.md)`)
+    /// in CommonMark angle brackets (`<this week.md>`) outside code blocks/spans so `cmark-gfm` parses them as links.
+    static func normalizeSpacedLinkDestinationsOutsideCode(in source: String) -> String {
+        guard source.contains("](") else { return source }
+        let codeRanges = collectLiteralCodeRanges(in: source)
+        let ns = source as NSString
+        let matches = spacedMarkdownLinkRegex.matches(in: source, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return source }
+
+        let mutable = NSMutableString(string: source)
+        for match in matches.reversed() {
+            if codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
+                continue
+            }
+            let destRange = match.range(at: 2)
+            let dest = ns.substring(with: destRange)
+            let trimmed = dest.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty, trimmed.contains(" ") else { continue }
+            // Skip external URLs with trailing text/titles rather than relative file paths.
+            if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
+                continue
+            }
+            mutable.replaceCharacters(in: destRange, with: "<\(trimmed)>")
+        }
+        return mutable as String
     }
 
     static func collectLiteralCodeRanges(in source: String) -> [NSRange] {

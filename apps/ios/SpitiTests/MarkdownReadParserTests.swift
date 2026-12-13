@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import XCTest
 @testable import Spiti
@@ -315,5 +316,107 @@ final class MarkdownReadParserTests: XCTestCase {
         } else {
             XCTFail("Expected unorderedList")
         }
+    }
+
+    func testSpacedMarkdownLinkDestinationsParseAsLinksOutsideCode() {
+        let md = """
+        - [This week](this week.md)
+        - `[This week](this week.md)`
+        - [Apple](https://apple.com "Apple")
+        """
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        guard case .unorderedList(_, let items) = blocks.first, items.count == 3 else {
+            return XCTFail("Expected 3-item unorderedList")
+        }
+        guard case .paragraph(_, let firstInlines) = items[0].blocks.first else {
+            return XCTFail("Expected paragraph")
+        }
+        XCTAssertEqual(
+            firstInlines,
+            [.link(target: "this week.md", label: "This week", explicitAlias: nil, usesWikilink: false, traits: [])]
+        )
+
+        guard case .paragraph(_, let secondInlines) = items[1].blocks.first else {
+            return XCTFail("Expected paragraph")
+        }
+        XCTAssertEqual(secondInlines, [.code("[This week](this week.md)")])
+
+        guard case .paragraph(_, let thirdInlines) = items[2].blocks.first else {
+            return XCTFail("Expected paragraph")
+        }
+        XCTAssertEqual(
+            thirdInlines,
+            [.link(target: "https://apple.com", label: "Apple", explicitAlias: nil, usesWikilink: false, traits: [])]
+        )
+    }
+
+    func testPartitionUnorderedListExtractsConsecutiveLinkRunsFromMixedLists() {
+        let md = """
+        - hello #status/fine
+        -
+        - [[household-plans|Household plans]]
+        - [[relationships|Relationships]]
+        - [This week](this week.md)
+        - [[milestones|Milestones]]
+        """
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        guard case .unorderedList(_, let items) = blocks.first else {
+            return XCTFail("Expected unorderedList")
+        }
+        let runs = MarkdownReadView.partitionUnorderedList(items, resolveLinkedEntry: { _ in nil })
+        XCTAssertEqual(runs.count, 2)
+        if case .bullets(let bullets) = runs[0] {
+            XCTAssertEqual(bullets.count, 2)
+        } else {
+            XCTFail("Expected leading bullets run")
+        }
+        if case .linkList(let links) = runs[1] {
+            XCTAssertEqual(links.map(\.title), ["Household plans", "Relationships", "This week", "Milestones"])
+            XCTAssertEqual(links[2].target, "this week.md")
+        } else {
+            XCTFail("Expected trailing linkList run")
+        }
+    }
+
+    func testLinkListRendersRealUICollectionViewWithListCells() {
+        let md = """
+        - [[projects/spiti/README|Spiti+]]
+        - [This week](this week.md)
+        """
+        let view = MarkdownReadView(
+            markdown: md,
+            accentColor: .blue,
+            workspaceRevisionTick: 0,
+            liveMarkers: [],
+            liveHighlights: [],
+            resolveLinkedEntry: { _ in nil },
+            onOpenLink: { _ in },
+            onOpenTag: { _ in }
+        )
+
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findCollectionView(in root: UIView) -> UICollectionView? {
+            if let cv = root as? UICollectionView { return cv }
+            for subview in root.subviews {
+                if let found = findCollectionView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        guard let collectionView = findCollectionView(in: host.view) else {
+            return XCTFail("Expected MarkdownReadView link list to be backed by a real UICollectionView")
+        }
+        collectionView.layoutIfNeeded()
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 0), 2)
+        let listCells = collectionView.visibleCells.compactMap { $0 as? UICollectionViewListCell }
+        XCTAssertEqual(listCells.count, 2, "Expected real UICollectionViewListCell instances")
     }
 }

@@ -145,39 +145,44 @@ struct MarkdownReadView: View {
             )
 
         case .unorderedList(_, let items):
-            if let linkItems = Self.extractLinkListItems(
-                from: items,
+            let runs = Self.partitionUnorderedList(
+                items,
                 resolveLinkedEntry: resolveLinkedEntry,
                 resolveEntryIconImage: resolveEntryIconImage
-            ) {
-                return AnyView(
-                    MarkdownLinkListContainer(
-                        items: linkItems,
-                        fontSetting: fontSetting,
-                        onOpenLink: onOpenLink
-                    )
-                )
-            }
+            )
             return AnyView(
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(items) { item in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("•")
-                                .font(.body.weight(.bold))
-                                .foregroundStyle(.primary)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 4) {
-                                ForEach(item.blocks) { child in
-                                    renderBlock(child)
-                                }
-                                if let preview = standaloneBulletPreview(for: item) {
-                                    Text(preview)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(2)
+                    ForEach(Array(runs.enumerated()), id: \.offset) { _, run in
+                        switch run {
+                        case .linkList(let linkItems):
+                            MarkdownLinkListContainer(
+                                items: linkItems,
+                                fontSetting: fontSetting,
+                                onOpenLink: onOpenLink
+                            )
+                        case .bullets(let bulletItems):
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(bulletItems) { item in
+                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                        Text("•")
+                                            .font(.body.weight(.bold))
+                                            .foregroundStyle(.primary)
+                                            .accessibilityHidden(true)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            ForEach(item.blocks) { child in
+                                                renderBlock(child)
+                                            }
+                                            if let preview = standaloneBulletPreview(for: item) {
+                                                Text(preview)
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(2)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
                                 }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
@@ -309,6 +314,64 @@ struct MarkdownReadView: View {
         }
     }
 
+    enum UnorderedListRun: Equatable {
+        case linkList([LinkListItem])
+        case bullets([MarkdownReadListItem])
+    }
+
+    static func partitionUnorderedList(
+        _ items: [MarkdownReadListItem],
+        resolveLinkedEntry: (String) -> WorkspaceEntrySummary?,
+        resolveEntryIconImage: (WorkspaceEntrySummary) -> UIImage? = { _ in nil }
+    ) -> [UnorderedListRun] {
+        guard !items.isEmpty else { return [] }
+        if let allLinks = extractLinkListItems(
+            from: items,
+            resolveLinkedEntry: resolveLinkedEntry,
+            resolveEntryIconImage: resolveEntryIconImage
+        ) {
+            return [.linkList(allLinks)]
+        }
+
+        var runs: [UnorderedListRun] = []
+        var pendingBullets: [MarkdownReadListItem] = []
+        var pendingLinks: [(raw: MarkdownReadListItem, link: LinkListItem)] = []
+
+        func flushBullets() {
+            if !pendingBullets.isEmpty {
+                runs.append(.bullets(pendingBullets))
+                pendingBullets.removeAll(keepingCapacity: true)
+            }
+        }
+
+        func flushLinks() {
+            guard !pendingLinks.isEmpty else { return }
+            if pendingLinks.count >= 2 {
+                flushBullets()
+                runs.append(.linkList(pendingLinks.map(\.link)))
+            } else {
+                pendingBullets.append(contentsOf: pendingLinks.map(\.raw))
+            }
+            pendingLinks.removeAll(keepingCapacity: true)
+        }
+
+        for item in items {
+            if let linkItem = extractLinkListItem(
+                from: item,
+                resolveLinkedEntry: resolveLinkedEntry,
+                resolveEntryIconImage: resolveEntryIconImage
+            ) {
+                pendingLinks.append((item, linkItem))
+            } else {
+                flushLinks()
+                pendingBullets.append(item)
+            }
+        }
+        flushLinks()
+        flushBullets()
+        return runs
+    }
+
     static func extractLinkListItems(
         from items: [MarkdownReadListItem],
         resolveLinkedEntry: (String) -> WorkspaceEntrySummary?,
@@ -319,55 +382,70 @@ struct MarkdownReadView: View {
         resolvedItems.reserveCapacity(items.count)
 
         for item in items {
-            guard item.blocks.count == 1,
-                  case .paragraph(_, let inlines) = item.blocks[0] else {
+            guard let linkItem = extractLinkListItem(
+                from: item,
+                resolveLinkedEntry: resolveLinkedEntry,
+                resolveEntryIconImage: resolveEntryIconImage
+            ) else {
                 return nil
             }
-            let meaningful = inlines.filter { inline in
-                if case .text(let s, _) = inline {
-                    return !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                }
-                return true
-            }
-            guard meaningful.count == 1,
-                  case .link(let target, let label, let alias, let usesWikilink, _) = meaningful[0] else {
-                return nil
-            }
-
-            let resolved = resolveLinkedEntry(target)
-            let title: String
-            if usesWikilink {
-                title = alias ?? resolved?.title ?? label
-            } else {
-                title = label.isEmpty ? (resolved?.title ?? WorkspacePath.displayName(for: target)) : label
-            }
-
-            let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: resolved)
-            let subtitle = descriptions.short ?? descriptions.long
-
-            let iconImage = resolved.flatMap(resolveEntryIconImage)
-            let emojiIcon: String? = {
-                guard iconImage == nil,
-                      let icon = resolved?.icon,
-                      !icon.isEmpty,
-                      !WorkspacePath.isSupportedImagePath(icon) else {
-                    return nil
-                }
-                return icon
-            }()
-
-            resolvedItems.append(LinkListItem(
-                id: item.id,
-                target: target,
-                title: title,
-                subtitle: subtitle,
-                emojiIcon: emojiIcon,
-                iconImage: iconImage,
-                isExternal: WorkspacePath.isExternalURL(target)
-            ))
+            resolvedItems.append(linkItem)
         }
 
         return resolvedItems
+    }
+
+    private static func extractLinkListItem(
+        from item: MarkdownReadListItem,
+        resolveLinkedEntry: (String) -> WorkspaceEntrySummary?,
+        resolveEntryIconImage: (WorkspaceEntrySummary) -> UIImage?
+    ) -> LinkListItem? {
+        guard item.blocks.count == 1,
+              case .paragraph(_, let inlines) = item.blocks[0] else {
+            return nil
+        }
+        let meaningful = inlines.filter { inline in
+            if case .text(let s, _) = inline {
+                return !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return true
+        }
+        guard meaningful.count == 1,
+              case .link(let target, let label, let alias, let usesWikilink, _) = meaningful[0] else {
+            return nil
+        }
+
+        let resolved = resolveLinkedEntry(target)
+        let title: String
+        if usesWikilink {
+            title = alias ?? resolved?.title ?? label
+        } else {
+            title = label.isEmpty ? (resolved?.title ?? WorkspacePath.displayName(for: target)) : label
+        }
+
+        let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: resolved)
+        let subtitle = descriptions.short ?? descriptions.long
+
+        let iconImage = resolved.flatMap(resolveEntryIconImage)
+        let emojiIcon: String? = {
+            guard iconImage == nil,
+                  let icon = resolved?.icon,
+                  !icon.isEmpty,
+                  !WorkspacePath.isSupportedImagePath(icon) else {
+                return nil
+            }
+            return icon
+        }()
+
+        return LinkListItem(
+            id: item.id,
+            target: target,
+            title: title,
+            subtitle: subtitle,
+            emojiIcon: emojiIcon,
+            iconImage: iconImage,
+            isExternal: WorkspacePath.isExternalURL(target)
+        )
     }
 
     private func standaloneBulletPreview(for item: MarkdownReadListItem) -> String? {
