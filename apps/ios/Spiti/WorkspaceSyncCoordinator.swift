@@ -62,6 +62,11 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         }
     }
 
+    deinit {
+        running?.cancel()
+        presenceUpdates?.cancel()
+    }
+
     var canIssueInvite: Bool {
         sharingEnabled && status != .approvalRequired && store.roster?.currentMember != nil
     }

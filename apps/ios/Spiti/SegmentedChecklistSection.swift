@@ -402,6 +402,7 @@ private struct SegmentedChecklistRow: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Open \(item.title)")
                     .padding(.top, 2)
                     .padding(.trailing, 4)
                 } else if isFocused {

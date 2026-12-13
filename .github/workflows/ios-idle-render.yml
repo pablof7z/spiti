@@ -18,7 +18,7 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
-      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-ios-macabi
       - run: apps/ios/scripts/build-notes-peer.sh
       - run: python3 apps/ios/scripts/check-idle-render.py build/idle-render
       - uses: actions/upload-artifact@v4

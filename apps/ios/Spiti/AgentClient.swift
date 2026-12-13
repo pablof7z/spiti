@@ -189,7 +189,7 @@ struct AgentSSEParser {
 }
 
 final class HTTPAAgentClient: AgentBackend {
-    static let defaultBaseURL = URL(string: "https://notes.f7z.io/agent")!
+    static let defaultBaseURL = URL(string: "https://agent.f7z.io")!
 
     private let baseURL: URL
     private let signer: AgentAuthSigner
@@ -207,9 +207,11 @@ final class HTTPAAgentClient: AgentBackend {
         groupID: UUID,
         body: Data = Data(),
         extraHeaders: [String: String] = [:]
-    ) -> URLRequest {
+    ) throws -> URLRequest {
         let normalizedBase = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let url = URL(string: "\(normalizedBase)\(path)")!
+        guard let url = URL(string: "\(normalizedBase)\(path)") else {
+            throw AgentClientError.unconfigured
+        }
         var req = URLRequest(url: url)
         req.httpMethod = method
         if !body.isEmpty {
@@ -235,6 +237,10 @@ final class HTTPAAgentClient: AgentBackend {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
         } catch {
             throw AgentClientError.offline("Can’t reach the household agent right now.")
         }
@@ -328,10 +334,16 @@ final class HTTPAAgentClient: AgentBackend {
         if afterSeq > 0 {
             extra["Last-Event-ID"] = String(afterSeq)
         }
-        var req = buildRequest(method: "GET", path: path, groupID: groupID, extraHeaders: extra)
-        req.timeoutInterval = 300
-
         return AsyncThrowingStream { continuation in
+            let req: URLRequest
+            do {
+                var built = try buildRequest(method: "GET", path: path, groupID: groupID, extraHeaders: extra)
+                built.timeoutInterval = 300
+                req = built
+            } catch {
+                continuation.finish(throwing: error)
+                return
+            }
             let task = Task {
                 do {
                     let (bytes, response) = try await session.bytes(for: req)

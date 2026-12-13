@@ -135,7 +135,7 @@ pub fn sha256_hex(text: &str) -> String {
     out
 }
 
-/// Detects `lock: true` in leading YAML frontmatter (`--- ... ---`).
+/// Detects top-level `lock: true` in closed leading YAML frontmatter (`--- ... ---`).
 pub fn has_frontmatter_lock(markdown: &str) -> bool {
     let trimmed = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
     let mut lines = trimmed.lines();
@@ -145,12 +145,17 @@ pub fn has_frontmatter_lock(markdown: &str) -> bool {
     if first.trim() != "---" {
         return false;
     }
+    let mut found_lock = false;
     for line in lines {
         let t = line.trim();
         if t == "---" || t == "..." {
-            return false;
+            return found_lock;
         }
-        if let Some((key, raw_value)) = t.split_once(':')
+        // Only match top-level YAML keys (no leading indentation).
+        if line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        if let Some((key, raw_value)) = line.split_once(':')
             && key.trim().eq_ignore_ascii_case("lock")
         {
             let value = raw_value
@@ -159,7 +164,7 @@ pub fn has_frontmatter_lock(markdown: &str) -> bool {
                 .unwrap_or("")
                 .trim()
                 .trim_matches(|c| c == '"' || c == '\'');
-            return value.eq_ignore_ascii_case("true");
+            found_lock = value.eq_ignore_ascii_case("true");
         }
     }
     false

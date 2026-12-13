@@ -198,15 +198,14 @@ impl<'a> FolderProjection<'a> {
             if group.len() <= 1 {
                 continue;
             }
-            let winner_id = group
-                .iter()
-                .find(|entry| {
-                    self.store
-                        .contains(&format!("asset/{}", entry.document))
-                        .unwrap_or(false)
-                })
-                .unwrap_or(&group[0])
-                .document;
+            let Some(winner_id) = group.iter().map(|entry| entry.document).min() else {
+                continue;
+            };
+            // Wait until the deterministic winning asset room is available locally before
+            // tombstoning losing claims so we never lose data or clobber the winner from disk.
+            if !self.store.contains(&format!("asset/{winner_id}"))? {
+                continue;
+            }
             let current_catalog = AssetsCatalog::load(&catalog_doc.document)?;
             for entry in group {
                 if entry.document == winner_id {

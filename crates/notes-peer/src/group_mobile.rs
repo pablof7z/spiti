@@ -660,20 +660,23 @@ async fn catch_up(
     for (_, room) in note_rooms {
         exchange(conn, &room, auth, true, &mut rooms).await?;
     }
-    if exchange(conn, ASSETS_ROOM, auth, true, &mut rooms)
+    exchange(conn, ASSETS_ROOM, auth, true, &mut rooms).await?;
+    let assets = AssetsCatalog::load(&rooms.load_room(ASSETS_ROOM)?.document)?;
+    for asset in assets.entries() {
+        if let Err(err) = exchange(
+            conn,
+            &format!("asset/{}", asset.document),
+            auth,
+            true,
+            &mut rooms,
+        )
         .await
-        .is_ok()
-    {
-        let assets = AssetsCatalog::load(&rooms.load_room(ASSETS_ROOM)?.document)?;
-        for asset in assets.entries() {
-            let _ = exchange(
-                conn,
-                &format!("asset/{}", asset.document),
-                auth,
-                true,
-                &mut rooms,
-            )
-            .await;
+        {
+            if is_approval_required(&err) {
+                // Asset may have been tombstoned/deduplicated on the remote peer after ASSETS_ROOM sync.
+                continue;
+            }
+            return Err(err);
         }
     }
     Ok(())
@@ -825,7 +828,12 @@ async fn sync_with_peer(
             }
             if is_approval_required(&err) {
                 sync.set_peer_state(remote, PeerLinkState::ApprovalRequired, &store);
-                return;
+                tokio::select! {
+                    result = access_rx.changed() => { if result.is_err() { return; } }
+                    result = nudge_rx.changed() => { if result.is_err() { return; } }
+                    _ = sleep(MAX_SYNC_BACKOFF) => {}
+                }
+                continue;
             }
             sync.set_peer_state(remote, PeerLinkState::BackingOff, &store);
             sleep(backoff).await;
@@ -888,7 +896,12 @@ async fn sync_with_peer(
 
         if approval_required {
             sync.set_peer_state(remote, PeerLinkState::ApprovalRequired, &store);
-            return;
+            tokio::select! {
+                result = access_rx.changed() => { if result.is_err() { return; } }
+                result = nudge_rx.changed() => { if result.is_err() { return; } }
+                _ = sleep(MAX_SYNC_BACKOFF) => {}
+            }
+            continue;
         }
         sync.set_peer_state(remote, PeerLinkState::BackingOff, &store);
         tokio::select! {

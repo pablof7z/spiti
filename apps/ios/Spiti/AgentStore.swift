@@ -44,6 +44,16 @@ final class AgentStore: ObservableObject {
     private var cacheURL: URL?
     private var lastEventSeqBySession: [UUID: Int] = [:]
     private var streamTasks: [UUID: Task<Void, Never>] = [:]
+    private var streamTokenBySession: [UUID: UUID] = [:]
+    private var pendingCacheSaveTask: Task<Void, Never>?
+    private let cacheWriteQueue = DispatchQueue(label: "app.pfer.spiti.agent-cache", qos: .utility)
+
+    deinit {
+        for task in streamTasks.values {
+            task.cancel()
+        }
+        pendingCacheSaveTask?.cancel()
+    }
     private var activeClientMessageIDBySession: [UUID: String] = [:]
 
     init(
@@ -101,7 +111,9 @@ final class AgentStore: ObservableObject {
         let endpoint = AgentEndpointPreferences.url(for: groupID, defaults: defaults)
         self.backend = HTTPAAgentClient(baseURL: endpoint, signer: PeerAgentAuthSigner(peer: peer))
         self.unavailabilityMessage = nil
-        loadCache()
+        if changedGroup || sessions.isEmpty {
+            loadCache()
+        }
     }
 
     func configureWithCustomBackend(groupID: UUID, backend: AgentBackend) {
@@ -277,6 +289,8 @@ final class AgentStore: ObservableObject {
     func startStream(for sessionID: UUID) {
         guard let groupID, let backend else { return }
         stopStream(for: sessionID)
+        let streamToken = UUID()
+        streamTokenBySession[sessionID] = streamToken
         streamingSessionIDs.insert(sessionID)
         let afterSeq = lastEventSeqBySession[sessionID] ?? 0
 
@@ -301,8 +315,11 @@ final class AgentStore: ObservableObject {
                     streamError = error
                 }
             }
-            self.streamingSessionIDs.remove(sessionID)
-            self.streamTasks.removeValue(forKey: sessionID)
+            if self.streamTokenBySession[sessionID] == streamToken {
+                self.streamingSessionIDs.remove(sessionID)
+                self.streamTasks.removeValue(forKey: sessionID)
+                self.streamTokenBySession.removeValue(forKey: sessionID)
+            }
 
             // If the stream dropped or closed before a terminal event, reconcile with the
             // session endpoint instead of immediately claiming the device is offline.
@@ -412,7 +429,11 @@ final class AgentStore: ObservableObject {
         }
 
         transcripts[sessionID] = items
-        saveCache()
+        if case .textDelta = event {
+            scheduleDebouncedCacheSave()
+        } else {
+            saveCache()
+        }
     }
 
     private func handleClientError(_ err: AgentClientError) {
@@ -469,11 +490,25 @@ final class AgentStore: ObservableObject {
         transcripts = cached.transcripts
     }
 
+    private func scheduleDebouncedCacheSave() {
+        guard pendingCacheSaveTask == nil else { return }
+        pendingCacheSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self else { return }
+            self.pendingCacheSaveTask = nil
+            self.saveCache()
+        }
+    }
+
     private func saveCache() {
+        pendingCacheSaveTask?.cancel()
+        pendingCacheSaveTask = nil
         guard let cacheURL, let groupID else { return }
         let payload = AgentCachePayload(groupID: groupID, sessions: sessions, transcripts: transcripts)
-        guard let data = try? JSONEncoder().encode(payload) else { return }
-        try? FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: cacheURL, options: .atomic)
+        cacheWriteQueue.async {
+            guard let data = try? JSONEncoder().encode(payload) else { return }
+            try? FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: cacheURL, options: .atomic)
+        }
     }
 }

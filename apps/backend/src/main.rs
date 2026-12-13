@@ -98,10 +98,27 @@ async fn main() -> Result<()> {
             };
 
             let mut poll = interval(Duration::from_secs(2));
+            let mut ticks: u64 = 0;
+            #[cfg(unix)]
+            let mut sigterm =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .context("listen for SIGTERM")?;
             let shutdown = tokio::signal::ctrl_c();
             tokio::pin!(shutdown);
-            let mut ticks: u64 = 0;
             loop {
+                #[cfg(unix)]
+                tokio::select! {
+                    _ = poll.tick() => {}
+                    _ = sigterm.recv() => {
+                        peer.pause().await;
+                        return Ok(());
+                    }
+                    result = &mut shutdown => {
+                        peer.pause().await;
+                        return result.context("listen for shutdown");
+                    }
+                }
+                #[cfg(not(unix))]
                 tokio::select! {
                     _ = poll.tick() => {}
                     result = &mut shutdown => {

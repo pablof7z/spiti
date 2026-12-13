@@ -36,9 +36,11 @@ jobs:
       - run: python3 apps/ios/scripts/check-ios-guardrails.py
 
   apple-framework:
-    runs-on: macos-15
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
-      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-ios-macabi
       - run: apps/ios/scripts/build-notes-peer.sh
       - run: xcodebuild -project apps/ios/Spiti.xcodeproj -scheme Spiti -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build

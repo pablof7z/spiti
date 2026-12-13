@@ -1372,6 +1372,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 UIAction(title: "Body") { [weak self] _ in self?.perform(action: .setHeading(.body)) }
             ])
             let aaButton = UIBarButtonItem(title: "Aa", menu: headingMenu)
+            aaButton.accessibilityLabel = "Heading Style"
             let boldButton = UIBarButtonItem(
                 image: UIImage(systemName: "bold"),
                 style: .plain,
@@ -1385,24 +1386,28 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 target: self,
                 action: #selector(toolbarToggleChecklist)
             )
+            checklistButton.accessibilityLabel = "Checklist"
             let bulletButton = UIBarButtonItem(
                 image: UIImage(systemName: "list.bullet"),
                 style: .plain,
                 target: self,
                 action: #selector(toolbarToggleBullet)
             )
+            bulletButton.accessibilityLabel = "Bulleted List"
             let pageButton = UIBarButtonItem(
                 image: UIImage(systemName: "doc.badge.plus"),
                 style: .plain,
                 target: self,
                 action: #selector(toolbarCreatePage)
             )
+            pageButton.accessibilityLabel = "New Linked Note"
             let photoButton = UIBarButtonItem(
                 image: UIImage(systemName: "photo"),
                 style: .plain,
                 target: self,
                 action: #selector(toolbarInsertPhoto)
             )
+            photoButton.accessibilityLabel = "Insert Photo"
             let spacer = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
             let doneButton = UIBarButtonItem(
                 barButtonSystemItem: .done,

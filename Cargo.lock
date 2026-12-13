@@ -2726,7 +2726,6 @@ dependencies = [
  "iroh",
  "loro",
  "notes-peer",
- "rustix",
  "serde",
  "serde_json",
  "sha2",

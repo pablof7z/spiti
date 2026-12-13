@@ -220,6 +220,7 @@ final class WorkspaceStore: ObservableObject {
     func setAppActive(_ active: Bool) {
         guard isAppActive != active else { return }
         isAppActive = active
+        folderWatcher?.setPaused(!active)
         if active, let visiblePath = activeVisiblePath {
             markNoteSeen(path: visiblePath)
         }
@@ -300,18 +301,37 @@ final class WorkspaceStore: ObservableObject {
                 didReconcileExternalEdit?()
             }
         } catch {
-            folderUnavailable = true
+            if folder != nil {
+                folderUnavailable = true
+            }
         }
     }
 
     private func updateFiles(_ files: [String: String], modifiedAt: [String: Date]) {
         if markdown != files || modifiedAtByPath != modifiedAt {
+            var sidebarChanged = (paths.count != files.count || paths.contains(where: { files[$0] == nil }))
+            if !sidebarChanged {
+                for (path, newText) in files {
+                    guard let oldText = markdown[path] else {
+                        sidebarChanged = true
+                        break
+                    }
+                    if oldText != newText,
+                       WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: oldText)
+                        != WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: newText) {
+                        sidebarChanged = true
+                        break
+                    }
+                }
+            }
             markdown = files
             modifiedAtByPath = modifiedAt
             if paths.count != files.count || paths.contains(where: { files[$0] == nil }) {
                 paths = files.keys.sorted()
             }
-            sidebarRevisionTick += 1
+            if sidebarChanged {
+                sidebarRevisionTick += 1
+            }
             revisionTick += 1
         }
     }

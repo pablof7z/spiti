@@ -104,6 +104,18 @@ final class FolderWatcher: @unchecked Sendable {
         }
     }
 
+    func setPaused(_ paused: Bool) {
+        queue.async { [weak self] in
+            guard let self, !self.isStopped else { return }
+            if paused {
+                self.pollTimer?.cancel()
+                self.pollTimer = nil
+            } else if self.pollTimer == nil {
+                self.startPollTimer()
+            }
+        }
+    }
+
     func stop() {
         queue.async { [weak self] in
             guard let self else { return }

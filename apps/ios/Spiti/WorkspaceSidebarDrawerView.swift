@@ -308,50 +308,45 @@ struct WorkspaceSidebarDrawerOverlay: View {
         VStack(spacing: 0) {
             Divider()
                 .opacity(0.55)
-            HStack(spacing: 12) {
-                Button(action: onOpenSettings) {
-                    HStack(spacing: 12) {
-                        if let avatar = WorkspaceMedia.avatarImage(for: store.avatarData) {
-                            Image(uiImage: avatar)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 34, height: 34)
-                                .clipShape(Circle())
-                                .accessibilityHidden(true)
-                        } else {
-                            ContactAvatarBadge(name: profileDisplayName, size: 34)
-                        }
-
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(profileDisplayName)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Color(.label))
-                                .lineLimit(1)
-                            Text(groupTitle)
-                                .font(.caption)
-                                .foregroundStyle(HighContrastTint.secondaryText)
-                                .lineLimit(1)
-                        }
-
-                        Spacer(minLength: 8)
+            Button(action: onOpenSettings) {
+                HStack(spacing: 12) {
+                    if let avatar = WorkspaceMedia.avatarImage(for: store.avatarData) {
+                        Image(uiImage: avatar)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 34, height: 34)
+                            .clipShape(Circle())
+                            .accessibilityHidden(true)
+                    } else {
+                        ContactAvatarBadge(name: profileDisplayName, size: 34)
                     }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
 
-                Button(action: onOpenSettings) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(profileDisplayName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color(.label))
+                            .lineLimit(1)
+                        Text(groupTitle)
+                            .font(.caption)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+
                     Image(systemName: "gearshape")
                         .font(.title3)
                         .foregroundStyle(Color(.secondaryLabel))
                         .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Settings")
-                .accessibilityIdentifier("tree-sheet-settings-button")
+                .contentShape(Rectangle())
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Settings, \(profileDisplayName), \(groupTitle)")
+            .accessibilityIdentifier("tree-sheet-settings-button")
         }
     }
 

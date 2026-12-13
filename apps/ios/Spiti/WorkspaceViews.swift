@@ -715,12 +715,19 @@ struct WorkspaceRootView: View {
     }
 
     private func goBackInSidebar() {
-        guard sidebarHistoryIndex > 0 else { return }
         pendingAutoFocusPath = nil
-        isNavigatingSidebarHistory = true
-        sidebarHistoryIndex -= 1
-        sidebarSelection = sidebarHistory[sidebarHistoryIndex]
-        isNavigatingSidebarHistory = false
+        if sidebarHistoryIndex > 0 {
+            isNavigatingSidebarHistory = true
+            sidebarHistoryIndex -= 1
+            sidebarSelection = sidebarHistory[sidebarHistoryIndex]
+            isNavigatingSidebarHistory = false
+        } else if sidebarSelection != .home {
+            isNavigatingSidebarHistory = true
+            sidebarHistory = [.home]
+            sidebarHistoryIndex = 0
+            sidebarSelection = .home
+            isNavigatingSidebarHistory = false
+        }
     }
 
     private func goForwardInSidebar() {

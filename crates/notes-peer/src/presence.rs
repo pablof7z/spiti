@@ -350,6 +350,8 @@ async fn exchange(
     let mut sent = None;
     let mut refresh = true;
     let mut next_send = Instant::now();
+    let mut is_allowed = allowed();
+    ensure!(is_allowed, "presence approval required");
     loop {
         let activity = local
             .borrow_and_update()
@@ -368,7 +370,7 @@ async fn exchange(
         }
         let mut pending = (refresh || activity != sent) && outstanding.len() < MAX_IN_FLIGHT;
         if pending && Instant::now() >= next_send {
-            ensure!(allowed(), "presence approval required");
+            ensure!(is_allowed, "presence approval required");
             let batch = send_update(stream, room, activity.as_ref()).await?;
             if requester {
                 outstanding.push_back(batch);
@@ -384,14 +386,15 @@ async fn exchange(
             result = local.changed() => result?,
             result = access_changed.changed() => {
                 result?;
-                ensure!(allowed(), "presence approval required");
+                is_allowed = allowed();
+                ensure!(is_allowed, "presence approval required");
             }
             _ = heartbeat.tick() => refresh = true,
             message = next(stream) => {
                 match message? {
                     ProtocolMessage::DocUpdate { crdt: KIND, room_id, mut updates, batch_id }
                         if room_id == room && updates.len() == 1 => {
-                        ensure!(allowed(), "presence approval required");
+                        ensure!(is_allowed, "presence approval required");
                         let update = decode(&updates.pop().expect("checked update count"));
                         let status = if update.is_ok() { UpdateStatusCode::Ok } else { UpdateStatusCode::InvalidUpdate };
                         if let Ok(activity) = &update { subscription.update(activity.clone())?; }

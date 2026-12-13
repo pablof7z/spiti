@@ -42,11 +42,15 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
         } else if days == 1 {
             return ("Due tomorrow", false, false)
         } else {
-            let formatter = DateFormatter()
-            formatter.setLocalizedDateFormatFromTemplate("EEE MMM d")
-            return ("Due \(formatter.string(from: target))", false, false)
+            return ("Due \(Self.dueDateFormatter.string(from: target))", false, false)
         }
     }
+
+    private static let dueDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("EEE MMM d")
+        return formatter
+    }()
 }
 
 enum WorkspaceHashtags {
