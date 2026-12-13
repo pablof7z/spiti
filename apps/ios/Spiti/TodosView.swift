@@ -45,6 +45,10 @@ struct TodosView: View {
     @State private var quickAddPagePath: String?
     @State private var quickAddText = ""
     @FocusState private var quickAddFocusedPath: String?
+    @State private var focusedRowID: String?
+    @State private var focusedSectionPath: String?
+    @State private var duePickerRowID: String?
+    @State private var duePickerDate = Date()
 
     init(
         store: WorkspaceStore,
@@ -275,7 +279,7 @@ struct TodosView: View {
                         ForEach(section.recentlyCompletedRows) { row in
                             todoRow(row, in: section, isRecentlyCompleted: true)
                         }
-                        if sectionEditable {
+                        if sectionEditable && (focusedSectionPath == section.page.pagePath || quickAddPagePath == section.page.pagePath) {
                             if quickAddPagePath == section.page.pagePath {
                                 quickAddRow(for: section)
                             } else {
@@ -537,6 +541,27 @@ struct TodosView: View {
         return parts
     }
 
+    private func setDueDate(for row: WorkspaceTodoOutline.Row, date: Date?) {
+        let iso = date.map { NoteDocument.formatISODate($0) }
+        if let linked = row.linkedNote {
+            let current = store.text(for: linked.path)
+            if let updated = try? NoteDocument(current).settingDueDate(iso) {
+                store.edit(linked.path, text: updated)
+            }
+            return
+        }
+        guard let iso, let draft = store.pendingSubNote(for: row.item) else { return }
+        let targetPath = store.proposedSubNotePath(for: draft)
+        let baseText = "# \(draft.title)\n"
+        let childText = (try? NoteDocument(baseText).settingDueDate(iso)) ?? baseText
+        store.promotePendingSubNote(
+            parentPath: draft.parentPath,
+            block: draft.block,
+            targetPath: targetPath,
+            initialText: childText
+        )
+    }
+
     private func openTodoRow(_ row: WorkspaceTodoOutline.Row) {
         if let linked = row.linkedNote {
             onOpenPage(linked.path)
@@ -692,54 +717,136 @@ struct TodosView: View {
         let preview = WorkspaceIndex.checklistPreview(for: row.linkedNote, itemTitle: item.displayText)
         let rowID = item.isChecked ? "completed-\(item.occurrenceIndex)" : "\(item.occurrenceIndex)"
         let sourceTitle = store.index.entry(forPath: item.pagePath)?.title ?? section.page.title
+        let isFocused = focusedRowID == row.id && !isRecentlyCompleted
+        let itemDueDate = row.linkedNote?.dueDate
+        let itemDueLabel = row.linkedNote?.dueLabel()
 
-        return HStack(alignment: .center, spacing: 10) {
-            Button {
-                editBranch(item, action: .toggle, source: source)
-            } label: {
-                Image(systemName: item.isChecked ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(item.isChecked ? Color.spitiAccent : Color(.tertiaryLabel))
-                    .frame(minWidth: 28, minHeight: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!editable)
-            .accessibilityLabel(item.isChecked ? "Reopen \(item.displayText)" : "Complete \(item.displayText)")
-            .accessibilityIdentifier("todo-checkbox-\(item.pagePath)-\(rowID)")
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 10) {
+                Button {
+                    editBranch(item, action: .toggle, source: source)
+                } label: {
+                    Image(systemName: item.isChecked ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(item.isChecked ? Color.spitiAccent : Color(.tertiaryLabel))
+                        .frame(minWidth: 28, minHeight: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!editable)
+                .accessibilityLabel(item.isChecked ? "Reopen \(item.displayText)" : "Complete \(item.displayText)")
+                .accessibilityIdentifier("todo-checkbox-\(item.pagePath)-\(rowID)")
 
-            Button {
-                openTodoRow(row)
-            } label: {
-                HStack(alignment: .center, spacing: 8) {
+                Button {
+                    if editable && !isRecentlyCompleted {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                            if focusedRowID == row.id {
+                                focusedRowID = nil
+                                focusedSectionPath = nil
+                            } else {
+                                focusedRowID = row.id
+                                focusedSectionPath = section.page.pagePath
+                            }
+                        }
+                    } else {
+                        openTodoRow(row)
+                    }
+                } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         todoItemText(for: item)
                             .font(.body)
                             .foregroundStyle(item.isChecked ? .secondary : .primary)
                             .strikethrough(item.isChecked)
-                        if let preview {
+                        if let preview, !isFocused {
                             Text(preview)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
+                        if let itemDueLabel {
+                            Label(itemDueLabel.text, systemImage: "calendar")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(
+                                    itemDueLabel.isOverdue || itemDueLabel.isToday
+                                        ? HighContrastTint.overdueText
+                                        : .secondary
+                                )
+                        }
                     }
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(row.parentTitle.map { "Child of \($0)" } ?? "")
+                .accessibilityHint("Tap to edit due date or add to \(section.page.title)")
+                .accessibilityIdentifier("todo-row-\(item.pagePath)-\(rowID)")
 
-                    if row.linkedNote != nil {
+                if isFocused {
+                    Button {
+                        openTodoRow(row)
+                    } label: {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 19))
+                            .foregroundStyle(.primary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Details")
+                    .accessibilityIdentifier("todo-details-\(item.pagePath)-\(rowID)")
+                } else if row.linkedNote != nil {
+                    Button {
+                        openTodoRow(row)
+                    } label: {
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.tertiary)
-                            .accessibilityHidden(true)
+                            .frame(width: 28, height: 36)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open \(row.linkedNote?.title ?? sourceTitle)")
                 }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(row.parentTitle.map { "Child of \($0)" } ?? "")
-            .accessibilityHint("Opens \(row.linkedNote?.title ?? sourceTitle)")
-            .accessibilityIdentifier("todo-row-\(item.pagePath)-\(rowID)")
+
+            if isFocused && editable {
+                HStack(spacing: 10) {
+                    SegmentedQuickPill(
+                        icon: "calendar",
+                        isActive: itemDueDate != nil,
+                        activeTint: .red,
+                        accessibility: "Due Date",
+                        action: {
+                            duePickerDate = itemDueDate ?? Date()
+                            duePickerRowID = row.id
+                        }
+                    )
+                    .popover(
+                        isPresented: Binding(
+                            get: { duePickerRowID == row.id },
+                            set: { showing in duePickerRowID = showing ? row.id : nil }
+                        ),
+                        arrowEdge: .top
+                    ) {
+                        SegmentedDueDatePopover(
+                            selectedDate: $duePickerDate,
+                            hasExistingDue: itemDueDate != nil,
+                            accent: Color.spitiAccent,
+                            onSelectDate: { picked in
+                                setDueDate(for: row, date: picked)
+                                duePickerRowID = nil
+                            }
+                        )
+                        .presentationCompactAdaptation(.popover)
+                    }
+
+                    Spacer()
+                }
+                .padding(.leading, 38)
+                .padding(.top, 6)
+                .padding(.bottom, 4)
+            }
         }
         .padding(.leading, cappedIndent)
         .padding(.vertical, 2)

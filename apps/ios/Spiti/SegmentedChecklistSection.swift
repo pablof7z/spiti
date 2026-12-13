@@ -497,7 +497,7 @@ private struct SegmentedCircularCheckbox: View {
     }
 }
 
-private struct SegmentedDueDatePopover: View {
+struct SegmentedDueDatePopover: View {
     @Binding var selectedDate: Date
     let hasExistingDue: Bool
     let accent: Color
@@ -553,7 +553,7 @@ private struct SegmentedDueDatePopover: View {
     }
 }
 
-private struct SegmentedQuickPill: View {
+struct SegmentedQuickPill: View {
     let icon: String
     let isActive: Bool
     let activeTint: Color
