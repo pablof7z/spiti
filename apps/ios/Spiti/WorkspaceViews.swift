@@ -853,6 +853,8 @@ struct WorkspaceDocumentScreen: View {
             return icon
         }()
 
+        let resolvedAppearance = store.resolvedAppearance(forNotePath: activePath).effective
+        let hasCustomLargeTitleTypography = resolvedAppearance.effectiveHeadingFont != .default || resolvedAppearance.fontSize != .default
         segmentedEditor(
             body: editorBody, interactionMode: interactionMode, document: document,
             hasSavedDocument: hasSavedDocument, hasSyntheticBody: !unlinkedForMissingFile.isEmpty,
@@ -885,7 +887,7 @@ struct WorkspaceDocumentScreen: View {
         .navigationBarTitleDisplayMode(usesNativeLargeTitle ? .large : .inline)
         .navigationBarBackButtonHidden(!isRoot && showsBackButton)
         .toolbar {
-            if usesNativeLargeTitle, (pageIconImage != nil || inlinePageIconText != nil) {
+            if usesNativeLargeTitle, (pageIconImage != nil || inlinePageIconText != nil || hasCustomLargeTitleTypography) {
                 ToolbarItem(placement: .largeTitle) {
                     HStack(alignment: .center, spacing: 10) {
                         if let pageIconImage {
@@ -900,10 +902,11 @@ struct WorkspaceDocumentScreen: View {
                                 .accessibilityHidden(true)
                         }
                         Text(scopeHeader.title)
-                            .font(.system(.largeTitle, design: .default, weight: .bold))
+                            .font(AppearanceTypography.titleSwiftUIFont(for: resolvedAppearance))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             if isRoot && showsRootUtilities, let onShowSettings {
@@ -1204,7 +1207,7 @@ struct WorkspaceDocumentScreen: View {
             propertiesSource: document.propertiesSource,
             workspacePropertyKeys: (!isDraft && showsProperties && (!isLocked || isContact)) ? store.index.allPropertyKeys : [],
             autoHiddenPropertyKeys: store.autoHidePropertyKeys,
-            fontSetting: store.resolvedFont(forNotePath: activePath).value,
+            appearance: store.resolvedAppearance(forNotePath: activePath).effective,
             roster: store.roster,
             isContact: isContact,
             pageIcon: document.icon,

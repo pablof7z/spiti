@@ -136,6 +136,36 @@ final class WorkspaceStore: ObservableObject {
         localSettings.app.appearanceFont ?? .default
     }
 
+    var appHeadingFontSetting: HeadingFontSetting {
+        localSettings.app.appearanceHeadingFont ?? .sameAsBody
+    }
+
+    var appFontSizeSetting: FontSizeSetting {
+        localSettings.app.appearanceFontSize ?? .default
+    }
+
+    var appAppearanceSettings: AppearanceSettings {
+        AppearanceSettings(
+            bodyFont: appFontSetting,
+            headingFont: appHeadingFontSetting,
+            fontSize: appFontSizeSetting
+        )
+    }
+
+    func resolvedAppearance(forNotePath notePath: String?) -> ResolvedAppearance {
+        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0) } ?? "/"
+        return resolvedAppearance(forScopePath: scope)
+    }
+
+    func resolvedAppearance(forScopePath scopePath: String) -> ResolvedAppearance {
+        LayeredSettingsResolver.resolveAppearance(
+            groupKey: settingsGroupKey,
+            path: scopePath,
+            local: localSettings,
+            shared: sharedPathSettings
+        )
+    }
+
     func resolvedFont(forNotePath notePath: String?) -> ResolvedFont {
         let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0) } ?? "/"
         return resolvedFont(forScopePath: scope)
@@ -157,10 +187,50 @@ final class WorkspaceStore: ObservableObject {
         localSettings = next
     }
 
+    func setAppHeadingFont(_ font: HeadingFontSetting) throws {
+        var next = localSettingsStore.load()
+        LayeredSettingsResolver.setAppHeadingFont(font, in: &next)
+        try localSettingsStore.save(next)
+        localSettings = next
+    }
+
+    func setAppFontSize(_ size: FontSizeSetting) throws {
+        var next = localSettingsStore.load()
+        LayeredSettingsResolver.setAppFontSize(size, in: &next)
+        try localSettingsStore.save(next)
+        localSettings = next
+    }
+
     func setPersonalPathFont(_ font: FontSetting, forScopePath scopePath: String) throws {
         var next = localSettingsStore.load()
         LayeredSettingsResolver.setPersonalPathFont(
             font,
+            groupKey: settingsGroupKey,
+            path: scopePath,
+            local: &next,
+            shared: sharedPathSettings
+        )
+        try localSettingsStore.save(next)
+        localSettings = next
+    }
+
+    func setPersonalPathHeadingFont(_ font: HeadingFontSetting, forScopePath scopePath: String) throws {
+        var next = localSettingsStore.load()
+        LayeredSettingsResolver.setPersonalPathHeadingFont(
+            font,
+            groupKey: settingsGroupKey,
+            path: scopePath,
+            local: &next,
+            shared: sharedPathSettings
+        )
+        try localSettingsStore.save(next)
+        localSettings = next
+    }
+
+    func setPersonalPathFontSize(_ size: FontSizeSetting, forScopePath scopePath: String) throws {
+        var next = localSettingsStore.load()
+        LayeredSettingsResolver.setPersonalPathFontSize(
+            size,
             groupKey: settingsGroupKey,
             path: scopePath,
             local: &next,

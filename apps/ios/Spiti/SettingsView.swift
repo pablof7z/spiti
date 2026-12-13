@@ -1704,26 +1704,39 @@ struct AppearanceSettingsView: View {
         store.appFontSetting
     }
 
-    private var activePathOverrideScopes: [(scopePath: String, personal: FontSetting?, shared: FontSetting?)] {
+    private var currentAppHeadingFont: HeadingFontSetting {
+        store.appHeadingFontSetting
+    }
+
+    private var currentAppFontSize: FontSizeSetting {
+        store.appFontSizeSetting
+    }
+
+    private struct PathOverrideEntry: Identifiable {
+        let scopePath: String
+        let resolved: ResolvedAppearance
+        var id: String { scopePath }
+    }
+
+    private var activePathOverrideScopes: [PathOverrideEntry] {
         var scopes = Set<String>()
         if let personalMap = store.localSettings.groupPaths[store.settingsGroupKey] {
-            for (path, node) in personalMap where node.appearanceFont != nil {
+            for (path, node) in personalMap where node.hasAppearanceOverrides {
                 scopes.insert(LayeredSettingsResolver.normalizePath(path))
             }
         }
         for (dirPath, node) in store.sharedPathSettings {
             let normDir = LayeredSettingsResolver.normalizePath(dirPath)
-            if node.appearanceFont != nil {
+            if node.hasAppearanceOverrides {
                 scopes.insert(normDir)
             }
-            for (stem, child) in node.childrenMap where child.appearanceFont != nil {
+            for (stem, child) in node.childrenMap where child.hasAppearanceOverrides {
                 let childPath = normDir == "/" ? "/\(stem)" : "\(normDir)/\(stem)"
                 scopes.insert(LayeredSettingsResolver.normalizePath(childPath))
             }
         }
         return scopes.sorted().map { scope in
-            let resolved = store.resolvedFont(forScopePath: scope)
-            return (scope, resolved.explicitPersonal, resolved.explicitShared)
+            PathOverrideEntry(scopePath: scope, resolved: store.resolvedAppearance(forScopePath: scope))
         }
     }
 
@@ -1731,7 +1744,7 @@ struct AppearanceSettingsView: View {
         List {
             Section {
                 NavigationLink {
-                    FontPickerView(selectedFont: currentAppFont) { font in
+                    FontPickerView(title: "Body Font", selectedFont: currentAppFont) { font in
                         errorMessage = nil
                         do {
                             try store.setAppFont(font)
@@ -1740,21 +1753,43 @@ struct AppearanceSettingsView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 12) {
-                        Text("Font")
-                            .foregroundStyle(.primary)
-                        Spacer(minLength: 8)
-                        Text(currentAppFont.displayName)
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                            .lineLimit(1)
-                    }
+                    LabeledContent("Body Font", value: currentAppFont.displayName)
                 }
                 .accessibilityIdentifier("appearance-font-picker")
+
+                NavigationLink {
+                    HeadingFontPickerView(selectedFont: currentAppHeadingFont, bodyFont: currentAppFont) { headingFont in
+                        errorMessage = nil
+                        do {
+                            try store.setAppHeadingFont(headingFont)
+                        } catch {
+                            errorMessage = "Couldn’t save heading font."
+                        }
+                    }
+                } label: {
+                    LabeledContent("Heading Font", value: currentAppHeadingFont.displayName)
+                }
+                .accessibilityIdentifier("appearance-heading-font-picker")
+
+                FontSizeMenuRow(selection: Binding(
+                    get: { currentAppFontSize },
+                    set: { newSize in
+                        errorMessage = nil
+                        do {
+                            try store.setAppFontSize(newSize)
+                            UISelectionFeedbackGenerator().selectionChanged()
+                        } catch {
+                            errorMessage = "Couldn’t save font size."
+                        }
+                    }
+                ))
             }
+
+            AppearancePreviewSection(appearance: store.appAppearanceSettings)
 
             if !activePathOverrideScopes.isEmpty {
                 Section("Overrides") {
-                    ForEach(activePathOverrideScopes, id: \.scopePath) { entry in
+                    ForEach(activePathOverrideScopes) { entry in
                         NavigationLink {
                             PathAppearanceContentView(
                                 store: store,
@@ -1773,7 +1808,7 @@ struct AppearanceSettingsView: View {
                                 Text(entry.scopePath == "/" ? (store.groupName ?? "Group") : entry.scopePath)
                                     .foregroundStyle(.primary)
                                 Spacer(minLength: 8)
-                                Text(overrideSummary(personal: entry.personal, shared: entry.shared))
+                                Text(overrideSummary(for: entry.resolved))
                                     .foregroundStyle(HighContrastTint.secondaryText)
                                     .lineLimit(1)
                             }
@@ -1795,14 +1830,78 @@ struct AppearanceSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func overrideSummary(personal: FontSetting?, shared: FontSetting?) -> String {
-        if let personal { return personal.displayName }
-        if let shared { return shared.displayName }
-        return ""
+    private func overrideSummary(for resolved: ResolvedAppearance) -> String {
+        var parts: [String] = []
+        if let body = resolved.bodyFont.explicitPersonal ?? resolved.bodyFont.explicitShared {
+            parts.append(body.displayName)
+        }
+        if let heading = resolved.headingFont.explicitPersonal ?? resolved.headingFont.explicitShared {
+            parts.append("Headings: \(heading.displayName)")
+        }
+        if let size = resolved.fontSize.explicitPersonal ?? resolved.fontSize.explicitShared {
+            parts.append(size.displayName)
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+struct FontSizeMenuRow: View {
+    @Binding var selection: FontSizeSetting
+
+    var body: some View {
+        Menu {
+            Picker("Font Size", selection: $selection) {
+                ForEach(FontSizeSetting.allCases) { size in
+                    Text(size.displayName).tag(size)
+                }
+            }
+        } label: {
+            LabeledContent {
+                HStack(spacing: 4) {
+                    Text(selection.displayName)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.footnote.weight(.semibold))
+                }
+                .foregroundStyle(HighContrastTint.secondaryText)
+            } label: {
+                Text("Font Size")
+                    .foregroundStyle(.primary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Font Size")
+        .accessibilityValue(selection.displayName)
+        .accessibilityIdentifier("appearance-font-size-picker")
+    }
+}
+
+struct AppearancePreviewSection: View {
+    let appearance: AppearanceSettings
+
+    var body: some View {
+        Section("Preview") {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Heading")
+                    .font(Font(AppearanceTypography.headingUIFont(for: appearance, level: 2)))
+                    .foregroundStyle(.primary)
+                Text("The quick brown fox jumps over the lazy dog.")
+                    .font(AppearanceTypography.swiftUIFont(
+                        for: appearance.bodyFont,
+                        textStyle: .body,
+                        fontSize: appearance.fontSize
+                    ))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("appearance-preview")
+        }
     }
 }
 
 struct FontPickerView: View {
+    var title: String = "Body Font"
     let selectedFont: FontSetting
     let onSelect: (FontSetting) -> Void
     @State private var searchText = ""
@@ -1833,7 +1932,7 @@ struct FontPickerView: View {
         }
         .listStyle(.insetGrouped)
         .searchable(text: $searchText, prompt: "Search")
-        .navigationTitle("Font")
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -1857,5 +1956,76 @@ struct FontPickerView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("app-font-option-\(font.rawValue)")
+    }
+}
+
+struct HeadingFontPickerView: View {
+    let selectedFont: HeadingFontSetting
+    let bodyFont: FontSetting
+    let onSelect: (HeadingFontSetting) -> Void
+    @State private var searchText = ""
+
+    private var matchesSameAsBody: Bool {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return true }
+        return HeadingFontSetting.sameAsBody.displayName.localizedCaseInsensitiveContains(query)
+    }
+
+    private var installedFamilies: [String] {
+        let all = AppearanceTypography.installedFontFamilies()
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return all }
+        return all.filter { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    private var filteredBuiltIns: [FontSetting] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return FontSetting.presets }
+        return FontSetting.presets.filter { $0.displayName.localizedCaseInsensitiveContains(query) }
+    }
+
+    var body: some View {
+        List {
+            if matchesSameAsBody {
+                Section {
+                    headingRow(.sameAsBody, previewFont: bodyFont)
+                }
+            }
+            Section {
+                ForEach(filteredBuiltIns, id: \.self) { font in
+                    headingRow(.font(font), previewFont: font)
+                }
+                ForEach(installedFamilies, id: \.self) { family in
+                    let font = FontSetting.custom(family)
+                    headingRow(.font(font), previewFont: font)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .searchable(text: $searchText, prompt: "Search")
+        .navigationTitle("Heading Font")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func headingRow(_ option: HeadingFontSetting, previewFont: FontSetting) -> some View {
+        let isSelected = (selectedFont == option)
+        return Button {
+            onSelect(option)
+        } label: {
+            HStack(spacing: 12) {
+                Text(option.displayName)
+                    .font(AppearanceTypography.swiftUIFont(for: previewFont, textStyle: .body, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("heading-font-option-\(option.rawValue)")
     }
 }

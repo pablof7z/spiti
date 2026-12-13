@@ -8,7 +8,7 @@ struct SegmentedChecklistSection: View {
     let store: WorkspaceStore
     let parentPath: String
     let accent: Color
-    var fontSetting: FontSetting = .default
+    var appearance: AppearanceSettings = .default
     let allowsChecklistEditing: Bool
     let allowsDocumentEditing: Bool
     let focusedItemID: UUID?
@@ -59,7 +59,7 @@ struct SegmentedChecklistSection: View {
                     rosterMembers: store.roster?.members ?? [],
                     preview: preview,
                     accent: accent,
-                    fontSetting: fontSetting,
+                    appearance: appearance,
                     allowsChecklistEditing: allowsChecklistEditing,
                     allowsDocumentEditing: allowsDocumentEditing,
                     isFocused: isFocused,
@@ -207,7 +207,7 @@ private struct SegmentedChecklistRow: View {
     let rosterMembers: [HouseholdMember]
     let preview: String?
     let accent: Color
-    var fontSetting: FontSetting = .default
+    var appearance: AppearanceSettings = .default
     let allowsChecklistEditing: Bool
     let allowsDocumentEditing: Bool
     let isFocused: Bool
@@ -282,7 +282,7 @@ private struct SegmentedChecklistRow: View {
                         isChecked: item.isChecked,
                         isEditable: allowsChecklistEditing,
                         allowsDocumentEditing: allowsDocumentEditing,
-                        fontSetting: fontSetting,
+                        appearance: appearance,
                         focusToken: focusToken,
                         onBeginEditing: onFocus,
                         onReturn: onReturnKey,
@@ -300,7 +300,7 @@ private struct SegmentedChecklistRow: View {
 
                     if let preview, !isFocused {
                         Text(preview)
-                            .font(AppearanceTypography.swiftUIFont(for: fontSetting, textStyle: .subheadline))
+                            .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .subheadline, fontSize: appearance.fontSize))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -625,7 +625,7 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
     let isChecked: Bool
     let isEditable: Bool
     let allowsDocumentEditing: Bool
-    var fontSetting: FontSetting = .default
+    var appearance: AppearanceSettings = .default
     let focusToken: Int
     let onBeginEditing: () -> Void
     let onReturn: () -> Void
@@ -646,7 +646,7 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
         let tf = BackspaceAwareUITextField()
         tf.delegate = context.coordinator
         tf.placeholder = placeholder
-        tf.font = AppearanceTypography.uiFont(for: fontSetting, textStyle: .body)
+        tf.font = AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize)
         tf.adjustsFontForContentSizeCategory = true
         tf.returnKeyType = .next
         tf.borderStyle = .none
@@ -696,12 +696,12 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
             context.coordinator.updateKeyboardToolbar(allowsDocumentEditing: allowsDocumentEditing)
         }
         #endif
-        if !uiView.isFirstResponder && uiView.text != text {
-            applyStyle(to: uiView)
-        } else if context.coordinator.lastChecked != isChecked {
+        let appearanceChanged = context.coordinator.lastAppearance != appearance
+        if (!uiView.isFirstResponder && uiView.text != text) || context.coordinator.lastChecked != isChecked || appearanceChanged {
             applyStyle(to: uiView)
         }
         context.coordinator.lastChecked = isChecked
+        context.coordinator.lastAppearance = appearance
 
         if focusToken != context.coordinator.lastFocusToken {
             context.coordinator.lastFocusToken = focusToken
@@ -720,7 +720,7 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
     }
 
     private func applyStyle(to tf: UITextField) {
-        let font = AppearanceTypography.uiFont(for: fontSetting, textStyle: .body)
+        let font = AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize)
         var attrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: isChecked ? UIColor.secondaryLabel : UIColor.label
@@ -747,12 +747,14 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
         weak var textField: UITextField?
         var lastFocusToken: Int = 0
         var lastChecked: Bool = false
+        var lastAppearance: AppearanceSettings
         var lastAllowsDocumentEditing: Bool
         weak var keyboardToolbar: UIToolbar?
 
         init(_ parent: ChecklistTitleTextField) {
             self.parent = parent
             self.lastChecked = parent.isChecked
+            self.lastAppearance = parent.appearance
             self.lastAllowsDocumentEditing = parent.allowsDocumentEditing
         }
 
@@ -856,7 +858,7 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
             parent.text = current
             guard textField.markedTextRange == nil else { return }
             let sel = textField.selectedTextRange
-            let font = AppearanceTypography.uiFont(for: parent.fontSetting, textStyle: .body)
+            let font = AppearanceTypography.uiFont(for: parent.appearance.bodyFont, textStyle: .body, fontSize: parent.appearance.fontSize)
             var attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
                 .foregroundColor: parent.isChecked ? UIColor.secondaryLabel : UIColor.label

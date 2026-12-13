@@ -143,7 +143,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     @Binding var actionTrigger: SegmentedProseAction
     let isEditable: Bool
     let accentUIColor: UIColor
-    var fontSetting: FontSetting = .default
+    var appearance: AppearanceSettings = .default
     let requestFocusToken: Int
     let workspaceRevisionTick: Int
     let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
@@ -195,7 +195,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.isEditable = isEditable
         tv.backgroundColor = .clear
         tv.textContainerInset = UIEdgeInsets(top: 2, left: 4, bottom: 2, right: 4)
-        tv.font = AppearanceTypography.uiFont(for: fontSetting, textStyle: .body)
+        tv.font = AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize)
         tv.textColor = .label
         tv.adjustsFontForContentSizeCategory = true
         tv.tintColor = accentUIColor
@@ -243,7 +243,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         context.coordinator.lastFocusToken = requestFocusToken
         context.coordinator.lastRevisionTick = workspaceRevisionTick
         context.coordinator.lastIsEditable = isEditable
-        context.coordinator.lastFontSetting = fontSetting
+        context.coordinator.lastAppearance = appearance
         context.coordinator.loadMarkdown(markdown)
         if requestFocusToken > 0 && isEditable {
             DispatchQueue.main.async {
@@ -268,10 +268,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
         let markdownChangedExternally = context.coordinator.lastSyncedMarkdown != markdown
         let revisionChangedWhileIdle = !isActivelyEditing && context.coordinator.lastRevisionTick != workspaceRevisionTick
         let editabilityChanged = context.coordinator.lastIsEditable != isEditable
-        let fontChanged = context.coordinator.lastFontSetting != fontSetting
+        let appearanceChanged = context.coordinator.lastAppearance != appearance
         context.coordinator.lastIsEditable = isEditable
-        context.coordinator.lastFontSetting = fontSetting
-        if !context.coordinator.isApplyingInternalEdit && (markdownChangedExternally || revisionChangedWhileIdle || fontChanged) {
+        context.coordinator.lastAppearance = appearance
+        if !context.coordinator.isApplyingInternalEdit && (markdownChangedExternally || revisionChangedWhileIdle || appearanceChanged) {
             context.coordinator.lastRevisionTick = workspaceRevisionTick
             context.coordinator.loadMarkdown(markdown, preservingCursor: isActivelyEditing)
         } else {
@@ -314,7 +314,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         weak var markerOverlay: CollaboratorMarkerOverlay?
         var lastSyncedMarkdown: String = ""
         var lastIsEditable: Bool = false
-        var lastFontSetting: FontSetting = .default
+        var lastAppearance: AppearanceSettings = .default
         var lastRevisionTick: Int = 0
         var isApplyingInternalEdit = false
         var lastFocusToken: Int = 0
@@ -379,7 +379,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let styled = MarkdownProseStyler.style(
                 markdown: md,
                 accentColor: parent.accentUIColor,
-                fontSetting: parent.fontSetting
+                appearance: parent.appearance
             )
             styledLinks = styled.links
             styledHashtags = styled.hashtags
@@ -391,7 +391,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let safeLen = max(0, min(saved.length, maxLen - safeLoc))
             tv.selectedRange = NSRange(location: safeLoc, length: safeLen)
             tv.typingAttributes = [
-                .font: AppearanceTypography.uiFont(for: parent.fontSetting, textStyle: .body),
+                .font: AppearanceTypography.uiFont(for: parent.appearance.bodyFont, textStyle: .body, fontSize: parent.appearance.fontSize),
                 .foregroundColor: UIColor.label
             ]
             isApplyingInternalEdit = false

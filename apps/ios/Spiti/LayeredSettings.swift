@@ -49,6 +49,152 @@ enum FontSetting: Equatable, Hashable, Sendable {
     static let presets: [FontSetting] = [.default, .serif, .mono]
 }
 
+enum HeadingFontSetting: Equatable, Hashable, Sendable {
+    case sameAsBody
+    case font(FontSetting)
+
+    init?(rawValue: String) {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.utf8.count <= FontSetting.maxRawUTF8Bytes,
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+        else {
+            return nil
+        }
+        switch trimmed.lowercased() {
+        case "body", "same", "same_as_body", "inherit":
+            self = .sameAsBody
+        default:
+            guard let setting = FontSetting(rawValue: trimmed) else { return nil }
+            self = .font(setting)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .sameAsBody: return "body"
+        case .font(let setting): return setting.rawValue
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .sameAsBody: return "Same as Body"
+        case .font(let setting): return setting.displayName
+        }
+    }
+
+    func resolved(with bodyFont: FontSetting) -> FontSetting {
+        switch self {
+        case .sameAsBody: return bodyFont
+        case .font(let setting): return setting
+        }
+    }
+}
+
+extension HeadingFontSetting: Codable {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let parsed = HeadingFontSetting(rawValue: raw) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid HeadingFontSetting value"
+            )
+        }
+        self = parsed
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+enum FontSizeSetting: String, CaseIterable, Equatable, Hashable, Sendable, Identifiable {
+    case extraSmall = "xs"
+    case small = "small"
+    case `default` = "default"
+    case large = "large"
+    case extraLarge = "xl"
+    case extraExtraLarge = "xxl"
+
+    var id: String { rawValue }
+
+    init?(rawValue: String) {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch trimmed {
+        case "xs", "extra_small", "extra-small":
+            self = .extraSmall
+        case "s", "small":
+            self = .small
+        case "m", "medium", "default", "normal":
+            self = .default
+        case "l", "large":
+            self = .large
+        case "xl", "extra_large", "extra-large":
+            self = .extraLarge
+        case "xxl", "extra_extra_large", "extra-extra-large", "huge":
+            self = .extraExtraLarge
+        default:
+            return nil
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .extraSmall: return "Extra Small"
+        case .small: return "Small"
+        case .default: return "Default"
+        case .large: return "Large"
+        case .extraLarge: return "Extra Large"
+        case .extraExtraLarge: return "Huge"
+        }
+    }
+
+    var scaleFactor: CGFloat {
+        switch self {
+        case .extraSmall: return 0.82
+        case .small: return 0.90
+        case .default: return 1.00
+        case .large: return 1.12
+        case .extraLarge: return 1.25
+        case .extraExtraLarge: return 1.40
+        }
+    }
+}
+
+extension FontSizeSetting: Codable {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let parsed = FontSizeSetting(rawValue: raw) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid FontSizeSetting value"
+            )
+        }
+        self = parsed
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+struct AppearanceSettings: Equatable, Hashable, Sendable {
+    var bodyFont: FontSetting = .default
+    var headingFont: HeadingFontSetting = .sameAsBody
+    var fontSize: FontSizeSetting = .default
+
+    static let `default` = AppearanceSettings()
+
+    var effectiveHeadingFont: FontSetting {
+        headingFont.resolved(with: bodyFont)
+    }
+}
+
 extension FontSetting: Codable {
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
@@ -121,33 +267,51 @@ struct SettingsNode: Equatable, Sendable {
 
     var isEmpty: Bool { raw.isEmpty }
 
+    private func appearanceString(forKey key: String) -> String? {
+        guard case .object(let appearance) = raw["appearance"],
+              case .string(let value) = appearance[key]
+        else {
+            return nil
+        }
+        return value
+    }
+
+    private mutating func setAppearanceString(_ newValue: String?, forKey key: String) {
+        var appearance: [String: SettingsJSONValue]
+        if case .object(let existing) = raw["appearance"] {
+            appearance = existing
+        } else {
+            appearance = [:]
+        }
+        if let newValue {
+            appearance[key] = .string(newValue)
+        } else {
+            appearance.removeValue(forKey: key)
+        }
+        if appearance.isEmpty {
+            raw.removeValue(forKey: "appearance")
+        } else {
+            raw["appearance"] = .object(appearance)
+        }
+    }
+
     var appearanceFont: FontSetting? {
-        get {
-            guard case .object(let appearance) = raw["appearance"],
-                  case .string(let fontRaw) = appearance["font"]
-            else {
-                return nil
-            }
-            return FontSetting(rawValue: fontRaw)
-        }
-        set {
-            var appearance: [String: SettingsJSONValue]
-            if case .object(let existing) = raw["appearance"] {
-                appearance = existing
-            } else {
-                appearance = [:]
-            }
-            if let newValue {
-                appearance["font"] = .string(newValue.rawValue)
-            } else {
-                appearance.removeValue(forKey: "font")
-            }
-            if appearance.isEmpty {
-                raw.removeValue(forKey: "appearance")
-            } else {
-                raw["appearance"] = .object(appearance)
-            }
-        }
+        get { appearanceString(forKey: "font").flatMap(FontSetting.init(rawValue:)) }
+        set { setAppearanceString(newValue?.rawValue, forKey: "font") }
+    }
+
+    var appearanceHeadingFont: HeadingFontSetting? {
+        get { appearanceString(forKey: "heading_font").flatMap(HeadingFontSetting.init(rawValue:)) }
+        set { setAppearanceString(newValue?.rawValue, forKey: "heading_font") }
+    }
+
+    var appearanceFontSize: FontSizeSetting? {
+        get { appearanceString(forKey: "font_size").flatMap(FontSizeSetting.init(rawValue:)) }
+        set { setAppearanceString(newValue?.rawValue, forKey: "font_size") }
+    }
+
+    var hasAppearanceOverrides: Bool {
+        appearanceFont != nil || appearanceHeadingFont != nil || appearanceFontSize != nil
     }
 
     var autoHideProperties: [String]? {
@@ -378,13 +542,29 @@ enum FontSettingSource: Equatable, Sendable {
     }
 }
 
-struct ResolvedFont: Equatable, Sendable {
-    let value: FontSetting
+struct ResolvedSetting<Value: Equatable & Sendable>: Equatable, Sendable {
+    let value: Value
     let source: FontSettingSource
-    let inheritedForPersonal: FontSetting
-    let inheritedForShared: FontSetting
-    let explicitPersonal: FontSetting?
-    let explicitShared: FontSetting?
+    let inheritedForPersonal: Value
+    let inheritedForShared: Value
+    let explicitPersonal: Value?
+    let explicitShared: Value?
+}
+
+typealias ResolvedFont = ResolvedSetting<FontSetting>
+
+struct ResolvedAppearance: Equatable, Sendable {
+    let bodyFont: ResolvedSetting<FontSetting>
+    let headingFont: ResolvedSetting<HeadingFontSetting>
+    let fontSize: ResolvedSetting<FontSizeSetting>
+
+    var effective: AppearanceSettings {
+        AppearanceSettings(
+            bodyFont: bodyFont.value,
+            headingFont: headingFont.value,
+            fontSize: fontSize.value
+        )
+    }
 }
 
 struct SettingsPathTarget: Equatable, Sendable {
@@ -464,23 +644,45 @@ enum LayeredSettingsResolver {
         return nil
     }
 
-    /// Reads the effective shared font configured at `normalizedPath`, checking:
-    /// 1. `<normalizedPath>/.settings.json` root (`appearance.font`)
-    /// 2. `<parentDir>/.settings.json` → `children[stem].appearance.font`
+    /// Reads the effective shared value configured at `normalizedPath`, checking:
+    /// 1. `<normalizedPath>/.settings.json` root
+    /// 2. `<parentDir>/.settings.json` → `children[stem]`
+    static func explicitSharedValue<Value>(
+        keyPath: KeyPath<SettingsNode, Value?>,
+        at normalizedPath: String,
+        in shared: [String: SettingsNode]
+    ) -> Value? {
+        let normalized = normalizePath(normalizedPath)
+        if let dirValue = sharedDirectoryNode(at: normalized, in: shared)?[keyPath: keyPath] {
+            return dirValue
+        }
+        if let (parentDir, stem) = parentAndStem(of: normalized),
+           let childValue = sharedDirectoryNode(at: parentDir, in: shared)?.child(named: stem)?[keyPath: keyPath]
+        {
+            return childValue
+        }
+        return nil
+    }
+
+    static func explicitPersonalValue<Value>(
+        keyPath: KeyPath<SettingsNode, Value?>,
+        groupKey: String,
+        at normalizedPath: String,
+        in local: LocalSettingsDocument
+    ) -> Value? {
+        guard let groupMap = local.groupPaths[groupKey] else { return nil }
+        let targetKey = normalizePath(normalizedPath).lowercased()
+        for (key, node) in groupMap where normalizePath(key).lowercased() == targetKey {
+            return node[keyPath: keyPath]
+        }
+        return nil
+    }
+
     static func explicitSharedFont(
         at normalizedPath: String,
         in shared: [String: SettingsNode]
     ) -> FontSetting? {
-        let normalized = normalizePath(normalizedPath)
-        if let dirFont = sharedDirectoryNode(at: normalized, in: shared)?.appearanceFont {
-            return dirFont
-        }
-        if let (parentDir, stem) = parentAndStem(of: normalized),
-           let childFont = sharedDirectoryNode(at: parentDir, in: shared)?.child(named: stem)?.appearanceFont
-        {
-            return childFont
-        }
-        return nil
+        explicitSharedValue(keyPath: \.appearanceFont, at: normalizedPath, in: shared)
     }
 
     static func explicitPersonalFont(
@@ -488,27 +690,26 @@ enum LayeredSettingsResolver {
         at normalizedPath: String,
         in local: LocalSettingsDocument
     ) -> FontSetting? {
-        guard let groupMap = local.groupPaths[groupKey] else { return nil }
-        let targetKey = normalizePath(normalizedPath).lowercased()
-        for (key, node) in groupMap where normalizePath(key).lowercased() == targetKey {
-            return node.appearanceFont
-        }
-        return nil
+        explicitPersonalValue(keyPath: \.appearanceFont, groupKey: groupKey, at: normalizedPath, in: local)
     }
 
     // MARK: - Resolution
 
-    static func resolveFont(
+    static func resolve<Value: Equatable & Sendable>(
+        keyPath: KeyPath<SettingsNode, Value?>,
+        defaultValue: Value,
         groupKey: String,
         path: String,
         local: LocalSettingsDocument,
         shared: [String: SettingsNode]
-    ) -> ResolvedFont {
+    ) -> ResolvedSetting<Value> {
         let normalized = normalizePath(path)
-        let explicitPersonal = explicitPersonalFont(groupKey: groupKey, at: normalized, in: local)
-        let explicitShared = explicitSharedFont(at: normalized, in: shared)
+        let explicitPersonal = explicitPersonalValue(keyPath: keyPath, groupKey: groupKey, at: normalized, in: local)
+        let explicitShared = explicitSharedValue(keyPath: keyPath, at: normalized, in: shared)
 
         let (value, source) = resolveEffective(
+            keyPath: keyPath,
+            defaultValue: defaultValue,
             groupKey: groupKey,
             normalizedPath: normalized,
             local: local,
@@ -516,6 +717,8 @@ enum LayeredSettingsResolver {
             skipPersonalAtLeaf: false
         )
         let (inheritedForPersonal, _) = resolveEffective(
+            keyPath: keyPath,
+            defaultValue: defaultValue,
             groupKey: groupKey,
             normalizedPath: normalized,
             local: local,
@@ -523,12 +726,14 @@ enum LayeredSettingsResolver {
             skipPersonalAtLeaf: true
         )
         let inheritedForShared = resolveSharedOnly(
+            keyPath: keyPath,
+            defaultValue: defaultValue,
             normalizedPath: normalized,
             shared: shared,
             skipSharedAtLeaf: true
         )
 
-        return ResolvedFont(
+        return ResolvedSetting(
             value: value,
             source: source,
             inheritedForPersonal: inheritedForPersonal,
@@ -538,77 +743,145 @@ enum LayeredSettingsResolver {
         )
     }
 
-    private static func resolveEffective(
+    static func resolveAppearance(
+        groupKey: String,
+        path: String,
+        local: LocalSettingsDocument,
+        shared: [String: SettingsNode]
+    ) -> ResolvedAppearance {
+        ResolvedAppearance(
+            bodyFont: resolveFont(groupKey: groupKey, path: path, local: local, shared: shared),
+            headingFont: resolveHeadingFont(groupKey: groupKey, path: path, local: local, shared: shared),
+            fontSize: resolveFontSize(groupKey: groupKey, path: path, local: local, shared: shared)
+        )
+    }
+
+    static func resolveFont(
+        groupKey: String,
+        path: String,
+        local: LocalSettingsDocument,
+        shared: [String: SettingsNode]
+    ) -> ResolvedFont {
+        resolve(keyPath: \.appearanceFont, defaultValue: .default, groupKey: groupKey, path: path, local: local, shared: shared)
+    }
+
+    static func resolveHeadingFont(
+        groupKey: String,
+        path: String,
+        local: LocalSettingsDocument,
+        shared: [String: SettingsNode]
+    ) -> ResolvedSetting<HeadingFontSetting> {
+        resolve(keyPath: \.appearanceHeadingFont, defaultValue: .sameAsBody, groupKey: groupKey, path: path, local: local, shared: shared)
+    }
+
+    static func resolveFontSize(
+        groupKey: String,
+        path: String,
+        local: LocalSettingsDocument,
+        shared: [String: SettingsNode]
+    ) -> ResolvedSetting<FontSizeSetting> {
+        resolve(keyPath: \.appearanceFontSize, defaultValue: .default, groupKey: groupKey, path: path, local: local, shared: shared)
+    }
+
+    private static func resolveEffective<Value: Equatable>(
+        keyPath: KeyPath<SettingsNode, Value?>,
+        defaultValue: Value,
         groupKey: String,
         normalizedPath: String,
         local: LocalSettingsDocument,
         shared: [String: SettingsNode],
         skipPersonalAtLeaf: Bool
-    ) -> (FontSetting, FontSettingSource) {
+    ) -> (Value, FontSettingSource) {
         let chain = ancestors(of: normalizedPath)
         // Walk deepest-first for non-root paths (depth >= 1).
         for index in stride(from: chain.count - 1, through: 1, by: -1) {
             let current = chain[index]
             let isLeaf = (index == chain.count - 1)
             if !(isLeaf && skipPersonalAtLeaf),
-               let personal = explicitPersonalFont(groupKey: groupKey, at: current, in: local)
+               let personal = explicitPersonalValue(keyPath: keyPath, groupKey: groupKey, at: current, in: local)
             {
                 return (personal, .personalPath(current))
             }
-            if let sharedFont = explicitSharedFont(at: current, in: shared) {
-                return (sharedFont, .sharedPath(current))
+            if let sharedVal = explicitSharedValue(keyPath: keyPath, at: current, in: shared) {
+                return (sharedVal, .sharedPath(current))
             }
         }
         // Depth 0 ("/"): personal group root > app-level personal (when non-default) > shared root > system default.
         let rootIsLeaf = (chain.count == 1)
         if !(rootIsLeaf && skipPersonalAtLeaf),
-           let rootPersonal = explicitPersonalFont(groupKey: groupKey, at: "/", in: local)
+           let rootPersonal = explicitPersonalValue(keyPath: keyPath, groupKey: groupKey, at: "/", in: local)
         {
             return (rootPersonal, .personalPath("/"))
         }
-        if let appFont = local.app.appearanceFont, appFont != .default {
-            return (appFont, .appPersonal)
+        if let appVal = local.app[keyPath: keyPath], appVal != defaultValue {
+            return (appVal, .appPersonal)
         }
-        if let rootShared = explicitSharedFont(at: "/", in: shared) {
+        if let rootShared = explicitSharedValue(keyPath: keyPath, at: "/", in: shared) {
             return (rootShared, .sharedPath("/"))
         }
-        return (.default, .systemDefault)
+        return (defaultValue, .systemDefault)
     }
 
-    private static func resolveSharedOnly(
+    private static func resolveSharedOnly<Value>(
+        keyPath: KeyPath<SettingsNode, Value?>,
+        defaultValue: Value,
         normalizedPath: String,
         shared: [String: SettingsNode],
         skipSharedAtLeaf: Bool
-    ) -> FontSetting {
+    ) -> Value {
         let chain = ancestors(of: normalizedPath)
         for index in stride(from: chain.count - 1, through: 0, by: -1) {
             if skipSharedAtLeaf && index == chain.count - 1 { continue }
-            if let sharedFont = explicitSharedFont(at: chain[index], in: shared) {
-                return sharedFont
+            if let sharedVal = explicitSharedValue(keyPath: keyPath, at: chain[index], in: shared) {
+                return sharedVal
             }
         }
-        return .default
+        return defaultValue
     }
 
     // MARK: - Auto-Pruning Mutations
 
-    /// Updates app-level font. Setting `.default` removes `appearance.font` from `local.app`.
-    static func setAppFont(_ font: FontSetting, in local: inout LocalSettingsDocument) {
-        local.app.appearanceFont = (font == .default) ? nil : font
+    static func setAppValue<Value: Equatable>(
+        _ value: Value,
+        keyPath: WritableKeyPath<SettingsNode, Value?>,
+        defaultValue: Value,
+        in local: inout LocalSettingsDocument
+    ) {
+        local.app[keyPath: keyPath] = (value == defaultValue) ? nil : value
     }
 
-    /// Updates personal font for `(groupKey, path)`.
-    /// If `font == resolved.inheritedForPersonal`, removes the override and prunes empty containers.
-    static func setPersonalPathFont(
-        _ font: FontSetting,
+    /// Updates app-level font. Setting `.default` removes `appearance.font` from `local.app`.
+    static func setAppFont(_ font: FontSetting, in local: inout LocalSettingsDocument) {
+        setAppValue(font, keyPath: \.appearanceFont, defaultValue: .default, in: &local)
+    }
+
+    static func setAppHeadingFont(_ font: HeadingFontSetting, in local: inout LocalSettingsDocument) {
+        setAppValue(font, keyPath: \.appearanceHeadingFont, defaultValue: .sameAsBody, in: &local)
+    }
+
+    static func setAppFontSize(_ size: FontSizeSetting, in local: inout LocalSettingsDocument) {
+        setAppValue(size, keyPath: \.appearanceFontSize, defaultValue: .default, in: &local)
+    }
+
+    static func setPersonalPathValue<Value: Equatable & Sendable>(
+        _ value: Value,
+        keyPath: WritableKeyPath<SettingsNode, Value?>,
+        defaultValue: Value,
         groupKey: String,
         path: String,
         local: inout LocalSettingsDocument,
         shared: [String: SettingsNode]
     ) {
         let normalized = normalizePath(path)
-        let resolved = resolveFont(groupKey: groupKey, path: normalized, local: local, shared: shared)
-        let shouldPrune = (font == resolved.inheritedForPersonal)
+        let resolved = resolve(
+            keyPath: keyPath,
+            defaultValue: defaultValue,
+            groupKey: groupKey,
+            path: normalized,
+            local: local,
+            shared: shared
+        )
+        let shouldPrune = (value == resolved.inheritedForPersonal)
 
         var groupMap = local.groupPaths[groupKey] ?? [:]
         let targetKey = normalized.lowercased()
@@ -616,7 +889,7 @@ enum LayeredSettingsResolver {
         let storageKey = existingKey ?? normalized
         var node = existingKey.flatMap { groupMap[$0] } ?? SettingsNode()
 
-        node.appearanceFont = shouldPrune ? nil : font
+        node[keyPath: keyPath] = shouldPrune ? nil : value
 
         if node.isEmpty {
             if let existingKey {
@@ -633,19 +906,83 @@ enum LayeredSettingsResolver {
         }
     }
 
-    /// Computes the directory path and next `SettingsNode?` to persist for a shared path font edit.
+    /// Updates personal font for `(groupKey, path)`.
+    /// If `font == resolved.inheritedForPersonal`, removes the override and prunes empty containers.
+    static func setPersonalPathFont(
+        _ font: FontSetting,
+        groupKey: String,
+        path: String,
+        local: inout LocalSettingsDocument,
+        shared: [String: SettingsNode]
+    ) {
+        setPersonalPathValue(
+            font,
+            keyPath: \.appearanceFont,
+            defaultValue: .default,
+            groupKey: groupKey,
+            path: path,
+            local: &local,
+            shared: shared
+        )
+    }
+
+    static func setPersonalPathHeadingFont(
+        _ font: HeadingFontSetting,
+        groupKey: String,
+        path: String,
+        local: inout LocalSettingsDocument,
+        shared: [String: SettingsNode]
+    ) {
+        setPersonalPathValue(
+            font,
+            keyPath: \.appearanceHeadingFont,
+            defaultValue: .sameAsBody,
+            groupKey: groupKey,
+            path: path,
+            local: &local,
+            shared: shared
+        )
+    }
+
+    static func setPersonalPathFontSize(
+        _ size: FontSizeSetting,
+        groupKey: String,
+        path: String,
+        local: inout LocalSettingsDocument,
+        shared: [String: SettingsNode]
+    ) {
+        setPersonalPathValue(
+            size,
+            keyPath: \.appearanceFontSize,
+            defaultValue: .default,
+            groupKey: groupKey,
+            path: path,
+            local: &local,
+            shared: shared
+        )
+    }
+
+    /// Computes the directory path and next `SettingsNode?` to persist for a shared path appearance edit.
     /// - For directory targets (`/` or `trips/README.md`), writes to `<dir>/.settings.json` root.
     /// - For named-page targets (`trips/athens.md`), writes to `/trips/.settings.json` → `children["athens"]`
     ///   (unless `/trips/athens/.settings.json` already exists on disk/CRDT), avoiding phantom empty folders.
     /// - Preserves unknown/reserved keys and returns `node = nil` when the resulting directory node is empty.
-    static func updatedSharedDirectoryNodeForFont(
-        _ font: FontSetting,
+    static func updatedSharedDirectoryNode<Value: Equatable & Sendable>(
+        _ value: Value,
+        keyPath: WritableKeyPath<SettingsNode, Value?>,
+        defaultValue: Value,
         target: SettingsPathTarget,
         shared: [String: SettingsNode]
     ) -> (directoryPath: String, node: SettingsNode?) {
         let normalized = normalizePath(target.scopePath)
-        let inherited = resolveSharedOnly(normalizedPath: normalized, shared: shared, skipSharedAtLeaf: true)
-        let shouldPrune = (font == inherited)
+        let inherited = resolveSharedOnly(
+            keyPath: keyPath,
+            defaultValue: defaultValue,
+            normalizedPath: normalized,
+            shared: shared,
+            skipSharedAtLeaf: true
+        )
+        let shouldPrune = (value == inherited)
 
         let existingDirKey = shared.keys.first { normalizePath($0).lowercased() == normalized.lowercased() }
         let writeToOwnDirectory = target.isDirectory || normalized == "/" || existingDirKey != nil
@@ -653,7 +990,7 @@ enum LayeredSettingsResolver {
         if writeToOwnDirectory {
             let dirPath = existingDirKey ?? normalized
             var node = existingDirKey.flatMap { shared[$0] } ?? SettingsNode()
-            node.appearanceFont = shouldPrune ? nil : font
+            node[keyPath: keyPath] = shouldPrune ? nil : value
             return (dirPath, node.isEmpty ? nil : node)
         }
 
@@ -661,16 +998,40 @@ enum LayeredSettingsResolver {
         guard let (parentDir, stem) = parentAndStem(of: normalized) else {
             let dirPath = existingDirKey ?? "/"
             var node = existingDirKey.flatMap { shared[$0] } ?? SettingsNode()
-            node.appearanceFont = shouldPrune ? nil : font
+            node[keyPath: keyPath] = shouldPrune ? nil : value
             return (dirPath, node.isEmpty ? nil : node)
         }
         let existingParentKey = shared.keys.first { normalizePath($0).lowercased() == parentDir.lowercased() }
         let dirPath = existingParentKey ?? parentDir
         var parentNode = existingParentKey.flatMap { shared[$0] } ?? SettingsNode()
         var childNode = parentNode.child(named: stem) ?? SettingsNode()
-        childNode.appearanceFont = shouldPrune ? nil : font
+        childNode[keyPath: keyPath] = shouldPrune ? nil : value
         parentNode.setChild(childNode.isEmpty ? nil : childNode, named: stem)
         return (dirPath, parentNode.isEmpty ? nil : parentNode)
+    }
+
+    static func updatedSharedDirectoryNodeForFont(
+        _ font: FontSetting,
+        target: SettingsPathTarget,
+        shared: [String: SettingsNode]
+    ) -> (directoryPath: String, node: SettingsNode?) {
+        updatedSharedDirectoryNode(font, keyPath: \.appearanceFont, defaultValue: .default, target: target, shared: shared)
+    }
+
+    static func updatedSharedDirectoryNodeForHeadingFont(
+        _ font: HeadingFontSetting,
+        target: SettingsPathTarget,
+        shared: [String: SettingsNode]
+    ) -> (directoryPath: String, node: SettingsNode?) {
+        updatedSharedDirectoryNode(font, keyPath: \.appearanceHeadingFont, defaultValue: .sameAsBody, target: target, shared: shared)
+    }
+
+    static func updatedSharedDirectoryNodeForFontSize(
+        _ size: FontSizeSetting,
+        target: SettingsPathTarget,
+        shared: [String: SettingsNode]
+    ) -> (directoryPath: String, node: SettingsNode?) {
+        updatedSharedDirectoryNode(size, keyPath: \.appearanceFontSize, defaultValue: .default, target: target, shared: shared)
     }
 
     /// Reads the root `.settings.json` node using `"/"` (or any normalized root key).

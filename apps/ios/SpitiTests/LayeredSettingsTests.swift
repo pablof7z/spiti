@@ -145,4 +145,91 @@ final class LayeredSettingsTests: XCTestCase {
         let boldItalic = AppearanceTypography.applyTraits(to: monoBase, bold: true, italic: true)
         XCTAssertTrue(boldItalic.fontDescriptor.symbolicTraits.contains(.traitBold))
     }
+
+    func testHeadingFontAndFontSizeLayeredResolutionAndPruning() {
+        var local = LocalSettingsDocument()
+        var rootNode = SettingsNode()
+        rootNode.appearanceFont = .serif
+        rootNode.appearanceHeadingFont = .font(.custom("Georgia"))
+        rootNode.appearanceFontSize = .large
+        let shared: [String: SettingsNode] = ["/": rootNode]
+
+        // Inherits body font, heading font, and font size from shared root
+        let resolvedRoot = LayeredSettingsResolver.resolveAppearance(
+            groupKey: groupKey,
+            path: "/notes/a",
+            local: local,
+            shared: shared
+        )
+        XCTAssertEqual(resolvedRoot.bodyFont.value, .serif)
+        XCTAssertEqual(resolvedRoot.headingFont.value, .font(.custom("Georgia")))
+        XCTAssertEqual(resolvedRoot.fontSize.value, .large)
+        XCTAssertEqual(resolvedRoot.effective.effectiveHeadingFont, .custom("Georgia"))
+
+        // Override heading font back to Same as Body at /code (beats inherited Georgia)
+        let codeTarget = SettingsPathTarget(scopePath: "/code", isDirectory: true, displayTitle: "/code")
+        let sharedHeadingUpdate = LayeredSettingsResolver.updatedSharedDirectoryNodeForHeadingFont(
+            .sameAsBody,
+            target: codeTarget,
+            shared: shared
+        )
+        XCTAssertEqual(sharedHeadingUpdate.node?.appearanceHeadingFont, .sameAsBody)
+        var sharedWithCode = shared
+        sharedWithCode["/code"] = sharedHeadingUpdate.node
+        let resolvedCode = LayeredSettingsResolver.resolveAppearance(
+            groupKey: groupKey,
+            path: "/code/spec",
+            local: local,
+            shared: sharedWithCode
+        )
+        XCTAssertEqual(resolvedCode.headingFont.value, .sameAsBody)
+        XCTAssertEqual(resolvedCode.effective.effectiveHeadingFont, .serif)
+
+        // Personal font size override at /code, then back to inherited .large -> pruned cleanly
+        LayeredSettingsResolver.setPersonalPathFontSize(.extraLarge, groupKey: groupKey, path: "/code", local: &local, shared: sharedWithCode)
+        XCTAssertEqual(local.groupPaths[groupKey]?["/code"]?.appearanceFontSize, .extraLarge)
+        XCTAssertEqual(
+            LayeredSettingsResolver.resolveFontSize(groupKey: groupKey, path: "/code/spec", local: local, shared: sharedWithCode).value,
+            .extraLarge
+        )
+
+        LayeredSettingsResolver.setPersonalPathFontSize(.large, groupKey: groupKey, path: "/code", local: &local, shared: sharedWithCode)
+        XCTAssertNil(local.groupPaths[groupKey])
+
+        // App-level heading font and font size persist and prune on default
+        LayeredSettingsResolver.setAppHeadingFont(.font(.mono), in: &local)
+        LayeredSettingsResolver.setAppFontSize(.small, in: &local)
+        XCTAssertEqual(local.app.appearanceHeadingFont, .font(.mono))
+        XCTAssertEqual(local.app.appearanceFontSize, .small)
+        XCTAssertTrue(local.app.hasAppearanceOverrides)
+
+        LayeredSettingsResolver.setAppHeadingFont(.sameAsBody, in: &local)
+        XCTAssertNil(local.app.appearanceHeadingFont)
+        XCTAssertEqual(local.app.appearanceFontSize, .small)
+
+        LayeredSettingsResolver.setAppFontSize(.default, in: &local)
+        XCTAssertNil(local.app.appearanceFontSize)
+        XCTAssertFalse(local.app.hasAppearanceOverrides)
+        XCTAssertTrue(local.app.isEmpty)
+    }
+
+    func testTypographyScalingAndHeadingFontResolution() {
+        // Font sizes scale monotonically
+        let sizes = FontSizeSetting.allCases.map {
+            AppearanceTypography.scaledPointSize(for: .body, fontSize: $0)
+        }
+        for index in 1..<sizes.count {
+            XCTAssertGreaterThan(sizes[index], sizes[index - 1])
+        }
+
+        // Heading font matches body when .sameAsBody, and uses heading family when specified
+        let matchBody = AppearanceSettings(bodyFont: .mono, headingFont: .sameAsBody, fontSize: .default)
+        let matchHeading = AppearanceTypography.headingUIFont(for: matchBody, level: 1)
+        XCTAssertTrue(matchHeading.fontDescriptor.symbolicTraits.contains(.traitMonoSpace))
+
+        let distinctHeading = AppearanceSettings(bodyFont: .default, headingFont: .font(.mono), fontSize: .extraLarge)
+        let distinctH1 = AppearanceTypography.headingUIFont(for: distinctHeading, level: 1)
+        XCTAssertTrue(distinctH1.fontDescriptor.symbolicTraits.contains(.traitMonoSpace))
+        XCTAssertGreaterThan(distinctH1.pointSize, matchHeading.pointSize)
+    }
 }

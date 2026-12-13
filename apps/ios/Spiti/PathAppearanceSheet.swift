@@ -81,37 +81,76 @@ struct PathAppearanceContentView: View {
         onlyForMe ? .onlyForMe : .everyoneInGroup
     }
 
-    private var resolved: ResolvedFont {
-        store.resolvedFont(forScopePath: target.scopePath)
+    private var resolved: ResolvedAppearance {
+        store.resolvedAppearance(forScopePath: target.scopePath)
     }
 
-    private var selectedFontForScope: FontSetting {
+    private var selectedBodyFontForScope: FontSetting {
         switch scope {
         case .everyoneInGroup:
-            return resolved.explicitShared ?? resolved.inheritedForShared
+            return resolved.bodyFont.explicitShared ?? resolved.bodyFont.inheritedForShared
         case .onlyForMe:
-            return resolved.explicitPersonal ?? resolved.inheritedForPersonal
+            return resolved.bodyFont.explicitPersonal ?? resolved.bodyFont.inheritedForPersonal
         }
+    }
+
+    private var selectedHeadingFontForScope: HeadingFontSetting {
+        switch scope {
+        case .everyoneInGroup:
+            return resolved.headingFont.explicitShared ?? resolved.headingFont.inheritedForShared
+        case .onlyForMe:
+            return resolved.headingFont.explicitPersonal ?? resolved.headingFont.inheritedForPersonal
+        }
+    }
+
+    private var selectedFontSizeForScope: FontSizeSetting {
+        switch scope {
+        case .everyoneInGroup:
+            return resolved.fontSize.explicitShared ?? resolved.fontSize.inheritedForShared
+        case .onlyForMe:
+            return resolved.fontSize.explicitPersonal ?? resolved.fontSize.inheritedForPersonal
+        }
+    }
+
+    private var previewAppearanceForScope: AppearanceSettings {
+        AppearanceSettings(
+            bodyFont: selectedBodyFontForScope,
+            headingFont: selectedHeadingFontForScope,
+            fontSize: selectedFontSizeForScope
+        )
     }
 
     var body: some View {
         List {
             Section {
                 NavigationLink {
-                    FontPickerView(selectedFont: selectedFontForScope) { font in
+                    FontPickerView(title: "Body Font", selectedFont: selectedBodyFontForScope) { font in
                         applyFont(font)
                     }
                 } label: {
-                    HStack(spacing: 12) {
-                        Text("Font")
-                            .foregroundStyle(.primary)
-                        Spacer(minLength: 8)
-                        Text(selectedFontForScope.displayName)
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                            .lineLimit(1)
-                    }
+                    LabeledContent("Body Font", value: selectedBodyFontForScope.displayName)
                 }
+                .accessibilityIdentifier("appearance-font-picker")
+
+                NavigationLink {
+                    HeadingFontPickerView(
+                        selectedFont: selectedHeadingFontForScope,
+                        bodyFont: selectedBodyFontForScope
+                    ) { headingFont in
+                        applyHeadingFont(headingFont)
+                    }
+                } label: {
+                    LabeledContent("Heading Font", value: selectedHeadingFontForScope.displayName)
+                }
+                .accessibilityIdentifier("appearance-heading-font-picker")
+
+                FontSizeMenuRow(selection: Binding(
+                    get: { selectedFontSizeForScope },
+                    set: { applyFontSize($0) }
+                ))
             }
+
+            AppearancePreviewSection(appearance: previewAppearanceForScope)
 
             if canEditShared {
                 Section {
@@ -147,6 +186,38 @@ struct PathAppearanceContentView: View {
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             errorMessage = "Couldn’t save font."
+        }
+    }
+
+    private func applyHeadingFont(_ font: HeadingFontSetting) {
+        errorMessage = nil
+        do {
+            switch scope {
+            case .onlyForMe:
+                try store.setPersonalPathHeadingFont(font, forScopePath: target.scopePath)
+            case .everyoneInGroup:
+                try sync.setSharedPathHeadingFont(font, for: target)
+            }
+            UISelectionFeedbackGenerator().selectionChanged()
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            errorMessage = "Couldn’t save heading font."
+        }
+    }
+
+    private func applyFontSize(_ size: FontSizeSetting) {
+        errorMessage = nil
+        do {
+            switch scope {
+            case .onlyForMe:
+                try store.setPersonalPathFontSize(size, forScopePath: target.scopePath)
+            case .everyoneInGroup:
+                try sync.setSharedPathFontSize(size, for: target)
+            }
+            UISelectionFeedbackGenerator().selectionChanged()
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            errorMessage = "Couldn’t save font size."
         }
     }
 }

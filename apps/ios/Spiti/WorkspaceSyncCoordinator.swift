@@ -180,15 +180,10 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         store.notes.nudgeSync()
     }
 
-    func setSharedPathFont(_ font: FontSetting, for target: SettingsPathTarget) throws {
+    private func commitSharedPathSettingsUpdate(_ update: (directoryPath: String, node: SettingsNode?)) throws {
         if isLinked && !canRenameGroup {
             throw WorkspaceError.ApprovalRequired
         }
-        let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForFont(
-            font,
-            target: target,
-            shared: store.sharedPathSettings
-        )
         try store.notes.setPathSettings(
             path: update.directoryPath,
             settingsJson: update.node?.jsonString()
@@ -197,6 +192,33 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         if isLinked {
             store.notes.nudgeSync()
         }
+    }
+
+    func setSharedPathFont(_ font: FontSetting, for target: SettingsPathTarget) throws {
+        let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForFont(
+            font,
+            target: target,
+            shared: store.sharedPathSettings
+        )
+        try commitSharedPathSettingsUpdate(update)
+    }
+
+    func setSharedPathHeadingFont(_ font: HeadingFontSetting, for target: SettingsPathTarget) throws {
+        let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForHeadingFont(
+            font,
+            target: target,
+            shared: store.sharedPathSettings
+        )
+        try commitSharedPathSettingsUpdate(update)
+    }
+
+    func setSharedPathFontSize(_ size: FontSizeSetting, for target: SettingsPathTarget) throws {
+        let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForFontSize(
+            size,
+            target: target,
+            shared: store.sharedPathSettings
+        )
+        try commitSharedPathSettingsUpdate(update)
     }
 
     func saveHouseholdSavedViews(_ views: [SavedView]) throws {

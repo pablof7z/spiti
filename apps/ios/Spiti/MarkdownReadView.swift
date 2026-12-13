@@ -6,7 +6,7 @@ import UIKit
 struct MarkdownReadView: View {
     let markdown: String
     let accentColor: Color
-    var fontSetting: FontSetting = .default
+    var appearance: AppearanceSettings = .default
     let workspaceRevisionTick: Int
     let liveMarkers: [LiveCollaboratorMarker]
     let liveHighlights: [AuthoredRange]
@@ -111,7 +111,7 @@ struct MarkdownReadView: View {
                 MacSelectableLinkTextView(
                     attributedText: buildNSAttributedString(
                         inlines,
-                        baseFont: AppearanceTypography.uiFont(for: fontSetting, textStyle: .body),
+                        baseFont: AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize),
                         baseColor: .label,
                         lineSpacing: 4
                     ),
@@ -120,7 +120,7 @@ struct MarkdownReadView: View {
             )
             #else
             return AnyView(
-                Text(buildAttributedString(inlines, baseFont: AppearanceTypography.uiFont(for: fontSetting, textStyle: .body), baseColor: .label))
+                Text(buildAttributedString(inlines, baseFont: AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize), baseColor: .label))
                     .textSelection(.enabled)
                     .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
@@ -157,7 +157,7 @@ struct MarkdownReadView: View {
                         case .linkList(let linkItems):
                             MarkdownLinkListContainer(
                                 items: linkItems,
-                                fontSetting: fontSetting,
+                                appearance: appearance,
                                 onOpenLink: onOpenLink
                             )
                         case .bullets(let bulletItems):
@@ -165,7 +165,7 @@ struct MarkdownReadView: View {
                                 ForEach(bulletItems) { item in
                                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                                         Text("•")
-                                            .font(.body.weight(.bold))
+                                            .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .body, weight: .bold, fontSize: appearance.fontSize))
                                             .foregroundStyle(.primary)
                                             .accessibilityHidden(true)
                                         VStack(alignment: .leading, spacing: 4) {
@@ -174,7 +174,7 @@ struct MarkdownReadView: View {
                                             }
                                             if let preview = standaloneBulletPreview(for: item) {
                                                 Text(preview)
-                                                    .font(.subheadline)
+                                                    .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .subheadline, fontSize: appearance.fontSize))
                                                     .foregroundStyle(.secondary)
                                                     .lineLimit(2)
                                             }
@@ -194,7 +194,7 @@ struct MarkdownReadView: View {
                     ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text("\(startIndex + idx).")
-                                .font(.body.monospacedDigit())
+                                .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize).monospacedDigit())
                                 .foregroundStyle(.secondary)
                             VStack(alignment: .leading, spacing: 4) {
                                 ForEach(item.blocks) { child in
@@ -214,7 +214,7 @@ struct MarkdownReadView: View {
 
         case .codeBlock(_, let language, let code):
             return AnyView(
-                MarkdownCodeBlockCard(language: language, code: code)
+                MarkdownCodeBlockCard(language: language, code: code, fontSize: appearance.fontSize)
             )
 
         case .thematicBreak:
@@ -226,7 +226,7 @@ struct MarkdownReadView: View {
         case .rawHTML(_, let text):
             return AnyView(
                 Text(text)
-                    .font(.system(.callout, design: .monospaced))
+                    .font(AppearanceTypography.monospacedSwiftUIFont(textStyle: .callout, fontSize: appearance.fontSize))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             )
@@ -248,7 +248,7 @@ struct MarkdownReadView: View {
                             let align = positioned.column < alignments.count ? alignments[positioned.column] : .left
                             Text(buildAttributedString(
                                 cell.inlines,
-                                baseFont: .preferredFont(forTextStyle: .subheadline).bolded(),
+                                baseFont: AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .subheadline, weight: .bold, fontSize: appearance.fontSize),
                                 baseColor: .label
                             ))
                             .multilineTextAlignment(textAlignment(for: align))
@@ -269,7 +269,7 @@ struct MarkdownReadView: View {
                             let align = positioned.column < alignments.count ? alignments[positioned.column] : .left
                             Text(buildAttributedString(
                                 cell.inlines,
-                                baseFont: .preferredFont(forTextStyle: .subheadline),
+                                baseFont: AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .subheadline, fontSize: appearance.fontSize),
                                 baseColor: .label
                             ))
                             .multilineTextAlignment(textAlignment(for: align))
@@ -570,14 +570,7 @@ struct MarkdownReadView: View {
     }
 
     private func headingFont(for level: Int) -> UIFont {
-        let bodySize = UIFont.preferredFont(forTextStyle: .body).pointSize
-        switch level {
-        case 1: return AppearanceTypography.uiFont(for: fontSetting, pointSize: bodySize + 9, weight: .bold)
-        case 2: return AppearanceTypography.uiFont(for: fontSetting, pointSize: bodySize + 4, weight: .bold)
-        case 3: return AppearanceTypography.uiFont(for: fontSetting, pointSize: bodySize + 2, weight: .semibold)
-        case 4: return AppearanceTypography.uiFont(for: fontSetting, pointSize: bodySize + 1, weight: .semibold)
-        default: return AppearanceTypography.uiFont(for: fontSetting, pointSize: bodySize, weight: .semibold)
-        }
+        AppearanceTypography.headingUIFont(for: appearance, level: level)
     }
 
     private struct PositionedTableCell: Identifiable {
@@ -636,7 +629,7 @@ struct MarkdownReadView: View {
 
 private struct MarkdownLinkListContainer: View {
     let items: [MarkdownReadView.LinkListItem]
-    let fontSetting: FontSetting
+    let appearance: AppearanceSettings
     let onOpenLink: (String) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -644,7 +637,7 @@ private struct MarkdownLinkListContainer: View {
     var body: some View {
         NativeMarkdownLinkListView(
             items: items,
-            fontSetting: fontSetting,
+            appearance: appearance,
             isAccessibilitySize: typeSize.isAccessibilitySize,
             onOpenLink: onOpenLink
         )
@@ -670,7 +663,7 @@ private final class SelfSizingLinkListCollectionView: UICollectionView {
 
 private struct NativeMarkdownLinkListView: UIViewRepresentable {
     let items: [MarkdownReadView.LinkListItem]
-    let fontSetting: FontSetting
+    let appearance: AppearanceSettings
     let isAccessibilitySize: Bool
     let onOpenLink: (String) -> Void
 
@@ -697,7 +690,7 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
         context.coordinator.configureDataSource(for: collectionView)
         context.coordinator.apply(
             items: items,
-            fontSetting: fontSetting,
+            appearance: appearance,
             isAccessibilitySize: isAccessibilitySize,
             to: collectionView
         )
@@ -708,7 +701,7 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
         context.coordinator.onOpenLink = onOpenLink
         context.coordinator.apply(
             items: items,
-            fontSetting: fontSetting,
+            appearance: appearance,
             isAccessibilitySize: isAccessibilitySize,
             to: collectionView
         )
@@ -740,7 +733,7 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
 
         var onOpenLink: (String) -> Void
         private var items: [MarkdownReadView.LinkListItem] = []
-        private var fontSetting: FontSetting = .default
+        private var appearance: AppearanceSettings = .default
         private var isAccessibilitySize: Bool = false
         private var dataSource: UICollectionViewDiffableDataSource<Section, Int>?
 
@@ -752,16 +745,16 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
             let registration = UICollectionView.CellRegistration<UICollectionViewListCell, Int> { [weak self] cell, indexPath, _ in
                 guard let self, indexPath.item < self.items.count else { return }
                 let item = self.items[indexPath.item]
-                let fontSetting = self.fontSetting
+                let appearance = self.appearance
                 let isAccessibilitySize = self.isAccessibilitySize
 
                 var content = UIListContentConfiguration.subtitleCell()
                 content.text = item.title
-                let bodyPointSize = UIFont.preferredFont(forTextStyle: .body).pointSize
                 content.textProperties.font = AppearanceTypography.uiFont(
-                    for: fontSetting,
-                    pointSize: bodyPointSize,
-                    weight: .medium
+                    for: appearance.bodyFont,
+                    textStyle: .body,
+                    weight: .medium,
+                    fontSize: appearance.fontSize
                 )
                 content.textProperties.color = .label
                 content.textProperties.numberOfLines = 0
@@ -769,8 +762,9 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
                 if let subtitle = item.subtitle {
                     content.secondaryText = subtitle
                     content.secondaryTextProperties.font = AppearanceTypography.uiFont(
-                        for: fontSetting,
-                        textStyle: .subheadline
+                        for: appearance.bodyFont,
+                        textStyle: .subheadline,
+                        fontSize: appearance.fontSize
                     )
                     content.secondaryTextProperties.color = .secondaryLabel
                     content.secondaryTextProperties.numberOfLines = isAccessibilitySize ? 0 : 2
@@ -840,17 +834,17 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
 
         func apply(
             items: [MarkdownReadView.LinkListItem],
-            fontSetting: FontSetting,
+            appearance: AppearanceSettings,
             isAccessibilitySize: Bool,
             to collectionView: UICollectionView
         ) {
             let needsReload = self.items != items
-                || self.fontSetting != fontSetting
+                || self.appearance != appearance
                 || self.isAccessibilitySize != isAccessibilitySize
             guard needsReload else { return }
 
             self.items = items
-            self.fontSetting = fontSetting
+            self.appearance = appearance
             self.isAccessibilitySize = isAccessibilitySize
 
             var snapshot = NSDiffableDataSourceSnapshot<Section, Int>()
@@ -907,6 +901,7 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
 private struct MarkdownCodeBlockCard: View {
     let language: String?
     let code: String
+    var fontSize: FontSizeSetting = .default
     @State private var copied = false
 
     var body: some View {
@@ -943,7 +938,7 @@ private struct MarkdownCodeBlockCard: View {
 
             ScrollView(.horizontal, showsIndicators: true) {
                 Text(code)
-                    .font(.system(.callout, design: .monospaced))
+                    .font(AppearanceTypography.monospacedSwiftUIFont(textStyle: .callout, fontSize: fontSize))
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
                     .padding(12)
