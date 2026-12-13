@@ -18,8 +18,9 @@ struct WorkspaceSidebarDrawerOverlay: View {
     @Binding var isPresented: Bool
     @ObservedObject var store: WorkspaceStore
     let fallbackGroupName: String?
-    let activeScope: WorkspaceScope
-    let onSelectPath: (String) -> Void
+    let currentSelection: WorkspaceSidebarSelection
+    let onSelectDestination: (WorkspaceSidebarSelection) -> Void
+    let onDeleteSavedView: (SavedView) -> Void
     let onCreateNote: (String) -> Void
     let onOpenSettings: () -> Void
 
@@ -50,19 +51,10 @@ struct WorkspaceSidebarDrawerOverlay: View {
 
     private var drawerSelection: Binding<WorkspaceSidebarSelection?> {
         Binding(
-            get: {
-                activeScope.isHome ? nil : .note(path: activeScope.rootPath)
-            },
+            get: { currentSelection },
             set: { newValue in
                 guard let newValue else { return }
-                switch newValue {
-                case .home:
-                    onSelectPath(WorkspacePath.rootReadme)
-                case .note(let path):
-                    onSelectPath(path)
-                case .agent, .calendar, .todos, .contacts, .search, .newDraft:
-                    break
-                }
+                onSelectDestination(newValue)
             }
         )
     }
@@ -98,6 +90,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     WorkspaceSidebarOutlineView(
                         mode: .compactDrawer,
                         tree: tree,
+                        savedViews: store.savedViewSidebarSummaries,
                         pinnedItems: store.index.pinnedItems,
                         rootIcon: rootIcon,
                         assetRevisionTick: store.assetRevisionTick,
@@ -108,17 +101,11 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         selection: drawerSelection,
                         expandedNodeIDs: $expandedNodeIDs,
                         onSelect: { target in
-                            switch target {
-                            case .home:
-                                onSelectPath(WorkspacePath.rootReadme)
-                            case .note(let path):
-                                onSelectPath(path)
-                            case .agent, .calendar, .todos, .contacts, .search, .newDraft:
-                                break
-                            }
+                            onSelectDestination(target)
                         },
+                        onDeleteSavedView: onDeleteSavedView,
                         onOpenPinned: { entry in
-                            onSelectPath(entry.path)
+                            onSelectDestination(.note(path: entry.path))
                         },
                         onSetPinned: { path, isPinned in
                             if let updated = try? NoteDocument(store.text(for: path)).settingPinned(isPinned) {
@@ -194,9 +181,10 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         from: nil,
                         for: nil
                     )
-                    if !activeScope.isHome {
+                    if let notePath = currentSelection.activeNotePath,
+                       notePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame {
                         let ancestors = WorkspaceSidebarTree.ancestorIDs(
-                            forNotePath: activeScope.rootPath,
+                            forNotePath: notePath,
                             in: tree
                         )
                         expandedNodeIDs.formUnion(ancestors)
@@ -243,8 +231,9 @@ struct WorkspaceSidebarDrawerOverlay: View {
 
     private func drawerHeader(rootIcon: String?) -> some View {
         let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootReadme.lowercased())
+        let isHome = (currentSelection == .home)
         return Button {
-            onSelectPath(WorkspacePath.rootReadme)
+            onSelectDestination(.home)
         } label: {
             HStack(spacing: 10) {
                 if let rootIcon {
@@ -264,14 +253,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         .frame(width: 7, height: 7)
                         .accessibilityHidden(true)
                 }
-                if !activeScope.isHome {
-                    Text("All")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.spitiAccent)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.spitiAccent.opacity(0.14), in: Capsule())
-                }
             }
             .padding(.horizontal, 18)
             .padding(.top, 12)
@@ -280,9 +261,9 @@ struct WorkspaceSidebarDrawerOverlay: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(activeScope.isHome ? groupTitle : "\(groupTitle), show all notes")
+        .accessibilityLabel(isHome ? groupTitle : "\(groupTitle), open Home")
         .accessibilityValue(isRootUnseen ? "Unread changes" : "")
-        .accessibilityHint("Resets scope to root workspace")
+        .accessibilityHint("Opens Home")
         .accessibilityIdentifier("sidebar-drawer-header")
     }
 
@@ -336,8 +317,9 @@ struct WorkspaceSidebarDrawerOverlay: View {
         do {
             try store.softDelete(paths)
             let deletedLower = Set(paths.map { $0.lowercased() })
-            if !activeScope.isHome, deletedLower.contains(activeScope.rootPath.lowercased()) {
-                onSelectPath(WorkspacePath.rootReadme)
+            if let activePath = currentSelection.activeNotePath,
+               deletedLower.contains(activePath.lowercased()) {
+                onSelectDestination(.home)
             }
         } catch {
             deleteErrorMessage = error.localizedDescription

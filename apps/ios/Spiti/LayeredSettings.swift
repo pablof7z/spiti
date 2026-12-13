@@ -167,6 +167,54 @@ struct SettingsNode: Equatable, Sendable {
         }
     }
 
+    var savedViewsSeeded: Bool {
+        get {
+            if case .bool(let flag) = raw["saved_views_seeded"] {
+                return flag
+            }
+            return false
+        }
+        set {
+            raw["saved_views_seeded"] = .bool(newValue)
+        }
+    }
+
+    /// Household-shared saved views stored as a JSON object keyed by view ID so Loro
+    /// CRDT-merges concurrent offline edits per view rather than LWW-overwriting an array.
+    var savedViewsMap: [String: SavedView]? {
+        get {
+            guard case .object(let dict) = raw["saved_views"] else { return nil }
+            var decoded: [String: SavedView] = [:]
+            let decoder = JSONDecoder()
+            for (id, value) in dict {
+                guard let data = try? JSONEncoder().encode(value),
+                      var view = try? decoder.decode(SavedView.self, from: data)
+                else { continue }
+                view.scope = .household
+                decoded[id] = view
+            }
+            return decoded
+        }
+        set {
+            guard let newValue else {
+                raw.removeValue(forKey: "saved_views")
+                return
+            }
+            var dict: [String: SettingsJSONValue] = [:]
+            let encoder = JSONEncoder()
+            let decoder = JSONDecoder()
+            for (id, item) in newValue {
+                var householdItem = item
+                householdItem.scope = .household
+                if let data = try? encoder.encode(householdItem),
+                   let jsonVal = try? decoder.decode(SettingsJSONValue.self, from: data) {
+                    dict[id] = jsonVal
+                }
+            }
+            raw["saved_views"] = .object(dict)
+        }
+    }
+
     var childrenMap: [String: SettingsNode] {
         guard case .object(let children) = raw["children"] else { return [:] }
         var result: [String: SettingsNode] = [:]
@@ -623,5 +671,49 @@ enum LayeredSettingsResolver {
         childNode.appearanceFont = shouldPrune ? nil : font
         parentNode.setChild(childNode.isEmpty ? nil : childNode, named: stem)
         return (dirPath, parentNode.isEmpty ? nil : parentNode)
+    }
+
+    /// Reads the root `.settings.json` node using `"/"` (or any normalized root key).
+    static func rootSharedNode(in shared: [String: SettingsNode]) -> (key: String, node: SettingsNode) {
+        if let existingKey = shared.keys.first(where: { normalizePath($0) == "/" }),
+           let existing = shared[existingKey] {
+            return (existingKey, existing)
+        }
+        return ("/", SettingsNode())
+    }
+
+    /// Returns the active household saved views, pre-seeding defaults when `saved_views_seeded` is false.
+    static func resolvedHouseholdSavedViews(in shared: [String: SettingsNode]) -> [SavedView] {
+        let root = rootSharedNode(in: shared).node
+        if let map = root.savedViewsMap {
+            return map.values.sorted {
+                if $0.order != $1.order { return $0.order < $1.order }
+                return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+            }
+        }
+        if root.savedViewsSeeded {
+            return []
+        }
+        return SavedView.defaultHouseholdViews
+    }
+
+    /// Computes the next root `.settings.json` node for saving household views while preserving
+    /// `appearance`, `children`, and any unknown keys.
+    static func updatedRootNodeForSavedViews(
+        _ views: [SavedView],
+        shared: [String: SettingsNode]
+    ) -> (directoryPath: String, node: SettingsNode) {
+        let (key, existing) = rootSharedNode(in: shared)
+        var node = existing
+        node.savedViewsSeeded = true
+        var map: [String: SavedView] = [:]
+        for (index, item) in views.enumerated() {
+            var copy = item
+            copy.scope = .household
+            copy.order = index
+            map[copy.id] = copy
+        }
+        node.savedViewsMap = map
+        return (key, node)
     }
 }

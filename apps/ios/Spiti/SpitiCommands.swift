@@ -4,9 +4,6 @@ struct WorkspaceCommandActions {
     let openQuickSwitcher: () -> Void
     let showHome: () -> Void
     let showAgent: () -> Void
-    let showCalendar: () -> Void
-    let showTodos: () -> Void
-    let showContacts: () -> Void
     let newNote: () -> Void
     let showSearch: () -> Void
     let showSettings: () -> Void
@@ -79,7 +76,7 @@ struct SpitiCommands: Commands {
 
             Divider()
 
-            Button("Notes") {
+            Button("Home") {
                 actions?.showHome()
             }
             .keyboardShortcut("1", modifiers: .command)
@@ -91,28 +88,10 @@ struct SpitiCommands: Commands {
             .keyboardShortcut("2", modifiers: .command)
             .disabled(actions == nil)
 
-            Button("Calendar") {
-                actions?.showCalendar()
-            }
-            .keyboardShortcut("3", modifiers: .command)
-            .disabled(actions == nil)
-
-            Button("Todos") {
-                actions?.showTodos()
-            }
-            .keyboardShortcut("4", modifiers: .command)
-            .disabled(actions == nil)
-
-            Button("Contacts") {
-                actions?.showContacts()
-            }
-            .keyboardShortcut("5", modifiers: .command)
-            .disabled(actions == nil)
-
             Button("Search") {
                 actions?.showSearch()
             }
-            .keyboardShortcut("6", modifiers: .command)
+            .keyboardShortcut("3", modifiers: .command)
             .disabled(actions == nil)
 
             Divider()

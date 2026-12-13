@@ -8,6 +8,12 @@ struct ContactsTabView: View {
     let onOpenTagSearch: (String) -> Void
     let onOpenTreeSheet: (() -> Void)?
     let scopeHeaderTitle: (title: String, isFilenameFallback: Bool)?
+    let embedInNavigationStack: Bool
+    let customTitle: String?
+    let overrideContacts: [WorkspaceEntrySummary]?
+    let onSelectContact: ((String) -> Void)?
+    let onOpenSearch: (() -> Void)?
+    let onEditView: (() -> Void)?
 
     @State private var searchQuery = ""
     @State private var selectedTags: Set<String> = []
@@ -23,7 +29,13 @@ struct ContactsTabView: View {
         activeScope: WorkspaceScope = .home,
         onOpenTagSearch: @escaping (String) -> Void,
         onOpenTreeSheet: (() -> Void)? = nil,
-        scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil
+        scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil,
+        embedInNavigationStack: Bool = true,
+        customTitle: String? = nil,
+        overrideContacts: [WorkspaceEntrySummary]? = nil,
+        onSelectContact: ((String) -> Void)? = nil,
+        onOpenSearch: (() -> Void)? = nil,
+        onEditView: (() -> Void)? = nil
     ) {
         self.store = store
         self.sync = sync
@@ -32,6 +44,12 @@ struct ContactsTabView: View {
         self.onOpenTagSearch = onOpenTagSearch
         self.onOpenTreeSheet = onOpenTreeSheet
         self.scopeHeaderTitle = scopeHeaderTitle
+        self.embedInNavigationStack = embedInNavigationStack
+        self.customTitle = customTitle
+        self.overrideContacts = overrideContacts
+        self.onSelectContact = onSelectContact
+        self.onOpenSearch = onOpenSearch
+        self.onEditView = onEditView
     }
 
     var body: some View {
@@ -40,16 +58,32 @@ struct ContactsTabView: View {
         #endif
         let _ = store.revisionTick
         let index = store.index
-        let scopedContacts = index.contacts(in: activeScope)
+        let scopedContacts = overrideContacts ?? index.contacts(in: activeScope)
         let scopedContactTags = index.contactTags(in: activeScope)
-        let contacts = index.search(
-            query: searchQuery,
-            selectedTags: selectedTags,
-            contactsOnly: true,
-            scope: activeScope
-        ) {
-            store.text(for: $0)
-        }
+        let contacts: [WorkspaceEntrySummary] = {
+            if let overrideContacts {
+                let allowedPaths = Set(overrideContacts.map { $0.path.lowercased() })
+                if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && selectedTags.isEmpty {
+                    return overrideContacts
+                }
+                return index.search(
+                    query: searchQuery,
+                    selectedTags: selectedTags,
+                    contactsOnly: true,
+                    scope: activeScope
+                ) {
+                    store.text(for: $0)
+                }.filter { allowedPaths.contains($0.path.lowercased()) }
+            }
+            return index.search(
+                query: searchQuery,
+                selectedTags: selectedTags,
+                contactsOnly: true,
+                scope: activeScope
+            ) {
+                store.text(for: $0)
+            }
+        }()
         let sortedSelectedTags = selectedTags.sorted()
         let resolvedScopeHeader = scopeHeaderTitle ?? activeScope.headerTitle(
             in: index,
@@ -57,8 +91,7 @@ struct ContactsTabView: View {
         )
         let newContactDirectory = activeScope.isHome ? "contacts" : activeScope.companionDirectory
 
-        NavigationStack(path: $navPath) {
-            Group {
+        let content = Group {
                 if scopedContacts.isEmpty {
                     ContentUnavailableView {
                         Label("No Contacts", systemImage: "person.crop.circle")
@@ -125,10 +158,20 @@ struct ContactsTabView: View {
                             ForEach(Self.groupedByInitial(contacts), id: \.letter) { section in
                                 Section(section.letter) {
                                     ForEach(section.contacts) { contact in
-                                        NavigationLink(value: WorkspaceDestination.file(path: contact.path, autoFocus: false)) {
-                                            ContactListRow(contact: contact)
+                                        if let onSelectContact {
+                                            Button {
+                                                onSelectContact(contact.path)
+                                            } label: {
+                                                ContactListRow(contact: contact)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .accessibilityIdentifier("contact-row-\(contact.path)")
+                                        } else {
+                                            NavigationLink(value: WorkspaceDestination.file(path: contact.path, autoFocus: false)) {
+                                                ContactListRow(contact: contact)
+                                            }
+                                            .accessibilityIdentifier("contact-row-\(contact.path)")
                                         }
-                                        .accessibilityIdentifier("contact-row-\(contact.path)")
                                     }
                                 }
                             }
@@ -138,7 +181,7 @@ struct ContactsTabView: View {
                     .listStyle(.insetGrouped)
                 }
             }
-            .navigationTitle(onOpenTreeSheet != nil ? resolvedScopeHeader.title : "Contacts")
+            .navigationTitle(customTitle ?? (onOpenTreeSheet != nil ? resolvedScopeHeader.title : "Contacts"))
             .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .large : .automatic)
             .searchable(text: $searchQuery, prompt: "Name, phone, role, or #tag")
             .toolbar {
@@ -148,6 +191,18 @@ struct ContactsTabView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let onOpenSearch {
+                        Button(action: onOpenSearch) {
+                            Label("Search", systemImage: "magnifyingglass")
+                        }
+                        .accessibilityIdentifier("open-search-button")
+                    }
+                    if let onEditView {
+                        Button(action: onEditView) {
+                            Label("Edit View", systemImage: "slider.horizontal.3")
+                        }
+                        .accessibilityIdentifier("saved-view-edit-button")
+                    }
                     if !scopedContactTags.isEmpty || !selectedTags.isEmpty {
                         Button {
                             showingTagFilter = true
@@ -243,7 +298,11 @@ struct ContactsTabView: View {
                             notes: notes,
                             inDirectory: newContactDirectory
                         )
-                        navPath.append(.file(path: createdPath, autoFocus: false))
+                        if let onSelectContact {
+                            onSelectContact(createdPath)
+                        } else {
+                            navPath.append(.file(path: createdPath, autoFocus: false))
+                        }
                     }
                 )
             }
@@ -258,9 +317,20 @@ struct ContactsTabView: View {
                         notes: imported.notes,
                         inDirectory: newContactDirectory
                     )
-                    navPath.append(.file(path: createdPath, autoFocus: false))
+                    if let onSelectContact {
+                        onSelectContact(createdPath)
+                    } else {
+                        navPath.append(.file(path: createdPath, autoFocus: false))
+                    }
                 }
             )
+
+        if embedInNavigationStack {
+            NavigationStack(path: $navPath) {
+                content
+            }
+        } else {
+            content
         }
     }
 

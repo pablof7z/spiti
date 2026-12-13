@@ -9,6 +9,10 @@ struct CalendarView: View {
     let onJumpToHome: () -> Void
     let onOpenTreeSheet: (() -> Void)?
     let scopeHeaderTitle: (title: String, isFilenameFallback: Bool)?
+    let customTitle: String?
+    let overrideItems: [WorkspaceCalendarItem]?
+    let onOpenSearch: (() -> Void)?
+    let onEditView: (() -> Void)?
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -27,7 +31,12 @@ struct CalendarView: View {
         onOpenPage: @escaping (String) -> Void,
         onJumpToHome: @escaping () -> Void,
         onOpenTreeSheet: (() -> Void)? = nil,
-        scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil
+        scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil,
+        customTitle: String? = nil,
+        overrideItems: [WorkspaceCalendarItem]? = nil,
+        initialCalendarLayout: CalendarViewLayout? = nil,
+        onOpenSearch: (() -> Void)? = nil,
+        onEditView: (() -> Void)? = nil
     ) {
         self.store = store
         self.sync = sync
@@ -36,9 +45,20 @@ struct CalendarView: View {
         self.onJumpToHome = onJumpToHome
         self.onOpenTreeSheet = onOpenTreeSheet
         self.scopeHeaderTitle = scopeHeaderTitle
+        self.customTitle = customTitle
+        self.overrideItems = overrideItems
+        self.onOpenSearch = onOpenSearch
+        self.onEditView = onEditView
         let today = Calendar.current.startOfDay(for: Date())
         _filter = State(initialValue: WorkspaceFilterState())
-        _viewMode = State(initialValue: Self.loadInitialViewMode())
+        let defaultMode: CalendarViewMode = {
+            switch initialCalendarLayout {
+            case .week: return .week
+            case .month: return .month
+            case .agenda, nil: return Self.loadInitialViewMode()
+            }
+        }()
+        _viewMode = State(initialValue: defaultMode)
         _focusedDate = State(initialValue: today)
         _selectedDate = State(initialValue: today)
     }
@@ -78,10 +98,17 @@ struct CalendarView: View {
         let calendar = Calendar.current
         let now = Date()
         let snapshot = store.index.calendar
-        let filteredItems = snapshot.filtered(by: filter, scope: activeScope, now: now, calendar: calendar)
-        let scopedTotalItemCount = activeScope.isHome
+        let filteredItems: [WorkspaceCalendarItem] = {
+            if let overrideItems {
+                let allowedIDs = Set(overrideItems.map(\.id))
+                return snapshot.filtered(by: filter, scope: activeScope, now: now, calendar: calendar)
+                    .filter { allowedIDs.contains($0.id) }
+            }
+            return snapshot.filtered(by: filter, scope: activeScope, now: now, calendar: calendar)
+        }()
+        let scopedTotalItemCount = overrideItems?.count ?? (activeScope.isHome
             ? snapshot.totalItemCount
-            : snapshot.items.filter { activeScope.contains(path: $0.pagePath) }.count
+            : snapshot.items.filter { activeScope.contains(path: $0.pagePath) }.count)
         let resolvedScopeHeader = scopeHeaderTitle ?? activeScope.headerTitle(
             in: store.index,
             textForPath: { store.text(for: $0) }
@@ -188,7 +215,7 @@ struct CalendarView: View {
                 )
             }
         }
-        .navigationTitle((!usesRegularGrid && onOpenTreeSheet != nil) ? resolvedScopeHeader.title : "Calendar")
+        .navigationTitle(customTitle ?? ((!usesRegularGrid && onOpenTreeSheet != nil) ? resolvedScopeHeader.title : "Calendar"))
         .navigationBarTitleDisplayMode(usesRegularGrid ? .inline : .large)
         .searchable(
             text: $filter.searchQuery,
@@ -211,6 +238,12 @@ struct CalendarView: View {
                 }
 
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let onEditView {
+                        Button(action: onEditView) {
+                            Label("Edit View", systemImage: "slider.horizontal.3")
+                        }
+                        .accessibilityIdentifier("saved-view-edit-button")
+                    }
                     WorkspaceFilterMenu(
                         filter: $filter,
                         facets: snapshot.facets,
@@ -241,6 +274,18 @@ struct CalendarView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let onOpenSearch {
+                        Button(action: onOpenSearch) {
+                            Label("Search", systemImage: "magnifyingglass")
+                        }
+                        .accessibilityIdentifier("open-search-button")
+                    }
+                    if let onEditView {
+                        Button(action: onEditView) {
+                            Label("Edit View", systemImage: "slider.horizontal.3")
+                        }
+                        .accessibilityIdentifier("saved-view-edit-button")
+                    }
                     Button {
                         jumpToDate(Date(), calendar: calendar)
                     } label: {

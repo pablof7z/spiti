@@ -10,6 +10,12 @@ struct TodosView: View {
     let onJumpToNotes: () -> Void
     let onOpenTreeSheet: (() -> Void)?
     let scopeHeaderTitle: (title: String, isFilenameFallback: Bool)?
+    let customTitle: String?
+    let allowedItemIDs: Set<String>?
+    let includeMatchedCompletedInSections: Bool
+    let todoLayout: TodoViewLayout
+    let onOpenSearch: (() -> Void)?
+    let onEditView: (() -> Void)?
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -46,7 +52,14 @@ struct TodosView: View {
         onOpenSubNote: ((PendingSubNote) -> Void)? = nil,
         onJumpToNotes: @escaping () -> Void,
         onOpenTreeSheet: (() -> Void)? = nil,
-        scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil
+        scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil,
+        customTitle: String? = nil,
+        allowedItemIDs: Set<String>? = nil,
+        includeMatchedCompletedInSections: Bool = false,
+        initialSortOption: TodoSortOption? = nil,
+        todoLayout: TodoViewLayout = .nested,
+        onOpenSearch: (() -> Void)? = nil,
+        onEditView: (() -> Void)? = nil
     ) {
         self.store = store
         self.sync = sync
@@ -56,8 +69,14 @@ struct TodosView: View {
         self.onJumpToNotes = onJumpToNotes
         self.onOpenTreeSheet = onOpenTreeSheet
         self.scopeHeaderTitle = scopeHeaderTitle
+        self.customTitle = customTitle
+        self.allowedItemIDs = allowedItemIDs
+        self.includeMatchedCompletedInSections = includeMatchedCompletedInSections
+        self.todoLayout = todoLayout
+        self.onOpenSearch = onOpenSearch
+        self.onEditView = onEditView
         _filter = State(initialValue: WorkspaceFilterState())
-        _sortOption = State(initialValue: Self.loadInitialSortOption())
+        _sortOption = State(initialValue: initialSortOption ?? Self.loadInitialSortOption())
     }
 
     private static var sortPreferences: UserDefaults {
@@ -90,10 +109,18 @@ struct TodosView: View {
             sort: sortOption,
             scope: activeScope,
             sessionCompletedIDs: sessionCompletedIDs,
-            includeHiddenCompleted: showingHiddenCompleted
+            includeHiddenCompleted: showingHiddenCompleted,
+            allowedItemIDs: allowedItemIDs,
+            includeMatchedCompletedInSections: includeMatchedCompletedInSections
         )
         let scopedTotalOpenCount = filter.hasAnyFilter
-            ? store.index.todoOutline(filter: .init(), sort: sortOption, scope: activeScope).openCount
+            ? store.index.todoOutline(
+                filter: .init(),
+                sort: sortOption,
+                scope: activeScope,
+                allowedItemIDs: allowedItemIDs,
+                includeMatchedCompletedInSections: includeMatchedCompletedInSections
+            ).openCount
             : outline.openCount
         let currentMember = store.roster?.currentMember
         let personChoices = WorkspaceFilterHelpers.availablePersonChoices(
@@ -177,6 +204,41 @@ struct TodosView: View {
                         }
                     }
                 }
+            } else if todoLayout == .list {
+                Section {
+                    ForEach(outline.sections) { section in
+                        Button {
+                            onOpenPage(section.page.pagePath)
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(section.page.title)
+                                        .font(.body)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    if let breadcrumb = activeScope.relativeBreadcrumb(for: section.page.pagePath, in: store.index) {
+                                        Text(breadcrumb)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer(minLength: 8)
+                                Text("\(section.openCount)")
+                                    .font(.subheadline.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("todo-list-row-\(section.page.pagePath)")
+                    }
+                }
             } else {
                 ForEach(outline.sections) { section in
                     let sources = Set((section.rows + section.recentlyCompletedRows).map(\.item.pagePath))
@@ -249,7 +311,7 @@ struct TodosView: View {
         } message: {
             Text("Review the current checklist and try again.")
         }
-        .navigationTitle(onOpenTreeSheet != nil ? resolvedScopeHeader.title : "Todos")
+        .navigationTitle(customTitle ?? (onOpenTreeSheet != nil ? resolvedScopeHeader.title : "Todos"))
         .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .large)
         .onChange(of: activeScope) { _, _ in
             sessionCompletedIDs.removeAll()
@@ -276,6 +338,18 @@ struct TodosView: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if let onOpenSearch {
+                    Button(action: onOpenSearch) {
+                        Label("Search", systemImage: "magnifyingglass")
+                    }
+                    .accessibilityIdentifier("open-search-button")
+                }
+                if let onEditView {
+                    Button(action: onEditView) {
+                        Label("Edit View", systemImage: "slider.horizontal.3")
+                    }
+                    .accessibilityIdentifier("saved-view-edit-button")
+                }
                 WorkspaceFilterMenu(
                     filter: $filter,
                     facets: snapshot.facets,
@@ -625,7 +699,8 @@ struct TodosView: View {
         isRecentlyCompleted: Bool = false
     ) -> some View {
         let item = row.item
-        let cappedIndent = CGFloat(min(row.depth, 4)) * (typeSize.isAccessibilitySize ? 9 : 18)
+        let effectiveDepth = todoLayout == .grouped ? 0 : row.depth
+        let cappedIndent = CGFloat(min(effectiveDepth, 4)) * (typeSize.isAccessibilitySize ? 9 : 18)
         let source = store.text(for: item.pagePath)
         let editable = !store.folderUnavailable && !NoteDocument(source).isLocked && !store.didFailSave(item.pagePath)
         let siblings = isRecentlyCompleted ? [] : section.rows.map(\.item).filter {

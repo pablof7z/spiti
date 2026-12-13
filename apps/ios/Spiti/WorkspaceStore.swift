@@ -28,6 +28,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var autoHidePropertyKeys: [String] = WorkspaceStore.defaultAutoHidePropertyKeys
     @Published private(set) var sharedPathSettings: [String: SettingsNode] = [:]
     @Published private(set) var localSettings: LocalSettingsDocument = LocalSettingsDocument()
+    @Published private(set) var personalSavedViews: [SavedView] = []
     @Published private(set) var pendingPaths: Set<String> = []
     @Published private(set) var unseenPaths: Set<String> = []
 
@@ -40,6 +41,7 @@ final class WorkspaceStore: ObservableObject {
     let quickOpenHistory: QuickOpenHistoryStore
     @Published private(set) var folderUnavailable = false
     private let seenStore: SeenChangeStore
+    private let personalViewsStore: PersonalViewsStore
     private var latestNoteFingerprints: [String: SeenNoteFingerprint] = [:]
     private var visibleNoteStack: [(token: UUID, path: String)] = []
     private(set) var isAppActive: Bool = true
@@ -90,6 +92,9 @@ final class WorkspaceStore: ObservableObject {
         self.localSettingsStore = resolvedSettingsStore
         self.localSettings = resolvedSettingsStore.load()
         self.seenStore = SeenChangeStore(rootDirectory: directory)
+        let resolvedPersonalViews = PersonalViewsStore(rootDirectory: directory)
+        self.personalViewsStore = resolvedPersonalViews
+        self.personalSavedViews = resolvedPersonalViews.views
         self.folder = folder
         self.markdownFolderURL = markdownFolderURL
         self.cacheNamespace = cacheNamespace
@@ -818,6 +823,10 @@ final class WorkspaceStore: ObservableObject {
         let slug = WorkspacePath.slugify(title.isEmpty ? "note" : title)
         let candidate = availablePath(inDirectory: directory, slug: slug)
         var initial = body ?? (title.isEmpty ? "" : "# \(title)\n")
+        if NoteDocument(initial).createdAt == nil,
+           let withCreated = try? NoteDocument(initial).settingCreatedAt(Date()) {
+            initial = withCreated
+        }
         if let creator = roster?.currentMember,
            let withCreator = try? NoteDocument(initial).settingPerson(.createdBy, reference: creator.reference) {
             initial = withCreator
@@ -834,6 +843,9 @@ final class WorkspaceStore: ObservableObject {
         }
         let title = QuickOpenPathFormatting.initialTitle(forNotePath: normalized)
         var initial = title.isEmpty ? "" : "# \(title)\n"
+        if let withCreated = try? NoteDocument(initial).settingCreatedAt(Date()) {
+            initial = withCreated
+        }
         if let creator = roster?.currentMember,
            let withCreator = try? NoteDocument(initial).settingPerson(.createdBy, reference: creator.reference) {
             initial = withCreator
@@ -863,6 +875,9 @@ final class WorkspaceStore: ObservableObject {
         var content = body
         if let withType = try? NoteDocument(content).settingType("contact") {
             content = withType
+        }
+        if let withCreated = try? NoteDocument(content).settingCreatedAt(Date()) {
+            content = withCreated
         }
         if let creator = roster?.currentMember,
            let withCreator = try? NoteDocument(content).settingPerson(.createdBy, reference: creator.reference) {
@@ -1342,4 +1357,67 @@ final class WorkspaceStore: ObservableObject {
         edit(WorkspacePath.rootReadme, text: Self.starterHomeMarkdown(groupName: groupName))
     }
 
+    // MARK: - Saved Views (Household + Personal)
+
+    var householdSavedViews: [SavedView] {
+        LayeredSettingsResolver.resolvedHouseholdSavedViews(in: sharedPathSettings)
+    }
+
+    var allSavedViews: [SavedView] {
+        householdSavedViews + personalSavedViews
+    }
+
+    var allPinnedViews: [SavedView] {
+        householdSavedViews.filter(\.isPinned) + personalSavedViews.filter(\.isPinned)
+    }
+
+    func savedView(id: String) -> SavedView? {
+        allSavedViews.first { $0.id == id }
+    }
+
+    func evaluateSavedView(
+        _ view: SavedView,
+        extraSearchText: String = "",
+        now: Date = Date()
+    ) -> SavedViewEvaluationResult {
+        let context = SavedViewEvaluator.Context(
+            index: index,
+            textForPath: { self.text(for: $0) },
+            currentMemberID: roster?.currentMember?.id,
+            unseenPaths: unseenPaths,
+            now: now
+        )
+        return SavedViewEvaluator.evaluate(view: view, extraSearchText: extraSearchText, context: context)
+    }
+
+    var savedViewSidebarSummaries: [SavedViewSidebarSummary] {
+        let context = SavedViewEvaluator.Context(
+            index: index,
+            textForPath: { self.text(for: $0) },
+            currentMemberID: roster?.currentMember?.id,
+            unseenPaths: unseenPaths
+        )
+        return allPinnedViews.map { SavedViewEvaluator.sidebarSummary(for: $0, context: context) }
+    }
+
+    func saveHouseholdViews(_ views: [SavedView]) throws {
+        let update = LayeredSettingsResolver.updatedRootNodeForSavedViews(views, shared: sharedPathSettings)
+        try notes.setPathSettings(
+            path: update.directoryPath,
+            settingsJson: update.node.jsonString()
+        )
+        try reload()
+    }
+
+    func upsertPersonalSavedView(_ view: SavedView) {
+        personalSavedViews = personalViewsStore.upsert(view)
+    }
+
+    func deletePersonalSavedView(id: String) {
+        personalSavedViews = personalViewsStore.delete(id: id)
+    }
+
+    func savePersonalSavedViews(_ views: [SavedView]) {
+        personalSavedViews = personalViewsStore.setViews(views)
+    }
 }

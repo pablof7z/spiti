@@ -3,9 +3,7 @@ import SwiftUI
 enum WorkspaceSidebarSelection: Hashable {
     case home
     case agent
-    case calendar
-    case todos
-    case contacts
+    case savedView(id: String)
     case search
     case note(path: String)
     case newDraft(directory: String)
@@ -16,7 +14,7 @@ enum WorkspaceSidebarSelection: Hashable {
             return WorkspacePath.rootReadme
         case .note(let path):
             return path
-        case .agent, .calendar, .todos, .contacts, .search, .newDraft:
+        case .agent, .savedView, .search, .newDraft:
             return nil
         }
     }
@@ -127,6 +125,7 @@ struct WorkspaceSplitView: View {
     private func sidebar(tree: [WorkspaceSidebarNode]) -> some View {
         WorkspaceSidebarOutlineView(
             tree: tree,
+            savedViews: store.savedViewSidebarSummaries,
             pinnedItems: store.index.pinnedItems,
             rootIcon: store.index.iconsByPath[WorkspacePath.rootReadme.lowercased()],
             assetRevisionTick: store.assetRevisionTick,
@@ -138,6 +137,16 @@ struct WorkspaceSplitView: View {
             expandedNodeIDs: $expandedNodeIDs,
             onSelect: { target in
                 onSelectHistoryTarget(target)
+            },
+            onDeleteSavedView: { view in
+                if view.scope == .household {
+                    try? sync.deleteHouseholdSavedView(id: view.id)
+                } else {
+                    store.deletePersonalSavedView(id: view.id)
+                }
+                if selection == .savedView(id: view.id) {
+                    onSelectHistoryTarget(.home)
+                }
             },
             onOpenPinned: { entry in
                 onOpenEntry(entry.path)
@@ -194,8 +203,6 @@ struct WorkspaceSplitView: View {
     }
 
     private var rootBreadcrumbDestination: WorkspaceDestination? {
-        // Contacts owns its own navigation stack.
-        if selection == .contacts { return contactsNavPath.last }
         if case .newDraft(let directory) = selection { return .newDraft(directory: directory) }
         guard let path = (selection ?? .home).activeNotePath else { return nil }
         return .file(path: path, autoFocus: false)
@@ -215,6 +222,8 @@ struct WorkspaceSplitView: View {
             path = nil
             draftDirectory = directory
             draftTitle = "New Note"
+        case .search:
+            return nil
         }
 
         let index = store.index
@@ -382,35 +391,12 @@ struct WorkspaceSplitView: View {
                 }
             }
 
-        case .calendar:
+        case .savedView(let id):
             NavigationStack(path: $detailNavPath) {
-                CalendarView(
+                SavedViewDetailView(
                     store: store,
                     sync: sync,
-                    onOpenPage: { path in
-                        detailNavPath.append(.file(path: path, autoFocus: false))
-                    },
-                    onJumpToHome: {
-                        detailNavPath = []
-                        onSelectHistoryTarget(.home)
-                    }
-                )
-                .modifier(DetailHistoryToolbarModifier(
-                    canGoBack: canGoBack,
-                    canGoForward: canGoForward,
-                    onGoBack: onGoBack,
-                    onGoForward: onGoForward
-                ))
-                .navigationDestination(for: WorkspaceDestination.self) { destination in
-                    detailDestinationRouter(for: destination)
-                }
-            }
-
-        case .todos:
-            NavigationStack(path: $detailNavPath) {
-                TodosView(
-                    store: store,
-                    sync: sync,
+                    viewID: id,
                     onOpenPage: { path in
                         detailNavPath.append(.file(path: path, autoFocus: false))
                     },
@@ -421,11 +407,15 @@ struct WorkspaceSplitView: View {
                             pendingSubNote: draft
                         ))
                     },
-                    onJumpToNotes: {
+                    onJumpToHome: {
                         detailNavPath = []
                         onSelectHistoryTarget(.home)
-                    }
+                    },
+                    onOpenTagSearch: { tag in onShowSearch(tag, false) },
+                    onOpenTreeSheet: nil,
+                    onOpenSearch: nil
                 )
+                .id(id)
                 .modifier(DetailHistoryToolbarModifier(
                     canGoBack: canGoBack,
                     canGoForward: canGoForward,
@@ -437,23 +427,19 @@ struct WorkspaceSplitView: View {
                 }
             }
 
-        case .contacts:
-            ContactsTabView(
-                store: store,
-                sync: sync,
-                navPath: $contactsNavPath,
-                onOpenTagSearch: { tag in onShowSearch(tag, false) }
-            )
-
         case .search:
             NavigationStack(path: $detailNavPath) {
                 WorkspaceSearchView(
                     store: store,
+                    sync: sync,
                     query: $searchQuery,
                     selectedTags: $searchSelectedTags,
                     pendingFocus: $pendingSearchFocus,
                     usesBottomSearchTabPlacement: false,
-                    onSelectPath: onOpenEntry
+                    onSelectPath: onOpenEntry,
+                    onSavedViewCreated: { created in
+                        onSelectHistoryTarget(.savedView(id: created.id))
+                    }
                 )
                 .modifier(DetailHistoryToolbarModifier(
                     canGoBack: canGoBack,
@@ -557,8 +543,7 @@ struct WorkspaceSplitView: View {
         case .note(let path):
             onOpenEntry(path)
         case .contactsRoot:
-            contactsNavPath = []
-            onSelectHistoryTarget(.contacts)
+            onSelectHistoryTarget(.savedView(id: SavedView.defaultContactsID))
         }
     }
 
@@ -568,16 +553,15 @@ struct WorkspaceSplitView: View {
             detailNavPath.append(destination)
         case .file(let path, let autoFocus, nil):
             pendingAutoFocusPath = autoFocus ? path : nil
-            if store.index.isContact(path: path) {
-                contactsNavPath = [.file(path: path, autoFocus: autoFocus)]
-                onSelectHistoryTarget(.contacts)
-            } else if path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+            if path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
                 onSelectHistoryTarget(.home)
             } else {
                 onSelectHistoryTarget(.note(path: path))
             }
         case .newDraft(let directory):
             onCreateNote(directory)
+        case .search:
+            onShowSearch(nil, true)
         }
     }
 

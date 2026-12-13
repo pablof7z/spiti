@@ -26,6 +26,11 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     var checklistPreview: String?
     var shortDescription: String?
     var description: String?
+    var createdAt: Date? = nil
+    var calendarDate: Date? = nil
+    var dateRange: WorkspaceDateRange? = nil
+    var effectiveMemberIDs: Set<UUID> = []
+    var frontmatterProperties: [String: String] = [:]
 
     var id: String { path }
 
@@ -224,7 +229,12 @@ struct WorkspaceIndex {
             let descriptions = document.linkedDescriptions
             summary.shortDescription = descriptions.short
             summary.description = descriptions.long
+            summary.createdAt = document.createdAt
+            summary.calendarDate = document.calendarDate
+            summary.dateRange = document.dateRange
             let pageMetadata = WorkspacePageFilterMetadata.extract(summary: summary, document: document)
+            summary.effectiveMemberIDs = pageMetadata.effectiveMemberIDs
+            summary.frontmatterProperties = pageMetadata.frontmatterProperties
             let previewBody = pageMetadata.blocks.filter { !$0.isChecklist }.map(\.rawText).joined(separator: "\n")
             let explicitTitle: String?
             if let first = pageMetadata.blocks.first(where: { !$0.rawText.trimmingCharacters(in: .whitespaces).isEmpty }),

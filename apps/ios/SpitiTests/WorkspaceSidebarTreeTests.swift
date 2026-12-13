@@ -779,32 +779,8 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(gapToChild, 7.5)
     }
 
-    func testWorkspaceTabMatchesCompactVariantFOrderAndMapping() {
-        XCTAssertEqual(WorkspaceTab.allCases, [.home, .todos, .calendar, .contacts, .search])
-        XCTAssertEqual(WorkspaceTab.allCases.map(\.title), ["Notes", "Todos", "Calendar", "Contacts", "Search"])
-        XCTAssertEqual(
-            WorkspaceTab.allCases.map(\.systemImage),
-            ["doc.text", "checklist", "calendar", "person.crop.circle", "magnifyingglass"]
-        )
-
-        XCTAssertEqual(WorkspaceTab.tab(for: .home), .home)
-        XCTAssertEqual(WorkspaceTab.tab(for: .agent), .home)
-        XCTAssertEqual(WorkspaceTab.tab(for: .calendar), .calendar)
-        XCTAssertEqual(WorkspaceTab.tab(for: .todos), .todos)
-        XCTAssertEqual(WorkspaceTab.tab(for: .contacts), .contacts)
-        XCTAssertEqual(WorkspaceTab.tab(for: .search), .search)
-        XCTAssertEqual(WorkspaceTab.tab(for: .note(path: "projects/budget.md")), .home)
-        XCTAssertEqual(WorkspaceTab.tab(for: .newDraft(directory: "projects")), .home)
-
-        XCTAssertEqual(WorkspaceTab.home.defaultSidebarSelection, .home)
-        XCTAssertEqual(WorkspaceTab.calendar.defaultSidebarSelection, .calendar)
-        XCTAssertEqual(WorkspaceTab.todos.defaultSidebarSelection, .todos)
-        XCTAssertEqual(WorkspaceTab.contacts.defaultSidebarSelection, .contacts)
-        XCTAssertEqual(WorkspaceTab.search.defaultSidebarSelection, .search)
-    }
-
     @MainActor
-    func testCompactDrawerModeOmitsTopSectionAndDisablesMultiSelection() {
+    func testCompactDrawerModeShowsHomeAgentViewsAndDisablesMultiSelection() {
         let child = WorkspaceSidebarNode(
             id: "note:projects/kitchen.md",
             title: "Kitchen",
@@ -826,21 +802,29 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             children: [child]
         )
 
+        let defaultSummaries = SavedView.defaultHouseholdViews.map {
+            SavedViewSidebarSummary(view: $0, matchingCount: 2, hasUnread: false)
+        }
+
         let controller = WorkspaceSidebarOutlineController()
         controller.loadViewIfNeeded()
         controller.update(
             mode: .compactDrawer,
             tree: [parent],
+            savedViews: defaultSummaries,
             pinnedItems: [],
             rootIcon: nil,
-            selection: nil,
+            selection: .home,
             expandedNodeIDs: []
         )
 
         let collectionView = controller.view.subviews.compactMap { $0 as? UICollectionView }.first
         XCTAssertNotNil(collectionView)
         XCTAssertEqual(collectionView?.allowsMultipleSelection, false)
-        XCTAssertEqual(collectionView?.numberOfSections, 1)
-        XCTAssertEqual(collectionView?.numberOfItems(inSection: 0), 1)
+        // Sections: top (Home, Agent), views (Todos, Calendar, Contacts), notes (Projects)
+        XCTAssertEqual(collectionView?.numberOfSections, 3)
+        XCTAssertEqual(collectionView?.numberOfItems(inSection: 0), 2)
+        XCTAssertEqual(collectionView?.numberOfItems(inSection: 1), 3)
+        XCTAssertEqual(collectionView?.numberOfItems(inSection: 2), 1)
     }
 }

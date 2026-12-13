@@ -114,12 +114,16 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             children: [child]
         )
 
+        let contactsView = SavedView.defaultHouseholdViews.first { $0.id == SavedView.defaultContactsID }!
+        let savedViews = [SavedViewSidebarSummary(view: contactsView, matchingCount: 3, hasUnread: true)]
+
         let controller = WorkspaceSidebarOutlineController()
         controller.loadViewIfNeeded()
         controller.view.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
         controller.update(
             mode: .fullSidebar,
             tree: [folder],
+            savedViews: savedViews,
             pinnedItems: [],
             rootIcon: nil,
             unseenPaths: ["path1/path2/path3.md", "README.md"],
@@ -137,7 +141,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         XCTAssertEqual(homeCell?.accessories.count, 1)
         XCTAssertEqual(homeCell?.accessibilityValue, "Unread changes")
 
-        let contactsCell = cells.first { $0.accessibilityIdentifier == "sidebar-contacts" }
+        let contactsCell = cells.first { $0.accessibilityIdentifier == "sidebar-view-\(SavedView.defaultContactsID)" }
         XCTAssertEqual(contactsCell?.accessories.count, 1)
         XCTAssertEqual(contactsCell?.accessibilityValue, "Contains unread changes")
 
@@ -150,6 +154,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         controller.update(
             mode: .fullSidebar,
             tree: [folder],
+            savedViews: savedViews,
             pinnedItems: [],
             rootIcon: nil,
             unseenPaths: ["path1/path2/path3.md", "README.md"],

@@ -199,6 +199,44 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         }
     }
 
+    func saveHouseholdSavedViews(_ views: [SavedView]) throws {
+        if isLinked && !canRenameGroup {
+            throw WorkspaceError.ApprovalRequired
+        }
+        try store.saveHouseholdViews(views)
+        if isLinked {
+            store.notes.nudgeSync()
+        }
+    }
+
+    func upsertHouseholdSavedView(_ view: SavedView) throws {
+        var current = store.householdSavedViews
+        var copy = view
+        copy.scope = .household
+        if let idx = current.firstIndex(where: { $0.id == copy.id }) {
+            current[idx] = copy
+        } else {
+            copy.order = current.count
+            current.append(copy)
+        }
+        try saveHouseholdSavedViews(current)
+    }
+
+    func deleteHouseholdSavedView(id: String) throws {
+        var current = store.householdSavedViews
+        current.removeAll { $0.id == id }
+        try saveHouseholdSavedViews(current)
+    }
+
+    func restoreDefaultHouseholdSavedViews() throws {
+        var current = store.householdSavedViews
+        let existingIDs = Set(current.map(\.id))
+        for def in SavedView.defaultHouseholdViews where !existingIDs.contains(def.id) {
+            current.append(def)
+        }
+        try saveHouseholdSavedViews(current)
+    }
+
     func setActive(_ active: Bool) {
         store.setAppActive(active)
         guard active != self.active else { return }

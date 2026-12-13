@@ -245,7 +245,7 @@ struct NoteDocument {
         }
 
         static func isReserved(_ key: String) -> Bool {
-            PersonField.contains(key: key) || ["due", "date", "date-range", "icon", "pinned", "lock", "locked by"].contains(NoteDocument.normalizedKey(key))
+            PersonField.contains(key: key) || ["due", "date", "date-range", "created_at", "icon", "pinned", "lock", "locked by"].contains(NoteDocument.normalizedKey(key))
         }
     }
 
@@ -544,6 +544,56 @@ struct NoteDocument {
             return try NoteDocument(cleared).changingProperty(key: targetKey, value: trimmedRef, replacingKey: nil)
         }
         return try doc.changingProperty(key: targetKey, value: trimmedRef, replacingKey: previousLockedByKey)
+    }
+
+    /// Frontmatter `created_at:` (supports ISO-8601 date-time or `YYYY-MM-DD`, quoted or unquoted).
+    var createdAtString: String? {
+        guard let row = rows.first(where: { $0.id == "created_at" }) else { return nil }
+        if let value = row.value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
+            return value
+        }
+        if let raw = Self.extractRawValue(from: row.line.text)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return raw
+        }
+        return nil
+    }
+
+    var createdAt: Date? {
+        guard let raw = createdAtString else { return nil }
+        return Self.parseCreatedAt(raw)
+    }
+
+    func settingCreatedAt(_ date: Date?) throws -> String {
+        let existingKey = rows.first(where: { $0.id == "created_at" })?.key
+        let formatted = date.map { Self.formatCreatedAtISO($0) }
+        return try changingRawScalarProperty(key: existingKey ?? "created_at", rawValue: formatted, replacingKey: existingKey)
+    }
+
+    static func parseCreatedAt(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        guard !trimmed.isEmpty else { return nil }
+        let isoWithFractional = ISO8601DateFormatter()
+        isoWithFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = isoWithFractional.date(from: trimmed) {
+            return date
+        }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        if let date = iso.date(from: trimmed) {
+            return date
+        }
+        if let isoDate = Self.extractCalendarISODate(from: trimmed) {
+            return Self.parseISODate(isoDate)
+        }
+        return nil
+    }
+
+    static func formatCreatedAtISO(_ date: Date) -> String {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        iso.timeZone = TimeZone(secondsFromGMT: 0)
+        return iso.string(from: date)
     }
 
     /// Frontmatter `due: YYYY-MM-DD` (supports both unquoted `2026-12-10` and quoted `"2026-12-10"`).

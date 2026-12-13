@@ -1,0 +1,815 @@
+import Foundation
+
+struct SavedViewEvaluationResult: Equatable {
+    let entries: [WorkspaceEntrySummary]
+    let todoGroups: [WorkspaceTodoPageGroup]
+    let calendarItems: [WorkspaceCalendarItem]
+    let matchingNotePaths: Set<String>
+    let matchingCount: Int
+    let hasUnread: Bool
+
+    static let empty = SavedViewEvaluationResult(
+        entries: [],
+        todoGroups: [],
+        calendarItems: [],
+        matchingNotePaths: [],
+        matchingCount: 0,
+        hasUnread: false
+    )
+}
+
+enum SavedViewEvaluator {
+    struct Context {
+        let index: WorkspaceIndex
+        let textForPath: (String) -> String
+        let currentMemberID: UUID?
+        let unseenPaths: Set<String>
+        let now: Date
+        let calendar: Calendar
+
+        init(
+            index: WorkspaceIndex,
+            textForPath: @escaping (String) -> String,
+            currentMemberID: UUID?,
+            unseenPaths: Set<String> = [],
+            now: Date = Date(),
+            calendar: Calendar = .current
+        ) {
+            self.index = index
+            self.textForPath = textForPath
+            self.currentMemberID = currentMemberID
+            self.unseenPaths = Set(unseenPaths.map { $0.lowercased() })
+            self.now = now
+            self.calendar = calendar
+        }
+    }
+
+    static func evaluate(
+        view: SavedView,
+        extraSearchText: String = "",
+        context: Context
+    ) -> SavedViewEvaluationResult {
+        var effectiveGroup = view.filter
+        let trimmedExtra = extraSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedExtra.isEmpty {
+            let textRule = FilterNode.rule(
+                FilterRule(id: "__extra_search__", field: .text, op: .contains, value: .string(trimmedExtra))
+            )
+            if effectiveGroup.match == .all {
+                effectiveGroup.children.append(textRule)
+            } else {
+                effectiveGroup = FilterGroup(
+                    id: "__extra_wrapper__",
+                    match: .all,
+                    children: [.group(effectiveGroup), textRule]
+                )
+            }
+        }
+
+        switch view.viewAs {
+        case .todos:
+            return evaluateTodos(group: effectiveGroup, sort: view.sort, context: context)
+        case .calendar:
+            return evaluateCalendar(group: effectiveGroup, sort: view.sort, context: context)
+        case .contacts, .notes:
+            return evaluateEntries(
+                group: effectiveGroup,
+                sort: view.sort,
+                contactsOnlyDefault: view.viewAs == .contacts,
+                context: context
+            )
+        }
+    }
+
+    static func sidebarSummary(
+        for view: SavedView,
+        context: Context
+    ) -> SavedViewSidebarSummary {
+        let result = evaluate(view: view, context: context)
+        return SavedViewSidebarSummary(
+            view: view,
+            matchingCount: result.matchingCount,
+            hasUnread: result.hasUnread
+        )
+    }
+
+    // MARK: - Path Prefix Matching
+
+    static func matchesPathPrefix(_ candidatePath: String, prefix rawPrefix: String) -> Bool {
+        let cleanedPrefix = rawPrefix
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .lowercased()
+        guard !cleanedPrefix.isEmpty else { return true }
+
+        let normalizedCandidate = (WorkspacePath.normalize(candidatePath) ?? candidatePath)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .lowercased()
+
+        // Strip trailing .md from prefix if user typed it
+        let stemPrefix = cleanedPrefix.hasSuffix(".md")
+            ? String(cleanedPrefix.dropLast(3))
+            : cleanedPrefix
+
+        if normalizedCandidate == cleanedPrefix
+            || normalizedCandidate == "\(stemPrefix).md"
+            || normalizedCandidate == "\(stemPrefix)/readme.md"
+            || normalizedCandidate.hasPrefix("\(stemPrefix)/") {
+            return true
+        }
+        return false
+    }
+
+    // MARK: - Todos Evaluation (Item-Level + Page-Level Inherited)
+
+    private static func evaluateTodos(
+        group: FilterGroup,
+        sort: SavedViewSort,
+        context: Context
+    ) -> SavedViewEvaluationResult {
+        var matchedGroups: [WorkspaceTodoPageGroup] = []
+        var matchingPaths = Set<String>()
+        var totalMatchingItems = 0
+
+        for pageGroup in context.index.todos.sourceGroups {
+            let entry = context.index.entry(forPath: pageGroup.pagePath)
+            let createdAt = entry?.createdAt
+            let calendarDate = entry?.calendarDate
+            let dateRange = entry?.dateRange
+            let pageText = context.textForPath(pageGroup.pagePath)
+
+            var matchedOpen: [WorkspaceTodoItem] = []
+            var matchedCompleted: [WorkspaceTodoItem] = []
+
+            for item in pageGroup.allItems {
+                let target = EvalTarget(
+                    itemKind: "todo",
+                    isContact: pageGroup.isContact,
+                    hasTodo: true,
+                    hasCalendarDate: pageGroup.dueDate != nil || calendarDate != nil || dateRange != nil,
+                    status: item.isChecked ? "done" : "open",
+                    path: pageGroup.pagePath,
+                    title: pageGroup.title,
+                    searchableText: "\(pageGroup.title)\n\(item.displayText)\n\(pageGroup.pagePath)",
+                    tags: item.effectiveTags,
+                    memberIDs: item.effectiveMemberIDs,
+                    dueDate: pageGroup.dueDate,
+                    calendarDate: calendarDate,
+                    dateRange: dateRange,
+                    createdAt: createdAt,
+                    updatedAt: pageGroup.updatedAt,
+                    properties: pageGroup.frontmatterProperties,
+                    fallbackPageText: pageText
+                )
+                if evaluateGroup(group, against: target, context: context) {
+                    if item.isChecked {
+                        matchedCompleted.append(item)
+                    } else {
+                        matchedOpen.append(item)
+                    }
+                }
+            }
+
+            let matchedCount = matchedOpen.count + matchedCompleted.count
+            if matchedCount > 0 {
+                // Keep all matched items visible: if the view matches done items too, surface them in items
+                // when open items are empty or preserve open vs completed separation cleanly.
+                let visibleItems = matchedOpen.isEmpty ? matchedCompleted : matchedOpen
+                let collapsedCompleted = matchedOpen.isEmpty ? [] : matchedCompleted
+                var filteredGroup = WorkspaceTodoPageGroup(
+                    pagePath: pageGroup.pagePath,
+                    title: pageGroup.title,
+                    icon: pageGroup.icon,
+                    isContact: pageGroup.isContact,
+                    directoryLabel: pageGroup.directoryLabel,
+                    topLevelFolder: pageGroup.topLevelFolder,
+                    updatedAt: pageGroup.updatedAt,
+                    dueDate: pageGroup.dueDate,
+                    pageTags: pageGroup.pageTags,
+                    assignedToMemberID: pageGroup.assignedToMemberID,
+                    assignedToFallbackName: pageGroup.assignedToFallbackName,
+                    frontmatterProperties: pageGroup.frontmatterProperties,
+                    items: visibleItems,
+                    completedItems: collapsedCompleted
+                )
+                // If user explicitly queried done items alongside open items (no status!=done rule),
+                // include both in `items` so done items aren't hidden behind collapsed disclosure.
+                if !matchedOpen.isEmpty && !matchedCompleted.isEmpty {
+                    filteredGroup = WorkspaceTodoPageGroup(
+                        pagePath: pageGroup.pagePath,
+                        title: pageGroup.title,
+                        icon: pageGroup.icon,
+                        isContact: pageGroup.isContact,
+                        directoryLabel: pageGroup.directoryLabel,
+                        topLevelFolder: pageGroup.topLevelFolder,
+                        updatedAt: pageGroup.updatedAt,
+                        dueDate: pageGroup.dueDate,
+                        pageTags: pageGroup.pageTags,
+                        assignedToMemberID: pageGroup.assignedToMemberID,
+                        assignedToFallbackName: pageGroup.assignedToFallbackName,
+                        frontmatterProperties: pageGroup.frontmatterProperties,
+                        items: (matchedOpen + matchedCompleted).sorted { $0.lineLocation < $1.lineLocation },
+                        completedItems: []
+                    )
+                }
+                matchedGroups.append(filteredGroup)
+                matchingPaths.insert(pageGroup.pagePath.lowercased())
+                totalMatchingItems += matchedCount
+            }
+        }
+
+        let sortedGroups = sortTodoGroups(matchedGroups, by: sort, index: context.index)
+        let hasUnread = !matchingPaths.isDisjoint(with: context.unseenPaths)
+        return SavedViewEvaluationResult(
+            entries: sortedGroups.compactMap { context.index.entry(forPath: $0.pagePath) },
+            todoGroups: sortedGroups,
+            calendarItems: [],
+            matchingNotePaths: matchingPaths,
+            matchingCount: totalMatchingItems,
+            hasUnread: hasUnread
+        )
+    }
+
+    // MARK: - Calendar Evaluation
+
+    private static func evaluateCalendar(
+        group: FilterGroup,
+        sort: SavedViewSort,
+        context: Context
+    ) -> SavedViewEvaluationResult {
+        var matched: [WorkspaceCalendarItem] = []
+        var matchingPaths = Set<String>()
+
+        for item in context.index.calendar.items {
+            let entry = context.index.entry(forPath: item.pagePath)
+            let target = EvalTarget(
+                itemKind: "calendar",
+                isContact: item.isContact,
+                hasTodo: false,
+                hasCalendarDate: true,
+                status: nil,
+                path: item.pagePath,
+                title: item.title,
+                searchableText: "\(item.title)\n\(item.pagePath)",
+                tags: item.effectiveTags,
+                memberIDs: item.effectiveMemberIDs,
+                dueDate: item.dueDate,
+                calendarDate: item.kind == .date ? item.startDate : entry?.calendarDate,
+                dateRange: item.kind == .dateRange ? WorkspaceDateRange(start: item.startDate, end: item.endDate, hasTime: !item.isAllDay) : entry?.dateRange,
+                createdAt: entry?.createdAt,
+                updatedAt: item.updatedAt,
+                properties: item.frontmatterProperties,
+                fallbackPageText: nil
+            )
+            if evaluateGroup(group, against: target, context: context) {
+                matched.append(item)
+                matchingPaths.insert(item.pagePath.lowercased())
+            }
+        }
+
+        let sorted = sortCalendarItems(matched, by: sort, index: context.index)
+        let hasUnread = !matchingPaths.isDisjoint(with: context.unseenPaths)
+        return SavedViewEvaluationResult(
+            entries: [],
+            todoGroups: [],
+            calendarItems: sorted,
+            matchingNotePaths: matchingPaths,
+            matchingCount: sorted.count,
+            hasUnread: hasUnread
+        )
+    }
+
+    // MARK: - Notes / Contacts Evaluation
+
+    private static func evaluateEntries(
+        group: FilterGroup,
+        sort: SavedViewSort,
+        contactsOnlyDefault: Bool,
+        context: Context
+    ) -> SavedViewEvaluationResult {
+        let todoPathsLower = Set(context.index.todos.sourceGroups.map { $0.pagePath.lowercased() })
+        let calendarPathsLower = Set(context.index.calendar.items.map { $0.pagePath.lowercased() })
+
+        var matched: [WorkspaceEntrySummary] = []
+        var matchingPaths = Set<String>()
+
+        for entry in context.index.entries {
+            if contactsOnlyDefault && !entry.isContact {
+                continue
+            }
+            let lowerPath = entry.path.lowercased()
+            let hasTodo = todoPathsLower.contains(lowerPath)
+            let hasCalendar = calendarPathsLower.contains(lowerPath)
+            let kind = entry.isContact ? "contact" : "note"
+            let searchable = [entry.title, entry.path, entry.preview, entry.phone, entry.email, entry.role]
+                .compactMap { $0 }
+                .joined(separator: "\n")
+
+            let target = EvalTarget(
+                itemKind: kind,
+                isContact: entry.isContact,
+                hasTodo: hasTodo,
+                hasCalendarDate: hasCalendar,
+                status: nil,
+                path: entry.path,
+                title: entry.title,
+                searchableText: searchable,
+                tags: Set(entry.tags.map { $0.lowercased() }),
+                memberIDs: entry.effectiveMemberIDs,
+                dueDate: entry.dueDate,
+                calendarDate: entry.calendarDate,
+                dateRange: entry.dateRange,
+                createdAt: entry.createdAt,
+                updatedAt: entry.updatedAt,
+                properties: entry.frontmatterProperties,
+                fallbackPageText: nil
+            )
+            if evaluateGroup(group, against: target, context: context) {
+                matched.append(entry)
+                matchingPaths.insert(lowerPath)
+            }
+        }
+
+        let sorted = sortEntries(matched, by: sort)
+        let hasUnread = !matchingPaths.isDisjoint(with: context.unseenPaths)
+        return SavedViewEvaluationResult(
+            entries: sorted,
+            todoGroups: [],
+            calendarItems: [],
+            matchingNotePaths: matchingPaths,
+            matchingCount: sorted.count,
+            hasUnread: hasUnread
+        )
+    }
+
+    // MARK: - Recursive Group & Rule Evaluation
+
+    private struct EvalTarget {
+        let itemKind: String
+        let isContact: Bool
+        let hasTodo: Bool
+        let hasCalendarDate: Bool
+        let status: String?
+        let path: String
+        let title: String
+        let searchableText: String
+        let tags: Set<String>
+        let memberIDs: Set<UUID>
+        let dueDate: Date?
+        let calendarDate: Date?
+        let dateRange: WorkspaceDateRange?
+        let createdAt: Date?
+        let updatedAt: Date
+        let properties: [String: String]
+        let fallbackPageText: String?
+    }
+
+    private static func evaluateGroup(
+        _ group: FilterGroup,
+        against target: EvalTarget,
+        context: Context
+    ) -> Bool {
+        let nonEmptyChildren = group.children.filter { node in
+            if case .group(let sub) = node { return !sub.children.isEmpty }
+            return true
+        }
+        guard !nonEmptyChildren.isEmpty else { return true }
+        switch group.match {
+        case .all:
+            return nonEmptyChildren.allSatisfy { evaluateNode($0, against: target, context: context) }
+        case .any:
+            return nonEmptyChildren.contains { evaluateNode($0, against: target, context: context) }
+        }
+    }
+
+    private static func evaluateNode(
+        _ node: FilterNode,
+        against target: EvalTarget,
+        context: Context
+    ) -> Bool {
+        switch node {
+        case .group(let sub):
+            return evaluateGroup(sub, against: target, context: context)
+        case .rule(let rule):
+            return evaluateRule(rule, against: target, context: context)
+        }
+    }
+
+    private static func evaluateRule(
+        _ rule: FilterRule,
+        against target: EvalTarget,
+        context: Context
+    ) -> Bool {
+        switch rule.field {
+        case .type:
+            return evaluateTypeRule(op: rule.op, value: rule.value, target: target)
+        case .status:
+            return evaluateStatusRule(op: rule.op, value: rule.value, target: target)
+        case .assigned:
+            return evaluateAssignedRule(op: rule.op, value: rule.value, target: target, currentMemberID: context.currentMemberID)
+        case .path:
+            return evaluatePathRule(op: rule.op, value: rule.value, path: target.path)
+        case .tags:
+            return evaluateTagsRule(op: rule.op, value: rule.value, tags: target.tags)
+        case .due:
+            return evaluateDateRule(op: rule.op, value: rule.value, candidate: target.dueDate, context: context)
+        case .date:
+            return evaluateDateRule(op: rule.op, value: rule.value, candidate: target.calendarDate ?? target.dateRange?.start, context: context)
+        case .dateRange:
+            return evaluateDateRule(op: rule.op, value: rule.value, candidate: target.dateRange?.start, context: context)
+        case .createdAt:
+            return evaluateDateRule(op: rule.op, value: rule.value, candidate: target.createdAt, context: context)
+        case .updatedAt:
+            return evaluateDateRule(op: rule.op, value: rule.value, candidate: target.updatedAt, context: context)
+        case .text:
+            return evaluateTextRule(op: rule.op, value: rule.value, target: target, context: context)
+        case .property(let key):
+            return evaluatePropertyRule(key: key, op: rule.op, value: rule.value, properties: target.properties)
+        }
+    }
+
+    private static func evaluateTypeRule(op: FilterOperator, value: FilterValue, target: EvalTarget) -> Bool {
+        let wanted = value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+        guard !wanted.isEmpty else { return true }
+
+        func matchesSingle(_ raw: String) -> Bool {
+            switch raw {
+            case "todo", "todos": return target.itemKind == "todo" || target.hasTodo
+            case "contact", "contacts": return target.isContact
+            case "calendar", "event", "events": return target.itemKind == "calendar" || target.hasCalendarDate
+            case "note", "notes": return !target.isContact
+            default:
+                return target.properties["type"]?.lowercased() == raw || target.itemKind == raw
+            }
+        }
+
+        switch op {
+        case .equals, .inList:
+            return wanted.contains(where: matchesSingle)
+        case .notEquals, .notInList:
+            return !wanted.contains(where: matchesSingle)
+        default:
+            return wanted.contains(where: matchesSingle)
+        }
+    }
+
+    private static func evaluateStatusRule(op: FilterOperator, value: FilterValue, target: EvalTarget) -> Bool {
+        let actual = (target.status ?? target.properties["status"] ?? "").lowercased()
+        let wanted = value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+        switch op {
+        case .exists:
+            return !actual.isEmpty
+        case .isEmpty:
+            return actual.isEmpty
+        case .equals, .inList:
+            return !wanted.isEmpty && wanted.contains(actual)
+        case .notEquals, .notInList:
+            return wanted.isEmpty || !wanted.contains(actual)
+        default:
+            return true
+        }
+    }
+
+    private static func evaluateAssignedRule(
+        op: FilterOperator,
+        value: FilterValue,
+        target: EvalTarget,
+        currentMemberID: UUID?
+    ) -> Bool {
+        switch op {
+        case .isEmpty:
+            return target.memberIDs.isEmpty
+        case .exists:
+            return !target.memberIDs.isEmpty
+        default:
+            break
+        }
+
+        let tokens = value.listValue
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return true }
+
+        func matchesToken(_ token: String) -> Bool {
+            let lower = token.lowercased()
+            if lower == SavedViewAssigneeToken.unassigned {
+                return target.memberIDs.isEmpty
+            }
+            if lower == SavedViewAssigneeToken.currentUser || lower == "me" {
+                guard let currentMemberID else { return false }
+                return target.memberIDs.contains(currentMemberID)
+            }
+            if let uuid = UUID(uuidString: token) {
+                return target.memberIDs.contains(uuid)
+            }
+            return false
+        }
+
+        switch op {
+        case .equals, .inList:
+            return tokens.contains(where: matchesToken)
+        case .notEquals, .notInList:
+            return !tokens.contains(where: matchesToken)
+        default:
+            return tokens.contains(where: matchesToken)
+        }
+    }
+
+    private static func evaluatePathRule(op: FilterOperator, value: FilterValue, path: String) -> Bool {
+        let prefixes = value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !prefixes.isEmpty else { return true }
+        let matched = prefixes.contains { matchesPathPrefix(path, prefix: $0) }
+        switch op {
+        case .notEquals, .notInList:
+            return !matched
+        default:
+            return matched
+        }
+    }
+
+    private static func evaluateTagsRule(op: FilterOperator, value: FilterValue, tags: Set<String>) -> Bool {
+        switch op {
+        case .isEmpty:
+            return tags.isEmpty
+        case .exists:
+            return !tags.isEmpty
+        default:
+            break
+        }
+
+        let normalizedWanted = Set(
+            value.listValue
+                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "# ")).lowercased() }
+                .filter { !$0.isEmpty }
+        )
+        guard !normalizedWanted.isEmpty else { return true }
+
+        let hasAny = !normalizedWanted.isDisjoint(with: tags)
+        switch op {
+        case .equals, .inList, .contains:
+            return hasAny
+        case .notEquals, .notInList:
+            return !hasAny
+        default:
+            return hasAny
+        }
+    }
+
+    private static func evaluateDateRule(
+        op: FilterOperator,
+        value: FilterValue,
+        candidate: Date?,
+        context: Context
+    ) -> Bool {
+        switch op {
+        case .exists:
+            return candidate != nil
+        case .isEmpty:
+            return candidate == nil
+        default:
+            break
+        }
+
+        guard let candidate else { return false }
+        let candidateDay = context.calendar.startOfDay(for: candidate)
+        let today = context.calendar.startOfDay(for: context.now)
+
+        let dateValue: FilterDateValue
+        switch value {
+        case .date(let d):
+            dateValue = d
+        case .string(let s):
+            if let preset = DateFilterPreset(rawValue: s) {
+                dateValue = .preset(preset)
+            } else {
+                dateValue = .absolute(s)
+            }
+        default:
+            return true
+        }
+
+        switch dateValue {
+        case .preset(let preset):
+            switch preset {
+            case .hasDate:
+                return true
+            case .overdue:
+                return candidateDay < today
+            case .today:
+                return candidateDay == today
+            case .next7Days:
+                let cutoff = context.calendar.date(byAdding: .day, value: 7, to: today) ?? today
+                return candidateDay >= today && candidateDay <= cutoff
+            case .past7Days:
+                let cutoff = context.calendar.date(byAdding: .day, value: -7, to: today) ?? today
+                return candidateDay >= cutoff && candidateDay <= today
+            }
+        case .relativeDays(let offset):
+            guard let threshold = context.calendar.date(byAdding: .day, value: offset, to: today) else {
+                return false
+            }
+            return compareDays(candidateDay, op: op, threshold: threshold)
+        case .absolute(let iso):
+            guard let parsed = NoteDocument.parseCreatedAt(iso) else { return false }
+            let threshold = context.calendar.startOfDay(for: parsed)
+            return compareDays(candidateDay, op: op, threshold: threshold)
+        }
+    }
+
+    private static func compareDays(_ lhs: Date, op: FilterOperator, threshold: Date) -> Bool {
+        switch op {
+        case .equals: return lhs == threshold
+        case .notEquals: return lhs != threshold
+        case .lessThan: return lhs < threshold
+        case .lessThanOrEqual: return lhs <= threshold
+        case .greaterThan: return lhs > threshold
+        case .greaterThanOrEqual: return lhs >= threshold
+        default: return lhs == threshold
+        }
+    }
+
+    private static func evaluateTextRule(
+        op: FilterOperator,
+        value: FilterValue,
+        target: EvalTarget,
+        context: Context
+    ) -> Bool {
+        let query = value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return true }
+
+        let matches: Bool
+        if query.hasPrefix("#") {
+            let tagQuery = String(query.dropFirst()).lowercased()
+            matches = target.tags.contains { $0.contains(tagQuery) }
+        } else if target.searchableText.localizedCaseInsensitiveContains(query) {
+            matches = true
+        } else {
+            let fullText = target.fallbackPageText ?? context.textForPath(target.path)
+            if fullText.localizedCaseInsensitiveContains(query) {
+                matches = true
+            } else if let typo = TypoQuery(query) {
+                matches = typo.matches(target.title) || typo.matches(fullText)
+            } else {
+                matches = false
+            }
+        }
+
+        return op == .notEquals ? !matches : matches
+    }
+
+    private static func evaluatePropertyRule(
+        key: String,
+        op: FilterOperator,
+        value: FilterValue,
+        properties: [String: String]
+    ) -> Bool {
+        let normalizedKey = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let actual = properties[normalizedKey]
+        switch op {
+        case .exists:
+            return actual != nil && !(actual?.isEmpty ?? true)
+        case .isEmpty:
+            return actual == nil || (actual?.isEmpty ?? true)
+        default:
+            break
+        }
+        guard let actual else {
+            return op == .notEquals || op == .notInList
+        }
+        let wanted = value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !wanted.isEmpty else { return true }
+        switch op {
+        case .equals, .inList:
+            return wanted.contains { actual.caseInsensitiveCompare($0) == .orderedSame }
+        case .notEquals, .notInList:
+            return !wanted.contains { actual.caseInsensitiveCompare($0) == .orderedSame }
+        case .contains:
+            return wanted.contains { actual.localizedCaseInsensitiveContains($0) }
+        case .startsWith:
+            return wanted.contains { actual.lowercased().hasPrefix($0.lowercased()) }
+        default:
+            return true
+        }
+    }
+
+    // MARK: - Sorting
+
+    private static func sortEntries(_ entries: [WorkspaceEntrySummary], by sort: SavedViewSort) -> [WorkspaceEntrySummary] {
+        let asc = sort.direction == .ascending
+        return entries.sorted { lhs, rhs in
+            switch sort.field {
+            case .updatedAt, .matchingCount:
+                if lhs.updatedAt != rhs.updatedAt {
+                    return asc ? lhs.updatedAt < rhs.updatedAt : lhs.updatedAt > rhs.updatedAt
+                }
+            case .createdAt:
+                if lhs.createdAt != rhs.createdAt {
+                    switch (lhs.createdAt, rhs.createdAt) {
+                    case let (l?, r?): return asc ? l < r : l > r
+                    case (_?, nil): return true
+                    case (nil, _?): return false
+                    case (nil, nil): break
+                    }
+                }
+            case .due:
+                if lhs.dueDate != rhs.dueDate {
+                    switch (lhs.dueDate, rhs.dueDate) {
+                    case let (l?, r?): return asc ? l < r : l > r
+                    case (_?, nil): return true
+                    case (nil, _?): return false
+                    case (nil, nil): break
+                    }
+                }
+            case .title:
+                let cmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
+                if cmp != .orderedSame {
+                    return asc ? cmp == .orderedAscending : cmp == .orderedDescending
+                }
+            }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
+    }
+
+    private static func sortTodoGroups(
+        _ groups: [WorkspaceTodoPageGroup],
+        by sort: SavedViewSort,
+        index: WorkspaceIndex
+    ) -> [WorkspaceTodoPageGroup] {
+        let asc = sort.direction == .ascending
+        return groups.sorted { lhs, rhs in
+            switch sort.field {
+            case .updatedAt:
+                if lhs.updatedAt != rhs.updatedAt {
+                    return asc ? lhs.updatedAt < rhs.updatedAt : lhs.updatedAt > rhs.updatedAt
+                }
+            case .createdAt:
+                let lCreated = index.entry(forPath: lhs.pagePath)?.createdAt
+                let rCreated = index.entry(forPath: rhs.pagePath)?.createdAt
+                if lCreated != rCreated {
+                    switch (lCreated, rCreated) {
+                    case let (l?, r?): return asc ? l < r : l > r
+                    case (_?, nil): return true
+                    case (nil, _?): return false
+                    case (nil, nil): break
+                    }
+                }
+            case .due:
+                if lhs.dueDate != rhs.dueDate {
+                    switch (lhs.dueDate, rhs.dueDate) {
+                    case let (l?, r?): return asc ? l < r : l > r
+                    case (_?, nil): return true
+                    case (nil, _?): return false
+                    case (nil, nil): break
+                    }
+                }
+            case .matchingCount:
+                if lhs.items.count != rhs.items.count {
+                    return asc ? lhs.items.count < rhs.items.count : lhs.items.count > rhs.items.count
+                }
+            case .title:
+                let cmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
+                if cmp != .orderedSame {
+                    return asc ? cmp == .orderedAscending : cmp == .orderedDescending
+                }
+            }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
+    }
+
+    private static func sortCalendarItems(
+        _ items: [WorkspaceCalendarItem],
+        by sort: SavedViewSort,
+        index: WorkspaceIndex
+    ) -> [WorkspaceCalendarItem] {
+        let asc = sort.direction == .ascending
+        return items.sorted { lhs, rhs in
+            switch sort.field {
+            case .due:
+                if lhs.startDate != rhs.startDate {
+                    return asc ? lhs.startDate < rhs.startDate : lhs.startDate > rhs.startDate
+                }
+            case .updatedAt, .matchingCount:
+                if lhs.updatedAt != rhs.updatedAt {
+                    return asc ? lhs.updatedAt < rhs.updatedAt : lhs.updatedAt > rhs.updatedAt
+                }
+            case .createdAt:
+                let lCreated = index.entry(forPath: lhs.pagePath)?.createdAt
+                let rCreated = index.entry(forPath: rhs.pagePath)?.createdAt
+                if lCreated != rCreated {
+                    switch (lCreated, rCreated) {
+                    case let (l?, r?): return asc ? l < r : l > r
+                    case (_?, nil): return true
+                    case (nil, _?): return false
+                    case (nil, nil): break
+                    }
+                }
+            case .title:
+                let cmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
+                if cmp != .orderedSame {
+                    return asc ? cmp == .orderedAscending : cmp == .orderedDescending
+                }
+            }
+            return lhs.startDate < rhs.startDate
+        }
+    }
+}

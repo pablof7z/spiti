@@ -496,7 +496,9 @@ extension WorkspaceIndex {
         sort: TodoSortOption,
         scope: WorkspaceScope = .home,
         sessionCompletedIDs: Set<String> = [],
-        includeHiddenCompleted: Bool = false
+        includeHiddenCompleted: Bool = false,
+        allowedItemIDs: Set<String>? = nil,
+        includeMatchedCompletedInSections: Bool = false
     ) -> WorkspaceTodoOutline {
         let pages = todos.sourceGroups
         let items = pages.flatMap(\.allItems)
@@ -548,7 +550,8 @@ extension WorkspaceIndex {
         let allMatches = todos.filteredAndSorted(filter: filter, sort: sort, includeCompleted: true)
             .flatMap(\.items)
         let matches = allMatches.filter { item in
-            scope.contains(path: item.pagePath) || scope.contains(path: rootItem(for: item).pagePath)
+            if let allowedItemIDs, !allowedItemIDs.contains(item.id) { return false }
+            return scope.contains(path: item.pagePath) || scope.contains(path: rootItem(for: item).pagePath)
         }
         let open = matches.filter { !$0.isChecked }
         var visible = Set<String>()
@@ -558,13 +561,14 @@ extension WorkspaceIndex {
 
         for item in matches {
             var root = item
-            if !item.isChecked { visible.insert(root.id) }
+            let showInline = !item.isChecked || includeMatchedCompletedInSections
+            if showInline { visible.insert(root.id) }
             while let parent = parentByID[root.id].flatMap({ itemsByID[$0] }) {
                 root = parent
-                if !item.isChecked { visible.insert(root.id) }
+                if showInline { visible.insert(root.id) }
             }
             rootPathByItemID[item.id] = root.pagePath
-            if item.isChecked {
+            if item.isChecked && !includeMatchedCompletedInSections {
                 completedByFile[root.pagePath, default: 0] += 1
             } else {
                 openByFile[root.pagePath, default: 0] += 1
