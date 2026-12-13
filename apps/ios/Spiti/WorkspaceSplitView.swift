@@ -24,6 +24,9 @@ struct WorkspaceSplitView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @ObservedObject var agentStore: AgentStore
+    let joinedGroups: [JoinedGroupEntry]
+    let activeGroupLocation: WorkspaceLocation
+    let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
     @Binding var selection: WorkspaceSidebarSelection?
     @Binding var detailNavPath: [WorkspaceDestination]
     @Binding var contactsNavPath: [WorkspaceDestination]
@@ -122,60 +125,91 @@ struct WorkspaceSplitView: View {
         }
     }
 
+    private var resolvedGroupTitle: String {
+        let trimmed = store.groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty { return trimmed }
+        if let active = joinedGroups.first(where: { $0.location == activeGroupLocation }) {
+            let name = active.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { return name }
+        }
+        if let folderName = store.folder?.url.lastPathComponent, !folderName.isEmpty {
+            return folderName
+        }
+        return "Spiti+"
+    }
+
+    @ViewBuilder
     private func sidebar(tree: [WorkspaceSidebarNode]) -> some View {
-        WorkspaceSidebarOutlineView(
-            tree: tree,
-            savedViews: store.savedViewSidebarSummaries,
-            pinnedItems: store.index.pinnedItems,
-            rootIcon: store.index.iconsByPath[WorkspacePath.rootReadme.lowercased()],
-            assetRevisionTick: store.assetRevisionTick,
-            unseenPaths: store.unseenPaths,
-            hasUnseenContacts: store.hasUnseenContacts,
-            folderIconImage: { store.folderIconImage(forDirectory: $0) },
-            noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
-            selection: $selection,
-            expandedNodeIDs: $expandedNodeIDs,
-            onSelect: { target in
-                onSelectHistoryTarget(target)
-            },
-            onDeleteSavedView: { view in
-                if view.scope == .household {
-                    try? sync.deleteHouseholdSavedView(id: view.id)
-                } else {
-                    store.deletePersonalSavedView(id: view.id)
+        let rootIcon = store.index.iconsByPath[WorkspacePath.rootReadme.lowercased()]
+        let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootReadme.lowercased())
+
+        VStack(spacing: 0) {
+            SidebarGroupSwitcherView(
+                groupTitle: resolvedGroupTitle,
+                rootIcon: rootIcon,
+                joinedGroups: joinedGroups,
+                activeGroupLocation: activeGroupLocation,
+                hasUnreadRoot: isRootUnseen,
+                style: .sidebar,
+                accessibilityID: "sidebar-group-switcher",
+                onSwitchGroup: onSwitchGroup,
+                onOpenSettings: onShowSettings
+            )
+
+            WorkspaceSidebarOutlineView(
+                tree: tree,
+                savedViews: store.savedViewSidebarSummaries,
+                pinnedItems: store.index.pinnedItems,
+                rootIcon: rootIcon,
+                assetRevisionTick: store.assetRevisionTick,
+                unseenPaths: store.unseenPaths,
+                hasUnseenContacts: store.hasUnseenContacts,
+                folderIconImage: { store.folderIconImage(forDirectory: $0) },
+                noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
+                selection: $selection,
+                expandedNodeIDs: $expandedNodeIDs,
+                onSelect: { target in
+                    onSelectHistoryTarget(target)
+                },
+                onDeleteSavedView: { view in
+                    if view.scope == .household {
+                        try? sync.deleteHouseholdSavedView(id: view.id)
+                    } else {
+                        store.deletePersonalSavedView(id: view.id)
+                    }
+                    if selection == .savedView(id: view.id) {
+                        onSelectHistoryTarget(.home)
+                    }
+                },
+                onOpenPinned: { entry in
+                    onOpenEntry(entry.path)
+                },
+                onSetPinned: { path, isPinned in
+                    if let updated = try? NoteDocument(store.text(for: path)).settingPinned(isPinned) {
+                        store.edit(path, text: updated)
+                    }
+                },
+                onCreateNote: onCreateNote,
+                onDeleteNotes: { paths in
+                    let existing = paths.filter { store.exists($0) }
+                    if !existing.isEmpty {
+                        pendingDeletePaths = existing
+                    }
+                },
+                onMoveNode: { sourceNode, destinationDirectory, targetNodeID in
+                    handleMoveNode(sourceNode, toDirectory: destinationDirectory, expandTargetID: targetNodeID)
+                },
+                onMarkSeen: { paths in
+                    store.markNotesSeen(paths: paths)
+                },
+                onOpenAppearance: { path, title in
+                    appearanceTarget = LayeredSettingsResolver.target(forNotePath: path, title: title)
                 }
-                if selection == .savedView(id: view.id) {
-                    onSelectHistoryTarget(.home)
-                }
-            },
-            onOpenPinned: { entry in
-                onOpenEntry(entry.path)
-            },
-            onSetPinned: { path, isPinned in
-                if let updated = try? NoteDocument(store.text(for: path)).settingPinned(isPinned) {
-                    store.edit(path, text: updated)
-                }
-            },
-            onCreateNote: onCreateNote,
-            onDeleteNotes: { paths in
-                let existing = paths.filter { store.exists($0) }
-                if !existing.isEmpty {
-                    pendingDeletePaths = existing
-                }
-            },
-            onMoveNode: { sourceNode, destinationDirectory, targetNodeID in
-                handleMoveNode(sourceNode, toDirectory: destinationDirectory, expandTargetID: targetNodeID)
-            },
-            onMarkSeen: { paths in
-                store.markNotesSeen(paths: paths)
-            },
-            onOpenAppearance: { path, title in
-                appearanceTarget = LayeredSettingsResolver.target(forNotePath: path, title: title)
-            }
-        )
-        .ignoresSafeArea(edges: .bottom)
+            )
+            .ignoresSafeArea(edges: .bottom)
+        }
         #if !targetEnvironment(macCatalyst)
-        .navigationTitle(store.groupName ?? "Spiti+")
+        .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

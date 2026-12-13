@@ -1764,6 +1764,9 @@ private struct SpitiRoot: View {
                     store: sync.store,
                     sync: sync,
                     agentStore: agentStore,
+                    joinedGroups: joinedGroups,
+                    activeGroupLocation: activeGroupLocation,
+                    switchGroup: switchGroup,
                     openSettings: openSettings
                 )
             }

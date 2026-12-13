@@ -27,6 +27,9 @@ struct WorkspaceRootView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @ObservedObject var agentStore: AgentStore
+    let joinedGroups: [JoinedGroupEntry]
+    let activeGroupLocation: WorkspaceLocation
+    let switchGroup: (JoinedGroupEntry) async throws -> Void
     let openSettings: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -97,6 +100,9 @@ struct WorkspaceRootView: View {
                     store: store,
                     sync: sync,
                     agentStore: agentStore,
+                    joinedGroups: joinedGroups,
+                    activeGroupLocation: activeGroupLocation,
+                    onSwitchGroup: switchGroup,
                     selection: $sidebarSelection,
                     detailNavPath: $splitDetailNavPath,
                     contactsNavPath: $contactsNavPath,
@@ -135,6 +141,8 @@ struct WorkspaceRootView: View {
                         isPresented: $showingTreeSheet,
                         store: store,
                         fallbackGroupName: store.groupName,
+                        joinedGroups: joinedGroups,
+                        activeGroupLocation: activeGroupLocation,
                         currentSelection: sidebarSelection ?? .home,
                         onSelectDestination: { destination in
                             showingTreeSheet = false
@@ -145,6 +153,7 @@ struct WorkspaceRootView: View {
                                 navigateSidebar(to: destination)
                             }
                         },
+                        onSwitchGroup: switchGroup,
                         onDeleteSavedView: { view in
                             if view.scope == .household {
                                 try? sync.deleteHouseholdSavedView(id: view.id)

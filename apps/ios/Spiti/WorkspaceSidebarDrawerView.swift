@@ -18,8 +18,11 @@ struct WorkspaceSidebarDrawerOverlay: View {
     @Binding var isPresented: Bool
     @ObservedObject var store: WorkspaceStore
     let fallbackGroupName: String?
+    let joinedGroups: [JoinedGroupEntry]
+    let activeGroupLocation: WorkspaceLocation
     let currentSelection: WorkspaceSidebarSelection
     let onSelectDestination: (WorkspaceSidebarSelection) -> Void
+    let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
     let onDeleteSavedView: (SavedView) -> Void
     let onCreateNote: (String) -> Void
     let onOpenSettings: () -> Void
@@ -231,40 +234,17 @@ struct WorkspaceSidebarDrawerOverlay: View {
 
     private func drawerHeader(rootIcon: String?) -> some View {
         let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootReadme.lowercased())
-        let isHome = (currentSelection == .home)
-        return Button {
-            onSelectDestination(.home)
-        } label: {
-            HStack(spacing: 10) {
-                if let rootIcon {
-                    Text(rootIcon)
-                        .font(.title3)
-                        .accessibilityHidden(true)
-                }
-                Text(groupTitle)
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(Color(.label))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 8)
-                if isRootUnseen {
-                    Circle()
-                        .fill(Color.spitiAccent)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
-            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(isHome ? groupTitle : "\(groupTitle), open Home")
-        .accessibilityValue(isRootUnseen ? "Unread changes" : "")
-        .accessibilityHint("Opens Home")
-        .accessibilityIdentifier("sidebar-drawer-header")
+        return SidebarGroupSwitcherView(
+            groupTitle: groupTitle,
+            rootIcon: rootIcon,
+            joinedGroups: joinedGroups,
+            activeGroupLocation: activeGroupLocation,
+            hasUnreadRoot: isRootUnseen,
+            style: .compactDrawer,
+            accessibilityID: "sidebar-drawer-header",
+            onSwitchGroup: onSwitchGroup,
+            onOpenSettings: onOpenSettings
+        )
     }
 
     private var profileSettingsFooter: some View {
