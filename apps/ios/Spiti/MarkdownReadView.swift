@@ -562,80 +562,267 @@ private struct MarkdownLinkListContainer: View {
     let onOpenLink: (String) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 28
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                Button {
-                    onOpenLink(item.target)
-                } label: {
-                    HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 12) {
-                        if let iconImage = item.iconImage {
-                            Image(uiImage: iconImage)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: iconSize, height: iconSize)
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .accessibilityHidden(true)
-                        } else if let emojiIcon = item.emojiIcon {
-                            Text(emojiIcon)
-                                .font(.title3)
-                                .frame(width: iconSize, height: iconSize)
-                                .accessibilityHidden(true)
-                        }
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.title)
-                                .font(AppearanceTypography.swiftUIFont(for: fontSetting, textStyle: .body, weight: .medium))
-                                .foregroundStyle(.primary)
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-
-                            if let subtitle = item.subtitle {
-                                Text(subtitle)
-                                    .font(AppearanceTypography.swiftUIFont(for: fontSetting, textStyle: .subheadline))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                                    .multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-
-                        Spacer(minLength: 8)
-
-                        Image(systemName: item.isExternal ? "arrow.up.right" : "chevron.right")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                            .accessibilityHidden(true)
-                    }
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(MarkdownLinkRowButtonStyle())
-                .accessibilityHint(item.isExternal ? "Opens external link" : "Opens page")
-                .accessibilityIdentifier("markdown-link-list-row-\(index)")
-
-                if index < items.count - 1 {
-                    Divider()
-                }
-            }
-        }
+        NativeMarkdownLinkListView(
+            items: items,
+            fontSetting: fontSetting,
+            isAccessibilitySize: typeSize.isAccessibilitySize,
+            onOpenLink: onOpenLink
+        )
+        .padding(.horizontal, -20)
         .accessibilityIdentifier("markdown-link-list")
     }
 }
 
-private struct MarkdownLinkRowButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(
-                configuration.isPressed
-                    ? Color(uiColor: .systemFill)
-                    : Color.clear,
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+private final class SelfSizingLinkListCollectionView: UICollectionView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let contentHeight = ceil(collectionViewLayout.collectionViewContentSize.height)
+        if contentHeight > 0, abs(bounds.height - contentHeight) > 0.5 {
+            invalidateIntrinsicContentSize()
+        }
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let contentHeight = ceil(collectionViewLayout.collectionViewContentSize.height)
+        return CGSize(width: UIView.noIntrinsicMetric, height: max(1, contentHeight))
+    }
+}
+
+private struct NativeMarkdownLinkListView: UIViewRepresentable {
+    let items: [MarkdownReadView.LinkListItem]
+    let fontSetting: FontSetting
+    let isAccessibilitySize: Bool
+    let onOpenLink: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onOpenLink: onOpenLink)
+    }
+
+    func makeUIView(context: Context) -> SelfSizingLinkListCollectionView {
+        var listConfig = UICollectionLayoutListConfiguration(appearance: .plain)
+        listConfig.backgroundColor = .clear
+        listConfig.showsSeparators = true
+        listConfig.headerTopPadding = 0
+
+        let layout = UICollectionViewCompositionalLayout.list(using: listConfig)
+        let collectionView = SelfSizingLinkListCollectionView(frame: .zero, collectionViewLayout: layout)
+        collectionView.backgroundColor = .clear
+        collectionView.isScrollEnabled = false
+        collectionView.alwaysBounceVertical = false
+        collectionView.showsVerticalScrollIndicator = false
+        collectionView.showsHorizontalScrollIndicator = false
+        collectionView.delegate = context.coordinator
+        collectionView.accessibilityIdentifier = "markdown-link-list"
+
+        context.coordinator.configureDataSource(for: collectionView)
+        context.coordinator.apply(
+            items: items,
+            fontSetting: fontSetting,
+            isAccessibilitySize: isAccessibilitySize,
+            to: collectionView
+        )
+        return collectionView
+    }
+
+    func updateUIView(_ collectionView: SelfSizingLinkListCollectionView, context: Context) {
+        context.coordinator.onOpenLink = onOpenLink
+        context.coordinator.apply(
+            items: items,
+            fontSetting: fontSetting,
+            isAccessibilitySize: isAccessibilitySize,
+            to: collectionView
+        )
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView collectionView: SelfSizingLinkListCollectionView,
+        context: Context
+    ) -> CGSize? {
+        guard let width = proposal.width, width > 0 else { return nil }
+        let estimatedFloor = CGFloat(max(1, items.count)) * (isAccessibilitySize ? 180 : 96)
+        if abs(collectionView.bounds.width - width) > 0.5 || collectionView.bounds.height < estimatedFloor {
+            collectionView.bounds = CGRect(
+                origin: .zero,
+                size: CGSize(width: width, height: max(collectionView.bounds.height, estimatedFloor))
             )
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            collectionView.collectionViewLayout.invalidateLayout()
+        }
+        collectionView.layoutIfNeeded()
+        let contentHeight = ceil(collectionView.collectionViewLayout.collectionViewContentSize.height)
+        return CGSize(width: width, height: max(1, contentHeight))
+    }
+
+    final class Coordinator: NSObject, UICollectionViewDelegate {
+        private enum Section: Hashable {
+            case main
+        }
+
+        var onOpenLink: (String) -> Void
+        private var items: [MarkdownReadView.LinkListItem] = []
+        private var fontSetting: FontSetting = .default
+        private var isAccessibilitySize: Bool = false
+        private var dataSource: UICollectionViewDiffableDataSource<Section, Int>?
+
+        init(onOpenLink: @escaping (String) -> Void) {
+            self.onOpenLink = onOpenLink
+        }
+
+        func configureDataSource(for collectionView: UICollectionView) {
+            let registration = UICollectionView.CellRegistration<UICollectionViewListCell, Int> { [weak self] cell, indexPath, _ in
+                guard let self, indexPath.item < self.items.count else { return }
+                let item = self.items[indexPath.item]
+                let fontSetting = self.fontSetting
+                let isAccessibilitySize = self.isAccessibilitySize
+
+                var content = UIListContentConfiguration.subtitleCell()
+                content.text = item.title
+                let bodyPointSize = UIFont.preferredFont(forTextStyle: .body).pointSize
+                content.textProperties.font = AppearanceTypography.uiFont(
+                    for: fontSetting,
+                    pointSize: bodyPointSize,
+                    weight: .medium
+                )
+                content.textProperties.color = .label
+                content.textProperties.numberOfLines = 0
+
+                if let subtitle = item.subtitle {
+                    content.secondaryText = subtitle
+                    content.secondaryTextProperties.font = AppearanceTypography.uiFont(
+                        for: fontSetting,
+                        textStyle: .subheadline
+                    )
+                    content.secondaryTextProperties.color = .secondaryLabel
+                    content.secondaryTextProperties.numberOfLines = isAccessibilitySize ? 0 : 2
+                }
+                content.textToSecondaryTextVerticalPadding = 3
+
+                let iconPointSize: CGFloat = isAccessibilitySize ? 34 : 28
+                if let iconImage = item.iconImage {
+                    content.image = Self.scaledIcon(iconImage, pointSize: iconPointSize, cornerRadius: 6)
+                    content.imageProperties.maximumSize = CGSize(width: iconPointSize, height: iconPointSize)
+                    content.imageProperties.reservedLayoutSize = CGSize(width: iconPointSize, height: iconPointSize)
+                } else if let emojiIcon = item.emojiIcon {
+                    content.image = Self.emojiImage(emojiIcon, pointSize: iconPointSize * 0.82)
+                    content.imageProperties.maximumSize = CGSize(width: iconPointSize, height: iconPointSize)
+                    content.imageProperties.reservedLayoutSize = CGSize(width: iconPointSize, height: iconPointSize)
+                } else {
+                    content.image = nil
+                }
+
+                content.directionalLayoutMargins = NSDirectionalEdgeInsets(
+                    top: 10,
+                    leading: 20,
+                    bottom: 10,
+                    trailing: 20
+                )
+                cell.contentConfiguration = content
+
+                if item.isExternal {
+                    let symbolConfig = UIImage.SymbolConfiguration(textStyle: .footnote, scale: .medium)
+                    let imageView = UIImageView(image: UIImage(systemName: "arrow.up.right", withConfiguration: symbolConfig))
+                    imageView.tintColor = .tertiaryLabel
+                    imageView.isAccessibilityElement = false
+                    cell.accessories = [
+                        .customView(configuration: .init(
+                            customView: imageView,
+                            placement: .trailing(displayed: .always),
+                            reservedLayoutWidth: .actual
+                        ))
+                    ]
+                } else {
+                    cell.accessories = [.disclosureIndicator()]
+                }
+
+                cell.configurationUpdateHandler = { listCell, state in
+                    var bg = UIBackgroundConfiguration.listCell().updated(for: state)
+                    if !state.isSelected && !state.isHighlighted {
+                        bg.backgroundColor = .clear
+                    }
+                    listCell.backgroundConfiguration = bg
+                }
+
+                cell.accessibilityIdentifier = "markdown-link-list-row-\(indexPath.item)"
+                cell.accessibilityHint = item.isExternal ? "Opens external link" : "Opens page"
+                cell.accessibilityTraits = .button
+            }
+
+            dataSource = UICollectionViewDiffableDataSource<Section, Int>(
+                collectionView: collectionView
+            ) { collectionView, indexPath, itemID in
+                collectionView.dequeueConfiguredReusableCell(
+                    using: registration,
+                    for: indexPath,
+                    item: itemID
+                )
+            }
+        }
+
+        func apply(
+            items: [MarkdownReadView.LinkListItem],
+            fontSetting: FontSetting,
+            isAccessibilitySize: Bool,
+            to collectionView: UICollectionView
+        ) {
+            let needsReload = self.items != items
+                || self.fontSetting != fontSetting
+                || self.isAccessibilitySize != isAccessibilitySize
+            guard needsReload else { return }
+
+            self.items = items
+            self.fontSetting = fontSetting
+            self.isAccessibilitySize = isAccessibilitySize
+
+            var snapshot = NSDiffableDataSourceSnapshot<Section, Int>()
+            snapshot.appendSections([.main])
+            let ids = items.map(\.id)
+            snapshot.appendItems(ids, toSection: .main)
+            snapshot.reconfigureItems(ids)
+            dataSource?.apply(snapshot, animatingDifferences: false)
+            collectionView.invalidateIntrinsicContentSize()
+        }
+
+        func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+            collectionView.deselectItem(at: indexPath, animated: true)
+            guard indexPath.item < items.count else { return }
+            onOpenLink(items[indexPath.item].target)
+        }
+
+        private static func emojiImage(_ icon: String, pointSize: CGFloat) -> UIImage {
+            let text = icon as NSString
+            let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: pointSize)]
+            let measured = text.size(withAttributes: attributes)
+            let side = max(ceil(measured.width), ceil(measured.height), pointSize)
+            let canvas = CGSize(width: side, height: side)
+            let origin = CGPoint(
+                x: (side - measured.width) / 2,
+                y: (side - measured.height) / 2
+            )
+            return UIGraphicsImageRenderer(size: canvas).image { _ in
+                text.draw(at: origin, withAttributes: attributes)
+            }.withRenderingMode(.alwaysOriginal)
+        }
+
+        private static func scaledIcon(_ image: UIImage, pointSize: CGFloat, cornerRadius: CGFloat) -> UIImage {
+            let targetSize = CGSize(width: pointSize, height: pointSize)
+            let src = image.size
+            guard src.width > 0, src.height > 0 else {
+                return image.withRenderingMode(.alwaysOriginal)
+            }
+            let scale = min(targetSize.width / src.width, targetSize.height / src.height)
+            let drawSize = CGSize(width: src.width * scale, height: src.height * scale)
+            let origin = CGPoint(
+                x: (targetSize.width - drawSize.width) / 2,
+                y: (targetSize.height - drawSize.height) / 2
+            )
+            let drawRect = CGRect(origin: origin, size: drawSize)
+            return UIGraphicsImageRenderer(size: targetSize).image { _ in
+                UIBezierPath(roundedRect: drawRect, cornerRadius: cornerRadius).addClip()
+                image.draw(in: drawRect)
+            }.withRenderingMode(.alwaysOriginal)
+        }
     }
 }
 
