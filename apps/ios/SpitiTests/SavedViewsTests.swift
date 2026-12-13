@@ -755,4 +755,57 @@ final class SavedViewsTests: XCTestCase {
         )
         XCTAssertTrue(resolvedAllStale.nonMatchingTodoGroupPaths.contains("project.md"))
     }
+
+    func testMultiPathTreeFilteringAndEvaluation() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("projects/kitchen/README.md", text: "# Kitchen\n")
+        store.edit("projects/kitchen/tiles.md", text: "# Tiles\n")
+        store.edit("projects/garden/README.md", text: "# Garden\n")
+        store.edit("projects/garden/roses.md", text: "# Roses\n")
+        store.edit("errands/groceries.md", text: "# Groceries\n")
+
+        let tree = store.sidebarTree
+
+        // Tree search preserves ancestors and auto-expands them
+        let filtered = WorkspaceSidebarTree.filtered(tree, matching: "tiles")
+        XCTAssertEqual(filtered.nodes.count, 1)
+        XCTAssertFalse(filtered.expandedIDs.isEmpty)
+
+        // Ancestor lookup reveals deeply nested selected paths
+        let ancestors = WorkspaceSidebarTree.ancestorIDs(
+            forFilterPaths: ["/projects/kitchen/tiles"],
+            in: tree
+        )
+        XCTAssertFalse(ancestors.isEmpty)
+
+        // Multi-path include (.inList) matches any selected path or descendant
+        let includeMultiView = SavedView(
+            title: "Kitchen or Errands",
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .path, op: .inList, value: .stringList(["/projects/kitchen", "/errands"])))
+            ]),
+            viewAs: .notes
+        )
+        let included = store.evaluateSavedView(includeMultiView).matchingNotePaths
+        XCTAssertTrue(included.contains("projects/kitchen/readme.md"))
+        XCTAssertTrue(included.contains("projects/kitchen/tiles.md"))
+        XCTAssertTrue(included.contains("errands/groceries.md"))
+        XCTAssertFalse(included.contains("projects/garden/roses.md"))
+
+        // Multi-path exclude (.notInList) excludes all selected paths and their descendants
+        let excludeMultiView = SavedView(
+            title: "Not Kitchen or Errands",
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .path, op: .notInList, value: .stringList(["/projects/kitchen", "/errands"])))
+            ]),
+            viewAs: .notes
+        )
+        let excluded = store.evaluateSavedView(excludeMultiView).matchingNotePaths
+        XCTAssertFalse(excluded.contains("projects/kitchen/tiles.md"))
+        XCTAssertFalse(excluded.contains("errands/groceries.md"))
+        XCTAssertTrue(excluded.contains("projects/garden/roses.md"))
+    }
 }

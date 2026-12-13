@@ -200,8 +200,7 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
     var defaultOperator: FilterOperator {
         switch self {
         case .type, .status: return .equals
-        case .assigned, .tags: return .inList
-        case .path: return .startsWith
+        case .assigned, .tags, .path: return .inList
         case .text: return .contains
         case .due, .date, .dateRange, .createdAt, .updatedAt: return .lessThanOrEqual
         case .property: return .equals
@@ -215,7 +214,7 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
         case .assigned, .tags:
             return [.inList, .notInList, .isEmpty, .exists]
         case .path:
-            return [.startsWith, .notEquals]
+            return [.inList, .notInList, .startsWith, .notEquals]
         case .text:
             return [.contains, .notEquals]
         case .due, .date, .dateRange, .createdAt, .updatedAt:

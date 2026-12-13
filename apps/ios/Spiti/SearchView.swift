@@ -14,7 +14,7 @@ struct WorkspaceSearchView: View {
     var onSavedViewCreated: ((SavedView) -> Void)? = nil
 
     @State private var isSearchFieldPresented = false
-    @State private var activeCriterionDraft: FilterCriterionDraft?
+    @State private var showingFilterPopover = false
     @State private var showingSaveViewSheet = false
     @State private var filterGroup = FilterGroup()
     @State private var sort = SavedViewSort.defaultRecent
@@ -135,19 +135,25 @@ struct WorkspaceSearchView: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu {
-                    AddFilterMenuContent { field in
-                        activeCriterionDraft = .new(for: field)
-                    }
+                Button {
+                    showingFilterPopover = true
                 } label: {
                     Label(
-                        "Add Filter",
+                        "Filters",
                         systemImage: filterGroup.isEmpty
                             ? "line.3.horizontal.decrease.circle"
                             : "line.3.horizontal.decrease.circle.fill"
                     )
                 }
+                .tint(filterGroup.isEmpty ? nil : Color.spitiAccent)
                 .accessibilityIdentifier("add-filter-menu-button")
+                .popover(isPresented: $showingFilterPopover) {
+                    FilterBuilderPopover(
+                        store: store,
+                        filter: $filterGroup,
+                        onFilterChanged: { recordCurrentSearchIfMeaningful() }
+                    )
+                }
 
                 ViewDisplayToolbarControls(
                     sort: $sort,
@@ -159,37 +165,19 @@ struct WorkspaceSearchView: View {
                     showMatchingCount: $dummyShowCount,
                     showUnreadIndicator: $dummyShowUnread
                 )
-
-                if hasActiveSearch {
+            }
+            if hasActiveSearch {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         recordCurrentSearchIfMeaningful()
                         showingSaveViewSheet = true
                     }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.spitiAccent)
                     .fontWeight(.semibold)
                     .accessibilityIdentifier("search-save-view-button")
                 }
             }
-        }
-        .sheet(item: $activeCriterionDraft) { draft in
-            FilterCriterionPickerSheet(
-                store: store,
-                draft: draft,
-                onCommit: { rule in
-                    if let idx = draft.existingIndex, idx < filterGroup.children.count {
-                        filterGroup.children[idx] = .rule(rule)
-                    } else {
-                        filterGroup.children.append(.rule(rule))
-                    }
-                    recordCurrentSearchIfMeaningful()
-                },
-                onRemove: draft.existingIndex.map { idx in
-                    {
-                        if idx < filterGroup.children.count {
-                            filterGroup.children.remove(at: idx)
-                        }
-                    }
-                }
-            )
         }
         .sheet(isPresented: $showingSaveViewSheet) {
             SaveViewNameSheet(
@@ -380,8 +368,7 @@ struct WorkspaceSearchView: View {
                         ActiveFilterPillsBar(
                             store: store,
                             filter: $filterGroup,
-                            onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
-                            onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
+                            onFilterChanged: { recordCurrentSearchIfMeaningful() }
                         )
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                         .listRowSeparator(.hidden)
@@ -397,8 +384,7 @@ struct WorkspaceSearchView: View {
                     ActiveFilterPillsBar(
                         store: store,
                         filter: $filterGroup,
-                        onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
-                        onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
+                        onFilterChanged: { recordCurrentSearchIfMeaningful() }
                     )
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
@@ -418,8 +404,7 @@ struct WorkspaceSearchView: View {
                         ActiveFilterPillsBar(
                             store: store,
                             filter: $filterGroup,
-                            onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
-                            onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
+                            onFilterChanged: { recordCurrentSearchIfMeaningful() }
                         )
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                         .listRowSeparator(.hidden)

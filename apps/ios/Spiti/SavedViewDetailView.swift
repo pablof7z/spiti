@@ -25,7 +25,7 @@ struct SavedViewDetailView: View {
     @State private var loadedViewID: String?
     @State private var inlineSearchQuery = ""
     @State private var isShowingFilterPills = false
-    @State private var activeCriterionDraft: FilterCriterionDraft?
+    @State private var showingFilterPopover = false
     @State private var dummyNavPath: [WorkspaceDestination] = []
     @State private var stickyRetention = SavedViewStickyRetention()
 
@@ -85,9 +85,7 @@ struct SavedViewDetailView: View {
                         HStack(alignment: .top, spacing: 8) {
                             ActiveFilterPillsBar(
                                 store: store,
-                                filter: $draftFilter,
-                                onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
-                                onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
+                                filter: $draftFilter
                             )
                             Spacer(minLength: 4)
                             Button("Done") {
@@ -119,6 +117,30 @@ struct SavedViewDetailView: View {
                         }
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button {
+                            showingFilterPopover = true
+                        } label: {
+                            Label(
+                                "Filters",
+                                systemImage: draftFilter.isEmpty
+                                    ? "line.3.horizontal.decrease.circle"
+                                    : "line.3.horizontal.decrease.circle.fill"
+                            )
+                        }
+                        .tint(draftFilter.isEmpty ? nil : Color.spitiAccent)
+                        .accessibilityIdentifier("saved-view-filter-button")
+                        .popover(isPresented: $showingFilterPopover) {
+                            FilterBuilderPopover(
+                                store: store,
+                                filter: $draftFilter,
+                                onFilterChanged: {
+                                    if !draftFilter.isEmpty {
+                                        isShowingFilterPills = true
+                                    }
+                                }
+                            )
+                        }
+
                         ViewDisplayToolbarControls(
                             sort: $draftSort,
                             viewAs: $draftViewAs,
@@ -128,42 +150,21 @@ struct SavedViewDetailView: View {
                             showSidebarToggles: true,
                             showMatchingCount: $draftShowCount,
                             showUnreadIndicator: $draftShowUnread,
-                            onAddCriterion: { field in
-                                isShowingFilterPills = true
-                                activeCriterionDraft = .new(for: field)
-                            },
                             showFilterPillsToggle: !draftFilter.isEmpty,
                             isShowingFilterPills: $isShowingFilterPills
                         )
-
-                        if dirty {
+                    }
+                    if dirty {
+                        ToolbarItem(placement: .confirmationAction) {
                             Button("Save") {
                                 saveChanges(to: original)
                             }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Color.spitiAccent)
                             .fontWeight(.semibold)
                             .accessibilityIdentifier("saved-view-save-button")
                         }
                     }
-                }
-                .sheet(item: $activeCriterionDraft) { draft in
-                    FilterCriterionPickerSheet(
-                        store: store,
-                        draft: draft,
-                        onCommit: { rule in
-                            if let idx = draft.existingIndex, idx < draftFilter.children.count {
-                                draftFilter.children[idx] = .rule(rule)
-                            } else {
-                                draftFilter.children.append(.rule(rule))
-                            }
-                        },
-                        onRemove: draft.existingIndex.map { idx in
-                            {
-                                if idx < draftFilter.children.count {
-                                    draftFilter.children.remove(at: idx)
-                                }
-                            }
-                        }
-                    )
                 }
                 .onAppear {
                     let wasLoaded = (loadedViewID == original.id)
@@ -290,9 +291,7 @@ struct SavedViewDetailView: View {
                     if isShowingFilterPills && !draftFilter.isEmpty {
                         ActiveFilterPillsBar(
                             store: store,
-                            filter: $draftFilter,
-                            onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
-                            onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
+                            filter: $draftFilter
                         )
                         .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 20))
                         .listRowSeparator(.hidden)
@@ -311,9 +310,7 @@ struct SavedViewDetailView: View {
                     if isShowingFilterPills && !draftFilter.isEmpty {
                         ActiveFilterPillsBar(
                             store: store,
-                            filter: $draftFilter,
-                            onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
-                            onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
+                            filter: $draftFilter
                         )
                         .padding(.horizontal, 20)
                         .padding(.top, 4)
@@ -332,9 +329,7 @@ struct SavedViewDetailView: View {
                     if isShowingFilterPills && !draftFilter.isEmpty {
                         ActiveFilterPillsBar(
                             store: store,
-                            filter: $draftFilter,
-                            onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
-                            onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
+                            filter: $draftFilter
                         )
                         .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 20))
                         .listRowSeparator(.hidden)

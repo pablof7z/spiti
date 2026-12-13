@@ -86,6 +86,17 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
     var sidebarSystemImage: String? {
         isInsideChecklist ? nil : iconKind.systemImage
     }
+
+    /// Canonical leading-slash path prefix used by saved-view `.path` filters.
+    var canonicalFilterPath: String {
+        let dir = childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if !dir.isEmpty {
+            return "/\(dir)"
+        }
+        let stem = notePath.hasSuffix(".md") ? String(notePath.dropLast(3)) : notePath
+        let cleaned = stem.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return cleaned.isEmpty ? "/" : "/\(cleaned)"
+    }
 }
 
 enum SidebarUnseenKind: Hashable {
@@ -440,6 +451,102 @@ enum WorkspaceSidebarTree {
         var result: Set<String> = []
         _ = collectAncestors(targetPath: targetPath, in: nodes, into: &result)
         return result
+    }
+
+    /// Returns all ancestor node IDs needed to reveal every node whose `canonicalFilterPath`
+    /// is in `selectedPaths` (case-insensitive, leading-slash tolerant).
+    static func ancestorIDs(forFilterPaths selectedPaths: Set<String>, in nodes: [WorkspaceSidebarNode]) -> Set<String> {
+        let normalizedSelected = Set(selectedPaths.map { normalizeFilterPath($0) })
+        guard !normalizedSelected.isEmpty else { return [] }
+        var result: Set<String> = []
+
+        @discardableResult
+        func visit(_ list: [WorkspaceSidebarNode]) -> Bool {
+            var foundAny = false
+            for node in list {
+                let selfMatches = normalizedSelected.contains(normalizeFilterPath(node.canonicalFilterPath))
+                let childMatches = node.children.map { visit($0) } ?? false
+                if childMatches {
+                    result.insert(node.id)
+                }
+                if selfMatches || childMatches {
+                    foundAny = true
+                }
+            }
+            return foundAny
+        }
+
+        _ = visit(nodes)
+        return result
+    }
+
+    /// Filters a sidebar tree to nodes matching `query` (by title or path) plus their ancestors,
+    /// returning the pruned tree and the set of ancestor node IDs to auto-expand.
+    static func filtered(
+        _ nodes: [WorkspaceSidebarNode],
+        matching query: String
+    ) -> (nodes: [WorkspaceSidebarNode], expandedIDs: Set<String>) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (nodes, []) }
+        let typo = TypoQuery(trimmed)
+        var expanded: Set<String> = []
+
+        func prune(_ list: [WorkspaceSidebarNode]) -> [WorkspaceSidebarNode] {
+            var out: [WorkspaceSidebarNode] = []
+            for node in list {
+                let directMatch = node.title.localizedCaseInsensitiveContains(trimmed)
+                    || node.canonicalFilterPath.localizedCaseInsensitiveContains(trimmed)
+                    || (typo?.matches(node.title) ?? false)
+                let prunedChildren = node.children.map { prune($0) } ?? []
+                if directMatch {
+                    // Keep matching node and its filtered children (or full children if user matched the parent)
+                    let keptChildren = prunedChildren.isEmpty ? node.children : prunedChildren
+                    if !prunedChildren.isEmpty {
+                        expanded.insert(node.id)
+                    }
+                    out.append(
+                        WorkspaceSidebarNode(
+                            id: node.id,
+                            title: node.title,
+                            notePath: node.notePath,
+                            childDirectory: node.childDirectory,
+                            isDirectory: node.isDirectory,
+                            iconKind: node.iconKind,
+                            icon: node.icon,
+                            isInsideChecklist: node.isInsideChecklist,
+                            children: keptChildren
+                        )
+                    )
+                } else if !prunedChildren.isEmpty {
+                    expanded.insert(node.id)
+                    out.append(
+                        WorkspaceSidebarNode(
+                            id: node.id,
+                            title: node.title,
+                            notePath: node.notePath,
+                            childDirectory: node.childDirectory,
+                            isDirectory: node.isDirectory,
+                            iconKind: node.iconKind,
+                            icon: node.icon,
+                            isInsideChecklist: node.isInsideChecklist,
+                            children: prunedChildren
+                        )
+                    )
+                }
+            }
+            return out
+        }
+
+        return (prune(nodes), expanded)
+    }
+
+    static func normalizeFilterPath(_ raw: String) -> String {
+        let trimmed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .lowercased()
+        let stem = trimmed.hasSuffix(".md") ? String(trimmed.dropLast(3)) : trimmed
+        return stem.isEmpty ? "/" : "/\(stem)"
     }
 
     static func node(forNotePath targetPath: String, in nodes: [WorkspaceSidebarNode]) -> WorkspaceSidebarNode? {
