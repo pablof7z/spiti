@@ -35,6 +35,7 @@ struct SegmentedNoteEditor: View {
     let isContact: Bool
     let pageIcon: String?
     var pageIconImage: UIImage? = nil
+    var showsDocumentTitle: Bool = true
 
     let onTapIcon: () -> Void
     let onShowProperties: () -> Void
@@ -96,59 +97,61 @@ struct SegmentedNoteEditor: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         // Document Title (+ inline page icon button)
-                        HStack(alignment: .center, spacing: 10) {
-                            if let pageIconImage {
-                                Button {
-                                    if interactionMode.allowsMetadataEditing { onTapIcon() }
-                                } label: {
-                                    Image(uiImage: pageIconImage)
-                                        .resizable()
-                                        .scaledToFit()
-                                        .frame(width: 34, height: 34)
+                        if showsDocumentTitle {
+                            HStack(alignment: .center, spacing: 10) {
+                                if let pageIconImage {
+                                    Button {
+                                        if interactionMode.allowsMetadataEditing { onTapIcon() }
+                                    } label: {
+                                        Image(uiImage: pageIconImage)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(width: 34, height: 34)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(!interactionMode.allowsMetadataEditing)
+                                    .accessibilityLabel("Change page icon")
+                                } else if let pageIcon, !pageIcon.isEmpty, !WorkspacePath.isSupportedImagePath(pageIcon) {
+                                    Button {
+                                        if interactionMode.allowsMetadataEditing { onTapIcon() }
+                                    } label: {
+                                        Text(pageIcon)
+                                            .font(.system(size: 30))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(!interactionMode.allowsMetadataEditing)
+                                    .accessibilityLabel("Change page icon")
+                                } else if showsProperties && interactionMode.allowsMetadataEditing {
+                                    Button {
+                                        onTapIcon()
+                                    } label: {
+                                        Image(systemName: "face.smiling")
+                                            .font(.system(size: 20))
+                                            .foregroundStyle(.tertiary)
+                                            .frame(width: 34, height: 34)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                                                    .foregroundStyle(.tertiary)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Add page icon")
                                 }
-                                .buttonStyle(.plain)
-                                .disabled(!interactionMode.allowsMetadataEditing)
-                                .accessibilityLabel("Change page icon")
-                            } else if let pageIcon, !pageIcon.isEmpty, !WorkspacePath.isSupportedImagePath(pageIcon) {
-                                Button {
-                                    if interactionMode.allowsMetadataEditing { onTapIcon() }
-                                } label: {
-                                    Text(pageIcon)
-                                        .font(.system(size: 30))
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(!interactionMode.allowsMetadataEditing)
-                                .accessibilityLabel("Change page icon")
-                            } else if showsProperties && interactionMode.allowsMetadataEditing {
-                                Button {
-                                    onTapIcon()
-                                } label: {
-                                    Image(systemName: "face.smiling")
-                                        .font(.system(size: 20))
-                                        .foregroundStyle(.tertiary)
-                                        .frame(width: 34, height: 34)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                                                .foregroundStyle(.tertiary)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Add page icon")
-                            }
 
-                            TextField("Title", text: Binding(
-                                get: { session.parsed.title },
-                                set: { session.updateTitle($0) }
-                            ), axis: .vertical)
-                                .font(.system(.largeTitle, design: .default, weight: .bold))
-                                .foregroundStyle(.primary)
-                                .disabled(!allowsDocumentEditing)
-                                .focused($activeField, equals: .title)
-                                .accessibilityIdentifier("segmented-note-title")
+                                TextField("Title", text: Binding(
+                                    get: { session.parsed.title },
+                                    set: { session.updateTitle($0) }
+                                ), axis: .vertical)
+                                    .font(.system(.largeTitle, design: .default, weight: .bold))
+                                    .foregroundStyle(.primary)
+                                    .disabled(!allowsDocumentEditing)
+                                    .focused($activeField, equals: .title)
+                                    .accessibilityIdentifier("segmented-note-title")
+                            }
+                            .padding(.horizontal, 20)
+                            .padding(.top, 8)
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 8)
 
                         // Frontmatter / Properties as its own native segmented block
                         if canShowProperties {

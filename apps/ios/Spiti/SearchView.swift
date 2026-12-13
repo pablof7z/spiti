@@ -131,8 +131,8 @@ struct WorkspaceSearchView: View {
         }
         .id(activeScope.rootPath)
         .listStyle(.insetGrouped)
-        .navigationTitle(onOpenTreeSheet != nil ? "" : "Search")
-        .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .inline : .automatic)
+        .navigationTitle(onOpenTreeSheet != nil ? resolvedScopeHeader.title : "Search")
+        .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .large : .automatic)
         .modifier(SearchTitleAndFieldModifier(
             query: $query,
             isSearchFieldPresented: $isSearchFieldPresented,
@@ -140,12 +140,8 @@ struct WorkspaceSearchView: View {
         ))
         .toolbar {
             if let onOpenTreeSheet {
-                ToolbarItem(placement: .principal) {
-                    WorkspaceScopeTitleButton(
-                        title: resolvedScopeHeader.title,
-                        isFilenameFallback: resolvedScopeHeader.isFilenameFallback,
-                        action: onOpenTreeSheet
-                    )
+                ToolbarItem(placement: .topBarLeading) {
+                    WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
                 }
             }
             if !scopedTags.isEmpty || !selectedTags.isEmpty {

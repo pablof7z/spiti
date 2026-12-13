@@ -188,8 +188,8 @@ struct CalendarView: View {
                 )
             }
         }
-        .navigationTitle((!usesRegularGrid && onOpenTreeSheet != nil) ? "" : "Calendar")
-        .navigationBarTitleDisplayMode((usesRegularGrid || onOpenTreeSheet != nil) ? .inline : .large)
+        .navigationTitle((!usesRegularGrid && onOpenTreeSheet != nil) ? resolvedScopeHeader.title : "Calendar")
+        .navigationBarTitleDisplayMode(usesRegularGrid ? .inline : .large)
         .searchable(
             text: $filter.searchQuery,
             placement: usesRegularGrid ? .toolbar : .automatic,
@@ -236,12 +236,8 @@ struct CalendarView: View {
                 }
             } else {
                 if let onOpenTreeSheet {
-                    ToolbarItem(placement: .principal) {
-                        WorkspaceScopeTitleButton(
-                            title: resolvedScopeHeader.title,
-                            isFilenameFallback: resolvedScopeHeader.isFilenameFallback,
-                            action: onOpenTreeSheet
-                        )
+                    ToolbarItem(placement: .topBarLeading) {
+                        WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {

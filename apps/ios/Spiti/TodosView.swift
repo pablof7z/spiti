@@ -249,8 +249,8 @@ struct TodosView: View {
         } message: {
             Text("Review the current checklist and try again.")
         }
-        .navigationTitle(onOpenTreeSheet != nil ? "" : "Todos")
-        .navigationBarTitleDisplayMode((horizontalSizeClass == .regular || onOpenTreeSheet != nil) ? .inline : .large)
+        .navigationTitle(onOpenTreeSheet != nil ? resolvedScopeHeader.title : "Todos")
+        .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .large)
         .onChange(of: activeScope) { _, _ in
             sessionCompletedIDs.removeAll()
             showingHiddenCompleted = false
@@ -271,12 +271,8 @@ struct TodosView: View {
         )
         .toolbar {
             if let onOpenTreeSheet {
-                ToolbarItem(placement: .principal) {
-                    WorkspaceScopeTitleButton(
-                        title: resolvedScopeHeader.title,
-                        isFilenameFallback: resolvedScopeHeader.isFilenameFallback,
-                        action: onOpenTreeSheet
-                    )
+                ToolbarItem(placement: .topBarLeading) {
+                    WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {

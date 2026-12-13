@@ -1,33 +1,14 @@
 import SwiftUI
 import UIKit
 
-struct WorkspaceScopeTitleButton: View {
-    let title: String
-    let isFilenameFallback: Bool
+struct WorkspaceSidebarDrawerButton: View {
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
-                Text(title)
-                    .font(isFilenameFallback ? .subheadline.weight(.semibold).monospaced() : .headline)
-                    .foregroundStyle(Color(.label))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .truncationMode(.tail)
-                Image(systemName: "chevron.down")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(HighContrastTint.secondaryText)
-                    .fixedSize()
-                    .accessibilityHidden(true)
-            }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+            Label("Sidebar", systemImage: "sidebar.left")
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel("\(title), open pages")
+        .accessibilityLabel("Open sidebar")
         .accessibilityHint("Opens workspace sidebar drawer and settings")
         .accessibilityIdentifier("scope-title-button")
     }

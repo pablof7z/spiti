@@ -1091,10 +1091,23 @@ struct WorkspaceDocumentScreen: View {
             }
             return .reading
         }()
+        let usesNativeLargeTitle = onOpenTreeSheet != nil && !interactionMode.allowsDocumentEditing
+        let scopeHeader = documentScopeHeader(for: summary)
+        let pageIconImage = store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon)
+        let inlinePageIconText: String? = {
+            guard pageIconImage == nil,
+                  let icon = document.icon,
+                  !icon.isEmpty,
+                  !WorkspacePath.isSupportedImagePath(icon) else {
+                return nil
+            }
+            return icon
+        }()
 
         segmentedEditor(
             body: editorBody, interactionMode: interactionMode, document: document,
-            hasSavedDocument: hasSavedDocument, hasSyntheticBody: !unlinkedForMissingFile.isEmpty
+            hasSavedDocument: hasSavedDocument, hasSyntheticBody: !unlinkedForMissingFile.isEmpty,
+            showsDocumentTitle: !usesNativeLargeTitle
         )
         .ignoresSafeArea(.container, edges: .bottom)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -1119,18 +1132,29 @@ struct WorkspaceDocumentScreen: View {
                 }
             }
         }
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(usesNativeLargeTitle ? scopeHeader.title : "")
+        .navigationBarTitleDisplayMode(usesNativeLargeTitle ? .large : .inline)
         .navigationBarBackButtonHidden(!isRoot && showsBackButton)
         .toolbar {
-            if let onOpenTreeSheet {
-                let header = documentScopeHeader(for: summary)
-                ToolbarItem(placement: .principal) {
-                    WorkspaceScopeTitleButton(
-                        title: header.title,
-                        isFilenameFallback: header.isFilenameFallback,
-                        action: onOpenTreeSheet
-                    )
+            if usesNativeLargeTitle, (pageIconImage != nil || inlinePageIconText != nil) {
+                ToolbarItem(placement: .largeTitle) {
+                    HStack(alignment: .center, spacing: 10) {
+                        if let pageIconImage {
+                            Image(uiImage: pageIconImage)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 34, height: 34)
+                                .accessibilityHidden(true)
+                        } else if let inlinePageIconText {
+                            Text(inlinePageIconText)
+                                .font(.system(size: 30))
+                                .accessibilityHidden(true)
+                        }
+                        Text(scopeHeader.title)
+                            .font(.system(.largeTitle, design: .default, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
                 }
             }
             if isRoot && showsRootUtilities, let onShowSettings {
@@ -1160,6 +1184,10 @@ struct WorkspaceDocumentScreen: View {
                                 onJumpToHierarchy(target)
                             }
                         )
+                    }
+                } else if let onOpenTreeSheet {
+                    ToolbarItem(placement: .topBarLeading) {
+                        WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
                     }
                 }
                 #if targetEnvironment(macCatalyst)
@@ -1382,7 +1410,8 @@ struct WorkspaceDocumentScreen: View {
         interactionMode: EditorInteractionMode,
         document: NoteDocument,
         hasSavedDocument: Bool,
-        hasSyntheticBody: Bool
+        hasSyntheticBody: Bool,
+        showsDocumentTitle: Bool = true
     ) -> some View {
         let isLocked = document.isLocked
         return SegmentedNoteEditor(
@@ -1408,6 +1437,7 @@ struct WorkspaceDocumentScreen: View {
             isContact: isContact,
             pageIcon: document.icon,
             pageIconImage: store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon),
+            showsDocumentTitle: showsDocumentTitle,
             onTapIcon: {
                 if !isLocked { showsIconEditor = true }
             },

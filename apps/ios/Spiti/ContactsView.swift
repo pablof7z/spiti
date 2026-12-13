@@ -138,17 +138,13 @@ struct ContactsTabView: View {
                     .listStyle(.insetGrouped)
                 }
             }
-            .navigationTitle(onOpenTreeSheet != nil ? "" : "Contacts")
-            .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .inline : .automatic)
+            .navigationTitle(onOpenTreeSheet != nil ? resolvedScopeHeader.title : "Contacts")
+            .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .large : .automatic)
             .searchable(text: $searchQuery, prompt: "Name, phone, role, or #tag")
             .toolbar {
                 if let onOpenTreeSheet {
-                    ToolbarItem(placement: .principal) {
-                        WorkspaceScopeTitleButton(
-                            title: resolvedScopeHeader.title,
-                            isFilenameFallback: resolvedScopeHeader.isFilenameFallback,
-                            action: onOpenTreeSheet
-                        )
+                    ToolbarItem(placement: .topBarLeading) {
+                        WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {

@@ -29,12 +29,12 @@ final class IdleRenderWorkflowTests: XCTestCase {
         paste.tap()
 
         let notes = app.tabBars.buttons["Notes"]
-        let homeTitle = app.buttons["scope-title-button"]
+        let sidebarButton = app.buttons["scope-title-button"]
         // The synthetic README has one inline link. UIKit can expose it without a label.
         let link = app.scrollViews.firstMatch.links.firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 20), app.debugDescription)
         let homeWindow = try await recordIdleWindow("home", in: app) {
-            notes.isSelected && homeTitle.isHittable && homeTitle.label.contains("Household Home") && link.isHittable
+            notes.isSelected && sidebarButton.isHittable && app.navigationBars["Household Home"].exists && link.isHittable
         }
 
         let contacts = app.tabBars.buttons["Contacts"]
