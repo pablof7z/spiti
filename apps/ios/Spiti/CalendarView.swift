@@ -11,6 +11,7 @@ struct CalendarView: View {
     let scopeHeaderTitle: (title: String, isFilenameFallback: Bool)?
     let customTitle: String?
     let overrideItems: [WorkspaceCalendarItem]?
+    let embeddedInSavedView: Bool
     let onOpenSearch: (() -> Void)?
     let onEditView: (() -> Void)?
 
@@ -35,6 +36,7 @@ struct CalendarView: View {
         customTitle: String? = nil,
         overrideItems: [WorkspaceCalendarItem]? = nil,
         initialCalendarLayout: CalendarViewLayout? = nil,
+        embeddedInSavedView: Bool = false,
         onOpenSearch: (() -> Void)? = nil,
         onEditView: (() -> Void)? = nil
     ) {
@@ -47,6 +49,7 @@ struct CalendarView: View {
         self.scopeHeaderTitle = scopeHeaderTitle
         self.customTitle = customTitle
         self.overrideItems = overrideItems
+        self.embeddedInSavedView = embeddedInSavedView
         self.onOpenSearch = onOpenSearch
         self.onEditView = onEditView
         let today = Calendar.current.startOfDay(for: Date())
@@ -120,7 +123,7 @@ struct CalendarView: View {
         )
         let showsPersonFilter = store.roster != nil || !snapshot.facets.mentionedMemberIDs.isEmpty
 
-        Group {
+        let baseContent = Group {
             if scopedTotalItemCount == 0 {
                 ContentUnavailableView {
                     Label("No Scheduled Items", systemImage: "calendar")
@@ -215,94 +218,101 @@ struct CalendarView: View {
                 )
             }
         }
-        .navigationTitle(customTitle ?? ((!usesRegularGrid && onOpenTreeSheet != nil) ? resolvedScopeHeader.title : "Calendar"))
-        .navigationBarTitleDisplayMode(usesRegularGrid ? .inline : .large)
-        .searchable(
-            text: $filter.searchQuery,
-            placement: usesRegularGrid ? .toolbar : .automatic,
-            prompt: "Search calendar"
-        )
-        .toolbar {
-            if usesRegularGrid {
-                ToolbarItem(placement: .principal) {
-                    Picker("Calendar View", selection: $viewMode) {
-                        ForEach(CalendarViewMode.allCases) { mode in
-                            Text(mode.label)
-                                .tag(mode)
-                                .accessibilityIdentifier("calendar-mode-\(mode.rawValue)")
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 156)
-                    .accessibilityIdentifier("calendar-view-mode-picker")
-                }
-
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if let onEditView {
-                        Button(action: onEditView) {
-                            Label("Edit View", systemImage: "slider.horizontal.3")
-                        }
-                        .accessibilityIdentifier("saved-view-edit-button")
-                    }
-                    WorkspaceFilterMenu(
-                        filter: $filter,
-                        facets: snapshot.facets,
-                        currentMember: currentMember,
-                        personChoices: personChoices,
-                        showsPersonFilter: showsPersonFilter,
-                        accessibilityIDPrefix: "calendar"
-                    )
-
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                            showingDayInspector.toggle()
-                        }
-                    } label: {
-                        Label(
-                            showingDayInspector ? "Hide Day Sidebar" : "Show Day Sidebar",
-                            systemImage: "sidebar.right"
-                        )
-                    }
-                    .tint(showingDayInspector ? HighContrastTint.accent : nil)
-                    .accessibilityLabel(showingDayInspector ? "Hide Day Sidebar" : "Show Day Sidebar")
-                    .accessibilityIdentifier("calendar-day-inspector-toggle")
-                }
+        Group {
+            if embeddedInSavedView {
+                baseContent
             } else {
-                if let onOpenTreeSheet {
-                    ToolbarItem(placement: .topBarLeading) {
-                        WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
-                    }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if let onOpenSearch {
-                        Button(action: onOpenSearch) {
-                            Label("Search", systemImage: "magnifyingglass")
-                        }
-                        .accessibilityIdentifier("open-search-button")
-                    }
-                    if let onEditView {
-                        Button(action: onEditView) {
-                            Label("Edit View", systemImage: "slider.horizontal.3")
-                        }
-                        .accessibilityIdentifier("saved-view-edit-button")
-                    }
-                    Button {
-                        jumpToDate(Date(), calendar: calendar)
-                    } label: {
-                        Label("Today", systemImage: "calendar.circle")
-                    }
-                    .accessibilityLabel("Today")
-                    .accessibilityIdentifier("calendar-today-button")
-
-                    WorkspaceFilterMenu(
-                        filter: $filter,
-                        facets: snapshot.facets,
-                        currentMember: currentMember,
-                        personChoices: personChoices,
-                        showsPersonFilter: showsPersonFilter,
-                        accessibilityIDPrefix: "calendar"
+                baseContent
+                    .navigationTitle(customTitle ?? ((!usesRegularGrid && onOpenTreeSheet != nil) ? resolvedScopeHeader.title : "Calendar"))
+                    .navigationBarTitleDisplayMode(usesRegularGrid ? .inline : .large)
+                    .searchable(
+                        text: $filter.searchQuery,
+                        placement: usesRegularGrid ? .toolbar : .automatic,
+                        prompt: "Search calendar"
                     )
-                }
+                    .toolbar {
+                        if usesRegularGrid {
+                            ToolbarItem(placement: .principal) {
+                                Picker("Calendar View", selection: $viewMode) {
+                                    ForEach(CalendarViewMode.allCases) { mode in
+                                        Text(mode.label)
+                                            .tag(mode)
+                                            .accessibilityIdentifier("calendar-mode-\(mode.rawValue)")
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .frame(width: 156)
+                                .accessibilityIdentifier("calendar-view-mode-picker")
+                            }
+
+                            ToolbarItemGroup(placement: .topBarTrailing) {
+                                if let onEditView {
+                                    Button(action: onEditView) {
+                                        Label("Edit View", systemImage: "slider.horizontal.3")
+                                    }
+                                    .accessibilityIdentifier("saved-view-edit-button")
+                                }
+                                WorkspaceFilterMenu(
+                                    filter: $filter,
+                                    facets: snapshot.facets,
+                                    currentMember: currentMember,
+                                    personChoices: personChoices,
+                                    showsPersonFilter: showsPersonFilter,
+                                    accessibilityIDPrefix: "calendar"
+                                )
+
+                                Button {
+                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                                        showingDayInspector.toggle()
+                                    }
+                                } label: {
+                                    Label(
+                                        showingDayInspector ? "Hide Day Sidebar" : "Show Day Sidebar",
+                                        systemImage: "sidebar.right"
+                                    )
+                                }
+                                .tint(showingDayInspector ? HighContrastTint.accent : nil)
+                                .accessibilityLabel(showingDayInspector ? "Hide Day Sidebar" : "Show Day Sidebar")
+                                .accessibilityIdentifier("calendar-day-inspector-toggle")
+                            }
+                        } else {
+                            if let onOpenTreeSheet {
+                                ToolbarItem(placement: .topBarLeading) {
+                                    WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
+                                }
+                            }
+                            ToolbarItemGroup(placement: .topBarTrailing) {
+                                if let onOpenSearch {
+                                    Button(action: onOpenSearch) {
+                                        Label("Search", systemImage: "magnifyingglass")
+                                    }
+                                    .accessibilityIdentifier("open-search-button")
+                                }
+                                if let onEditView {
+                                    Button(action: onEditView) {
+                                        Label("Edit View", systemImage: "slider.horizontal.3")
+                                    }
+                                    .accessibilityIdentifier("saved-view-edit-button")
+                                }
+                                Button {
+                                    jumpToDate(Date(), calendar: calendar)
+                                } label: {
+                                    Label("Today", systemImage: "calendar.circle")
+                                }
+                                .accessibilityLabel("Today")
+                                .accessibilityIdentifier("calendar-today-button")
+
+                                WorkspaceFilterMenu(
+                                    filter: $filter,
+                                    facets: snapshot.facets,
+                                    currentMember: currentMember,
+                                    personChoices: personChoices,
+                                    showsPersonFilter: showsPersonFilter,
+                                    accessibilityIDPrefix: "calendar"
+                                )
+                            }
+                        }
+                    }
             }
         }
         .onChange(of: viewMode) { _, next in

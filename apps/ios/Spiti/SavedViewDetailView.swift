@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// WYSIWYG Saved View screen: inline editable page title, live filter pills bar,
-/// live view/sort toolbar controls, and one-tap Save whenever anything changes.
+/// Native Saved View screen: clean edge-to-edge content with native inline-editable navigation title,
+/// single toolbar options menu (filters hidden by default until opened), and one-tap Save when dirty.
 struct SavedViewDetailView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
@@ -23,6 +23,8 @@ struct SavedViewDetailView: View {
     @State private var draftShowCount = true
     @State private var draftShowUnread = false
     @State private var loadedViewID: String?
+    @State private var inlineSearchQuery = ""
+    @State private var isShowingFilterPills = false
     @State private var activeCriterionDraft: FilterCriterionDraft?
     @State private var dummyNavPath: [WorkspaceDestination] = []
 
@@ -61,102 +63,107 @@ struct SavedViewDetailView: View {
         let _ = store.personalSavedViews
 
         if let original = store.savedView(id: viewID), let activeView = liveDraftView {
-            let evaluation = store.evaluateSavedView(activeView)
+            let evaluation = store.evaluateSavedView(activeView, extraSearchText: inlineSearchQuery)
             let dirty = isDirty(comparedTo: original)
 
-            VStack(spacing: 0) {
-                // Inline editable page title + live WYSIWYG filter pills bar
-                VStack(alignment: .leading, spacing: 2) {
-                    TextField("View Title", text: $draftTitle)
-                        .font(.largeTitle.weight(.bold))
-                        .textFieldStyle(.plain)
+            Group {
+                if isShowingFilterPills && !draftFilter.isEmpty && activeView.viewAs != .notes {
+                    VStack(spacing: 0) {
+                        HStack(alignment: .top, spacing: 8) {
+                            ActiveFilterPillsBar(
+                                store: store,
+                                filter: $draftFilter,
+                                onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
+                                onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
+                            )
+                            Spacer(minLength: 4)
+                            Button("Done") {
+                                isShowingFilterPills = false
+                            }
+                            .font(.subheadline)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                        }
                         .padding(.horizontal, 16)
-                        .padding(.top, 8)
-                        .accessibilityIdentifier("saved-view-title-field")
+                        .padding(.vertical, 8)
+                        Divider()
+                        resultsContent(activeView: activeView, evaluation: evaluation)
+                    }
+                } else {
+                    resultsContent(activeView: activeView, evaluation: evaluation)
+                }
+            }
+                .navigationTitle($draftTitle)
+                .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .large : .inline)
+                .searchable(text: $inlineSearchQuery, placement: .automatic, prompt: "Search")
+                .toolbar {
+                    if let onOpenTreeSheet {
+                        ToolbarItem(placement: .topBarLeading) {
+                            WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
+                        }
+                    }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        if let onOpenSearch {
+                            Button(action: onOpenSearch) {
+                                Label("Search", systemImage: "magnifyingglass")
+                            }
+                            .accessibilityIdentifier("open-search-button")
+                        }
 
-                    ActiveFilterPillsBar(
+                        ViewDisplayToolbarControls(
+                            sort: $draftSort,
+                            viewAs: $draftViewAs,
+                            notesLayout: $draftNotesLayout,
+                            todoLayout: $draftTodoLayout,
+                            calendarLayout: $draftCalendarLayout,
+                            showSidebarToggles: true,
+                            showMatchingCount: $draftShowCount,
+                            showUnreadIndicator: $draftShowUnread,
+                            onAddCriterion: { field in
+                                isShowingFilterPills = true
+                                activeCriterionDraft = .new(for: field)
+                            },
+                            showFilterPillsToggle: !draftFilter.isEmpty,
+                            isShowingFilterPills: $isShowingFilterPills
+                        )
+
+                        if dirty {
+                            Button("Save") {
+                                saveChanges(to: original)
+                            }
+                            .fontWeight(.semibold)
+                            .accessibilityIdentifier("saved-view-save-button")
+                        }
+                    }
+                }
+                .sheet(item: $activeCriterionDraft) { draft in
+                    FilterCriterionPickerSheet(
                         store: store,
-                        filter: $draftFilter,
-                        onAddCriterion: { field in
-                            activeCriterionDraft = .new(for: field)
+                        draft: draft,
+                        onCommit: { rule in
+                            if let idx = draft.existingIndex, idx < draftFilter.children.count {
+                                draftFilter.children[idx] = .rule(rule)
+                            } else {
+                                draftFilter.children.append(.rule(rule))
+                            }
                         },
-                        onEditRule: { index, rule in
-                            activeCriterionDraft = FilterCriterionDraft(existingIndex: index, rule: rule)
-                        }
-                    )
-                }
-                .background(Color(.systemGroupedBackground))
-
-                Divider()
-
-                // Live WYSIWYG results
-                resultsContent(activeView: activeView, evaluation: evaluation)
-            }
-            .background(Color(.systemGroupedBackground))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if let onOpenTreeSheet {
-                    ToolbarItem(placement: .topBarLeading) {
-                        WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
-                    }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if let onOpenSearch {
-                        Button(action: onOpenSearch) {
-                            Label("Search", systemImage: "magnifyingglass")
-                        }
-                        .accessibilityIdentifier("open-search-button")
-                    }
-
-                    ViewDisplayToolbarControls(
-                        sort: $draftSort,
-                        viewAs: $draftViewAs,
-                        notesLayout: $draftNotesLayout,
-                        todoLayout: $draftTodoLayout,
-                        calendarLayout: $draftCalendarLayout,
-                        showSidebarToggles: true,
-                        showMatchingCount: $draftShowCount,
-                        showUnreadIndicator: $draftShowUnread
-                    )
-
-                    if dirty {
-                        Button("Save") {
-                            saveChanges(to: original)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .accessibilityIdentifier("saved-view-save-button")
-                    }
-                }
-            }
-            .sheet(item: $activeCriterionDraft) { draft in
-                FilterCriterionPickerSheet(
-                    store: store,
-                    draft: draft,
-                    onCommit: { rule in
-                        if let idx = draft.existingIndex, idx < draftFilter.children.count {
-                            draftFilter.children[idx] = .rule(rule)
-                        } else {
-                            draftFilter.children.append(.rule(rule))
-                        }
-                    },
-                    onRemove: draft.existingIndex.map { idx in
-                        {
-                            if idx < draftFilter.children.count {
-                                draftFilter.children.remove(at: idx)
+                        onRemove: draft.existingIndex.map { idx in
+                            {
+                                if idx < draftFilter.children.count {
+                                    draftFilter.children.remove(at: idx)
+                                }
                             }
                         }
-                    }
-                )
-            }
-            .onAppear {
-                syncDraftFromStoreIfNeeded(original)
-            }
-            .onChange(of: viewID) { _, _ in
-                if let next = store.savedView(id: viewID) {
-                    loadDraft(from: next)
+                    )
                 }
-            }
+                .onAppear {
+                    syncDraftFromStoreIfNeeded(original)
+                }
+                .onChange(of: viewID) { _, _ in
+                    if let next = store.savedView(id: viewID) {
+                        loadDraft(from: next)
+                    }
+                }
         } else {
             ContentUnavailableView {
                 Label("View Removed", systemImage: "line.3.horizontal.decrease.circle")
@@ -184,7 +191,7 @@ struct SavedViewDetailView: View {
                 onOpenSubNote: onOpenSubNote,
                 onJumpToNotes: onJumpToHome,
                 onOpenTreeSheet: nil,
-                customTitle: "",
+                customTitle: activeView.title,
                 allowedItemIDs: allowedIDs,
                 includeMatchedCompletedInSections: includesCompleted,
                 initialSortOption: Self.todoSortOption(for: activeView.sort),
@@ -199,9 +206,10 @@ struct SavedViewDetailView: View {
                 onOpenPage: onOpenPage,
                 onJumpToHome: onJumpToHome,
                 onOpenTreeSheet: nil,
-                customTitle: "",
+                customTitle: activeView.title,
                 overrideItems: evaluation.calendarItems,
-                initialCalendarLayout: activeView.calendarLayout
+                initialCalendarLayout: activeView.calendarLayout,
+                embeddedInSavedView: true
             )
         case .contacts:
             ContactsTabView(
@@ -212,8 +220,9 @@ struct SavedViewDetailView: View {
                 onOpenTagSearch: onOpenTagSearch,
                 onOpenTreeSheet: nil,
                 embedInNavigationStack: false,
-                customTitle: "",
+                customTitle: activeView.title,
                 overrideContacts: evaluation.entries,
+                embeddedInSavedView: true,
                 onSelectContact: onOpenPage
             )
         case .notes:
@@ -221,15 +230,36 @@ struct SavedViewDetailView: View {
                 ContentUnavailableView {
                     Label("No Matching Notes", systemImage: activeView.effectiveIcon)
                 } description: {
-                    Text("Adjust or remove a filter above to see more notes.")
+                    Text("Adjust filters to see more notes.")
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if activeView.notesLayout == .cards {
                 ScrollView {
+                    if isShowingFilterPills && !draftFilter.isEmpty {
+                        ActiveFilterPillsBar(
+                            store: store,
+                            filter: $draftFilter,
+                            onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
+                            onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                    }
                     NotesCardGridView(entries: evaluation.entries, onSelectPath: onOpenPage)
                 }
             } else {
                 List {
+                    if isShowingFilterPills && !draftFilter.isEmpty {
+                        Section {
+                            ActiveFilterPillsBar(
+                                store: store,
+                                filter: $draftFilter,
+                                onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
+                                onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
+                            )
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .listRowSeparator(.hidden)
+                        }
+                    }
                     ForEach(evaluation.entries) { entry in
                         Button {
                             onOpenPage(entry.path)
@@ -240,7 +270,7 @@ struct SavedViewDetailView: View {
                         .accessibilityIdentifier("saved-view-note-\(entry.path)")
                     }
                 }
-                .listStyle(.insetGrouped)
+                .listStyle(.plain)
             }
         }
     }
@@ -252,6 +282,7 @@ struct SavedViewDetailView: View {
 
     private func loadDraft(from view: SavedView) {
         loadedViewID = view.id
+        isShowingFilterPills = false
         draftTitle = view.title
         draftFilter = view.filter
         draftSort = view.sort

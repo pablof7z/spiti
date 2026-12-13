@@ -11,6 +11,7 @@ struct ContactsTabView: View {
     let embedInNavigationStack: Bool
     let customTitle: String?
     let overrideContacts: [WorkspaceEntrySummary]?
+    let embeddedInSavedView: Bool
     let onSelectContact: ((String) -> Void)?
     let onOpenSearch: (() -> Void)?
     let onEditView: (() -> Void)?
@@ -33,6 +34,7 @@ struct ContactsTabView: View {
         embedInNavigationStack: Bool = true,
         customTitle: String? = nil,
         overrideContacts: [WorkspaceEntrySummary]? = nil,
+        embeddedInSavedView: Bool = false,
         onSelectContact: ((String) -> Void)? = nil,
         onOpenSearch: (() -> Void)? = nil,
         onEditView: (() -> Void)? = nil
@@ -47,6 +49,7 @@ struct ContactsTabView: View {
         self.embedInNavigationStack = embedInNavigationStack
         self.customTitle = customTitle
         self.overrideContacts = overrideContacts
+        self.embeddedInSavedView = embeddedInSavedView
         self.onSelectContact = onSelectContact
         self.onOpenSearch = onOpenSearch
         self.onEditView = onEditView
@@ -91,7 +94,7 @@ struct ContactsTabView: View {
         )
         let newContactDirectory = activeScope.isHome ? "contacts" : activeScope.companionDirectory
 
-        let content = Group {
+        let baseContent = Group {
                 if scopedContacts.isEmpty {
                     ContentUnavailableView {
                         Label("No Contacts", systemImage: "person.crop.circle")
@@ -178,66 +181,73 @@ struct ContactsTabView: View {
                         }
                     }
                     .id(activeScope.rootPath)
-                    .listStyle(.insetGrouped)
+                    .listStyle(.plain)
                 }
             }
-            .navigationTitle(customTitle ?? (onOpenTreeSheet != nil ? resolvedScopeHeader.title : "Contacts"))
-            .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .large : .automatic)
-            .searchable(text: $searchQuery, prompt: "Name, phone, role, or #tag")
-            .toolbar {
-                if let onOpenTreeSheet {
-                    ToolbarItem(placement: .topBarLeading) {
-                        WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
-                    }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if let onOpenSearch {
-                        Button(action: onOpenSearch) {
-                            Label("Search", systemImage: "magnifyingglass")
+        let content = Group {
+            if embeddedInSavedView {
+                baseContent
+            } else {
+                baseContent
+                    .navigationTitle(customTitle ?? (onOpenTreeSheet != nil ? resolvedScopeHeader.title : "Contacts"))
+                    .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .large : .automatic)
+                    .searchable(text: $searchQuery, prompt: "Name, phone, role, or #tag")
+                    .toolbar {
+                        if let onOpenTreeSheet {
+                            ToolbarItem(placement: .topBarLeading) {
+                                WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
+                            }
                         }
-                        .accessibilityIdentifier("open-search-button")
-                    }
-                    if let onEditView {
-                        Button(action: onEditView) {
-                            Label("Edit View", systemImage: "slider.horizontal.3")
-                        }
-                        .accessibilityIdentifier("saved-view-edit-button")
-                    }
-                    if !scopedContactTags.isEmpty || !selectedTags.isEmpty {
-                        Button {
-                            showingTagFilter = true
-                        } label: {
-                            Label(
-                                "Filter",
-                                systemImage: selectedTags.isEmpty
-                                    ? "line.3.horizontal.decrease.circle"
-                                    : "line.3.horizontal.decrease.circle.fill"
-                            )
-                        }
-                        .tint(selectedTags.isEmpty ? nil : HighContrastTint.accent)
-                        .accessibilityValue(selectedTags.isEmpty ? "None" : "\(selectedTags.count) selected")
-                        .accessibilityIdentifier("contacts-filter-button")
-                    }
+                        ToolbarItemGroup(placement: .topBarTrailing) {
+                            if let onOpenSearch {
+                                Button(action: onOpenSearch) {
+                                    Label("Search", systemImage: "magnifyingglass")
+                                }
+                                .accessibilityIdentifier("open-search-button")
+                            }
+                            if let onEditView {
+                                Button(action: onEditView) {
+                                    Label("Edit View", systemImage: "slider.horizontal.3")
+                                }
+                                .accessibilityIdentifier("saved-view-edit-button")
+                            }
+                            if !scopedContactTags.isEmpty || !selectedTags.isEmpty {
+                                Button {
+                                    showingTagFilter = true
+                                } label: {
+                                    Label(
+                                        "Filter",
+                                        systemImage: selectedTags.isEmpty
+                                            ? "line.3.horizontal.decrease.circle"
+                                            : "line.3.horizontal.decrease.circle.fill"
+                                    )
+                                }
+                                .tint(selectedTags.isEmpty ? nil : HighContrastTint.accent)
+                                .accessibilityValue(selectedTags.isEmpty ? "None" : "\(selectedTags.count) selected")
+                                .accessibilityIdentifier("contacts-filter-button")
+                            }
 
-                    Menu {
-                        Button {
-                            showingContactPicker = true
-                        } label: {
-                            Label("Import from Contacts", systemImage: "person.crop.circle.badge.plus")
+                            Menu {
+                                Button {
+                                    showingContactPicker = true
+                                } label: {
+                                    Label("Import from Contacts", systemImage: "person.crop.circle.badge.plus")
+                                }
+                                .accessibilityIdentifier("import-contact-menu-button")
+                            } label: {
+                                Label("Add Contact", systemImage: "plus")
+                            } primaryAction: {
+                                showingNewContact = true
+                            }
+                            .accessibilityIdentifier("add-contact-button")
+                            .accessibilityHint("Double-tap to add a contact, or hold to import from Contacts.")
+                            .accessibilityAction(named: "Import from Contacts") {
+                                showingContactPicker = true
+                            }
                         }
-                        .accessibilityIdentifier("import-contact-menu-button")
-                    } label: {
-                        Label("Add Contact", systemImage: "plus")
-                    } primaryAction: {
-                        showingNewContact = true
                     }
-                    .accessibilityIdentifier("add-contact-button")
-                    .accessibilityHint("Double-tap to add a contact, or hold to import from Contacts.")
-                    .accessibilityAction(named: "Import from Contacts") {
-                        showingContactPicker = true
-                    }
-                }
             }
+        }
             .sheet(isPresented: $showingTagFilter) {
                 TagFilterSheet(
                     title: "Filter Contacts",

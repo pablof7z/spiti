@@ -44,7 +44,62 @@ struct FilterCriterionDraft: Identifiable, Equatable {
     }
 }
 
-/// Live WYSIWYG filter bar: `[+]` add-filter menu + editable natural-language pills + inline `and`/`or` connector.
+/// Reusable menu buttons for adding a single filter criterion.
+struct AddFilterMenuContent: View {
+    let onAddCriterion: (FilterField) -> Void
+
+    var body: some View {
+        Button {
+            onAddCriterion(.tags)
+        } label: {
+            Label("Tags", systemImage: "number")
+        }
+        Button {
+            onAddCriterion(.assigned)
+        } label: {
+            Label("Assigned to", systemImage: "person")
+        }
+        Button {
+            onAddCriterion(.status)
+        } label: {
+            Label("Todo status", systemImage: "checkmark.circle")
+        }
+        Button {
+            onAddCriterion(.type)
+        } label: {
+            Label("Type", systemImage: "doc.on.doc")
+        }
+        Button {
+            onAddCriterion(.path)
+        } label: {
+            Label("Folder / Path", systemImage: "folder")
+        }
+        Divider()
+        Button {
+            onAddCriterion(.due)
+        } label: {
+            Label("Due date", systemImage: "calendar.badge.clock")
+        }
+        Button {
+            onAddCriterion(.createdAt)
+        } label: {
+            Label("Created date", systemImage: "clock")
+        }
+        Button {
+            onAddCriterion(.updatedAt)
+        } label: {
+            Label("Updated date", systemImage: "clock.arrow.circlepath")
+        }
+        Divider()
+        Button {
+            onAddCriterion(.text)
+        } label: {
+            Label("Contains text", systemImage: "text.magnifyingglass")
+        }
+    }
+}
+
+/// Neutral, scrolling natural-language filter pills rendered inline (never in a sticky chrome box).
 struct ActiveFilterPillsBar: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
@@ -59,78 +114,18 @@ struct ActiveFilterPillsBar: View {
     }
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                Menu {
-                    Button {
-                        onAddCriterion(.tags)
-                    } label: {
-                        Label("Tags", systemImage: "number")
-                    }
-                    Button {
-                        onAddCriterion(.assigned)
-                    } label: {
-                        Label("Assigned to", systemImage: "person")
-                    }
-                    Button {
-                        onAddCriterion(.status)
-                    } label: {
-                        Label("Todo status", systemImage: "checkmark.circle")
-                    }
-                    Button {
-                        onAddCriterion(.type)
-                    } label: {
-                        Label("Type", systemImage: "doc.on.doc")
-                    }
-                    Button {
-                        onAddCriterion(.path)
-                    } label: {
-                        Label("Folder / Path", systemImage: "folder")
-                    }
-                    Divider()
-                    Button {
-                        onAddCriterion(.due)
-                    } label: {
-                        Label("Due date", systemImage: "calendar.badge.clock")
-                    }
-                    Button {
-                        onAddCriterion(.createdAt)
-                    } label: {
-                        Label("Created date", systemImage: "clock")
-                    }
-                    Button {
-                        onAddCriterion(.updatedAt)
-                    } label: {
-                        Label("Updated date", systemImage: "clock.arrow.circlepath")
-                    }
-                    Divider()
-                    Button {
-                        onAddCriterion(.text)
-                    } label: {
-                        Label("Contains text", systemImage: "text.magnifyingglass")
-                    }
-                } label: {
-                    Label("Filter", systemImage: "plus")
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
-                        .foregroundStyle(.primary)
-                }
-                .accessibilityLabel("Add filter")
-                .accessibilityIdentifier("add-filter-menu-button")
-
+        if !topLevelRules.isEmpty {
+            TagFlowLayout(spacing: 6) {
                 ForEach(Array(topLevelRules.enumerated()), id: \.element.rule.id) { position, entry in
                     if position > 0 {
                         Button {
                             filter.match = (filter.match == .all) ? .any : .all
                         } label: {
                             Text(filter.match == .all ? "and" : "or")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.spitiAccent)
-                                .padding(.horizontal, 6)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
                                 .padding(.vertical, 4)
-                                .background(Color.spitiAccent.opacity(0.12), in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Switch filter connector, currently \(filter.match == .all ? "and" : "or")")
@@ -151,8 +146,6 @@ struct ActiveFilterPillsBar: View {
                     )
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 6)
         }
     }
 }
@@ -167,32 +160,33 @@ private struct FilterCriterionPill: View {
         HStack(spacing: 4) {
             Button(action: onTap) {
                 Text(phrase)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(isNegated ? Color.red : Color.spitiAccent)
+                    .font(.subheadline)
+                    .foregroundStyle(isNegated ? Color.red : Color.primary)
                     .lineLimit(1)
             }
             .buttonStyle(.plain)
 
             Button(action: onRemove) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle((isNegated ? Color.red : Color.spitiAccent).opacity(0.75))
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(2)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Remove \(phrase)")
         }
-        .padding(.leading, 11)
-        .padding(.trailing, 8)
-        .padding(.vertical, 6)
+        .padding(.leading, 10)
+        .padding(.trailing, 7)
+        .padding(.vertical, 5)
         .background(
-            (isNegated ? Color.red : Color.spitiAccent).opacity(0.13),
+            isNegated ? Color.red.opacity(0.10) : Color(.secondarySystemFill),
             in: Capsule()
         )
         .accessibilityElement(children: .contain)
     }
 }
 
-/// Compact toolbar Sort (field menu + single up/down direction toggle) and View Display menu.
+/// Single clean native toolbar menu consolidating Add Filter, Sort (with direction flip), View As, Layout, and Sidebar options.
 struct ViewDisplayToolbarControls: View {
     @Binding var sort: SavedViewSort
     @Binding var viewAs: SavedViewPresentation
@@ -202,6 +196,9 @@ struct ViewDisplayToolbarControls: View {
     var showSidebarToggles: Bool = false
     @Binding var showMatchingCount: Bool
     @Binding var showUnreadIndicator: Bool
+    var onAddCriterion: ((FilterField) -> Void)? = nil
+    var showFilterPillsToggle: Bool = false
+    @Binding var isShowingFilterPills: Bool
 
     init(
         sort: Binding<SavedViewSort>,
@@ -211,7 +208,10 @@ struct ViewDisplayToolbarControls: View {
         calendarLayout: Binding<CalendarViewLayout>,
         showSidebarToggles: Bool = false,
         showMatchingCount: Binding<Bool> = .constant(true),
-        showUnreadIndicator: Binding<Bool> = .constant(false)
+        showUnreadIndicator: Binding<Bool> = .constant(false),
+        onAddCriterion: ((FilterField) -> Void)? = nil,
+        showFilterPillsToggle: Bool = false,
+        isShowingFilterPills: Binding<Bool> = .constant(false)
     ) {
         self._sort = sort
         self._viewAs = viewAs
@@ -221,38 +221,56 @@ struct ViewDisplayToolbarControls: View {
         self.showSidebarToggles = showSidebarToggles
         self._showMatchingCount = showMatchingCount
         self._showUnreadIndicator = showUnreadIndicator
+        self.onAddCriterion = onAddCriterion
+        self.showFilterPillsToggle = showFilterPillsToggle
+        self._isShowingFilterPills = isShowingFilterPills
     }
 
     var body: some View {
-        // Simple sort direction toggle button (arrow up / arrow down)
-        Button {
-            sort.direction = (sort.direction == .descending) ? .ascending : .descending
-        } label: {
-            Label(
-                sort.direction == .descending ? "Sort Descending" : "Sort Ascending",
-                systemImage: sort.direction == .descending ? "arrow.down" : "arrow.up"
-            )
-        }
-        .accessibilityLabel(sort.direction == .descending ? "Sort descending, tap for ascending" : "Sort ascending, tap for descending")
-        .accessibilityIdentifier("view-sort-direction-button")
-
-        // View options menu: Sort field, View As, Layout, and optional sidebar indicators
         Menu {
-            Menu("Sort by: \(sort.field.label)") {
+            if let onAddCriterion {
+                Menu {
+                    AddFilterMenuContent(onAddCriterion: onAddCriterion)
+                } label: {
+                    Label("Add Filter", systemImage: "line.3.horizontal.decrease")
+                }
+            }
+
+            if showFilterPillsToggle {
+                Toggle(isOn: $isShowingFilterPills) {
+                    Label("Show Filters", systemImage: "slider.horizontal.3")
+                }
+            }
+
+            Divider()
+
+            Menu {
                 ForEach(SavedViewSortField.allCases) { field in
                     Button {
-                        sort.field = field
+                        if sort.field == field {
+                            sort.direction = (sort.direction == .descending) ? .ascending : .descending
+                        } else {
+                            sort.field = field
+                        }
                     } label: {
                         if sort.field == field {
-                            Label(field.label, systemImage: "checkmark")
+                            Label(
+                                field.label,
+                                systemImage: sort.direction == .descending ? "arrow.down" : "arrow.up"
+                            )
                         } else {
                             Text(field.label)
                         }
                     }
                 }
+            } label: {
+                Label(
+                    "Sort: \(sort.field.label)",
+                    systemImage: sort.direction == .descending ? "arrow.down" : "arrow.up"
+                )
             }
 
-            Menu("View as: \(viewAs.label)") {
+            Menu {
                 ForEach(SavedViewPresentation.allCases) { mode in
                     Button {
                         viewAs = mode
@@ -264,11 +282,13 @@ struct ViewDisplayToolbarControls: View {
                         }
                     }
                 }
+            } label: {
+                Label("View as: \(viewAs.label)", systemImage: viewAs.defaultIcon)
             }
 
             switch viewAs {
             case .notes:
-                Menu("Layout: \(notesLayout.label)") {
+                Menu {
                     ForEach(NotesViewLayout.allCases) { layout in
                         Button {
                             notesLayout = layout
@@ -280,9 +300,11 @@ struct ViewDisplayToolbarControls: View {
                             }
                         }
                     }
+                } label: {
+                    Label("Layout: \(notesLayout.label)", systemImage: notesLayout.systemImage)
                 }
             case .todos:
-                Menu("Layout: \(todoLayout.label)") {
+                Menu {
                     ForEach(TodoViewLayout.allCases) { layout in
                         Button {
                             todoLayout = layout
@@ -294,9 +316,11 @@ struct ViewDisplayToolbarControls: View {
                             }
                         }
                     }
+                } label: {
+                    Label("Layout: \(todoLayout.label)", systemImage: todoLayout.systemImage)
                 }
             case .calendar:
-                Menu("Layout: \(calendarLayout.label)") {
+                Menu {
                     ForEach(CalendarViewLayout.allCases) { layout in
                         Button {
                             calendarLayout = layout
@@ -308,6 +332,8 @@ struct ViewDisplayToolbarControls: View {
                             }
                         }
                     }
+                } label: {
+                    Label("Layout: \(calendarLayout.label)", systemImage: "calendar")
                 }
             case .contacts:
                 EmptyView()
@@ -319,22 +345,9 @@ struct ViewDisplayToolbarControls: View {
                 Toggle("Show unread dot in sidebar", isOn: $showUnreadIndicator)
             }
         } label: {
-            Label("View Options", systemImage: viewOptionsIcon)
+            Label("View Options", systemImage: "ellipsis.circle")
         }
         .accessibilityIdentifier("view-options-menu-button")
-    }
-
-    private var viewOptionsIcon: String {
-        switch viewAs {
-        case .notes:
-            return notesLayout == .cards ? "square.grid.2x2" : "list.bullet"
-        case .todos:
-            return todoLayout.systemImage
-        case .calendar:
-            return "calendar"
-        case .contacts:
-            return "person.crop.circle"
-        }
     }
 }
 

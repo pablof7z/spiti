@@ -98,28 +98,13 @@ struct WorkspaceSearchView: View {
             ? store.evaluateSavedView(previewView, extraSearchText: query)
             : .empty
 
-        VStack(spacing: 0) {
-            ActiveFilterPillsBar(
-                store: store,
-                filter: $filterGroup,
-                onAddCriterion: { field in
-                    activeCriterionDraft = .new(for: field)
-                },
-                onEditRule: { index, rule in
-                    activeCriterionDraft = FilterCriterionDraft(existingIndex: index, rule: rule)
-                }
-            )
-            .background(Color(.systemGroupedBackground))
-
-            Divider()
-
+        Group {
             if hasActiveSearch {
                 activeResultsBody(evaluation: evaluation)
             } else {
                 recentSearchesList
             }
         }
-        .background(Color(.systemGroupedBackground))
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .large : .inline)
         .modifier(SearchTitleAndFieldModifier(
@@ -137,6 +122,20 @@ struct WorkspaceSearchView: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    AddFilterMenuContent { field in
+                        activeCriterionDraft = .new(for: field)
+                    }
+                } label: {
+                    Label(
+                        "Add Filter",
+                        systemImage: filterGroup.isEmpty
+                            ? "line.3.horizontal.decrease.circle"
+                            : "line.3.horizontal.decrease.circle.fill"
+                    )
+                }
+                .accessibilityIdentifier("add-filter-menu-button")
+
                 ViewDisplayToolbarControls(
                     sort: $sort,
                     viewAs: $viewAs,
@@ -153,8 +152,7 @@ struct WorkspaceSearchView: View {
                         recordCurrentSearchIfMeaningful()
                         showingSaveViewSheet = true
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .fontWeight(.semibold)
                     .accessibilityIdentifier("search-save-view-button")
                 }
             }
@@ -347,10 +345,35 @@ struct WorkspaceSearchView: View {
     @ViewBuilder
     private func activeResultsBody(evaluation: SavedViewEvaluationResult) -> some View {
         if evaluation.matchingCount == 0 {
-            ContentUnavailableView.search(text: englishSummary.isEmpty ? query : englishSummary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            List {
+                if !filterGroup.isEmpty {
+                    Section {
+                        ActiveFilterPillsBar(
+                            store: store,
+                            filter: $filterGroup,
+                            onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
+                            onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
+                        )
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        .listRowSeparator(.hidden)
+                    }
+                }
+                ContentUnavailableView.search(text: englishSummary.isEmpty ? query : englishSummary)
+                    .listRowSeparator(.hidden)
+            }
+            .listStyle(.plain)
         } else if viewAs == .notes && notesLayout == .cards {
             ScrollView {
+                if !filterGroup.isEmpty {
+                    ActiveFilterPillsBar(
+                        store: store,
+                        filter: $filterGroup,
+                        onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
+                        onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                }
                 NotesCardGridView(entries: evaluation.entries) { path in
                     recordCurrentSearchIfMeaningful()
                     onSelectPath(path)
@@ -358,6 +381,18 @@ struct WorkspaceSearchView: View {
             }
         } else {
             List {
+                if !filterGroup.isEmpty {
+                    Section {
+                        ActiveFilterPillsBar(
+                            store: store,
+                            filter: $filterGroup,
+                            onAddCriterion: { field in activeCriterionDraft = .new(for: field) },
+                            onEditRule: { idx, rule in activeCriterionDraft = FilterCriterionDraft(existingIndex: idx, rule: rule) }
+                        )
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        .listRowSeparator(.hidden)
+                    }
+                }
                 switch viewAs {
                 case .todos:
                     ForEach(evaluation.todoGroups) { group in
@@ -422,7 +457,7 @@ struct WorkspaceSearchView: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
+            .listStyle(.plain)
         }
     }
 }
