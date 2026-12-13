@@ -174,7 +174,6 @@ struct WorkspaceSplitView: View {
     @ViewBuilder
     private func sidebar(tree: [WorkspaceSidebarNode]) -> some View {
         let rootIcon = store.index.iconsByPath[WorkspacePath.rootReadme.lowercased()]
-        let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootReadme.lowercased())
 
         WorkspaceSidebarOutlineView(
             tree: tree,
@@ -248,21 +247,6 @@ struct WorkspaceSplitView: View {
         }
         #endif
         .toolbar {
-            #if targetEnvironment(macCatalyst)
-            ToolbarItem(placement: .topBarLeading) {
-                SidebarGroupSwitcherView(
-                    groupTitle: resolvedGroupTitle,
-                    rootIcon: rootIcon,
-                    joinedGroups: joinedGroups,
-                    activeGroupLocation: activeGroupLocation,
-                    hasUnreadRoot: isRootUnseen,
-                    style: .toolbar,
-                    accessibilityID: "sidebar-group-switcher",
-                    onSwitchGroup: onSwitchGroup,
-                    onOpenSettings: onShowSettings
-                )
-            }
-            #endif
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: onShowSettings) {
                     Label("Settings", systemImage: "gearshape")

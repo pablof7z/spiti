@@ -245,7 +245,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
             joinedGroups: joinedGroups,
             activeGroupLocation: activeGroupLocation,
             hasUnreadRoot: isRootUnseen,
-            style: .compactDrawer,
             accessibilityID: "sidebar-drawer-header",
             onSwitchGroup: onSwitchGroup,
             onOpenSettings: onOpenSettings
