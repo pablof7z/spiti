@@ -667,7 +667,7 @@ extension WorkspaceIndex {
         return .init(
             sections: sections,
             openCount: open.count,
-            completedCount: matches.count - open.count,
+            completedCount: matches.filter(\.isChecked).count,
             hiddenCompletedCount: hiddenCompletedCount,
             hiddenCompletedRows: hiddenRows
         )

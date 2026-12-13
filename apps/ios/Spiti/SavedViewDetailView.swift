@@ -173,7 +173,7 @@ struct SavedViewDetailView: View {
                         searchQuery: inlineSearchQuery
                     )
                     let seedEval = store.evaluateSavedView(seedView, extraSearchText: inlineSearchQuery)
-                    stickyRetention.sync(with: seedEval, key: seedKey)
+                    stickyRetention.sync(with: seedEval, key: seedKey, index: store.index)
                 }
                 .onChange(of: viewID) { _, _ in
                     if let next = store.savedView(id: viewID) {
@@ -185,13 +185,13 @@ struct SavedViewDetailView: View {
                             searchQuery: inlineSearchQuery
                         )
                         let nextEval = store.evaluateSavedView(next, extraSearchText: inlineSearchQuery)
-                        stickyRetention.sync(with: nextEval, key: nextKey)
+                        stickyRetention.sync(with: nextEval, key: nextKey, index: store.index)
                     }
                 }
                 .onChange(of: retentionKey) { _, nextKey in
                     guard let current = liveDraftView else { return }
                     let nextEval = store.evaluateSavedView(current, extraSearchText: inlineSearchQuery)
-                    stickyRetention.sync(with: nextEval, key: nextKey)
+                    stickyRetention.sync(with: nextEval, key: nextKey, index: store.index)
                 }
                 .onChange(of: store.revisionTick) { _, _ in
                     guard let current = liveDraftView else { return }
@@ -202,7 +202,7 @@ struct SavedViewDetailView: View {
                         searchQuery: inlineSearchQuery
                     )
                     let nextEval = store.evaluateSavedView(current, extraSearchText: inlineSearchQuery)
-                    stickyRetention.sync(with: nextEval, key: currentKey)
+                    stickyRetention.sync(with: nextEval, key: currentKey, index: store.index)
                 }
                 .onDisappear {
                     stickyRetention.clear()
@@ -240,6 +240,7 @@ struct SavedViewDetailView: View {
                 customTitle: activeView.title,
                 allowedItemIDs: resolved.allowedTodoItemIDs,
                 nonMatchingItemIDs: resolved.nonMatchingTodoItemIDs,
+                nonMatchingGroupPaths: resolved.nonMatchingTodoGroupPaths,
                 includeMatchedCompletedInSections: includesCompleted,
                 initialSortOption: Self.todoSortOption(for: activeView.sort),
                 todoLayout: activeView.todoLayout,

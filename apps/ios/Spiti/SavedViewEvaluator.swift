@@ -849,6 +849,23 @@ struct SavedViewStickyRetention: Equatable {
         }
     }
 
+    struct RetainedTodo: Equatable, Hashable {
+        var id: String
+        let pagePath: String
+        var displayText: String
+        var lineLocation: Int
+    }
+
+    struct RetainedCalendarItem: Equatable, Hashable {
+        var id: String
+        let pagePath: String
+    }
+
+    private struct PageTodoSignature: Equatable, Hashable {
+        let id: String
+        let displayText: String
+    }
+
     struct Resolved {
         let entries: [WorkspaceEntrySummary]
         let nonMatchingEntryPaths: Set<String>
@@ -872,34 +889,72 @@ struct SavedViewStickyRetention: Equatable {
     }
 
     private(set) var resetKey: ResetKey?
-    private(set) var seenTodoIDs: Set<String> = []
+    private(set) var seenTodos: [RetainedTodo] = []
     private(set) var seenEntryPaths: Set<String> = []
-    private(set) var seenCalendarIDs: Set<String> = []
+    private(set) var seenCalendarItems: [RetainedCalendarItem] = []
+    private var lastPageTodoSignatures: [String: [PageTodoSignature]] = [:]
 
-    /// Updates retained IDs for the current evaluation. Resets when the view/filter/query changes,
-    /// otherwise unions newly matching IDs so live additions also become sticky for this session.
-    mutating func sync(with evaluation: SavedViewEvaluationResult, key: ResetKey) {
-        let liveTodoIDs = Set(evaluation.todoGroups.flatMap(\.allItems).map(\.id))
+    /// Updates retained items for the current evaluation. Resets when the view/filter/query changes,
+    /// otherwise reconciles shifted IDs, prunes deleted items, and unions newly matching items.
+    mutating func sync(
+        with evaluation: SavedViewEvaluationResult,
+        key: ResetKey,
+        index: WorkspaceIndex
+    ) {
+        let liveTodos = evaluation.todoGroups.flatMap(\.allItems).map {
+            RetainedTodo(
+                id: $0.id,
+                pagePath: $0.pagePath.lowercased(),
+                displayText: $0.displayText,
+                lineLocation: $0.lineLocation
+            )
+        }
         let liveEntryPaths = Set(evaluation.entries.map { $0.path.lowercased() })
-        let liveCalendarIDs = Set(evaluation.calendarItems.map(\.id))
+        let liveCalendarItems = evaluation.calendarItems.map {
+            RetainedCalendarItem(id: $0.id, pagePath: $0.pagePath.lowercased())
+        }
+        let currentSignatures = Self.pageTodoSignatures(in: index)
 
         if resetKey != key {
             resetKey = key
-            seenTodoIDs = liveTodoIDs
+            seenTodos = liveTodos
             seenEntryPaths = liveEntryPaths
-            seenCalendarIDs = liveCalendarIDs
-        } else {
-            seenTodoIDs.formUnion(liveTodoIDs)
-            seenEntryPaths.formUnion(liveEntryPaths)
-            seenCalendarIDs.formUnion(liveCalendarIDs)
+            seenCalendarItems = liveCalendarItems
+            lastPageTodoSignatures = currentSignatures
+            return
         }
+
+        // Todos: reconcile against current index (handles offset shifts and prunes deletions), then union live matches
+        var reconciledTodos = reconcileTodos(against: index)
+        var trackedTodoIDs = Set(reconciledTodos.map(\.id))
+        for todo in liveTodos where !trackedTodoIDs.contains(todo.id) {
+            reconciledTodos.append(todo)
+            trackedTodoIDs.insert(todo.id)
+        }
+        seenTodos = reconciledTodos
+
+        // Entries: prune deleted notes before unioning live matches
+        let existingEntryPaths = Set(index.entries.map { $0.path.lowercased() })
+        seenEntryPaths = seenEntryPaths.intersection(existingEntryPaths).union(liveEntryPaths)
+
+        // Calendar: reconcile (handles property-kind changes like due -> date and prunes deletions), then union live matches
+        var reconciledCalendar = reconcileCalendarItems(against: index)
+        var trackedCalendarIDs = Set(reconciledCalendar.map(\.id))
+        for item in liveCalendarItems where !trackedCalendarIDs.contains(item.id) {
+            reconciledCalendar.append(item)
+            trackedCalendarIDs.insert(item.id)
+        }
+        seenCalendarItems = reconciledCalendar
+
+        lastPageTodoSignatures = currentSignatures
     }
 
     mutating func clear() {
         resetKey = nil
-        seenTodoIDs.removeAll()
+        seenTodos.removeAll()
         seenEntryPaths.removeAll()
-        seenCalendarIDs.removeAll()
+        seenCalendarItems.removeAll()
+        lastPageTodoSignatures.removeAll()
     }
 
     /// Computes the items to render right now, merging live matches with any previously seen items
@@ -911,61 +966,55 @@ struct SavedViewStickyRetention: Equatable {
         index: WorkspaceIndex
     ) -> Resolved {
         let isSameSession = (resetKey == key)
-        let activeSeenTodoIDs = isSameSession ? seenTodoIDs : []
+        let activeSeenTodos = isSameSession ? reconcileTodos(against: index) : []
         let activeSeenEntryPaths = isSameSession ? seenEntryPaths : []
-        let activeSeenCalendarIDs = isSameSession ? seenCalendarIDs : []
+        let activeSeenCalendarItems = isSameSession ? reconcileCalendarItems(against: index) : []
 
         // Todos
         let liveTodoIDs = Set(evaluation.todoGroups.flatMap(\.allItems).map(\.id))
-        let candidateStaleTodos = activeSeenTodoIDs.subtracting(liveTodoIDs)
-        let nonMatchingTodoIDs: Set<String>
-        let allowedTodoIDs: Set<String>
+        let reconciledSeenTodoIDs = Set(activeSeenTodos.map(\.id))
+        let nonMatchingTodoIDs = reconciledSeenTodoIDs.subtracting(liveTodoIDs)
+        let allowedTodoIDs = liveTodoIDs.union(nonMatchingTodoIDs)
         let resolvedTodoGroups: [WorkspaceTodoPageGroup]
         let nonMatchingTodoGroupPaths: Set<String>
 
-        if candidateStaleTodos.isEmpty {
-            nonMatchingTodoIDs = []
-            allowedTodoIDs = liveTodoIDs
+        if nonMatchingTodoIDs.isEmpty {
             resolvedTodoGroups = evaluation.todoGroups
             nonMatchingTodoGroupPaths = []
         } else {
-            let existingTodoIDs = Set(index.todos.sourceGroups.flatMap(\.allItems).map(\.id))
-            nonMatchingTodoIDs = candidateStaleTodos.intersection(existingTodoIDs)
-            allowedTodoIDs = liveTodoIDs.union(nonMatchingTodoIDs)
-
-            if nonMatchingTodoIDs.isEmpty {
-                resolvedTodoGroups = evaluation.todoGroups
-                nonMatchingTodoGroupPaths = []
-            } else {
-                var groups: [WorkspaceTodoPageGroup] = []
-                var staleGroupPaths = Set<String>()
-                for pageGroup in index.todos.sourceGroups {
-                    let matchedItems = pageGroup.allItems.filter { allowedTodoIDs.contains($0.id) }
-                    guard !matchedItems.isEmpty else { continue }
-                    let hasAnyLiveMatch = matchedItems.contains { liveTodoIDs.contains($0.id) }
-                    if !hasAnyLiveMatch {
-                        staleGroupPaths.insert(pageGroup.pagePath.lowercased())
-                    }
-                    groups.append(WorkspaceTodoPageGroup(
-                        pagePath: pageGroup.pagePath,
-                        title: pageGroup.title,
-                        icon: pageGroup.icon,
-                        isContact: pageGroup.isContact,
-                        directoryLabel: pageGroup.directoryLabel,
-                        topLevelFolder: pageGroup.topLevelFolder,
-                        updatedAt: pageGroup.updatedAt,
-                        dueDate: pageGroup.dueDate,
-                        pageTags: pageGroup.pageTags,
-                        assignedToMemberID: pageGroup.assignedToMemberID,
-                        assignedToFallbackName: pageGroup.assignedToFallbackName,
-                        frontmatterProperties: pageGroup.frontmatterProperties,
-                        items: matchedItems,
-                        completedItems: []
-                    ))
+            var groups: [WorkspaceTodoPageGroup] = []
+            var staleGroupPaths = Set<String>()
+            for pageGroup in index.todos.sourceGroups {
+                let liveItems = pageGroup.allItems.filter { liveTodoIDs.contains($0.id) }
+                let staleItems = pageGroup.allItems.filter { nonMatchingTodoIDs.contains($0.id) }
+                guard !liveItems.isEmpty || !staleItems.isEmpty else { continue }
+                let groupItems: [WorkspaceTodoItem]
+                if !liveItems.isEmpty {
+                    // Only surface live matches in the group summary count/preview when the page still has matches.
+                    groupItems = liveItems
+                } else {
+                    staleGroupPaths.insert(pageGroup.pagePath.lowercased())
+                    groupItems = staleItems
                 }
-                resolvedTodoGroups = SavedViewEvaluator.sortTodoGroups(groups, by: view.sort, index: index)
-                nonMatchingTodoGroupPaths = staleGroupPaths
+                groups.append(WorkspaceTodoPageGroup(
+                    pagePath: pageGroup.pagePath,
+                    title: pageGroup.title,
+                    icon: pageGroup.icon,
+                    isContact: pageGroup.isContact,
+                    directoryLabel: pageGroup.directoryLabel,
+                    topLevelFolder: pageGroup.topLevelFolder,
+                    updatedAt: pageGroup.updatedAt,
+                    dueDate: pageGroup.dueDate,
+                    pageTags: pageGroup.pageTags,
+                    assignedToMemberID: pageGroup.assignedToMemberID,
+                    assignedToFallbackName: pageGroup.assignedToFallbackName,
+                    frontmatterProperties: pageGroup.frontmatterProperties,
+                    items: groupItems,
+                    completedItems: []
+                ))
             }
+            resolvedTodoGroups = SavedViewEvaluator.sortTodoGroups(groups, by: view.sort, index: index)
+            nonMatchingTodoGroupPaths = staleGroupPaths
         }
 
         // Entries (Notes & Contacts)
@@ -990,7 +1039,8 @@ struct SavedViewStickyRetention: Equatable {
 
         // Calendar
         let liveCalendarIDs = Set(evaluation.calendarItems.map(\.id))
-        let candidateStaleCalendarIDs = activeSeenCalendarIDs.subtracting(liveCalendarIDs)
+        let reconciledSeenCalendarIDs = Set(activeSeenCalendarItems.map(\.id))
+        let candidateStaleCalendarIDs = reconciledSeenCalendarIDs.subtracting(liveCalendarIDs)
         let resolvedCalendarItems: [WorkspaceCalendarItem]
         let nonMatchingCalendarIDs: Set<String>
 
@@ -1022,5 +1072,109 @@ struct SavedViewStickyRetention: Equatable {
             calendarItems: resolvedCalendarItems,
             nonMatchingCalendarItemIDs: nonMatchingCalendarIDs
         )
+    }
+
+    // MARK: - Reconciliation
+
+    private static func pageTodoSignatures(in index: WorkspaceIndex) -> [String: [PageTodoSignature]] {
+        var result: [String: [PageTodoSignature]] = [:]
+        for group in index.todos.sourceGroups {
+            result[group.pagePath.lowercased()] = group.allItems.map {
+                PageTodoSignature(id: $0.id, displayText: $0.displayText)
+            }
+        }
+        return result
+    }
+
+    private func reconcileTodos(against index: WorkspaceIndex) -> [RetainedTodo] {
+        guard !seenTodos.isEmpty else { return [] }
+        var currentByPage: [String: [WorkspaceTodoItem]] = [:]
+        for group in index.todos.sourceGroups {
+            currentByPage[group.pagePath.lowercased()] = group.allItems
+        }
+
+        var claimedIDs = Set<String>()
+        var matched: [Int: RetainedTodo] = [:]
+
+        // Pass 1: exact ID and exact displayText (fast path for unchanged & toggled todos)
+        for (idx, retained) in seenTodos.enumerated() {
+            guard let pageItems = currentByPage[retained.pagePath],
+                  let hit = pageItems.first(where: {
+                      !claimedIDs.contains($0.id) && $0.id == retained.id && $0.displayText == retained.displayText
+                  }) else { continue }
+            claimedIDs.insert(hit.id)
+            matched[idx] = RetainedTodo(
+                id: hit.id,
+                pagePath: retained.pagePath,
+                displayText: hit.displayText,
+                lineLocation: hit.lineLocation
+            )
+        }
+
+        // Pass 2: same pagePath + exact displayText (handles byte-offset shifts from edits/deletions above)
+        for (idx, retained) in seenTodos.enumerated() where matched[idx] == nil {
+            guard let pageItems = currentByPage[retained.pagePath] else { continue }
+            let candidates = pageItems.filter { !claimedIDs.contains($0.id) && $0.displayText == retained.displayText }
+            guard let hit = candidates.min(by: {
+                abs($0.lineLocation - retained.lineLocation) < abs($1.lineLocation - retained.lineLocation)
+            }) else { continue }
+            claimedIDs.insert(hit.id)
+            matched[idx] = RetainedTodo(
+                id: hit.id,
+                pagePath: retained.pagePath,
+                displayText: hit.displayText,
+                lineLocation: hit.lineLocation
+            )
+        }
+
+        // Pass 3: in-place text edit at the exact same ID (e.g. removing a #tag from a retained todo),
+        // rejecting unrelated existing items that merely shifted onto the same offset.
+        for (idx, retained) in seenTodos.enumerated() where matched[idx] == nil {
+            guard let pageItems = currentByPage[retained.pagePath],
+                  let hit = pageItems.first(where: { !claimedIDs.contains($0.id) && $0.id == retained.id }) else {
+                continue
+            }
+            let previousSignatures = lastPageTodoSignatures[retained.pagePath] ?? []
+            let existedAtDifferentOffset = previousSignatures.contains {
+                $0.displayText == hit.displayText && $0.id != retained.id
+            }
+            guard !existedAtDifferentOffset else { continue }
+            claimedIDs.insert(hit.id)
+            matched[idx] = RetainedTodo(
+                id: hit.id,
+                pagePath: retained.pagePath,
+                displayText: hit.displayText,
+                lineLocation: hit.lineLocation
+            )
+        }
+
+        return seenTodos.indices.compactMap { matched[$0] }
+    }
+
+    private func reconcileCalendarItems(against index: WorkspaceIndex) -> [RetainedCalendarItem] {
+        guard !seenCalendarItems.isEmpty else { return [] }
+        let currentItems = index.calendar.items
+        var claimedIDs = Set<String>()
+        var matched: [Int: RetainedCalendarItem] = [:]
+
+        // Pass 1: exact ID match
+        for (idx, retained) in seenCalendarItems.enumerated() {
+            if let hit = currentItems.first(where: { !claimedIDs.contains($0.id) && $0.id == retained.id }) {
+                claimedIDs.insert(hit.id)
+                matched[idx] = RetainedCalendarItem(id: hit.id, pagePath: hit.pagePath.lowercased())
+            }
+        }
+
+        // Pass 2: same pagePath fallback (e.g. due: changed to date: on the same note)
+        for (idx, retained) in seenCalendarItems.enumerated() where matched[idx] == nil {
+            if let hit = currentItems.first(where: {
+                !claimedIDs.contains($0.id) && $0.pagePath.lowercased() == retained.pagePath
+            }) {
+                claimedIDs.insert(hit.id)
+                matched[idx] = RetainedCalendarItem(id: hit.id, pagePath: hit.pagePath.lowercased())
+            }
+        }
+
+        return seenCalendarItems.indices.compactMap { matched[$0] }
     }
 }

@@ -250,13 +250,13 @@ struct WorkspaceSearchView: View {
                 isSearchFieldPresented = true
             }
             if hasActiveSearch {
-                stickyRetention.sync(with: evaluation, key: retentionKey)
+                stickyRetention.sync(with: evaluation, key: retentionKey, index: store.index)
             }
         }
         .onChange(of: retentionKey) { _, nextKey in
             if hasActiveSearch {
                 let nextEval = store.evaluateSavedView(previewView, extraSearchText: query)
-                stickyRetention.sync(with: nextEval, key: nextKey)
+                stickyRetention.sync(with: nextEval, key: nextKey, index: store.index)
             } else {
                 stickyRetention.clear()
             }
@@ -264,7 +264,7 @@ struct WorkspaceSearchView: View {
         .onChange(of: store.revisionTick) { _, _ in
             if hasActiveSearch {
                 let nextEval = store.evaluateSavedView(previewView, extraSearchText: query)
-                stickyRetention.sync(with: nextEval, key: retentionKey)
+                stickyRetention.sync(with: nextEval, key: retentionKey, index: store.index)
             }
         }
         .onDisappear {
@@ -446,7 +446,7 @@ struct WorkspaceSearchView: View {
                                     }
                                 }
                                 Spacer(minLength: 8)
-                                Text("\(group.items.count)")
+                                Text("\(isNonMatching ? 0 : group.items.count)")
                                     .font(.subheadline.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }

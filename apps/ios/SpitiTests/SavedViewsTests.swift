@@ -438,7 +438,7 @@ final class SavedViewsTests: XCTestCase {
 
         var retention = SavedViewStickyRetention()
         let initialEval = store.evaluateSavedView(openTodosView)
-        retention.sync(with: initialEval, key: key)
+        retention.sync(with: initialEval, key: key, index: store.index)
 
         let initialItems = initialEval.todoGroups.flatMap(\.allItems)
         XCTAssertEqual(initialItems.count, 2)
@@ -510,7 +510,7 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertTrue(resolvedAfterAdd.allowedTodoItemIDs.contains(sinkItem.id))
         XCTAssertFalse(resolvedAfterAdd.nonMatchingTodoItemIDs.contains(sinkItem.id))
         XCTAssertTrue(resolvedAfterAdd.nonMatchingTodoItemIDs.contains(milkItem.id))
-        retention.sync(with: afterRemoteAddEval, key: key)
+        retention.sync(with: afterRemoteAddEval, key: key, index: store.index)
 
         // Reopening "Buy milk" returns it to matching (not in nonMatchingTodoItemIDs)
         let refreshedMilk = try XCTUnwrap(store.index.todos.sourceGroups.flatMap(\.allItems).first { $0.id == milkItem.id })
@@ -563,7 +563,7 @@ final class SavedViewsTests: XCTestCase {
         )
 
         var retention = SavedViewStickyRetention()
-        retention.sync(with: store.evaluateSavedView(urgentNotesView), key: key)
+        retention.sync(with: store.evaluateSavedView(urgentNotesView), key: key, index: store.index)
 
         // Remove #urgent from urgent-a.md -> stays visible as non-matching
         store.edit("urgent-a.md", text: "# Urgent A\n\nResolved now\n")
@@ -605,5 +605,154 @@ final class SavedViewsTests: XCTestCase {
         )
         XCTAssertEqual(resolvedAfterDelete.entries.map(\.path), ["urgent-b.md"])
         XCTAssertTrue(resolvedAfterDelete.nonMatchingEntryPaths.isEmpty)
+    }
+
+    func testStickyRetentionSurvivesByteOffsetShiftsAndBlocksHijacking() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("errands.md", text: "# Errands\n\n- [ ] Buy milk\n- [ ] Buy eggs\n")
+
+        let openTodosView = SavedView.defaultHouseholdViews.first { $0.id == SavedView.defaultTodosID }!
+        let key = SavedViewStickyRetention.ResetKey(
+            viewID: openTodosView.id,
+            filter: openTodosView.filter,
+            viewAs: .todos
+        )
+
+        var retention = SavedViewStickyRetention()
+        let initialEval = store.evaluateSavedView(openTodosView)
+        retention.sync(with: initialEval, key: key, index: store.index)
+
+        // Check off "Buy eggs" -> retained non-matching
+        let eggs = try XCTUnwrap(initialEval.todoGroups.flatMap(\.allItems).first { $0.displayText == "Buy eggs" })
+        _ = store.editTodoBranch(eggs, action: .toggle, expectedSource: store.text(for: "errands.md"))
+        retention.sync(with: store.evaluateSavedView(openTodosView), key: key, index: store.index)
+
+        // Rename "Buy milk" above it to a longer string -> shifts "Buy eggs" byte offset!
+        let milk = try XCTUnwrap(store.index.todos.sourceGroups.flatMap(\.allItems).first { $0.displayText == "Buy milk" })
+        _ = store.editTodoBranch(milk, action: .rename("Buy organic oat milk"), expectedSource: store.text(for: "errands.md"))
+        let afterRenameEval = store.evaluateSavedView(openTodosView)
+        let resolvedAfterRename = retention.resolved(against: afterRenameEval, key: key, view: openTodosView, index: store.index)
+        let shiftedEggs = try XCTUnwrap(store.index.todos.sourceGroups.flatMap(\.allItems).first { $0.displayText == "Buy eggs" })
+        XCTAssertNotEqual(shiftedEggs.id, eggs.id)
+        XCTAssertTrue(resolvedAfterRename.nonMatchingTodoItemIDs.contains(shiftedEggs.id))
+        XCTAssertTrue(resolvedAfterRename.allowedTodoItemIDs.contains(shiftedEggs.id))
+
+        // Deleting the only open todo must NOT resurface an already-completed todo that shifts onto its offset
+        store.edit("cleanup.md", text: "# Cleanup\n\n- [ ] Take out trash\n- [x] Already finished last week\n")
+        var deleteRetention = SavedViewStickyRetention()
+        let cleanupEval = store.evaluateSavedView(openTodosView)
+        deleteRetention.sync(with: cleanupEval, key: key, index: store.index)
+        let trash = try XCTUnwrap(store.index.todos.sourceGroups.flatMap(\.allItems).first { $0.displayText == "Take out trash" })
+        _ = store.editTodoBranch(trash, action: .remove, expectedSource: store.text(for: "cleanup.md"))
+        let afterDeleteEval = store.evaluateSavedView(openTodosView)
+        let resolvedAfterDelete = deleteRetention.resolved(against: afterDeleteEval, key: key, view: openTodosView, index: store.index)
+        let oldFinished = try XCTUnwrap(store.index.todos.sourceGroups.flatMap(\.allItems).first { $0.displayText == "Already finished last week" })
+        XCTAssertFalse(resolvedAfterDelete.allowedTodoItemIDs.contains(oldFinished.id))
+        XCTAssertFalse(resolvedAfterDelete.nonMatchingTodoItemIDs.contains(oldFinished.id))
+    }
+
+    func testStickyRetentionPrunesDeletedNotesTracksCalendarKindChangesAndSearchTodoGroups() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+
+        // 1. Deleted note recreated without matching tag must NOT reappear dimmed
+        store.edit("urgent-a.md", text: "# Urgent A\n\nNeeds action #urgent\n")
+        store.edit("urgent-b.md", text: "# Urgent B\n\nAlso #urgent\n")
+        let urgentNotesView = SavedView(
+            id: "urgent-notes",
+            title: "Urgent",
+            filter: FilterGroup(children: [.rule(FilterRule(field: .tags, op: .inList, value: .stringList(["urgent"])))]),
+            viewAs: .notes
+        )
+        let notesKey = SavedViewStickyRetention.ResetKey(viewID: urgentNotesView.id, filter: urgentNotesView.filter, viewAs: .notes)
+        var notesRetention = SavedViewStickyRetention()
+        notesRetention.sync(with: store.evaluateSavedView(urgentNotesView), key: notesKey, index: store.index)
+
+        try store.softDelete("urgent-a.md")
+        notesRetention.sync(with: store.evaluateSavedView(urgentNotesView), key: notesKey, index: store.index)
+        store.edit("urgent-a.md", text: "# Brand New Note\n\nNo tag here\n")
+        let resolvedRecreated = notesRetention.resolved(
+            against: store.evaluateSavedView(urgentNotesView),
+            key: notesKey,
+            view: urgentNotesView,
+            index: store.index
+        )
+        XCTAssertEqual(resolvedRecreated.entries.map(\.path), ["urgent-b.md"])
+        XCTAssertTrue(resolvedRecreated.nonMatchingEntryPaths.isEmpty)
+
+        // 2. Calendar item changing from `due:` to `date:` stays retained and dimmed
+        let todayISO = NoteDocument.formatISODate(Date())
+        store.edit("dentist.md", text: "---\ndue: \(todayISO)\n---\n# Dentist\n")
+        let dueView = SavedView(
+            id: "due-soon",
+            title: "Due Soon",
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .due, op: .equals, value: .date(.preset(.next7Days))))
+            ]),
+            viewAs: .calendar
+        )
+        let calKey = SavedViewStickyRetention.ResetKey(viewID: dueView.id, filter: dueView.filter, viewAs: .calendar)
+        var calRetention = SavedViewStickyRetention()
+        calRetention.sync(with: store.evaluateSavedView(dueView), key: calKey, index: store.index)
+
+        store.edit("dentist.md", text: "---\ndate: \(todayISO)\n---\n# Dentist\n")
+        let resolvedCal = calRetention.resolved(
+            against: store.evaluateSavedView(dueView),
+            key: calKey,
+            view: dueView,
+            index: store.index
+        )
+        XCTAssertEqual(resolvedCal.calendarItems.map(\.pagePath), ["dentist.md"])
+        XCTAssertEqual(resolvedCal.nonMatchingCalendarItemIDs, Set(resolvedCal.calendarItems.map(\.id)))
+
+        // 3. Search todo group excludes non-matching sibling from live count/preview, and open non-matching todo isn't counted as completed
+        store.edit("project.md", text: "# Project\n\n- [ ] Parent task\n  - [ ] Child task #urgent\n- [ ] Second #urgent\n")
+        let urgentTodosView = SavedView(
+            id: "urgent-todos",
+            title: "Urgent Todos",
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .type, op: .equals, value: .string("todo"))),
+                .rule(FilterRule(field: .tags, op: .inList, value: .stringList(["urgent"])))
+            ]),
+            viewAs: .todos
+        )
+        let todoKey = SavedViewStickyRetention.ResetKey(viewID: urgentTodosView.id, filter: urgentTodosView.filter, viewAs: .todos)
+        var todoRetention = SavedViewStickyRetention()
+        todoRetention.sync(with: store.evaluateSavedView(urgentTodosView), key: todoKey, index: store.index)
+
+        // Remove #urgent from Child task (remains unchecked) -> group still has Second #urgent live
+        store.edit("project.md", text: "# Project\n\n- [ ] Parent task\n  - [ ] Child task\n- [ ] Second #urgent\n")
+        let resolvedPartial = todoRetention.resolved(
+            against: store.evaluateSavedView(urgentTodosView),
+            key: todoKey,
+            view: urgentTodosView,
+            index: store.index
+        )
+        XCTAssertEqual(resolvedPartial.todoGroups.first?.items.map(\.displayText), ["Second #urgent"])
+        XCTAssertTrue(resolvedPartial.nonMatchingTodoGroupPaths.isEmpty)
+
+        let partialOutline = store.index.todoOutline(
+            filter: .init(),
+            sort: .mostRecent,
+            allowedItemIDs: resolvedPartial.allowedTodoItemIDs,
+            nonMatchingItemIDs: resolvedPartial.nonMatchingTodoItemIDs
+        )
+        XCTAssertEqual(partialOutline.completedCount, 0)
+
+        // Remove #urgent from Second too -> whole group becomes non-matching (for .list layout dimming!)
+        todoRetention.sync(with: store.evaluateSavedView(urgentTodosView), key: todoKey, index: store.index)
+        store.edit("project.md", text: "# Project\n\n- [ ] Parent task\n  - [ ] Child task\n- [ ] Second\n")
+        let resolvedAllStale = todoRetention.resolved(
+            against: store.evaluateSavedView(urgentTodosView),
+            key: todoKey,
+            view: urgentTodosView,
+            index: store.index
+        )
+        XCTAssertTrue(resolvedAllStale.nonMatchingTodoGroupPaths.contains("project.md"))
     }
 }

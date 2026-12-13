@@ -13,6 +13,7 @@ struct TodosView: View {
     let customTitle: String?
     let allowedItemIDs: Set<String>?
     let nonMatchingItemIDs: Set<String>
+    let nonMatchingGroupPaths: Set<String>
     let includeMatchedCompletedInSections: Bool
     let todoLayout: TodoViewLayout
     let embeddedInSavedView: Bool
@@ -66,6 +67,7 @@ struct TodosView: View {
         customTitle: String? = nil,
         allowedItemIDs: Set<String>? = nil,
         nonMatchingItemIDs: Set<String> = [],
+        nonMatchingGroupPaths: Set<String> = [],
         includeMatchedCompletedInSections: Bool = false,
         initialSortOption: TodoSortOption? = nil,
         todoLayout: TodoViewLayout = .nested,
@@ -85,6 +87,7 @@ struct TodosView: View {
         self.customTitle = customTitle
         self.allowedItemIDs = allowedItemIDs
         self.nonMatchingItemIDs = nonMatchingItemIDs
+        self.nonMatchingGroupPaths = nonMatchingGroupPaths
         self.includeMatchedCompletedInSections = includeMatchedCompletedInSections
         self.todoLayout = todoLayout
         self.embeddedInSavedView = embeddedInSavedView
@@ -238,8 +241,8 @@ struct TodosView: View {
             } else if todoLayout == .list {
                 Section {
                     ForEach(outline.sections) { section in
-                        let isSectionNonMatching = !section.rows.isEmpty
-                            && section.rows.allSatisfy { nonMatchingItemIDs.contains($0.id) }
+                        let isSectionNonMatching = nonMatchingGroupPaths.contains(section.page.pagePath.lowercased())
+                            || (!section.rows.isEmpty && section.rows.allSatisfy { nonMatchingItemIDs.contains($0.id) })
                         Button {
                             onOpenPage(section.page.pagePath)
                         } label: {
