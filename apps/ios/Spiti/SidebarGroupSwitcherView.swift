@@ -20,21 +20,6 @@ struct SidebarGroupSwitcherView: View {
     @State private var isSwitching = false
     @State private var switchErrorMessage: String?
 
-    private var selectedGroupBinding: Binding<WorkspaceLocation?> {
-        Binding(
-            get: { activeGroupLocation },
-            set: { newLocation in
-                guard let newLocation,
-                      newLocation != activeGroupLocation,
-                      !isSwitching,
-                      let entry = joinedGroups.first(where: { $0.location == newLocation }) else {
-                    return
-                }
-                Task { await performSwitch(to: entry) }
-            }
-        )
-    }
-
     var body: some View {
         menuControl
             .buttonStyle(.plain)
@@ -57,10 +42,16 @@ struct SidebarGroupSwitcherView: View {
     private var menuControl: some View {
         Menu {
             if !joinedGroups.isEmpty {
-                Picker("Groups", selection: selectedGroupBinding) {
-                    ForEach(joinedGroups) { entry in
-                        Text(entry.name)
-                            .tag(Optional(entry.location))
+                ForEach(joinedGroups) { entry in
+                    Button {
+                        guard entry.location != activeGroupLocation, !isSwitching else { return }
+                        Task { await performSwitch(to: entry) }
+                    } label: {
+                        if entry.location == activeGroupLocation {
+                            Label(entry.name, systemImage: "checkmark")
+                        } else {
+                            Text(entry.name)
+                        }
                     }
                 }
             } else {

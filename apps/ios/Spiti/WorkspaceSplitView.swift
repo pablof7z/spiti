@@ -330,10 +330,15 @@ struct WorkspaceSplitView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarTitleMenu {
                 if !joinedGroups.isEmpty {
-                    Picker("Groups", selection: toolbarGroupSelectionBinding) {
-                        ForEach(joinedGroups) { entry in
-                            Text(entry.name)
-                                .tag(Optional(entry.location))
+                    ForEach(joinedGroups) { entry in
+                        Button {
+                            toolbarGroupSelectionBinding.wrappedValue = entry.location
+                        } label: {
+                            if entry.location == activeGroupLocation {
+                                Label(entry.name, systemImage: "checkmark")
+                            } else {
+                                Text(entry.name)
+                            }
                         }
                     }
                 } else {
