@@ -108,7 +108,10 @@ struct SavedViewDetailView: View {
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .modifier(SavedViewSearchModifier(query: $inlineSearchQuery))
+            #if targetEnvironment(macCatalyst)
+            .searchable(text: $inlineSearchQuery, placement: .toolbar, prompt: "Search")
+            .searchToolbarBehavior(.minimize)
+            #endif
                 .toolbar {
                     if let onOpenTreeSheet {
                         ToolbarItem(placement: .topBarLeading) {
@@ -406,64 +409,3 @@ struct SavedViewInlineTitleField: View {
             .accessibilityIdentifier("saved-view-title-field")
     }
 }
-
-/// Platform-native search behavior:
-/// - Mac Catalyst: minimized search control in the macOS toolbar.
-/// - iOS: native UIKit stacked pull-down-to-reveal search (hidden at rest, zero bottom floating bar).
-private struct SavedViewSearchModifier: ViewModifier {
-    @Binding var query: String
-
-    func body(content: Content) -> some View {
-        #if targetEnvironment(macCatalyst)
-        content
-            .searchable(text: $query, placement: .toolbar, prompt: "Search")
-            .searchToolbarBehavior(.minimize)
-        #else
-        content
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search")
-            .background(StackedPullDownSearchConfigurator())
-        #endif
-    }
-}
-
-#if !targetEnvironment(macCatalyst)
-private struct StackedPullDownSearchConfigurator: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> ConfiguratorViewController {
-        ConfiguratorViewController()
-    }
-
-    func updateUIViewController(_ uiViewController: ConfiguratorViewController, context: Context) {
-        uiViewController.applyStackedSearchPlacement()
-    }
-
-    final class ConfiguratorViewController: UIViewController {
-        override func didMove(toParent parent: UIViewController?) {
-            super.didMove(toParent: parent)
-            applyStackedSearchPlacement()
-        }
-
-        override func viewWillAppear(_ animated: Bool) {
-            super.viewWillAppear(animated)
-            applyStackedSearchPlacement()
-        }
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            applyStackedSearchPlacement()
-        }
-
-        func applyStackedSearchPlacement() {
-            var cursor = parent
-            while let vc = cursor {
-                let item = vc.navigationItem
-                if item.searchController != nil || vc.navigationController?.topViewController === vc {
-                    item.preferredSearchBarPlacement = .stacked
-                    item.searchBarPlacementAllowsToolbarIntegration = false
-                    item.hidesSearchBarWhenScrolling = true
-                }
-                cursor = vc.parent
-            }
-        }
-    }
-}
-#endif
