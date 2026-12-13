@@ -120,15 +120,11 @@ struct SettingsView: View {
                     }
 
                     NavigationLink(value: SettingsDestination.appearance) {
-                        HStack(spacing: 10) {
-                            SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 24)
+                        Label {
                             Text("Appearance")
                                 .foregroundStyle(.primary)
-                            Spacer(minLength: 8)
-                            Text(store.appFontSetting.displayName)
-                                .font(.subheadline)
-                                .foregroundStyle(HighContrastTint.secondaryText)
-                                .lineLimit(1)
+                        } icon: {
+                            SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 24)
                         }
                     }
                     .accessibilityIdentifier("settings-appearance-row")
@@ -258,10 +254,6 @@ struct SettingsView: View {
                             SettingsIconBadge(systemImage: "textformat.size", color: .purple)
                             Text("Appearance")
                                 .foregroundStyle(.primary)
-                            Spacer(minLength: 8)
-                            Text(store.appFontSetting.displayName)
-                                .foregroundStyle(HighContrastTint.secondaryText)
-                                .lineLimit(1)
                         }
                     }
                     .accessibilityIdentifier("settings-appearance-row")
@@ -971,7 +963,6 @@ struct GroupSettingsView: View {
     var agentStore: AgentStore? = nil
     @State private var draftGroupName: String
     @State private var groupNameError: String?
-    @State private var showingRootAppearance = false
     @FocusState private var isGroupNameFocused: Bool
 
     init(
@@ -1064,19 +1055,22 @@ struct GroupSettingsView: View {
                 }
                 .accessibilityIdentifier("group-members-row")
 
-                Button {
-                    showingRootAppearance = true
+                NavigationLink {
+                    PathAppearanceContentView(
+                        store: store,
+                        sync: sync,
+                        target: SettingsPathTarget(
+                            scopePath: "/",
+                            isDirectory: true,
+                            displayTitle: groupTitle
+                        ),
+                        defaultScope: .everyoneInGroup
+                    )
                 } label: {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 26)
                         Text("Appearance")
                             .foregroundStyle(.primary)
-                        Spacer(minLength: 8)
-                        Text(store.resolvedFont(forScopePath: "/").value.displayName)
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
                     }
                 }
                 .accessibilityIdentifier("group-appearance-row")
@@ -1100,18 +1094,6 @@ struct GroupSettingsView: View {
             if !isGroupNameFocused, let updated {
                 draftGroupName = updated
             }
-        }
-        .sheet(isPresented: $showingRootAppearance) {
-            PathAppearanceSheet(
-                store: store,
-                sync: sync,
-                target: SettingsPathTarget(
-                    scopePath: "/",
-                    isDirectory: true,
-                    displayTitle: groupTitle
-                ),
-                defaultScope: .everyoneInGroup
-            )
         }
     }
 
@@ -1646,19 +1628,10 @@ struct ChooseNotesFolderButton: View {
 struct AppearanceSettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    @State private var searchText = ""
-    @State private var editingPathTarget: SettingsPathTarget?
     @State private var errorMessage: String?
 
     private var currentAppFont: FontSetting {
         store.appFontSetting
-    }
-
-    private var installedFamilies: [String] {
-        let all = AppearanceTypography.installedFontFamilies()
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return all }
-        return all.filter { $0.localizedCaseInsensitiveContains(query) }
     }
 
     private var activePathOverrideScopes: [(scopePath: String, personal: FontSetting?, shared: FontSetting?)] {
@@ -1686,47 +1659,53 @@ struct AppearanceSettingsView: View {
 
     var body: some View {
         List {
-            Section("Preview") {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Heading Preview")
-                        .font(AppearanceTypography.swiftUIFont(for: currentAppFont, textStyle: .title3, weight: .bold))
-                    Text("The quick brown fox jumps over the lazy dog. 0123456789")
-                        .font(AppearanceTypography.swiftUIFont(for: currentAppFont, textStyle: .body))
+            Section {
+                NavigationLink {
+                    FontPickerView(selectedFont: currentAppFont) { font in
+                        errorMessage = nil
+                        do {
+                            try store.setAppFont(font)
+                        } catch {
+                            errorMessage = "Couldn’t save font."
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        Text("Font")
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 8)
+                        Text(currentAppFont.displayName)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                            .lineLimit(1)
+                    }
                 }
-                .padding(.vertical, 4)
+                .accessibilityIdentifier("appearance-font-picker")
             }
-
-            Section("Font Presets") {
-                ForEach(FontSetting.presets, id: \.self) { preset in
-                    fontRow(preset)
-                }
-            }
-            .accessibilityIdentifier("appearance-font-picker")
 
             if !activePathOverrideScopes.isEmpty {
-                Section("Active Path Overrides") {
+                Section("Overrides") {
                     ForEach(activePathOverrideScopes, id: \.scopePath) { entry in
-                        Button {
-                            editingPathTarget = SettingsPathTarget(
-                                scopePath: entry.scopePath,
-                                isDirectory: entry.scopePath == "/" || store.sharedPathSettings.keys.contains {
-                                    LayeredSettingsResolver.normalizePath($0).lowercased() == entry.scopePath.lowercased()
-                                },
-                                displayTitle: entry.scopePath == "/" ? "Group Root (/)" : entry.scopePath
+                        NavigationLink {
+                            PathAppearanceContentView(
+                                store: store,
+                                sync: sync,
+                                target: SettingsPathTarget(
+                                    scopePath: entry.scopePath,
+                                    isDirectory: entry.scopePath == "/" || store.sharedPathSettings.keys.contains {
+                                        LayeredSettingsResolver.normalizePath($0).lowercased() == entry.scopePath.lowercased()
+                                    },
+                                    displayTitle: entry.scopePath == "/" ? (store.groupName ?? "Group") : entry.scopePath
+                                ),
+                                defaultScope: .onlyForMe
                             )
                         } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(entry.scopePath == "/" ? "Group Root (/)" : entry.scopePath)
-                                        .foregroundStyle(.primary)
-                                    Text(overrideSubtitle(personal: entry.personal, shared: entry.shared))
-                                        .font(.caption)
-                                        .foregroundStyle(HighContrastTint.secondaryText)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
+                            HStack(spacing: 12) {
+                                Text(entry.scopePath == "/" ? (store.groupName ?? "Group") : entry.scopePath)
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                Text(overrideSummary(personal: entry.personal, shared: entry.shared))
+                                    .foregroundStyle(HighContrastTint.secondaryText)
+                                    .lineLimit(1)
                             }
                         }
                     }
@@ -1740,46 +1719,63 @@ struct AppearanceSettingsView: View {
                         .foregroundStyle(.red)
                 }
             }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Appearance")
+        .navigationBarTitleDisplayMode(.inline)
+    }
 
-            Section("Installed Fonts") {
+    private func overrideSummary(personal: FontSetting?, shared: FontSetting?) -> String {
+        if let personal { return personal.displayName }
+        if let shared { return shared.displayName }
+        return ""
+    }
+}
+
+struct FontPickerView: View {
+    let selectedFont: FontSetting
+    let onSelect: (FontSetting) -> Void
+    @State private var searchText = ""
+
+    private var installedFamilies: [String] {
+        let all = AppearanceTypography.installedFontFamilies()
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return all }
+        return all.filter { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    private var filteredBuiltIns: [FontSetting] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return FontSetting.presets }
+        return FontSetting.presets.filter { $0.displayName.localizedCaseInsensitiveContains(query) }
+    }
+
+    var body: some View {
+        List {
+            if !filteredBuiltIns.isEmpty {
+                Section {
+                    ForEach(filteredBuiltIns, id: \.self) { font in
+                        fontRow(font)
+                    }
+                }
+            }
+
+            Section {
                 ForEach(installedFamilies, id: \.self) { family in
                     fontRow(.custom(family))
                 }
             }
         }
         .listStyle(.insetGrouped)
-        .searchable(text: $searchText, prompt: "Search fonts (e.g. PT Mono)")
-        .navigationTitle("Appearance")
+        .searchable(text: $searchText, prompt: "Search")
+        .navigationTitle("Font")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: Binding(
-            get: { editingPathTarget.map { IdentifiablePathTarget(target: $0) } },
-            set: { editingPathTarget = $0?.target }
-        )) { wrapped in
-            PathAppearanceSheet(
-                store: store,
-                sync: sync,
-                target: wrapped.target,
-                defaultScope: .onlyForMe
-            )
-        }
-    }
-
-    private func overrideSubtitle(personal: FontSetting?, shared: FontSetting?) -> String {
-        var parts: [String] = []
-        if let personal { parts.append("Only for Me: \(personal.displayName)") }
-        if let shared { parts.append("Shared: \(shared.displayName)") }
-        return parts.joined(separator: " · ")
     }
 
     private func fontRow(_ font: FontSetting) -> some View {
-        let isSelected = (currentAppFont == font)
+        let isSelected = (selectedFont == font)
         return Button {
-            errorMessage = nil
-            do {
-                try store.setAppFont(font)
-            } catch {
-                errorMessage = "Couldn’t save app appearance."
-            }
+            onSelect(font)
         } label: {
             HStack(spacing: 12) {
                 Text(font.displayName)
@@ -1792,12 +1788,9 @@ struct AppearanceSettingsView: View {
                         .foregroundStyle(Color.accentColor)
                 }
             }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityIdentifier("app-font-option-\(font.rawValue)")
     }
-}
-
-private struct IdentifiablePathTarget: Identifiable {
-    let target: SettingsPathTarget
-    var id: String { target.scopePath }
 }
