@@ -47,6 +47,9 @@ struct TodosView: View {
     @FocusState private var quickAddFocusedPath: String?
     @State private var focusedRowID: String?
     @State private var focusedSectionPath: String?
+    @State private var editingRowText = ""
+    @State private var editingRowItem: WorkspaceTodoItem?
+    @FocusState private var focusedTodoFieldID: String?
     @State private var duePickerRowID: String?
     @State private var duePickerDate = Date()
 
@@ -373,6 +376,11 @@ struct TodosView: View {
                 quickAddText = ""
             }
         }
+        .onChange(of: focusedTodoFieldID) { oldValue, newValue in
+            if oldValue != nil && newValue == nil {
+                commitFocusedRowEdit()
+            }
+        }
         .modifier(OptionalTodosSearchModifier(
             isEnabled: !embeddedInSavedView,
             query: $filter.searchQuery,
@@ -542,6 +550,14 @@ struct TodosView: View {
             parts.append(WorkspaceEntryRow.relativeTimestamp(for: group.updatedAt))
         }
         return parts
+    }
+
+    private func commitFocusedRowEdit() {
+        guard let item = editingRowItem else { return }
+        let trimmed = editingRowText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != item.displayText else { return }
+        let source = store.text(for: item.pagePath)
+        _ = store.editTodoBranch(item, action: .rename(trimmed), expectedSource: source)
     }
 
     private func setDueDate(for row: WorkspaceTodoOutline.Row, date: Date?) {
@@ -739,52 +755,81 @@ struct TodosView: View {
                 .accessibilityIdentifier("todo-checkbox-\(item.pagePath)-\(rowID)")
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Button {
-                        if editable && !isRecentlyCompleted {
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82)) {
-                                if focusedRowID == row.id {
-                                    focusedRowID = nil
-                                    focusedSectionPath = nil
-                                } else {
+                    if isFocused && editable {
+                        TextField("To-do", text: $editingRowText)
+                            .font(.body)
+                            .foregroundStyle(item.isChecked ? .secondary : .primary)
+                            .strikethrough(item.isChecked)
+                            .textFieldStyle(.plain)
+                            .focused($focusedTodoFieldID, equals: row.id)
+                            .submitLabel(.done)
+                            .onSubmit {
+                                commitFocusedRowEdit()
+                                focusedTodoFieldID = nil
+                            }
+                            .padding(.top, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("todo-edit-field-\(item.pagePath)-\(rowID)")
+
+                        if let itemDueLabel {
+                            Label(itemDueLabel.text, systemImage: "calendar")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(
+                                    itemDueLabel.isOverdue || itemDueLabel.isToday
+                                        ? HighContrastTint.overdueText
+                                        : .secondary
+                                )
+                                .padding(.top, 1)
+                        }
+                    } else {
+                        Button {
+                            if editable && !isRecentlyCompleted {
+                                commitFocusedRowEdit()
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82)) {
                                     focusedRowID = row.id
                                     focusedSectionPath = section.page.pagePath
+                                    editingRowText = item.displayText
+                                    editingRowItem = item
+                                }
+                                DispatchQueue.main.async {
+                                    focusedTodoFieldID = row.id
+                                }
+                            } else {
+                                openTodoRow(row)
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                todoItemText(for: item)
+                                    .font(.body)
+                                    .foregroundStyle(item.isChecked ? .secondary : .primary)
+                                    .strikethrough(item.isChecked)
+                                    .padding(.top, 10)
+                                if let preview {
+                                    Text(preview)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                if let itemDueLabel {
+                                    Label(itemDueLabel.text, systemImage: "calendar")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(
+                                            itemDueLabel.isOverdue || itemDueLabel.isToday
+                                                ? HighContrastTint.overdueText
+                                                : .secondary
+                                        )
+                                        .padding(.top, 1)
                                 }
                             }
-                        } else {
-                            openTodoRow(row)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            todoItemText(for: item)
-                                .font(.body)
-                                .foregroundStyle(item.isChecked ? .secondary : .primary)
-                                .strikethrough(item.isChecked)
-                                .padding(.top, 10)
-                            if let preview, !isFocused {
-                                Text(preview)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            if let itemDueLabel {
-                                Label(itemDueLabel.text, systemImage: "calendar")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(
-                                        itemDueLabel.isOverdue || itemDueLabel.isToday
-                                            ? HighContrastTint.overdueText
-                                            : .secondary
-                                    )
-                                    .padding(.top, 1)
-                            }
-                        }
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .accessibilityValue(row.parentTitle.map { "Child of \($0)" } ?? "")
+                        .accessibilityHint("Tap to edit or add to \(section.page.title)")
+                        .accessibilityIdentifier("todo-row-\(item.pagePath)-\(rowID)")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityValue(row.parentTitle.map { "Child of \($0)" } ?? "")
-                    .accessibilityHint("Tap to edit due date or add to \(section.page.title)")
-                    .accessibilityIdentifier("todo-row-\(item.pagePath)-\(rowID)")
 
                     if isFocused && editable {
                         HStack(spacing: 10) {
@@ -964,7 +1009,7 @@ struct TodosView: View {
                 sessionCompletedIDs.remove(item.id)
                 showUndoBanner(receipt)
             }
-        case .move:
+        case .move, .rename:
             if store.didFailSave(edit.path) {
                 undoDismissTask?.cancel()
                 undo = nil

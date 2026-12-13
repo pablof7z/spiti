@@ -1248,6 +1248,7 @@ final class WorkspaceStore: ObservableObject {
         case remove
         case move(to: WorkspaceTodoItem)
         case toggle
+        case rename(String)
     }
 
     func editTodoBranch(
@@ -1276,6 +1277,10 @@ final class WorkspaceStore: ObservableObject {
         case .move(let target):
             guard let to = locate(target) else { return nil }
             body = MarkdownBlocks.editChecklistBranch(in: doc.body, blocks: blocks, from: from, to: to)
+        case .rename(let newText):
+            let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            body = MarkdownBlocks.updateBlockText(in: doc.body, block: blocks[from], newDisplayText: trimmed)
         }
         guard let body, body != doc.body else { return nil }
         let updated = doc.replacingBody(with: body)
