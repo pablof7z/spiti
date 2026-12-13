@@ -87,20 +87,44 @@ struct MarkdownReadView: View {
     private func renderBlock(_ block: MarkdownReadBlock) -> AnyView {
         switch block {
         case .heading(_, let level, let inlines):
+            #if targetEnvironment(macCatalyst)
+            return AnyView(
+                MacSelectableLinkTextView(
+                    attributedText: buildNSAttributedString(inlines, baseFont: headingFont(for: level), baseColor: .label, lineSpacing: 0),
+                    onURL: handleMarkdownURL
+                )
+                .padding(.top, level <= 2 ? 6 : 3)
+            )
+            #else
             return AnyView(
                 Text(buildAttributedString(inlines, baseFont: headingFont(for: level), baseColor: .label))
                     .textSelection(.enabled)
                     .padding(.top, level <= 2 ? 6 : 3)
                     .fixedSize(horizontal: false, vertical: true)
             )
+            #endif
 
         case .paragraph(_, let inlines):
+            #if targetEnvironment(macCatalyst)
+            return AnyView(
+                MacSelectableLinkTextView(
+                    attributedText: buildNSAttributedString(
+                        inlines,
+                        baseFont: AppearanceTypography.uiFont(for: fontSetting, textStyle: .body),
+                        baseColor: .label,
+                        lineSpacing: 4
+                    ),
+                    onURL: handleMarkdownURL
+                )
+            )
+            #else
             return AnyView(
                 Text(buildAttributedString(inlines, baseFont: AppearanceTypography.uiFont(for: fontSetting, textStyle: .body), baseColor: .label))
                     .textSelection(.enabled)
                     .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
             )
+            #endif
 
         case .blockquote(_, let children):
             return AnyView(
@@ -266,11 +290,35 @@ struct MarkdownReadView: View {
             .nilIfEmpty
     }
 
+    private func handleMarkdownURL(_ url: URL) {
+        if url.scheme == Self.linkScheme,
+           let target = Self.decodePayload(from: url) {
+            onOpenLink(target)
+            return
+        }
+        if url.scheme == Self.tagScheme,
+           let tag = Self.decodePayload(from: url) {
+            onOpenTag(tag)
+            return
+        }
+        onOpenLink(url.absoluteString)
+    }
+
     private func buildAttributedString(
         _ inlines: [MarkdownReadInline],
         baseFont: UIFont,
         baseColor: UIColor
     ) -> AttributedString {
+        let combined = buildNSAttributedString(inlines, baseFont: baseFont, baseColor: baseColor, lineSpacing: 0)
+        return (try? AttributedString(combined, including: \.uiKit)) ?? AttributedString(combined.string)
+    }
+
+    private func buildNSAttributedString(
+        _ inlines: [MarkdownReadInline],
+        baseFont: UIFont,
+        baseColor: UIColor,
+        lineSpacing: CGFloat
+    ) -> NSAttributedString {
         let combined = NSMutableAttributedString()
         let codeFont = UIFont.monospacedSystemFont(ofSize: max(12, baseFont.pointSize - 1.5), weight: .regular)
         let accentUI = UIColor(accentColor)
@@ -342,7 +390,13 @@ struct MarkdownReadView: View {
             }
         }
 
-        return (try? AttributedString(combined, including: \.uiKit)) ?? AttributedString(combined.string)
+        if lineSpacing > 0, combined.length > 0 {
+            let paragraphStyle = NSMutableParagraphStyle()
+            paragraphStyle.lineSpacing = lineSpacing
+            combined.addAttribute(.paragraphStyle, value: paragraphStyle, range: NSRange(location: 0, length: combined.length))
+        }
+
+        return combined
     }
 
     private func headingFont(for level: Int) -> UIFont {
@@ -479,3 +533,66 @@ private extension UIFont {
         return UIFont(descriptor: desc, size: pointSize)
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// Read-only UITextView for Mac Catalyst Markdown blocks so hovering `.link` runs (links & #tags)
+/// shows the native macOS pointing-hand cursor while preserving text selection on regular text.
+private struct MacSelectableLinkTextView: UIViewRepresentable {
+    let attributedText: NSAttributedString
+    let onURL: (URL) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onURL: onURL)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let tv = UITextView()
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.isScrollEnabled = false
+        tv.backgroundColor = .clear
+        tv.textContainerInset = .zero
+        tv.textContainer.lineFragmentPadding = 0
+        tv.linkTextAttributes = [:]
+        tv.delegate = context.coordinator
+        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tv.attributedText = attributedText
+        return tv
+    }
+
+    func updateUIView(_ tv: UITextView, context: Context) {
+        context.coordinator.onURL = onURL
+        if !tv.attributedText.isEqual(to: attributedText) {
+            tv.attributedText = attributedText
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        let width = proposal.width ?? uiView.bounds.width
+        guard width > 0 else { return nil }
+        let fitted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: ceil(fitted.height))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var onURL: (URL) -> Void
+
+        init(onURL: @escaping (URL) -> Void) {
+            self.onURL = onURL
+        }
+
+        func textView(
+            _ textView: UITextView,
+            primaryActionFor textItem: UITextItem,
+            defaultAction: UIAction
+        ) -> UIAction? {
+            if case .link(let url) = textItem.content {
+                return UIAction { [weak self] _ in
+                    self?.onURL(url)
+                }
+            }
+            return defaultAction
+        }
+    }
+}
+#endif
