@@ -390,6 +390,79 @@ impl GroupMobile {
         group::rename_group(store, self.endpoint_id(), name)
     }
 
+    pub fn remove_member(&self, store: &mut CheckpointStore, person_id: Uuid) -> Result<()> {
+        group::remove_member(store, self.endpoint_id(), person_id)
+    }
+
+    pub fn set_device_metadata(
+        &self,
+        store: &mut CheckpointStore,
+        device_id: Uuid,
+        device_name: &str,
+        device_class: Option<&str>,
+    ) -> Result<bool> {
+        group::register_device_metadata(
+            store,
+            self.endpoint_id(),
+            device_id,
+            device_name,
+            device_class,
+        )
+    }
+
+    pub fn remove_device(
+        &self,
+        store: &mut CheckpointStore,
+        target_device_id: Option<Uuid>,
+        target_endpoint: Option<EndpointId>,
+    ) -> Result<bool> {
+        group::revoke_device_peers(store, self.endpoint_id(), target_device_id, target_endpoint)
+    }
+
+    pub fn enroll_paired(
+        &self,
+        store: &mut CheckpointStore,
+        secret_key_bytes: [u8; 32],
+        people_snapshot: &[u8],
+        device_id: Uuid,
+        device_name: &str,
+        device_class: Option<&str>,
+        local_fixture: bool,
+    ) -> Result<()> {
+        ensure!(
+            !store.contains(PEOPLE_ROOM)?,
+            "this store already belongs to a group"
+        );
+        let key = SecretKey::from_bytes(&secret_key_bytes);
+        let checkpoint = store.load(PEOPLE_ROOM)?;
+        checkpoint.document.import(people_snapshot)?;
+        let roster = People::load(&checkpoint.document)?;
+        ensure!(
+            roster.is_active_peer(&key.public()),
+            "paired device key is not active in group roster"
+        );
+        store.set_setting(ENDPOINT_KEY, &secret_key_bytes)?;
+        if local_fixture {
+            store.set_setting(LOCAL_FIXTURE, b"1")?;
+        }
+        if store.contains(CATALOG_ROOM)? {
+            store.save(PEOPLE_ROOM, &checkpoint)?;
+        } else {
+            let catalog = store.load(CATALOG_ROOM)?;
+            store.save_all(&[(PEOPLE_ROOM, &checkpoint), (CATALOG_ROOM, &catalog)])?;
+        }
+        *self.key.write().expect("endpoint key lock") = key.clone();
+        let _ = group::register_peer_author(store, key.public());
+        let _ = group::register_device_metadata(
+            store,
+            key.public(),
+            device_id,
+            device_name,
+            device_class,
+        );
+        Ok(())
+    }
+
     pub fn set_auto_hide_properties(
         &self,
         store: &mut CheckpointStore,
@@ -656,7 +729,7 @@ async fn catch_up(
         let storage = lock(store)?;
         let people = GroupMobile::people(&storage)?.context("missing people file")?;
         ensure!(
-            people.peers.contains_key(&own) && people.peers.contains_key(&remote),
+            people.is_active_peer(&own) && people.is_active_peer(&remote),
             "peer was removed from the group"
         );
     }
@@ -939,7 +1012,7 @@ fn routes(
     own: EndpointId,
 ) -> Result<(Group, PeerNetwork, Vec<EndpointAddr>)> {
     let people = GroupMobile::people(storage)?.context("this device is unlinked")?;
-    if !people.peers.contains_key(&own) {
+    if !people.is_active_peer(&own) {
         return Err(RoomDeclined(JoinErrorCode::AuthFailed).into());
     }
     let local = storage
@@ -951,7 +1024,7 @@ fn routes(
         .peers
         .keys()
         .copied()
-        .filter(|peer| *peer != own)
+        .filter(|peer| *peer != own && people.is_active_peer(peer))
         .filter_map(|peer| {
             if let Some((id, local)) = local {
                 (id == peer).then(|| EndpointAddr::new(id).with_ip_addr(local))
@@ -1174,8 +1247,8 @@ fn room_permission(
     let storage = lock(store)?;
     let people = GroupMobile::people(&storage)?.context("missing people file")?;
     if people.group.id != group_id
-        || !people.peers.contains_key(&own)
-        || !people.peers.contains_key(&remote)
+        || !people.is_active_peer(&own)
+        || !people.is_active_peer(&remote)
     {
         return Ok(None);
     }
@@ -1311,7 +1384,7 @@ impl RoomStore for SharedRooms<'_> {
             if let Some((invite, contact)) = self.joining {
                 let key = invite.secret();
                 ensure!(
-                    people.peers.contains_key(&key.public()) && people.peers.contains_key(&contact),
+                    people.is_active_peer(&key.public()) && people.is_active_peer(&contact),
                     "invite key or contact is missing from the people file"
                 );
                 let key = key.to_bytes();

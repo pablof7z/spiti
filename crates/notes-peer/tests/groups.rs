@@ -247,3 +247,79 @@ fn legacy_people_file_without_auto_hide_defaults_and_reconciles() -> Result<()> 
     );
     Ok(())
 }
+
+#[test]
+fn remove_member_tombstones_safely_across_concurrent_crdt_edits_and_preserves_history() -> Result<()> {
+    let fixture = tempdir()?;
+    let mut founder_store = CheckpointStore::open(&fixture.path().join("founder.sqlite"))?;
+    let mut casey_store = CheckpointStore::open(&fixture.path().join("casey.sqlite"))?;
+    let founder = SecretKey::generate().public();
+    group::create(&mut founder_store, "Home", founder, "Alex")?;
+    let invite = group::issue(&mut founder_store, founder, Some("Casey"))?;
+    let casey_endpoint = invite.secret().public();
+
+    // Seed Casey's store with the initial PEOPLE_ROOM snapshot and record Casey's peer_id.
+    let initial_snapshot = founder_store
+        .load(PEOPLE_ROOM)?
+        .document
+        .export(loro::ExportMode::Snapshot)?;
+    let casey_checkpoint = casey_store.load(PEOPLE_ROOM)?;
+    casey_checkpoint.document.import(&initial_snapshot)?;
+    casey_store.save(PEOPLE_ROOM, &casey_checkpoint)?;
+    group::register_peer_author(&mut casey_store, casey_endpoint)?;
+    let casey_peer_id = casey_store.author();
+
+    // Sync Casey's registered peer_id back to founder.
+    let casey_update = casey_store
+        .load(PEOPLE_ROOM)?
+        .document
+        .export(loro::ExportMode::Snapshot)?;
+    let founder_cp = founder_store.load(PEOPLE_ROOM)?;
+    founder_cp.document.import(&casey_update)?;
+    founder_store.save(PEOPLE_ROOM, &founder_cp)?;
+
+    let people_before = People::load(&founder_store.load(PEOPLE_ROOM)?.document)?;
+    let founder_person_id = people_before.peers[&founder].person.unwrap();
+    let casey_person_id = people_before.peers[&casey_endpoint].person.unwrap();
+
+    // Self-removal is rejected.
+    assert!(group::remove_member(&mut founder_store, founder, founder_person_id).is_err());
+
+    // Founder removes Casey while Casey concurrently renames and registers a fork author offline.
+    group::remove_member(&mut founder_store, founder, casey_person_id)?;
+    // Idempotent second call succeeds.
+    group::remove_member(&mut founder_store, founder, casey_person_id)?;
+
+    group::rename_person(&mut casey_store, casey_endpoint, "Casey Renamed")?;
+    group::register_fork_author(&mut casey_store, 9999)?;
+
+    // Merge both directions: must never fail People::load ("unknown person") and must never resurrect Casey.
+    let founder_bytes = founder_store
+        .load(PEOPLE_ROOM)?
+        .document
+        .export(loro::ExportMode::Snapshot)?;
+    let casey_bytes = casey_store
+        .load(PEOPLE_ROOM)?
+        .document
+        .export(loro::ExportMode::Snapshot)?;
+
+    let merged_cp = founder_store.load(PEOPLE_ROOM)?;
+    merged_cp.document.import(&casey_bytes)?;
+    founder_store.save(PEOPLE_ROOM, &merged_cp)?;
+
+    let merged_casey_cp = casey_store.load(PEOPLE_ROOM)?;
+    merged_casey_cp.document.import(&founder_bytes)?;
+    casey_store.save(PEOPLE_ROOM, &merged_casey_cp)?;
+
+    let merged = People::load(&founder_store.load(PEOPLE_ROOM)?.document)?;
+    assert!(!merged.is_active_person(&casey_person_id));
+    assert!(!merged.is_active_peer(&casey_endpoint));
+    assert!(merged.is_active_person(&founder_person_id));
+    assert!(merged.is_active_peer(&founder));
+    // Historical attribution stays intact.
+    assert!(matches!(
+        merged.author_for_peer_id(casey_peer_id),
+        Some(notes_peer::group::PeerAuthor::Person(p)) if p.id == casey_person_id
+    ));
+    Ok(())
+}

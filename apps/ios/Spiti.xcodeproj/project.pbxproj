@@ -48,6 +48,7 @@
 		4B605C4FD2A9BD060E5EB316 /* CollaboratorColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 385973C08D55914AA251C8E6 /* CollaboratorColor.swift */; };
 		4E997974C67D50E8875905B3 /* SeenChangeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61674132C0DF568548615582 /* SeenChangeStore.swift */; };
 		5008E2C9CCCDB1F501752DEC /* QuickOpenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5A450E7E504322D6AC09794 /* QuickOpenView.swift */; };
+		5141C2A018F873B13C70F999 /* DevicesSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40E5595DE6FDFBD886D0E397 /* DevicesSettingsView.swift */; };
 		51BEC22B4D5457771EBD6EC2 /* TodosView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 022376FAE878675FF58D22F6 /* TodosView.swift */; };
 		5955698BB88BA32C3A13C512 /* BlockWorkspaceWorkflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22F03BFB37AF1C4C121B51A1 /* BlockWorkspaceWorkflowTests.swift */; };
 		5DCD8375DB3FF61DC11542D5 /* WorkspaceIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9F453ECD391C84EC80881D8 /* WorkspaceIndex.swift */; };
@@ -80,9 +81,12 @@
 		9CEF89AFDE3F1A6D40C01E3B /* NotesPeerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00242382F0F1694981396D8E /* NotesPeerTests.swift */; };
 		9D988B871392537623A60245 /* SegmentedDocumentCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD04EC852E2AD01648D2F9E6 /* SegmentedDocumentCodec.swift */; };
 		A3680B09C42F0CBBC258F903 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD91540E3B6EA5D1324A95F4 /* SearchView.swift */; };
+		A3BA371A6B42289291733E99 /* DevicePairingCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51C618B9D440AE09E9FC789D /* DevicePairingCoordinator.swift */; };
 		A8F737CD1DA3B89FD4805653 /* SettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1883C918C7864CFE26CBF6DD /* SettingsTests.swift */; };
+		AD0DFEFFDDEDA739B5D89E5A /* MultiDeviceIdentityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F637B57BE5F021E564D161C1 /* MultiDeviceIdentityTests.swift */; };
 		B39322DA59D84A88E574B2F8 /* SeenChangeStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD4626F39F41C853C8581CE2 /* SeenChangeStoreTests.swift */; };
 		BA3CC5E2522DC46BC0D91818 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8953E93F352F79B912676F21 /* OnboardingView.swift */; };
+		BA9F28985FBF0D2993B467FC /* DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45AABE7F32899AAFFDD41DE1 /* DeviceIdentity.swift */; };
 		BB70EDC5DC9AE27A7B6CCC34 /* AgentClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 678A4E797E2E97E6114E5A8A /* AgentClientTests.swift */; };
 		C0A95B61CE27CE72BDA8F936 /* AgentStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96C69C978B4D04AABE8BF25F /* AgentStore.swift */; };
 		C2DF388D9E054DF1C6D87194 /* HouseholdRoster.swift in Sources */ = {isa = PBXBuildFile; fileRef = 640C8C25CFDD76083E14B66F /* HouseholdRoster.swift */; };
@@ -151,8 +155,11 @@
 		341515A2F1CC8E7BF4F77931 /* SpitiCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiCommands.swift; sourceTree = "<group>"; };
 		385973C08D55914AA251C8E6 /* CollaboratorColor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollaboratorColor.swift; sourceTree = "<group>"; };
 		393CB90BB7D5F0AB6999B04D /* SpitiApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiApp.swift; sourceTree = "<group>"; };
+		40E5595DE6FDFBD886D0E397 /* DevicesSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicesSettingsView.swift; sourceTree = "<group>"; };
 		44D78E76538B92FAE2466198 /* NoteSummaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteSummaryTests.swift; sourceTree = "<group>"; };
+		45AABE7F32899AAFFDD41DE1 /* DeviceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceIdentity.swift; sourceTree = "<group>"; };
 		4D03DC1DE41B7B18EC75A214 /* WorkspaceSplitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSplitView.swift; sourceTree = "<group>"; };
+		51C618B9D440AE09E9FC789D /* DevicePairingCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicePairingCoordinator.swift; sourceTree = "<group>"; };
 		56CC53478F2F1496FC599709 /* NoteChangesWorkflowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteChangesWorkflowTests.swift; sourceTree = "<group>"; };
 		57FB9560DF8E63813C10B735 /* WorkspaceSidebarDrawerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSidebarDrawerView.swift; sourceTree = "<group>"; };
 		5B45E791E3FD1BF207DEFA24 /* SegmentedChecklistSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedChecklistSection.swift; sourceTree = "<group>"; };
@@ -215,6 +222,7 @@
 		EEB064282B427E1666C119F1 /* SegmentedAutocompletePopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedAutocompletePopover.swift; sourceTree = "<group>"; };
 		EF58304AC01A4DBCB1DC9DC6 /* MarkdownReadParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownReadParserTests.swift; sourceTree = "<group>"; };
 		F5A450E7E504322D6AC09794 /* QuickOpenView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickOpenView.swift; sourceTree = "<group>"; };
+		F637B57BE5F021E564D161C1 /* MultiDeviceIdentityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultiDeviceIdentityTests.swift; sourceTree = "<group>"; };
 		FB4724FEE78E22030243E13F /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		FBC3E3CC8981A1040FA60017 /* InviteViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InviteViews.swift; sourceTree = "<group>"; };
 		FCF4E9B5F90C7652EEC07BBF /* WorkspaceFilterModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceFilterModel.swift; sourceTree = "<group>"; };
@@ -258,7 +266,10 @@
 				385973C08D55914AA251C8E6 /* CollaboratorColor.swift */,
 				7EB15F8CA0BAC9EEA187EDAC /* ContactImporter.swift */,
 				CAD5EE10D4520A8439CBEF13 /* ContactsView.swift */,
+				45AABE7F32899AAFFDD41DE1 /* DeviceIdentity.swift */,
+				51C618B9D440AE09E9FC789D /* DevicePairingCoordinator.swift */,
 				5D25F38044C8F1E2198A58DB /* DevicePlatform.swift */,
+				40E5595DE6FDFBD886D0E397 /* DevicesSettingsView.swift */,
 				A10551B1E05488029166EE94 /* GroupRegistry.swift */,
 				24016E22F042F830E483FD7C /* HashtagColor.swift */,
 				640C8C25CFDD76083E14B66F /* HouseholdRoster.swift */,
@@ -323,6 +334,7 @@
 				27B0DBCC66A6E6FBF1951E46 /* InviteTests.swift */,
 				BCC0B3FF0FA7EE9F7871C0D1 /* MarkdownBlocksTests.swift */,
 				EF58304AC01A4DBCB1DC9DC6 /* MarkdownReadParserTests.swift */,
+				F637B57BE5F021E564D161C1 /* MultiDeviceIdentityTests.swift */,
 				6127DC774F7CDCEAF80E9102 /* MultiHouseholdTests.swift */,
 				BFE7DBE66D5A50A3883B0A73 /* NoteChangesTests.swift */,
 				E69D20F2138994A9B2CEC1E6 /* NoteDocumentTests.swift */,
@@ -518,6 +530,7 @@
 				3C4E44FD40272ADFAB0CD22B /* InviteTests.swift in Sources */,
 				83966468500F1C59C17E7AEE /* MarkdownBlocksTests.swift in Sources */,
 				0696ED627FF32F0909E5B25C /* MarkdownReadParserTests.swift in Sources */,
+				AD0DFEFFDDEDA739B5D89E5A /* MultiDeviceIdentityTests.swift in Sources */,
 				4A421337328FCD6997F38B31 /* MultiHouseholdTests.swift in Sources */,
 				E4D61551565920EED999E42D /* NoteChangesTests.swift in Sources */,
 				5FD539A9CED4879EC119AAB1 /* NoteDocumentTests.swift in Sources */,
@@ -564,7 +577,10 @@
 				4B605C4FD2A9BD060E5EB316 /* CollaboratorColor.swift in Sources */,
 				E45A73BA3272DEC020D4FF10 /* ContactImporter.swift in Sources */,
 				E69B25955A2FABDBECC81F72 /* ContactsView.swift in Sources */,
+				BA9F28985FBF0D2993B467FC /* DeviceIdentity.swift in Sources */,
+				A3BA371A6B42289291733E99 /* DevicePairingCoordinator.swift in Sources */,
 				8E08D467BEAD9ABDAA202B08 /* DevicePlatform.swift in Sources */,
+				5141C2A018F873B13C70F999 /* DevicesSettingsView.swift in Sources */,
 				45659B1FC2F68065D5781618 /* GroupRegistry.swift in Sources */,
 				367D3E0D53A2FE999D9CF476 /* HashtagColor.swift in Sources */,
 				C2DF388D9E054DF1C6D87194 /* HouseholdRoster.swift in Sources */,

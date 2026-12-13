@@ -147,6 +147,39 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(reloaded.groupID, originalID)
     }
 
+    func testAvatarInitialsStripsPunctuation() {
+        XCTAssertEqual(AvatarInitials.from("Pablo (Mac)"), "PM")
+        XCTAssertEqual(AvatarInitials.from("Pablo"), "P")
+        XCTAssertEqual(AvatarInitials.from("  (Alex)  (iPhone) "), "AI")
+        XCTAssertEqual(AvatarInitials.from("..."), "?")
+        XCTAssertEqual(AvatarInitials.from(""), "?")
+    }
+
+    func testRemoveMemberRevokesTargetAndPreservesFormerMemberRecord() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: true)
+        try sync.createGroup(name: "Household", displayName: "Alex")
+        _ = try sync.issueInvite(name: "Casey")
+
+        let initialRoster = try XCTUnwrap(store.roster)
+        XCTAssertEqual(initialRoster.choices.count, 2)
+        let selfMember = try XCTUnwrap(initialRoster.currentMember)
+        let casey = try XCTUnwrap(initialRoster.choices.first { $0.name == "Casey" })
+
+        // Self-removal must fail.
+        XCTAssertThrowsError(try sync.removeMember(personID: selfMember.id.uuidString))
+
+        // Removing Casey removes them from active choices while keeping historical record inactive.
+        try sync.removeMember(personID: casey.id.uuidString)
+        let updatedRoster = try XCTUnwrap(store.roster)
+        XCTAssertEqual(updatedRoster.choices.map(\.name), ["Alex"])
+        let formerCasey = try XCTUnwrap(updatedRoster.members.first { $0.id == casey.id })
+        XCTAssertFalse(formerCasey.active)
+    }
+
     private func makeRectImage(size: CGSize, color: UIColor) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

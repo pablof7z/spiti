@@ -72,6 +72,9 @@ impl FolderWorkspace {
             return Ok(None);
         }
         let roster = People::load(&store.load(PEOPLE_ROOM)?.document)?;
+        if !roster.is_active_peer(&parsed) {
+            return Ok(None);
+        }
         let Some(peer) = roster.peers.get(&parsed) else {
             return Ok(None);
         };

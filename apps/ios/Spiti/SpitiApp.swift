@@ -188,11 +188,15 @@ private final class SimulatedWorkspaceSaveFault {
 @main
 struct SpitiApp: App {
     @Environment(\.scenePhase) private var phase
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
     @State private var loadState: AppLoadState = .loading
     @State private var incomingURL: URL?
     @State private var folderError: String?
     @State private var groupRegistry = GroupRegistry()
     @State private var activeLocation: WorkspaceLocation = .legacyRoot
+    @State private var showingSettings = false
+    @StateObject private var agentStore = AgentStore()
     private let legacyBookmarkKey = "notes-folder-bookmark"
 
     private func bookmarkKey(for location: WorkspaceLocation) -> String {
@@ -302,7 +306,88 @@ struct SpitiApp: App {
             }
         }
         .commands {
-            SpitiCommands()
+            SpitiCommands(
+                openSettings: canOpenSettings ? { openSettings() } : nil,
+                createNewNote: canOpenSettings ? {
+                    NotificationCenter.default.post(name: .spitiCreateNewNote, object: nil)
+                } : nil
+            )
+        }
+
+        #if targetEnvironment(macCatalyst)
+        WindowGroup("Settings", id: "settings") {
+            settingsWindowContent
+                .frame(minWidth: 660, minHeight: 460)
+        }
+        .defaultSize(width: 720, height: 520)
+        #endif
+    }
+
+    private func needsOnboarding(_ sync: WorkspaceSyncCoordinator) -> Bool {
+        sync.sharingEnabled && !sync.isLinked && sync.store.folder == nil
+    }
+
+    private var canOpenSettings: Bool {
+        if case .ready(let sync) = loadState {
+            return !needsOnboarding(sync)
+        }
+        return false
+    }
+
+    private func openSettings() {
+        guard canOpenSettings else { return }
+        #if targetEnvironment(macCatalyst)
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            if windowScene.session.userInfo?["com.apple.SwiftUI.sceneID"] as? String == "settings" {
+                UIApplication.shared.requestSceneSessionActivation(
+                    windowScene.session,
+                    userActivity: nil,
+                    options: nil,
+                    errorHandler: nil
+                )
+                return
+            }
+        }
+        openWindow(id: "settings")
+        #else
+        showingSettings = true
+        #endif
+    }
+
+    private func closeSettings() {
+        #if targetEnvironment(macCatalyst)
+        dismissWindow(id: "settings")
+        #else
+        showingSettings = false
+        #endif
+    }
+
+    private var pairingCoordinator: DevicePairingCoordinator {
+        DevicePairingCoordinator(storageDirectory: storageDirectory)
+    }
+
+    @ViewBuilder
+    private var settingsWindowContent: some View {
+        if case .ready(let sync) = loadState, !needsOnboarding(sync) {
+            SettingsView(
+                store: sync.store,
+                sync: sync,
+                agentStore: agentStore,
+                joinedGroups: groupRegistry.sortedGroups,
+                activeGroupLocation: activeLocation,
+                changeFolder: changeFolder,
+                switchGroup: switchGroup(to:),
+                createGroup: { name, displayName in
+                    try createGroup(name: name, displayName: displayName)
+                },
+                joinGroup: { invite in try await join(invite, from: sync) },
+                leaveGroup: { entry in try await leaveGroup(entry, current: sync) },
+                pairingCoordinator: pairingCoordinator,
+                acceptPairingLink: { link in try await acceptPairing(link, from: sync) }
+            )
+        } else {
+            ContentUnavailableView("No Active Group", systemImage: "house")
         }
     }
 
@@ -310,6 +395,9 @@ struct SpitiApp: App {
     private func configureMacWindow() {
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
+            if windowScene.session.userInfo?["com.apple.SwiftUI.sceneID"] as? String == "settings" {
+                continue
+            }
             windowScene.titlebar?.titleVisibility = .hidden
             windowScene.sizeRestrictions?.minimumSize = CGSize(width: 640, height: 480)
             windowScene.sizeRestrictions?.maximumSize = CGSize(
@@ -328,22 +416,40 @@ struct SpitiApp: App {
             ProgressView("Opening notes…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .ready(let sync):
-            let fallbackName = groupRegistry.fallbackEntry(excluding: activeLocation)?.name
             SpitiRoot(
                 sync: sync,
+                agentStore: agentStore,
                 incomingURL: $incomingURL,
                 joinedGroups: groupRegistry.sortedGroups,
                 activeGroupLocation: activeLocation,
-                fallbackGroupName: fallbackName,
                 changeFolder: changeFolder,
                 switchGroup: switchGroup(to:),
                 join: { invite in try await join(invite, from: sync) },
+                pair: { link in try await acceptPairing(link, from: sync) },
                 create: { name, displayName in
                     try createGroup(name: name, displayName: displayName)
                 },
-                unlink: { try await unlink(sync) }
+                openSettings: openSettings
             )
             .id(ObjectIdentifier(sync))
+            .sheet(isPresented: $showingSettings) {
+                SettingsView(
+                    store: sync.store,
+                    sync: sync,
+                    agentStore: agentStore,
+                    joinedGroups: groupRegistry.sortedGroups,
+                    activeGroupLocation: activeLocation,
+                    changeFolder: changeFolder,
+                    switchGroup: switchGroup(to:),
+                    createGroup: { name, displayName in
+                        try createGroup(name: name, displayName: displayName)
+                    },
+                    joinGroup: { invite in try await join(invite, from: sync) },
+                    leaveGroup: { entry in try await leaveGroup(entry, current: sync) },
+                    pairingCoordinator: pairingCoordinator,
+                    acceptPairingLink: { link in try await acceptPairing(link, from: sync) }
+                )
+            }
         case .failed:
             let hasFolder = bookmarkData(for: activeLocation) != nil
             ContentUnavailableView {
@@ -1139,8 +1245,113 @@ struct SpitiApp: App {
             )
         }
         #endif
+        coordinator.stampDeviceMetadata(pairingCoordinator.localIdentity)
         loadState = .ready(coordinator)
         coordinator.setActive(phase == .active)
+    }
+
+    private func acceptPairing(
+        _ link: DevicePairingLink,
+        from current: WorkspaceSyncCoordinator
+    ) async throws -> Int {
+        if current.store.hasUnsavedDrafts {
+            throw GroupSwitchError.unsavedDraft
+        }
+        let localFixture: Bool = {
+            #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+            return ProcessInfo.processInfo.environment["SPITI_PEER_REVIEW"] == "1"
+            #else
+            return false
+            #endif
+        }()
+        let coordinatorHelper = pairingCoordinator
+        let existingIDs = groupRegistry.groups.map(\.groupID)
+        let transfer = try await coordinatorHelper.pairWithHost(
+            link: link,
+            existingGroupIDs: existingIDs,
+            localFixture: localFixture
+        )
+        guard !transfer.groups.isEmpty else {
+            return 0
+        }
+
+        var stagedDirectories: [URL] = []
+        struct StagedGroup {
+            let location: WorkspaceLocation
+            let store: WorkspaceStore
+            let coordinator: WorkspaceSyncCoordinator
+            let groupID: UUID
+            let groupName: String
+            let isActive: Bool
+        }
+        var staged: [StagedGroup] = []
+
+        do {
+            let identity = coordinatorHelper.localIdentity
+            for bundle in transfer.groups {
+                guard let groupID = UUID(uuidString: bundle.groupId) else {
+                    throw WorkspaceError.InvalidInvite
+                }
+                let location = WorkspaceLocation.workspace(UUID())
+                let directory = location.directory(in: storageDirectory)
+                stagedDirectories.append(directory)
+                let store = try WorkspaceStore(
+                    rootDirectory: directory,
+                    cacheNamespace: location.storageIdentifier,
+                    profileStore: profileStore
+                )
+                try store.notes.enrollPaired(
+                    secretKey: bundle.secretKey,
+                    peopleSnapshot: bundle.peopleSnapshot,
+                    deviceId: identity.deviceID.uuidString.lowercased(),
+                    deviceName: identity.deviceName,
+                    deviceClass: identity.deviceClass,
+                    localFixture: localFixture
+                )
+                try store.reload()
+                let coord = makeCoordinator(store: store, location: location)
+                staged.append(StagedGroup(
+                    location: location,
+                    store: store,
+                    coordinator: coord,
+                    groupID: groupID,
+                    groupName: store.groupName ?? bundle.groupName,
+                    isActive: bundle.isActive
+                ))
+            }
+
+            let trimmedName = transfer.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedName.isEmpty {
+                try? profileStore.saveDisplayName(trimmedName)
+            }
+            if let avatar = transfer.avatar {
+                try? profileStore.saveAvatarData(avatar)
+            }
+
+            var nextRegistry = groupRegistry
+            for item in staged {
+                nextRegistry.upsert(
+                    location: item.location,
+                    groupID: item.groupID,
+                    name: item.groupName,
+                    memberCount: item.store.roster?.choices.count ?? 1,
+                    activatedAt: Date()
+                )
+            }
+            try persistRegistry(nextRegistry)
+
+            if let target = staged.first(where: \.isActive) ?? staged.first {
+                await current.stopSharing()
+                attachMetadataObserver(to: target.store, location: target.location)
+                try activeWorkspace(target.coordinator, location: target.location)
+            }
+            return staged.count
+        } catch {
+            for dir in stagedDirectories {
+                try? FileManager.default.removeItem(at: dir)
+            }
+            throw error
+        }
     }
 
     private func switchGroup(to entry: JoinedGroupEntry) async throws {
@@ -1276,6 +1487,28 @@ struct SpitiApp: App {
             current.setActive(phase == .active)
             throw error
         }
+    }
+
+    private func cleanupRemovedGroup(groupID: UUID) {
+        // Extension hook for per-group local cleanup (e.g. Spec 031 personal path overrides).
+        _ = groupID
+    }
+
+    private func leaveGroup(_ entry: JoinedGroupEntry, current: WorkspaceSyncCoordinator) async throws {
+        if entry.location == activeLocation {
+            let hadFallback = groupRegistry.fallbackEntry(excluding: activeLocation) != nil
+            try await unlink(current)
+            cleanupRemovedGroup(groupID: entry.groupID)
+            if !hadFallback {
+                closeSettings()
+            }
+            return
+        }
+        var nextRegistry = groupRegistry
+        nextRegistry.remove(location: entry.location)
+        try persistRegistry(nextRegistry)
+        setBookmark(nil, for: entry.location)
+        cleanupRemovedGroup(groupID: entry.groupID)
     }
 
     private func unlink(_ current: WorkspaceSyncCoordinator) async throws {
@@ -1473,20 +1706,20 @@ struct SpitiApp: App {
 
 private struct SpitiRoot: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    @ObservedObject var agentStore: AgentStore
     @Binding var incomingURL: URL?
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
-    let fallbackGroupName: String?
     let changeFolder: (URL?) throws -> Void
     let switchGroup: (JoinedGroupEntry) async throws -> Void
     let join: (NotesInvite) async throws -> Void
+    let pair: (DevicePairingLink) async throws -> Int
     let create: (String, String) throws -> Void
-    let unlink: () async throws -> Void
+    let openSettings: () -> Void
     @State private var joining = false
     @State private var message: String?
     @State private var pendingExternalJoin: (invite: NotesInvite, groupName: String)?
     @State private var pendingExternalSwitch: JoinedGroupEntry?
-    @StateObject private var agentStore = AgentStore()
 
     private var needsOnboarding: Bool {
         sync.sharingEnabled && !sync.isLinked && sync.store.folder == nil
@@ -1528,14 +1761,7 @@ private struct SpitiRoot: View {
                     store: sync.store,
                     sync: sync,
                     agentStore: agentStore,
-                    joinedGroups: joinedGroups,
-                    activeGroupLocation: activeGroupLocation,
-                    fallbackGroupName: fallbackGroupName,
-                    changeFolder: changeFolder,
-                    switchGroup: switchGroup,
-                    createGroup: create,
-                    joinGroup: join,
-                    unlink: unlink
+                    openSettings: openSettings
                 )
             }
         }
@@ -1611,6 +1837,10 @@ private struct SpitiRoot: View {
 
     private func handleExternalInviteURL(_ url: URL) {
         guard !joining else { return }
+        if sync.sharingEnabled, let pairingLink = DevicePairingLink(url: url) {
+            performPair(pairingLink)
+            return
+        }
         guard sync.sharingEnabled, let invite = NotesInvite(url: url) else {
             message = "This code or link isn’t a Spiti+ invite."
             return
@@ -1636,12 +1866,34 @@ private struct SpitiRoot: View {
     @discardableResult
     private func accept(_ url: URL) -> Bool {
         guard !joining else { return false }
+        if sync.sharingEnabled, let pairingLink = DevicePairingLink(url: url) {
+            performPair(pairingLink)
+            return true
+        }
         guard sync.sharingEnabled, let invite = NotesInvite(url: url) else {
             message = "This code or link isn’t a Spiti+ invite."
             return false
         }
         performJoin(invite)
         return true
+    }
+
+    private func performPair(_ link: DevicePairingLink) {
+        guard !joining else { return }
+        joining = true
+        Task {
+            defer { joining = false }
+            do {
+                let added = try await pair(link)
+                if added == 0 {
+                    message = "This device is already linked to all of those groups."
+                }
+            } catch let switchError as GroupSwitchError {
+                message = switchError.errorDescription
+            } catch {
+                message = "Couldn’t link with that device. Keep Add a Device open on your other device and try again."
+            }
+        }
     }
 
     private func performJoin(_ invite: NotesInvite) {

@@ -331,9 +331,7 @@ struct ContactAvatarBadge: View {
     let size: CGFloat
 
     private var initials: String {
-        let words = name.split(whereSeparator: \.isWhitespace).prefix(2)
-        let chars = words.compactMap(\.first).map { String($0).uppercased() }.joined()
-        return chars.isEmpty ? "?" : chars
+        AvatarInitials.from(name)
     }
 
     var body: some View {

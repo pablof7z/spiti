@@ -4,25 +4,52 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum AvatarInitials {
+    static func from(_ name: String) -> String {
+        let tokens = name
+            .split(whereSeparator: \.isWhitespace)
+            .map { token in
+                String(token.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
+            }
+            .filter { !$0.isEmpty }
+        guard let first = tokens.first?.first else { return "?" }
+        if tokens.count >= 2, let last = tokens.last?.first {
+            return String([first, last]).uppercased()
+        }
+        return String(first).uppercased()
+    }
+}
+
+enum SettingsDestination: Hashable {
+    case profile
+    case groups
+    case devices
+    case storage // Mac Catalyst only
+    // Reserved sibling cases for concurrent specs:
+    // case appearance  // Spec 031-layered-appearance-settings
+}
+
 struct SettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     var agentStore: AgentStore? = nil
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation?
-    let fallbackGroupName: String?
     let changeFolder: (URL?) throws -> Void
     let switchGroup: (JoinedGroupEntry) async throws -> Void
     let createGroup: (String, String) throws -> Void
     let joinGroup: (NotesInvite) async throws -> Void
-    let unlink: () async throws -> Void
+    let leaveGroup: (JoinedGroupEntry) async throws -> Void
+    let pairingCoordinator: DevicePairingCoordinator
+    let acceptPairingLink: (DevicePairingLink) async throws -> Int
+
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dismiss) private var dismiss
-    @State private var folderError: String?
-    @State private var showingCreateGroup = false
-    @State private var showingJoinGroup = false
-    @State private var joiningGroup = false
-    @State private var switchingLocation: WorkspaceLocation?
-    @State private var groupActionError: String?
+    @State private var selection: SettingsDestination? = .groups
+
+    private var usesSplitLayout: Bool {
+        DevicePlatform.isMac || horizontalSizeClass == .regular
+    }
 
     private var effectiveDisplayName: String {
         let local = store.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -31,19 +58,275 @@ struct SettingsView: View {
         return rosterName.isEmpty ? "Set Your Name" : rosterName
     }
 
+    private var activeGroupName: String {
+        if let name = store.groupName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        if let active = joinedGroups.first(where: { $0.location == activeGroupLocation }) {
+            return active.name
+        }
+        return "Group"
+    }
+
+    var body: some View {
+        if usesSplitLayout {
+            splitBody
+        } else {
+            compactBody
+        }
+    }
+
+    // MARK: - Mac & iPad Split (System Settings Style)
+
+    private var splitBody: some View {
+        NavigationSplitView {
+            List(selection: $selection) {
+                Section {
+                    NavigationLink(value: SettingsDestination.profile) {
+                        HStack(spacing: 10) {
+                            MemberAvatarView(
+                                name: effectiveDisplayName,
+                                avatarData: store.avatarData,
+                                size: 38
+                            )
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(effectiveDisplayName)
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text("Name & Avatar")
+                                    .font(.caption)
+                                    .foregroundStyle(HighContrastTint.secondaryText)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                    }
+                    .accessibilityIdentifier("settings-profile-row")
+                }
+
+                Section {
+                    if sync.sharingEnabled {
+                        NavigationLink(value: SettingsDestination.groups) {
+                            HStack(spacing: 10) {
+                                SettingsIconBadge(systemImage: "house.fill", color: .blue, size: 24)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Groups")
+                                        .foregroundStyle(.primary)
+                                    Text(activeGroupName)
+                                        .font(.caption)
+                                        .foregroundStyle(HighContrastTint.secondaryText)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(.vertical, 1)
+                        }
+                        .accessibilityIdentifier("settings-groups-row")
+
+                        NavigationLink(value: SettingsDestination.devices) {
+                            Label {
+                                Text("Devices")
+                                    .foregroundStyle(.primary)
+                            } icon: {
+                                SettingsIconBadge(systemImage: "laptopcomputer.and.iphone", color: .teal, size: 24)
+                            }
+                        }
+                        .accessibilityIdentifier("settings-devices-row")
+                    }
+
+                    if DevicePlatform.isMac {
+                        NavigationLink(value: SettingsDestination.storage) {
+                            Label {
+                                Text("Storage")
+                                    .foregroundStyle(.primary)
+                            } icon: {
+                                SettingsIconBadge(systemImage: "folder.fill", color: .orange, size: 24)
+                            }
+                        }
+                        .accessibilityIdentifier("settings-storage-row")
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 280)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+        } detail: {
+            NavigationStack {
+                detailContent(for: selection ?? .groups)
+                    .toolbar {
+                        if !DevicePlatform.isMac {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button {
+                                    dismiss()
+                                } label: {
+                                    Image(systemName: "xmark")
+                                }
+                                .accessibilityLabel("Close")
+                                .accessibilityIdentifier("settings-done-button")
+                            }
+                        }
+                    }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func detailContent(for destination: SettingsDestination) -> some View {
+        switch destination {
+        case .profile:
+            ProfileSettingsView(store: store, sync: sync)
+        case .groups:
+            GroupsListView(
+                store: store,
+                sync: sync,
+                agentStore: agentStore,
+                joinedGroups: joinedGroups,
+                activeGroupLocation: activeGroupLocation,
+                switchGroup: switchGroup,
+                createGroup: createGroup,
+                joinGroup: joinGroup,
+                leaveGroup: leaveGroup
+            )
+        case .devices:
+            DevicesSettingsView(
+                store: store,
+                sync: sync,
+                joinedGroups: joinedGroups,
+                activeGroupLocation: activeGroupLocation,
+                pairingCoordinator: pairingCoordinator,
+                acceptPairingLink: acceptPairingLink
+            )
+        case .storage:
+            StorageSettingsView(store: store, changeFolder: changeFolder)
+        }
+    }
+
+    // MARK: - iPhone Compact Sheet
+
+    private var compactBody: some View {
+        NavigationStack {
+            List {
+                Section {
+                    NavigationLink {
+                        ProfileSettingsView(store: store, sync: sync)
+                    } label: {
+                        HStack(spacing: 14) {
+                            MemberAvatarView(
+                                name: effectiveDisplayName,
+                                avatarData: store.avatarData,
+                                size: 52
+                            )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(effectiveDisplayName)
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("Name & Avatar")
+                                    .font(.subheadline)
+                                    .foregroundStyle(HighContrastTint.secondaryText)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                    .accessibilityIdentifier("settings-profile-row")
+                }
+
+                if sync.sharingEnabled {
+                    Section {
+                        NavigationLink {
+                            GroupsListView(
+                                store: store,
+                                sync: sync,
+                                agentStore: agentStore,
+                                joinedGroups: joinedGroups,
+                                activeGroupLocation: activeGroupLocation,
+                                switchGroup: switchGroup,
+                                createGroup: createGroup,
+                                joinGroup: joinGroup,
+                                leaveGroup: leaveGroup
+                            )
+                        } label: {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(systemImage: "house.fill", color: .blue)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Groups")
+                                        .foregroundStyle(.primary)
+                                    Text(activeGroupName)
+                                        .font(.footnote)
+                                        .foregroundStyle(HighContrastTint.secondaryText)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                        .accessibilityIdentifier("settings-groups-row")
+
+                        NavigationLink {
+                            DevicesSettingsView(
+                                store: store,
+                                sync: sync,
+                                joinedGroups: joinedGroups,
+                                activeGroupLocation: activeGroupLocation,
+                                pairingCoordinator: pairingCoordinator,
+                                acceptPairingLink: acceptPairingLink
+                            )
+                        } label: {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(systemImage: "laptopcomputer.and.iphone", color: .teal)
+                                Text("Devices")
+                                    .foregroundStyle(.primary)
+                                    .padding(.vertical, 2)
+                            }
+                        }
+                        .accessibilityIdentifier("settings-devices-row")
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("Close")
+                    .accessibilityIdentifier("settings-done-button")
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Groups List
+
+struct GroupsListView: View {
+    @ObservedObject var store: WorkspaceStore
+    @ObservedObject var sync: WorkspaceSyncCoordinator
+    var agentStore: AgentStore? = nil
+    let joinedGroups: [JoinedGroupEntry]
+    let activeGroupLocation: WorkspaceLocation?
+    let switchGroup: (JoinedGroupEntry) async throws -> Void
+    let createGroup: (String, String) throws -> Void
+    let joinGroup: (NotesInvite) async throws -> Void
+    let leaveGroup: (JoinedGroupEntry) async throws -> Void
+
+    @State private var showingCreateGroup = false
+    @State private var showingQRScanner = false
+    @State private var joiningGroup = false
+    @State private var switchingLocation: WorkspaceLocation?
+    @State private var leavingLocation: WorkspaceLocation?
+    @State private var pendingLeaveGroup: JoinedGroupEntry?
+    @State private var groupActionError: String?
+
     private var defaultNewGroupDisplayName: String {
         let local = store.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !local.isEmpty { return local }
         return store.roster?.currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
-    private var memberCount: Int {
+    private var activeMemberCount: Int {
         store.roster?.choices.count ?? 0
-    }
-
-    private var folderLocation: String {
-        guard let url = store.folder?.url else { return "App storage" }
-        return DevicePlatform.isMac ? url.path : url.lastPathComponent
     }
 
     private func memberCountLabel(_ count: Int) -> String {
@@ -55,205 +338,168 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    NavigationLink {
-                        ProfileSettingsView(store: store, sync: sync)
-                    } label: {
-                        HStack(spacing: 14) {
-                            MemberAvatarView(
-                                name: effectiveDisplayName,
-                                avatarData: store.avatarData,
-                                size: 54
-                            )
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(effectiveDisplayName)
-                                    .font(.title3.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text("Name & Avatar")
-                                    .font(.subheadline)
-                                    .foregroundStyle(HighContrastTint.secondaryText)
-                            }
-                            .padding(.vertical, 4)
-                        }
-                    }
-                    .accessibilityIdentifier("settings-profile-row")
-                }
-
-                if sync.sharingEnabled {
-                    Section {
-                        if !joinedGroups.isEmpty {
-                            ForEach(joinedGroups) { entry in
-                                let isActive = entry.location == activeGroupLocation
-                                if isActive {
-                                    let activeName = store.groupName ?? entry.name
-                                    let activeCount = memberCount > 0 ? memberCount : entry.memberCount
-                                    activeGroupRow(name: activeName, count: activeCount)
-                                } else {
-                                    inactiveGroupRow(entry)
-                                }
-                            }
-                        } else if sync.isLinked {
-                            activeGroupRow(name: store.groupName ?? "Group", count: memberCount)
-                        }
-                    } header: {
-                        HStack(spacing: 8) {
-                            Text("Groups")
-                                .foregroundStyle(HighContrastTint.secondaryText)
-                            Spacer(minLength: 8)
-                            Menu {
-                                Button {
-                                    showingCreateGroup = true
-                                } label: {
-                                    Label("Create a Group", systemImage: "plus.circle")
-                                }
-                                .accessibilityIdentifier("settings-menu-create-group")
-
-                                Button {
-                                    showingJoinGroup = true
-                                } label: {
-                                    Label("Join a Group", systemImage: "qrcode.viewfinder")
-                                }
-                                .accessibilityIdentifier("settings-menu-join-group")
+        List {
+            Section {
+                ForEach(joinedGroups) { entry in
+                    let isActive = entry.location == activeGroupLocation
+                    Group {
+                        if isActive {
+                            let activeName = store.groupName ?? entry.name
+                            let activeCount = activeMemberCount > 0 ? activeMemberCount : entry.memberCount
+                            NavigationLink {
+                                GroupSettingsView(
+                                    store: store,
+                                    sync: sync,
+                                    agentStore: agentStore
+                                )
                             } label: {
-                                Image(systemName: "plus")
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
-                                    .frame(minWidth: 44, minHeight: 28, alignment: .trailing)
-                                    .contentShape(Rectangle())
+                                groupRowContent(
+                                    name: activeName,
+                                    subtitle: activeGroupSubtitle(count: activeCount),
+                                    isActive: true,
+                                    isBusy: leavingLocation == entry.location
+                                )
                             }
-                            .textCase(nil)
-                            .disabled(joiningGroup || switchingLocation != nil)
-                            .accessibilityLabel("Add Group")
-                            .accessibilityHint("Create or join a household group")
-                            .accessibilityIdentifier("settings-add-group-button")
+                            .accessibilityIdentifier("settings-group-row")
+                        } else {
+                            Button {
+                                Task { await selectInactiveGroup(entry) }
+                            } label: {
+                                groupRowContent(
+                                    name: entry.name,
+                                    subtitle: entry.memberCount > 0 ? memberCountLabel(entry.memberCount) : nil,
+                                    isActive: false,
+                                    isBusy: switchingLocation == entry.location || leavingLocation == entry.location
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(switchingLocation != nil || joiningGroup || leavingLocation != nil)
+                            .accessibilityIdentifier("settings-inactive-group-row-\(entry.location.storageIdentifier)")
                         }
                     }
-                }
-
-                if DevicePlatform.isMac {
-                    Section {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemImage: "folder.fill", color: .orange)
-                            Text(folderLocation)
-                                .foregroundStyle(HighContrastTint.secondaryText)
-                                .accessibilityIdentifier("current-notes-folder")
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button("Leave", role: .destructive) {
+                            pendingLeaveGroup = entry
                         }
-                        ChooseNotesFolderButton(action: changeNotesFolder)
-                        if store.folder != nil {
-                            Button("Use App Storage") { changeNotesFolder(.success(nil)) }
+                        .accessibilityIdentifier("settings-leave-group-\(entry.location.storageIdentifier)")
+                    }
+                    .contextMenu {
+                        if !isActive {
+                            Button {
+                                Task { await selectInactiveGroup(entry) }
+                            } label: {
+                                Label("Switch to \(entry.name)", systemImage: "checkmark.circle")
+                            }
                         }
-                        if let folderError {
-                            Text(folderError)
-                                .font(.footnote)
-                                .foregroundStyle(HighContrastTint.secondaryText)
+                        Button(role: .destructive) {
+                            pendingLeaveGroup = entry
+                        } label: {
+                            Label("Leave Group", systemImage: "rectangle.portrait.and.arrow.right")
                         }
-                    } header: {
-                        Text("Notes Folder")
-                            .foregroundStyle(HighContrastTint.secondaryText)
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.large)
-            .navigationDestination(isPresented: $showingCreateGroup) {
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Groups")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        showingCreateGroup = true
+                    } label: {
+                        Label("Create a Group", systemImage: "plus.circle")
+                    }
+                    .accessibilityIdentifier("settings-menu-create-group")
+
+                    Button {
+                        showingQRScanner = true
+                    } label: {
+                        Label("Join a Group", systemImage: "qrcode.viewfinder")
+                    }
+                    .accessibilityIdentifier("settings-menu-join-group")
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .disabled(joiningGroup || switchingLocation != nil || leavingLocation != nil)
+                .accessibilityLabel("Add Group")
+                .accessibilityIdentifier("settings-add-group-button")
+            }
+        }
+        .sheet(isPresented: $showingCreateGroup) {
+            NavigationStack {
                 CreateGroupView(
                     existingProfileName: defaultNewGroupDisplayName,
                     create: createGroup,
-                    onCreated: { dismiss() }
+                    onCreated: { showingCreateGroup = false }
                 )
-            }
-            .navigationDestination(isPresented: $showingJoinGroup) {
-                InviteWelcomeView(
-                    accept: acceptJoinFromSettings,
-                    onInvalidPaste: {
-                        groupActionError = "Clipboard doesn’t contain a Spiti+ invite link."
-                    }
-                )
-                .disabled(joiningGroup)
-                .safeAreaInset(edge: .bottom) {
-                    if joiningGroup {
-                        ProgressView("Joining group…")
-                            .padding()
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showingCreateGroup = false }
                     }
                 }
             }
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .accessibilityIdentifier("settings-done-button")
+        }
+        .fullScreenCover(isPresented: Binding(
+            get: { showingQRScanner && !DevicePlatform.isMac },
+            set: { showingQRScanner = $0 }
+        )) {
+            DirectQRScannerSheet(accept: acceptJoinFromSettings)
+        }
+        .sheet(isPresented: Binding(
+            get: { showingQRScanner && DevicePlatform.isMac },
+            set: { showingQRScanner = $0 }
+        )) {
+            DirectQRScannerSheet(accept: acceptJoinFromSettings)
+        }
+        .alert(
+            "Leave \(pendingLeaveGroup?.name ?? "Group")?",
+            isPresented: Binding(
+                get: { pendingLeaveGroup != nil },
+                set: { if !$0 { pendingLeaveGroup = nil } }
+            )
+        ) {
+            Button("Leave", role: .destructive) {
+                if let entry = pendingLeaveGroup {
+                    pendingLeaveGroup = nil
+                    Task { await performLeaveGroup(entry) }
                 }
             }
-            .alert("Group", isPresented: Binding(
-                get: { groupActionError != nil },
-                set: { if !$0 { groupActionError = nil } }
-            )) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(groupActionError ?? "")
+            Button("Cancel", role: .cancel) {
+                pendingLeaveGroup = nil
             }
+        }
+        .alert("Group", isPresented: Binding(
+            get: { groupActionError != nil },
+            set: { if !$0 { groupActionError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(groupActionError ?? "")
         }
     }
 
-    private func activeGroupRow(name: String, count: Int) -> some View {
-        NavigationLink {
-            GroupSettingsView(
-                store: store,
-                sync: sync,
-                agentStore: agentStore,
-                fallbackGroupName: fallbackGroupName,
-                unlink: unlink,
-                onUnlinked: { dismiss() }
-            )
-        } label: {
-            HStack(spacing: 12) {
-                SettingsIconBadge(systemImage: "house.fill", color: .blue)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text(activeGroupSubtitle(count: count))
+    private func groupRowContent(name: String, subtitle: String?, isActive: Bool, isBusy: Bool) -> some View {
+        HStack(spacing: 12) {
+            SettingsIconBadge(systemImage: "house.fill", color: isActive ? .blue : Color(.systemGray))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .font(.body.weight(isActive ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+                if let subtitle {
+                    Text(subtitle)
                         .font(.footnote)
                         .foregroundStyle(HighContrastTint.secondaryText)
                 }
-                .padding(.vertical, 2)
+            }
+            .padding(.vertical, 2)
+            Spacer(minLength: 8)
+            if isBusy {
+                ProgressView()
             }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Opens group settings")
-        .accessibilityIdentifier("settings-group-row")
-    }
-
-    private func inactiveGroupRow(_ entry: JoinedGroupEntry) -> some View {
-        Button {
-            Task { await selectInactiveGroup(entry) }
-        } label: {
-            HStack(spacing: 12) {
-                SettingsIconBadge(systemImage: "house.fill", color: Color(.systemGray))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.name)
-                        .foregroundStyle(.primary)
-                    if entry.memberCount > 0 {
-                        Text(memberCountLabel(entry.memberCount))
-                            .font(.footnote)
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                    }
-                }
-                .padding(.vertical, 2)
-                Spacer(minLength: 8)
-                if switchingLocation == entry.location {
-                    ProgressView()
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .foregroundStyle(.primary)
-        .disabled(switchingLocation != nil || joiningGroup)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Switches to this group")
-        .accessibilityIdentifier("settings-inactive-group-row-\(entry.location.storageIdentifier)")
     }
 
     private func selectInactiveGroup(_ entry: JoinedGroupEntry) async {
@@ -262,7 +508,18 @@ struct SettingsView: View {
         do {
             try await switchGroup(entry)
             UISelectionFeedbackGenerator().selectionChanged()
-            dismiss()
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            groupActionError = error.localizedDescription
+        }
+    }
+
+    private func performLeaveGroup(_ entry: JoinedGroupEntry) async {
+        leavingLocation = entry.location
+        defer { leavingLocation = nil }
+        do {
+            try await leaveGroup(entry)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             groupActionError = error.localizedDescription
@@ -273,7 +530,7 @@ struct SettingsView: View {
     private func acceptJoinFromSettings(_ url: URL) -> Bool {
         guard !joiningGroup else { return false }
         guard let invite = NotesInvite(url: url) else {
-            groupActionError = "This code or link isn’t a Spiti+ invite."
+            groupActionError = "This code isn’t a Spiti+ invite."
             return false
         }
         if let info = inspectInvite(token: invite.token),
@@ -283,9 +540,7 @@ struct SettingsView: View {
                 groupActionError = "You’re already in “\(existing.name)”."
                 return false
             }
-            Task {
-                await selectInactiveGroup(existing)
-            }
+            Task { await selectInactiveGroup(existing) }
             return true
         }
         joiningGroup = true
@@ -294,7 +549,6 @@ struct SettingsView: View {
             do {
                 try await joinGroup(invite)
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
-                dismiss()
             } catch WorkspaceError.InvalidInvite {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
                 groupActionError = "This invite is for a different workspace."
@@ -311,23 +565,74 @@ struct SettingsView: View {
         }
         return true
     }
+}
 
-    private func changeNotesFolder(_ result: Result<URL?, Error>) {
-        do {
-            let folder = try result.get()
-            try changeFolder(folder)
-            dismiss()
-        } catch {
-            folderError = (error as? NotesFolderError)?.errorDescription
-                ?? NotesFolderError.unavailable.errorDescription
+// MARK: - Storage (Mac Only, Single Tappable Location Row)
+
+struct StorageSettingsView: View {
+    @ObservedObject var store: WorkspaceStore
+    let changeFolder: (URL?) throws -> Void
+    @State private var choosingFolder = false
+    @State private var folderError: String?
+
+    private var folderLocation: String {
+        guard let url = store.folder?.url else { return "App Storage" }
+        return DevicePlatform.isMac ? url.path : url.lastPathComponent
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Button {
+                    choosingFolder = true
+                } label: {
+                    LabeledContent("Location") {
+                        HStack(spacing: 6) {
+                            Text(folderLocation)
+                                .foregroundStyle(HighContrastTint.secondaryText)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .accessibilityIdentifier("current-notes-folder")
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("storage-location-row")
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Storage")
+        .navigationBarTitleDisplayMode(.inline)
+        .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
+            do {
+                let folder = try result.get()
+                try changeFolder(folder)
+            } catch {
+                if (error as? CocoaError)?.code == .userCancelled { return }
+                folderError = (error as? NotesFolderError)?.errorDescription
+                    ?? NotesFolderError.unavailable.errorDescription
+            }
+        }
+        .alert("Storage", isPresented: Binding(
+            get: { folderError != nil },
+            set: { if !$0 { folderError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(folderError ?? "")
         }
     }
 }
 
+// MARK: - Profile Settings
+
 struct ProfileSettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var draftName: String
     @State private var draftAvatarData: Data?
@@ -372,10 +677,6 @@ struct ProfileSettingsView: View {
 
     private var hasEdits: Bool {
         trimmedName != savedName || draftAvatarData != savedAvatarData
-    }
-
-    private var canSave: Bool {
-        hasEdits && !trimmedName.isEmpty && !nameTooLong && !loadingAvatar
     }
 
     private var previewName: String {
@@ -461,7 +762,7 @@ struct ProfileSettingsView: View {
                     Button(role: .destructive) {
                         draftAvatarData = nil
                         avatarError = nil
-                        UISelectionFeedbackGenerator().selectionChanged()
+                        saveIfValid()
                     } label: {
                         Label("Remove Photo", systemImage: "trash")
                     }
@@ -472,7 +773,6 @@ struct ProfileSettingsView: View {
             }
             .disabled(loadingAvatar)
             .accessibilityLabel(draftAvatarData == nil ? "Add profile photo" : "Edit profile photo")
-            .accessibilityHint(draftAvatarData == nil ? "Choose a photo for your profile" : "Change or remove your profile photo")
             .accessibilityIdentifier("profile-avatar-button")
         } else {
             Button {
@@ -484,7 +784,6 @@ struct ProfileSettingsView: View {
             .buttonStyle(.plain)
             .disabled(loadingAvatar)
             .accessibilityLabel("Add profile photo")
-            .accessibilityHint("Choose a photo for your profile")
             .accessibilityIdentifier("profile-avatar-button")
         }
     }
@@ -507,15 +806,21 @@ struct ProfileSettingsView: View {
             .listRowBackground(Color.clear)
 
             Section {
-                TextField("Display name", text: $draftName)
-                    .textContentType(.name)
-                    .textInputAutocapitalization(.words)
-                    .submitLabel(.done)
-                    .focused($isNameFocused)
-                    .onSubmit(save)
-                    .onChange(of: draftName) { _, _ in nameError = nil }
-                    .accessibilityLabel("Display name")
-                    .accessibilityIdentifier("profile-display-name-field")
+                LabeledContent("Name") {
+                    TextField("Display name", text: $draftName)
+                        .multilineTextAlignment(DevicePlatform.isMac ? .trailing : .leading)
+                        .textContentType(.name)
+                        .textInputAutocapitalization(.words)
+                        .submitLabel(.done)
+                        .focused($isNameFocused)
+                        .onSubmit { saveIfValid() }
+                        .onChange(of: isNameFocused) { _, focused in
+                            if !focused { saveIfValid() }
+                        }
+                        .onChange(of: draftName) { _, _ in nameError = nil }
+                        .accessibilityLabel("Display name")
+                        .accessibilityIdentifier("profile-display-name-field")
+                }
                 if nameTooLong {
                     Text("Shorten your display name to save.")
                         .font(.footnote)
@@ -525,25 +830,11 @@ struct ProfileSettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(HighContrastTint.secondaryText)
                 }
-            } header: {
-                Text("Display Name")
-                    .foregroundStyle(HighContrastTint.secondaryText)
-            } footer: {
-                Text("Used across all your groups.")
-                    .font(.footnote)
-                    .foregroundStyle(HighContrastTint.secondaryText)
             }
         }
+        .formStyle(.grouped)
         .navigationTitle("Profile")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if canSave {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save", action: save)
-                        .accessibilityIdentifier("profile-save-button")
-                }
-            }
-        }
         .photosPicker(
             isPresented: $showingPhotoPicker,
             selection: $selectedPhotoItem,
@@ -597,7 +888,7 @@ struct ProfileSettingsView: View {
                 return
             }
             draftAvatarData = prepared
-            UISelectionFeedbackGenerator().selectionChanged()
+            saveIfValid()
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             avatarError = "Couldn’t load that photo. Try another image."
@@ -612,7 +903,7 @@ struct ProfileSettingsView: View {
             return
         }
         draftAvatarData = prepared
-        UISelectionFeedbackGenerator().selectionChanged()
+        saveIfValid()
     }
 
     private func handleImportedFile(_ result: Result<URL, Error>) {
@@ -629,7 +920,7 @@ struct ProfileSettingsView: View {
                 return
             }
             draftAvatarData = prepared
-            UISelectionFeedbackGenerator().selectionChanged()
+            saveIfValid()
         case .failure(let error):
             if (error as? CocoaError)?.code == .userCancelled { return }
             UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -642,12 +933,12 @@ struct ProfileSettingsView: View {
     private func openCamera() async {
         canOpenCameraSettings = false
         guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
-            cameraProblem = "No camera is available on this device. Choose a photo from your library instead."
+            cameraProblem = "No camera is available on this device."
             return
         }
         let status = AVCaptureDevice.authorizationStatus(for: .video)
         if status == .restricted {
-            cameraProblem = "Camera access is restricted on this device. Choose a photo from your library instead."
+            cameraProblem = "Camera access is restricted on this device."
             return
         }
         if status == .notDetermined {
@@ -657,32 +948,27 @@ struct ProfileSettingsView: View {
         guard latest == .authorized else {
             canOpenCameraSettings = (latest == .denied)
             cameraProblem = latest == .restricted
-                ? "Camera access is restricted on this device. Choose a photo from your library instead."
-                : "Allow camera access in Settings, or choose a photo from your library."
+                ? "Camera access is restricted on this device."
+                : "Allow camera access in Settings."
             return
         }
         showingCamera = true
     }
     #endif
 
-    private func save() {
+    private func saveIfValid() {
+        guard hasEdits else { return }
         guard !trimmedName.isEmpty else {
             nameError = "Enter a display name."
-            isNameFocused = true
             return
         }
         guard !nameTooLong else {
             nameError = "Shorten your display name to save."
             return
         }
-        guard hasEdits else {
-            dismiss()
-            return
-        }
         do {
             try sync.updateProfile(displayName: trimmedName, avatarData: draftAvatarData)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
-            dismiss()
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             nameError = "Couldn’t save your profile. Try again."
@@ -690,43 +976,29 @@ struct ProfileSettingsView: View {
     }
 }
 
+// MARK: - Active Group Settings (Name, Members >, [Appearance slot], Advanced >)
+
 struct GroupSettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     var agentStore: AgentStore? = nil
-    let fallbackGroupName: String?
-    let unlink: () async throws -> Void
-    let onUnlinked: () -> Void
     @State private var draftGroupName: String
-    @State private var draftAgentEndpoint: String = ""
     @State private var groupNameError: String?
-    @State private var confirmingUnlink = false
-    @State private var unlinking = false
-    @State private var unlinkFailed = false
     @FocusState private var isGroupNameFocused: Bool
 
     init(
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
-        agentStore: AgentStore? = nil,
-        fallbackGroupName: String?,
-        unlink: @escaping () async throws -> Void,
-        onUnlinked: @escaping () -> Void
+        agentStore: AgentStore? = nil
     ) {
         self.store = store
         self.sync = sync
         self.agentStore = agentStore
-        self.fallbackGroupName = fallbackGroupName
-        self.unlink = unlink
-        self.onUnlinked = onUnlinked
         _draftGroupName = State(initialValue: store.groupName ?? "")
-        if let rawID = try? store.notes.groupId(), let groupID = UUID(uuidString: rawID) {
-            _draftAgentEndpoint = State(initialValue: AgentEndpointPreferences.url(for: groupID).absoluteString)
-        }
     }
 
-    private var members: [HouseholdMember] {
-        store.roster?.choices ?? []
+    private var activeMembersCount: Int {
+        store.roster?.choices.count ?? 0
     }
 
     private var savedGroupName: String {
@@ -749,30 +1021,12 @@ struct GroupSettingsView: View {
         trimmedGroupName != savedGroupName
     }
 
-    private var canSaveGroupName: Bool {
-        sync.canRenameGroup && hasGroupNameEdits && !trimmedGroupName.isEmpty && !groupNameTooLong
-    }
-
-    private var unlinkFooterText: String {
-        if let fallbackGroupName {
-            return "Stops syncing with \(groupTitle) and switches to \(fallbackGroupName). A private copy of your notes stays backed up on this \(DevicePlatform.deviceName)."
-        }
-        return "Stops syncing with \(groupTitle) and returns to setup. A private copy of your notes stays backed up on this \(DevicePlatform.deviceName)."
-    }
-
-    private var unlinkAlertMessage: String {
-        if let fallbackGroupName {
-            return "This \(DevicePlatform.deviceName) will stop sharing with \(groupTitle) and switch to \(fallbackGroupName). A private copy of its notes stays backed up locally."
-        }
-        return "This \(DevicePlatform.deviceName) will stop sharing with \(groupTitle) and return to setup. A private copy of its notes stays backed up locally."
-    }
-
     var body: some View {
         Form {
             if sync.status == .approvalRequired {
                 Section {
                     Label(
-                        "Sharing paused. Unlink this \(DevicePlatform.deviceName) to join again.",
+                        "Sharing paused. Leave this group to join again.",
                         systemImage: "exclamationmark.triangle.fill"
                     )
                     .font(.footnote)
@@ -781,15 +1035,21 @@ struct GroupSettingsView: View {
             }
 
             Section {
-                TextField("Group name", text: $draftGroupName)
-                    .textInputAutocapitalization(.words)
-                    .submitLabel(.done)
-                    .focused($isGroupNameFocused)
-                    .disabled(!sync.canRenameGroup)
-                    .onSubmit(saveGroupName)
-                    .onChange(of: draftGroupName) { _, _ in groupNameError = nil }
-                    .accessibilityLabel("Group name")
-                    .accessibilityIdentifier("group-name-field")
+                LabeledContent("Name") {
+                    TextField("Group name", text: $draftGroupName)
+                        .multilineTextAlignment(DevicePlatform.isMac ? .trailing : .leading)
+                        .textInputAutocapitalization(.words)
+                        .submitLabel(.done)
+                        .focused($isGroupNameFocused)
+                        .disabled(!sync.canRenameGroup)
+                        .onSubmit(saveGroupName)
+                        .onChange(of: isGroupNameFocused) { _, focused in
+                            if !focused { saveGroupName() }
+                        }
+                        .onChange(of: draftGroupName) { _, _ in groupNameError = nil }
+                        .accessibilityLabel("Group name")
+                        .accessibilityIdentifier("group-name-field")
+                }
                 if groupNameTooLong {
                     Text("Shorten the group name to save.")
                         .font(.footnote)
@@ -799,13 +1059,6 @@ struct GroupSettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(HighContrastTint.secondaryText)
                 }
-            } header: {
-                Text("Group Name")
-                    .foregroundStyle(HighContrastTint.secondaryText)
-            } footer: {
-                Text("Visible to all members of this group.")
-                    .font(.footnote)
-                    .foregroundStyle(HighContrastTint.secondaryText)
             }
 
             Section {
@@ -813,21 +1066,196 @@ struct GroupSettingsView: View {
                     GroupMembersView(store: store, sync: sync)
                 } label: {
                     HStack(spacing: 12) {
-                        SettingsIconBadge(systemImage: "person.2.fill", color: .green)
+                        SettingsIconBadge(systemImage: "person.2.fill", color: .green, size: 26)
                         Text("Members")
                             .foregroundStyle(.primary)
                         Spacer(minLength: 8)
-                        Text("\(members.count)")
+                        Text("\(activeMembersCount)")
                             .foregroundStyle(HighContrastTint.secondaryText)
                     }
                 }
                 .accessibilityIdentifier("group-members-row")
 
+                // Reserved slot for Spec 031 `Appearance` (`group-appearance-row`) alongside Members & Advanced.
+
+                NavigationLink {
+                    GroupAdvancedView(store: store, sync: sync, agentStore: agentStore)
+                } label: {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemImage: "gearshape.2.fill", color: .gray, size: 26)
+                        Text("Advanced")
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .accessibilityIdentifier("group-advanced-row")
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle(groupTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: store.groupName) { _, updated in
+            if !isGroupNameFocused, let updated {
+                draftGroupName = updated
+            }
+        }
+    }
+
+    private func saveGroupName() {
+        guard sync.canRenameGroup, hasGroupNameEdits else { return }
+        guard !trimmedGroupName.isEmpty else {
+            groupNameError = "Enter a group name."
+            return
+        }
+        guard !groupNameTooLong else {
+            groupNameError = "Shorten the group name to save."
+            return
+        }
+        do {
+            try sync.renameGroup(trimmedGroupName)
+            draftGroupName = trimmedGroupName
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            groupNameError = "Couldn’t save the group name. Try again."
+        }
+    }
+}
+
+// MARK: - Group Members (+ Top-Right, Swipe-to-Remove, No "Invite member" Row)
+
+struct GroupMembersView: View {
+    @ObservedObject var store: WorkspaceStore
+    @ObservedObject var sync: WorkspaceSyncCoordinator
+    @State private var showingInvite = false
+    @State private var pendingRemoveMember: HouseholdMember?
+    @State private var removeError: String?
+
+    private var roster: HouseholdRoster? {
+        store.roster
+    }
+
+    private var members: [HouseholdMember] {
+        roster?.choices ?? []
+    }
+
+    var body: some View {
+        List {
+            if let roster, !members.isEmpty {
+                Section {
+                    ForEach(members) { member in
+                        let isCurrent = member.id == roster.currentMemberID
+                        let avatar = (isCurrent ? store.avatarData : nil) ?? member.avatarData
+                        HStack(spacing: 12) {
+                            MemberAvatarView(name: member.name, avatarData: avatar, size: 36)
+                            Text(member.choiceLabel(in: roster))
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            if isCurrent {
+                                Text("You")
+                                    .font(.subheadline)
+                                    .foregroundStyle(HighContrastTint.secondaryText)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier(isCurrent ? "member-row-current" : "member-row-\(member.name)")
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if !isCurrent && sync.canRenameGroup {
+                                Button("Remove", role: .destructive) {
+                                    pendingRemoveMember = member
+                                }
+                            }
+                        }
+                        .contextMenu {
+                            if !isCurrent && sync.canRenameGroup {
+                                Button(role: .destructive) {
+                                    pendingRemoveMember = member
+                                } label: {
+                                    Label("Remove", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Members")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $showingInvite) {
+            ShareInviteView(issue: sync.issueInvite)
+        }
+        .toolbar {
+            if sync.canIssueInvite {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingInvite = true
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .accessibilityLabel("Add Member")
+                    .accessibilityIdentifier("members-invite-button")
+                }
+            }
+        }
+        .alert(
+            "Remove \(pendingRemoveMember?.name ?? "Member")?",
+            isPresented: Binding(
+                get: { pendingRemoveMember != nil },
+                set: { if !$0 { pendingRemoveMember = nil } }
+            )
+        ) {
+            Button("Remove", role: .destructive) {
+                if let member = pendingRemoveMember {
+                    pendingRemoveMember = nil
+                    removeMember(member)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingRemoveMember = nil
+            }
+        }
+        .alert("Members", isPresented: Binding(
+            get: { removeError != nil },
+            set: { if !$0 { removeError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(removeError ?? "")
+        }
+    }
+
+    private func removeMember(_ member: HouseholdMember) {
+        do {
+            try sync.removeMember(personID: member.id.uuidString)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            removeError = "Couldn’t remove \(member.name). Try again."
+        }
+    }
+}
+
+// MARK: - Group Advanced (Properties >, Agent >)
+
+struct GroupAdvancedView: View {
+    @ObservedObject var store: WorkspaceStore
+    @ObservedObject var sync: WorkspaceSyncCoordinator
+    var agentStore: AgentStore? = nil
+
+    private var agentStatusText: String {
+        if agentStore?.isPaused == true { return "Paused" }
+        if agentStore?.isOffline == true { return "Offline" }
+        return "Connected"
+    }
+
+    var body: some View {
+        Form {
+            Section {
                 NavigationLink {
                     GroupPropertiesSettingsView(store: store, sync: sync)
                 } label: {
                     HStack(spacing: 12) {
-                        SettingsIconBadge(systemImage: "list.bullet.rectangle", color: .indigo)
+                        SettingsIconBadge(systemImage: "list.bullet.rectangle", color: .indigo, size: 26)
                         Text("Properties")
                             .foregroundStyle(.primary)
                         Spacer(minLength: 8)
@@ -836,119 +1264,89 @@ struct GroupSettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("group-properties-row")
-            }
 
-            if let rawID = try? store.notes.groupId(), let groupID = UUID(uuidString: rawID) {
-                Section {
-                    HStack {
-                        Text("Status")
-                        Spacer()
-                        Text(agentStore?.isPaused == true ? "Paused" : (agentStore?.isOffline == true ? "Offline" : "Connected"))
-                            .foregroundStyle(HighContrastTint.secondaryText)
+                if let rawID = try? store.notes.groupId(), let groupID = UUID(uuidString: rawID) {
+                    NavigationLink {
+                        GroupAgentSettingsView(
+                            store: store,
+                            agentStore: agentStore,
+                            groupID: groupID
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "sparkles", color: .purple, size: 26)
+                            Text("Agent")
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            Text(agentStatusText)
+                                .foregroundStyle(HighContrastTint.secondaryText)
+                        }
                     }
-                    TextField("https://agent.f7z.io", text: $draftAgentEndpoint)
+                    .accessibilityIdentifier("group-agent-row")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Advanced")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct GroupAgentSettingsView: View {
+    @ObservedObject var store: WorkspaceStore
+    var agentStore: AgentStore? = nil
+    let groupID: UUID
+    @State private var draftEndpoint: String
+    @FocusState private var endpointFocused: Bool
+
+    init(store: WorkspaceStore, agentStore: AgentStore? = nil, groupID: UUID) {
+        self.store = store
+        self.agentStore = agentStore
+        self.groupID = groupID
+        _draftEndpoint = State(initialValue: AgentEndpointPreferences.url(for: groupID).absoluteString)
+    }
+
+    private var statusText: String {
+        if agentStore?.isPaused == true { return "Paused" }
+        if agentStore?.isOffline == true { return "Offline" }
+        return "Connected"
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Status") {
+                    Text(statusText)
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                }
+                LabeledContent("Endpoint") {
+                    TextField("https://agent.f7z.io", text: $draftEndpoint)
+                        .multilineTextAlignment(DevicePlatform.isMac ? .trailing : .leading)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .submitLabel(.done)
-                        .onSubmit {
-                            AgentEndpointPreferences.setURLString(draftAgentEndpoint, for: groupID)
-                            agentStore?.reloadEndpoint(peer: store.notes)
+                        .focused($endpointFocused)
+                        .onSubmit(saveEndpoint)
+                        .onChange(of: endpointFocused) { _, focused in
+                            if !focused { saveEndpoint() }
                         }
                         .accessibilityIdentifier("group-agent-endpoint-field")
-                } header: {
-                    Text("Household Agent")
-                        .foregroundStyle(HighContrastTint.secondaryText)
-                } footer: {
-                    Text("Authenticates automatically using this device’s household key.")
-                        .font(.footnote)
-                        .foregroundStyle(HighContrastTint.secondaryText)
                 }
-            }
-
-            Section {
-                Button("Unlink This \(DevicePlatform.deviceName)", role: .destructive) {
-                    confirmingUnlink = true
-                }
-                .foregroundStyle(HighContrastTint.overdueText)
-                .accessibilityIdentifier("group-unlink-button")
-            } footer: {
-                Text(unlinkFooterText)
-                    .font(.footnote)
-                    .foregroundStyle(HighContrastTint.secondaryText)
             }
         }
-        .disabled(unlinking)
-        .interactiveDismissDisabled(unlinking)
-        .navigationTitle(groupTitle)
+        .formStyle(.grouped)
+        .navigationTitle("Agent")
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: store.groupName) { _, updated in
-            if !isGroupNameFocused, let updated {
-                draftGroupName = updated
-            }
-        }
-        .toolbar {
-            if canSaveGroupName {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save", action: saveGroupName)
-                        .accessibilityIdentifier("group-name-save-button")
-                }
-            }
-        }
-        .alert("Unlink this \(DevicePlatform.deviceName)?", isPresented: $confirmingUnlink) {
-            Button("Unlink This \(DevicePlatform.deviceName)", role: .destructive) {
-                Task { await unlinkGroup() }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(unlinkAlertMessage)
-        }
-        .alert("Couldn’t unlink this \(DevicePlatform.deviceName)", isPresented: $unlinkFailed) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Try again after checking that this \(DevicePlatform.deviceName) has enough free storage.")
-        }
     }
 
-    private func saveGroupName() {
-        guard sync.canRenameGroup else { return }
-        guard !trimmedGroupName.isEmpty else {
-            groupNameError = "Enter a group name."
-            isGroupNameFocused = true
-            return
-        }
-        guard !groupNameTooLong else {
-            groupNameError = "Shorten the group name to save."
-            return
-        }
-        guard hasGroupNameEdits else {
-            isGroupNameFocused = false
-            return
-        }
-        do {
-            try sync.renameGroup(trimmedGroupName)
-            draftGroupName = trimmedGroupName
-            isGroupNameFocused = false
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-        } catch {
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
-            groupNameError = "Couldn’t save the group name. Try again."
-        }
-    }
-
-    private func unlinkGroup() async {
-        unlinking = true
-        defer { unlinking = false }
-        do {
-            try await unlink()
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-            onUnlinked()
-        } catch {
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
-            unlinkFailed = true
-        }
+    private func saveEndpoint() {
+        AgentEndpointPreferences.setURLString(draftEndpoint, for: groupID)
+        agentStore?.reloadEndpoint(peer: store.notes)
     }
 }
+
+// MARK: - Group Properties
 
 struct GroupPropertiesSettingsView: View {
     @ObservedObject var store: WorkspaceStore
@@ -992,7 +1390,7 @@ struct GroupPropertiesSettingsView: View {
 
     var body: some View {
         Form {
-            Section {
+            Section("Auto-Hide") {
                 if keys.isEmpty {
                     Text("No auto-hidden properties")
                         .foregroundStyle(HighContrastTint.secondaryText)
@@ -1059,17 +1457,10 @@ struct GroupPropertiesSettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(HighContrastTint.secondaryText)
                 }
-            } header: {
-                Text("Auto-hide")
-                    .foregroundStyle(HighContrastTint.secondaryText)
-            } footer: {
-                Text("Hidden in the note preview under the title, and shown when the properties editor is open. Synced across this group.")
-                    .font(.footnote)
-                    .foregroundStyle(HighContrastTint.secondaryText)
             }
 
             if canEdit && !suggestedWorkspaceKeys.isEmpty {
-                Section {
+                Section("In This Workspace") {
                     ForEach(suggestedWorkspaceKeys, id: \.self) { suggestion in
                         Button {
                             addKey(suggestion)
@@ -1088,12 +1479,10 @@ struct GroupPropertiesSettingsView: View {
                         .accessibilityLabel("Auto-hide \(suggestion)")
                         .accessibilityIdentifier("auto-hide-suggest-\(suggestion)")
                     }
-                } header: {
-                    Text("In This Workspace")
-                        .foregroundStyle(HighContrastTint.secondaryText)
                 }
             }
         }
+        .formStyle(.grouped)
         .navigationTitle("Properties")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1134,77 +1523,16 @@ struct GroupPropertiesSettingsView: View {
     }
 }
 
-struct GroupMembersView: View {
-    @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
-    @State private var showingInvite = false
-
-    private var roster: HouseholdRoster? {
-        store.roster
-    }
-
-    private var members: [HouseholdMember] {
-        roster?.choices ?? []
-    }
-
-    private var membersHeader: String {
-        members.count == 1 ? "1 Member" : "\(members.count) Members"
-    }
-
-    var body: some View {
-        Form {
-            if let roster, !members.isEmpty {
-                Section {
-                    ForEach(members) { member in
-                        let isCurrent = member.id == roster.currentMemberID
-                        let avatar = (isCurrent ? store.avatarData : nil) ?? member.avatarData
-                        HStack(spacing: 12) {
-                            MemberAvatarView(name: member.name, avatarData: avatar, size: 36)
-                            Text(member.choiceLabel(in: roster))
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: 8)
-                            if isCurrent {
-                                Text("You")
-                                    .font(.subheadline)
-                                    .foregroundStyle(HighContrastTint.secondaryText)
-                            }
-                        }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier(isCurrent ? "member-row-current" : "member-row-\(member.name)")
-                    }
-                } footer: {
-                    Text(membersHeader)
-                        .foregroundStyle(HighContrastTint.secondaryText)
-                }
-            }
-        }
-        .navigationTitle("Members")
-        .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(isPresented: $showingInvite) {
-            ShareInviteView(issue: sync.issueInvite)
-        }
-        .toolbar {
-            if sync.canIssueInvite {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingInvite = true
-                    } label: {
-                        Label("Invite Member", systemImage: "plus")
-                    }
-                    .accessibilityIdentifier("members-invite-button")
-                }
-            }
-        }
-    }
-}
+// MARK: - Shared Badges & Folder Picker
 
 struct SettingsIconBadge: View {
     let systemImage: String
     let color: Color
-    @ScaledMetric(relativeTo: .body) private var badgeSize: CGFloat = 29
+    var size: CGFloat = 29
+    @ScaledMetric(relativeTo: .body) private var scaledDelta: CGFloat = 0
 
     private var clampedSize: CGFloat {
-        min(max(badgeSize, 26), 40)
+        min(max(size + scaledDelta, 24), 40)
     }
 
     var body: some View {
@@ -1229,14 +1557,7 @@ struct MemberAvatarView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var initials: String {
-        let parts = name
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: \.isWhitespace)
-        guard let first = parts.first?.first else { return "?" }
-        if parts.count >= 2, let last = parts.last?.first {
-            return String([first, last]).uppercased()
-        }
-        return String(first).uppercased()
+        AvatarInitials.from(name)
     }
 
     private func renderedAvatar() -> UIImage {

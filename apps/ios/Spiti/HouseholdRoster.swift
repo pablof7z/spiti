@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 struct HouseholdMember: Codable, Equatable, Identifiable {
     let id: UUID
@@ -116,5 +117,42 @@ struct HouseholdRoster: Codable, Equatable {
             return matching[0].avatarData
         }
         return nil
+    }
+
+    /// Filters out any presence originating from the current user's own other linked devices,
+    /// and collapses multiple simultaneous devices of any other member to at most one entry
+    /// (preferring an actively editing device, then one with a cursor selection, then stable order).
+    func deduplicatedPresence(_ rawPeers: [PeerPresence]) -> [PeerPresence] {
+        var bestByKey: [String: PeerPresence] = [:]
+        var keyOrder: [String] = []
+
+        for peer in rawPeers {
+            let resolved = member(forEndpoint: peer.endpoint)
+            if let currentMemberID, resolved?.id == currentMemberID {
+                continue
+            }
+            let key = resolved?.id.uuidString ?? "endpoint:\(peer.endpoint)"
+            let normalized = PeerPresence(
+                endpoint: key,
+                name: resolved?.name ?? peer.name,
+                editing: peer.editing,
+                selectionStart: peer.selectionStart,
+                selectionEnd: peer.selectionEnd
+            )
+            if let existing = bestByKey[key] {
+                let prefersNew =
+                    (normalized.editing && !existing.editing)
+                    || (normalized.editing == existing.editing
+                        && normalized.selectionStart != nil
+                        && existing.selectionStart == nil)
+                if prefersNew {
+                    bestByKey[key] = normalized
+                }
+            } else {
+                bestByKey[key] = normalized
+                keyOrder.append(key)
+            }
+        }
+        return keyOrder.compactMap { bestByKey[$0] }
     }
 }

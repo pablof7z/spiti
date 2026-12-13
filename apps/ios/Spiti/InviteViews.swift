@@ -133,6 +133,134 @@ private struct InviteQRCode: View {
     }
 }
 
+struct DirectQRScannerSheet: View {
+    var title: String = "Join a Group"
+    let accept: (URL) -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var authorized = false
+    @State private var problem: String?
+    @State private var canOpenSettings = false
+
+    private var isDataScannerSupported: Bool {
+        #if !targetEnvironment(macCatalyst)
+        DataScannerViewController.isSupported
+        #else
+        false
+        #endif
+    }
+
+    private var isDataScannerAvailable: Bool {
+        #if !targetEnvironment(macCatalyst)
+        DataScannerViewController.isAvailable
+        #else
+        false
+        #endif
+    }
+
+    private var canScanWithCamera: Bool {
+        isDataScannerSupported || AVCaptureDevice.default(for: .video) != nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if authorized {
+                    #if !targetEnvironment(macCatalyst)
+                    if DataScannerViewController.isSupported {
+                        InviteQRScanner { url in
+                            handleScanned(url)
+                        }
+                    } else {
+                        CameraQRScanner { url in
+                            handleScanned(url)
+                        }
+                    }
+                    #else
+                    CameraQRScanner { url in
+                        handleScanned(url)
+                    }
+                    #endif
+                } else {
+                    Color.black
+                        .overlay {
+                            if problem == nil {
+                                ProgressView()
+                                    .tint(.white)
+                            }
+                        }
+                }
+            }
+            .ignoresSafeArea(edges: .bottom)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("Close")
+                }
+            }
+            .accessibilityIdentifier("settings-join-qr-scanner")
+        }
+        .task { await prepareCamera() }
+        .alert("Can’t scan a QR code", isPresented: Binding(
+            get: { problem != nil },
+            set: { if !$0 { problem = nil; dismiss() } }
+        )) {
+            if canOpenSettings,
+               let settings = URL(string: UIApplication.openSettingsURLString) {
+                Button("Open Settings") {
+                    openURL(settings)
+                    dismiss()
+                }
+            }
+            Button("OK", role: .cancel) { dismiss() }
+        } message: {
+            Text(problem ?? "")
+        }
+    }
+
+    private func handleScanned(_ url: URL) -> Bool {
+        guard NotesInvite(url: url) != nil || DevicePairingLink(url: url) != nil else { return false }
+        dismiss()
+        _ = accept(url)
+        return true
+    }
+
+    @MainActor
+    private func prepareCamera() async {
+        canOpenSettings = false
+        guard canScanWithCamera else {
+            problem = "No camera is available on this device. Open an invite link directly instead."
+            return
+        }
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        if status == .restricted {
+            problem = "Camera access is restricted on this device."
+            return
+        }
+        if status == .notDetermined {
+            _ = await AVCaptureDevice.requestAccess(for: .video)
+        }
+        let latest = AVCaptureDevice.authorizationStatus(for: .video)
+        let available = isDataScannerSupported
+            ? isDataScannerAvailable
+            : latest == .authorized
+        guard latest == .authorized && available else {
+            canOpenSettings = (latest == .denied)
+            problem = latest == .restricted
+                ? "Camera access is restricted on this device."
+                : "Allow camera access in Settings to scan QR codes."
+            return
+        }
+        authorized = true
+    }
+}
+
 struct InviteWelcomeView: View {
     let accept: (URL) -> Bool
     var onInvalidPaste: () -> Void = {}
@@ -245,7 +373,7 @@ struct InviteWelcomeView: View {
     }
 
     private func handleScanned(_ url: URL) -> Bool {
-        guard NotesInvite(url: url) != nil else { return false }
+        guard NotesInvite(url: url) != nil || DevicePairingLink(url: url) != nil else { return false }
         scanning = false
         _ = accept(url)
         return true
