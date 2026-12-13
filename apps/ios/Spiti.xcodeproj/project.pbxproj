@@ -84,11 +84,13 @@
 		9030777E461626FED05F0C85 /* MarkdownProseParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9B2AB5B7DD9C32A5B4C6351 /* MarkdownProseParser.swift */; };
 		938E8D3035788BD50D513EA1 /* WorkspaceFilterUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBDFB68AB5DB06BCFF58D85C /* WorkspaceFilterUI.swift */; };
 		98199606CFBDFCA00D652BA8 /* PhotoViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B59AAE707F418012E172FCF /* PhotoViews.swift */; };
+		99F81D69928C4F1A6C617678 /* AppleCalendarMirror.swift in Sources */ = {isa = PBXBuildFile; fileRef = 827CAA136DD82436E840051A /* AppleCalendarMirror.swift */; };
 		9B909222EFC9E113AEE1540F /* WorkspaceScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CE6BEE683BCCB75DD8327DF /* WorkspaceScope.swift */; };
 		9CEF89AFDE3F1A6D40C01E3B /* NotesPeerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00242382F0F1694981396D8E /* NotesPeerTests.swift */; };
 		9D988B871392537623A60245 /* SegmentedDocumentCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD04EC852E2AD01648D2F9E6 /* SegmentedDocumentCodec.swift */; };
 		A3680B09C42F0CBBC258F903 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD91540E3B6EA5D1324A95F4 /* SearchView.swift */; };
 		A3BA371A6B42289291733E99 /* DevicePairingCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51C618B9D440AE09E9FC789D /* DevicePairingCoordinator.swift */; };
+		A5723C23FC7EF67A8B69580C /* AppleCalendarMirrorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82E5480D376C41F0C5DFAB52 /* AppleCalendarMirrorTests.swift */; };
 		A8F737CD1DA3B89FD4805653 /* SettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1883C918C7864CFE26CBF6DD /* SettingsTests.swift */; };
 		AD0DFEFFDDEDA739B5D89E5A /* MultiDeviceIdentityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F637B57BE5F021E564D161C1 /* MultiDeviceIdentityTests.swift */; };
 		B39322DA59D84A88E574B2F8 /* SeenChangeStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD4626F39F41C853C8581CE2 /* SeenChangeStoreTests.swift */; };
@@ -201,6 +203,8 @@
 		7EB15F8CA0BAC9EEA187EDAC /* ContactImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactImporter.swift; sourceTree = "<group>"; };
 		7FCB61FFC5E93E2CBB5D9570 /* TodosModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodosModel.swift; sourceTree = "<group>"; };
 		80EB13071114008CBB9B80D0 /* CalendarModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalendarModel.swift; sourceTree = "<group>"; };
+		827CAA136DD82436E840051A /* AppleCalendarMirror.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleCalendarMirror.swift; sourceTree = "<group>"; };
+		82E5480D376C41F0C5DFAB52 /* AppleCalendarMirrorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleCalendarMirrorTests.swift; sourceTree = "<group>"; };
 		8953E93F352F79B912676F21 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		8FCB68AA68F79ED243728A58 /* WorkspaceSyncCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSyncCoordinator.swift; sourceTree = "<group>"; };
 		90B186B59C756EBAE185E9D5 /* WorkspaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceViews.swift; sourceTree = "<group>"; };
@@ -287,6 +291,7 @@
 				96C69C978B4D04AABE8BF25F /* AgentStore.swift */,
 				1BF55120384CB7E699ECE1F4 /* AppearanceTypography.swift */,
 				9AA8BADC98E37FD40897D884 /* AppIcon.icon */,
+				827CAA136DD82436E840051A /* AppleCalendarMirror.swift */,
 				2663153903143B4823F6BFF1 /* Assets.xcassets */,
 				80EB13071114008CBB9B80D0 /* CalendarModel.swift */,
 				A5B1AB2F247C3B28BE6778B0 /* CalendarView.swift */,
@@ -366,6 +371,7 @@
 			isa = PBXGroup;
 			children = (
 				678A4E797E2E97E6114E5A8A /* AgentClientTests.swift */,
+				82E5480D376C41F0C5DFAB52 /* AppleCalendarMirrorTests.swift */,
 				97AB9700AFAF7B557876DE84 /* CalendarTests.swift */,
 				B540680965B606699F8DA913 /* ContactImportTests.swift */,
 				27B0DBCC66A6E6FBF1951E46 /* InviteTests.swift */,
@@ -564,6 +570,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				BB70EDC5DC9AE27A7B6CCC34 /* AgentClientTests.swift in Sources */,
+				A5723C23FC7EF67A8B69580C /* AppleCalendarMirrorTests.swift in Sources */,
 				8FA085B53721102C29C36F84 /* CalendarTests.swift in Sources */,
 				60EEFB20E01EA6C252EA8D1F /* ContactImportTests.swift in Sources */,
 				3C4E44FD40272ADFAB0CD22B /* InviteTests.swift in Sources */,
@@ -614,6 +621,7 @@
 				76803D6419A94A6DED9CC283 /* AgentSessionsView.swift in Sources */,
 				C0A95B61CE27CE72BDA8F936 /* AgentStore.swift in Sources */,
 				79AE1402B744ECB2ED89AB09 /* AppearanceTypography.swift in Sources */,
+				99F81D69928C4F1A6C617678 /* AppleCalendarMirror.swift in Sources */,
 				C99D1FAAAF7571D90086D6D1 /* CalendarModel.swift in Sources */,
 				1EAEF36EAED4FCF9D9E01B13 /* CalendarView.swift in Sources */,
 				4B605C4FD2A9BD060E5EB316 /* CollaboratorColor.swift in Sources */,

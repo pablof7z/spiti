@@ -233,6 +233,10 @@ struct ViewDisplayToolbarControls: View {
     @Binding var showUnreadIndicator: Bool
     var showFilterPillsToggle: Bool = false
     @Binding var isShowingFilterPills: Bool
+    var isAppleCalendarMirrored: Bool = false
+    var appleCalendarStatus: String? = nil
+    var onToggleAppleCalendarMirror: (() -> Void)? = nil
+    var icsExportItem: ICalendarExportItem? = nil
 
     init(
         sort: Binding<SavedViewSort>,
@@ -244,7 +248,11 @@ struct ViewDisplayToolbarControls: View {
         showMatchingCount: Binding<Bool> = .constant(true),
         showUnreadIndicator: Binding<Bool> = .constant(false),
         showFilterPillsToggle: Bool = false,
-        isShowingFilterPills: Binding<Bool> = .constant(false)
+        isShowingFilterPills: Binding<Bool> = .constant(false),
+        isAppleCalendarMirrored: Bool = false,
+        appleCalendarStatus: String? = nil,
+        onToggleAppleCalendarMirror: (() -> Void)? = nil,
+        icsExportItem: ICalendarExportItem? = nil
     ) {
         self._sort = sort
         self._viewAs = viewAs
@@ -256,6 +264,10 @@ struct ViewDisplayToolbarControls: View {
         self._showUnreadIndicator = showUnreadIndicator
         self.showFilterPillsToggle = showFilterPillsToggle
         self._isShowingFilterPills = isShowingFilterPills
+        self.isAppleCalendarMirrored = isAppleCalendarMirrored
+        self.appleCalendarStatus = appleCalendarStatus
+        self.onToggleAppleCalendarMirror = onToggleAppleCalendarMirror
+        self.icsExportItem = icsExportItem
     }
 
     var body: some View {
@@ -357,6 +369,31 @@ struct ViewDisplayToolbarControls: View {
                     }
                 } label: {
                     Label("Layout: \(calendarLayout.label)", systemImage: "calendar")
+                }
+
+                if onToggleAppleCalendarMirror != nil || icsExportItem != nil {
+                    Divider()
+                }
+                if let onToggleAppleCalendarMirror {
+                    Button(action: onToggleAppleCalendarMirror) {
+                        Label(
+                            isAppleCalendarMirrored ? "Shown in Apple Calendar" : "Show in Apple Calendar",
+                            systemImage: isAppleCalendarMirrored ? "checkmark.circle.fill" : "calendar.badge.plus"
+                        )
+                    }
+                    .accessibilityIdentifier("apple-calendar-mirror-toggle")
+                    if let appleCalendarStatus, !appleCalendarStatus.isEmpty {
+                        Text(appleCalendarStatus)
+                    }
+                }
+                if let icsExportItem {
+                    ShareLink(
+                        item: icsExportItem,
+                        preview: SharePreview(icsExportItem.filename, image: Image(systemName: "calendar"))
+                    ) {
+                        Label("Export .ics…", systemImage: "square.and.arrow.up")
+                    }
+                    .accessibilityIdentifier("apple-calendar-export-ics")
                 }
             case .contacts:
                 EmptyView()

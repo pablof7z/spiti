@@ -21,6 +21,7 @@ struct PendingSubNote: Hashable {
 
 extension Notification.Name {
     static let spitiCreateNewNote = Notification.Name("app.pfer.spiti.createNewNote")
+    static let spitiOpenNotePath = Notification.Name("app.pfer.spiti.openNotePath")
 }
 
 struct WorkspaceRootView: View {
@@ -237,6 +238,16 @@ struct WorkspaceRootView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .spitiCreateNewNote)) { _ in
             createNewNote(inDirectory: activeNewNoteDirectory)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .spitiOpenNotePath)) { notification in
+            guard let rawPath = notification.userInfo?["path"] as? String,
+                  let normalized = WorkspacePath.normalize(rawPath) else { return }
+            if let existing = store.paths.first(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
+                showingTreeSheet = false
+                showingAgentSheet = false
+                showingQuickOpen = false
+                openEntry(existing)
+            }
         }
         .sheet(isPresented: $showingQuickOpen) {
             QuickOpenView(

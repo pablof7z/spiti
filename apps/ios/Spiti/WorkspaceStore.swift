@@ -40,10 +40,12 @@ final class WorkspaceStore: ObservableObject {
     let profileStore: UserProfileStore
     let localSettingsStore: LocalSettingsStore
     let quickOpenHistory: QuickOpenHistoryStore
+    let appleCalendarMirror: AppleCalendarMirrorCoordinator
     @Published private(set) var folderUnavailable = false
     private let seenStore: SeenChangeStore
     private let personalViewsStore: PersonalViewsStore
     private let recentSearchesStore: RecentSearchesStore
+    private var appleCalendarMirrorCancellable: AnyCancellable?
     private var latestNoteFingerprints: [String: SeenNoteFingerprint] = [:]
     private var visibleNoteStack: [(token: UUID, path: String)] = []
     private(set) var isAppActive: Bool = true
@@ -100,6 +102,7 @@ final class WorkspaceStore: ObservableObject {
         let resolvedRecentSearches = RecentSearchesStore(rootDirectory: directory)
         self.recentSearchesStore = resolvedRecentSearches
         self.recentSearches = resolvedRecentSearches.entries
+        self.appleCalendarMirror = AppleCalendarMirrorCoordinator(rootDirectory: directory)
         self.folder = folder
         self.markdownFolderURL = markdownFolderURL
         self.cacheNamespace = cacheNamespace
@@ -111,6 +114,9 @@ final class WorkspaceStore: ObservableObject {
             folderPath: markdownFolderURL.path
         )
         self.beforeSave = beforeSave
+        self.appleCalendarMirrorCancellable = self.appleCalendarMirror.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         let migratedProfile = resolvedProfileStore.migrateLegacyDisplayNameIfNeeded(from: directory)
         self.displayName = migratedProfile.displayName
         self.avatarData = migratedProfile.avatarData
@@ -363,6 +369,7 @@ final class WorkspaceStore: ObservableObject {
         if let gid = groupID, let gname = groupName {
             didUpdateGroupMetadata?(gid, gname, roster?.choices.count ?? 0)
         }
+        reconcileAppleCalendarMirrorsIfNeeded()
     }
 
     var activeVisiblePath: String? {
@@ -1491,14 +1498,33 @@ final class WorkspaceStore: ObservableObject {
 
     func upsertPersonalSavedView(_ view: SavedView) {
         personalSavedViews = personalViewsStore.upsert(view)
+        reconcileAppleCalendarMirrorsIfNeeded()
     }
 
     func deletePersonalSavedView(id: String) {
         personalSavedViews = personalViewsStore.delete(id: id)
+        reconcileAppleCalendarMirrorsIfNeeded()
     }
 
     func savePersonalSavedViews(_ views: [SavedView]) {
         personalSavedViews = personalViewsStore.setViews(views)
+        reconcileAppleCalendarMirrorsIfNeeded()
+    }
+
+    func reconcileAppleCalendarMirrorsIfNeeded() {
+        guard appleCalendarMirror.hasAnyEnabledMirror else { return }
+        let views = allSavedViews
+        let gid = groupID
+        let gname = groupName
+        appleCalendarMirror.reconcileAllEnabled(
+            views: views,
+            evaluate: { [weak self] view in
+                guard let self else { return [] }
+                return self.evaluateSavedView(view).calendarItems
+            },
+            groupID: gid,
+            groupName: gname
+        )
     }
 
     func recordRecentSearch(_ entry: RecentSearchEntry) {

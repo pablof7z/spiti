@@ -28,6 +28,10 @@ struct SavedViewDetailView: View {
     @State private var showingFilterPopover = false
     @State private var dummyNavPath: [WorkspaceDestination] = []
     @State private var stickyRetention = SavedViewStickyRetention()
+    @State private var appleCalendarErrorMessage: String?
+    @State private var appleCalendarNeedsSettings = false
+    @State private var showingDisableAppleCalendarDialog = false
+    @Environment(\.openURL) private var openURL
 
     private var liveDraftView: SavedView? {
         guard let original = store.savedView(id: viewID) else { return nil }
@@ -62,6 +66,8 @@ struct SavedViewDetailView: View {
     var body: some View {
         let _ = store.revisionTick
         let _ = store.personalSavedViews
+        let _ = store.appleCalendarMirror.configsByViewID
+        let _ = store.appleCalendarMirror.syncingViewIDs
 
         if let original = store.savedView(id: viewID), let activeView = liveDraftView {
             let evaluation = store.evaluateSavedView(activeView, extraSearchText: inlineSearchQuery)
@@ -141,6 +147,18 @@ struct SavedViewDetailView: View {
                             )
                         }
 
+                        let isMirrored = store.appleCalendarMirror.isEnabled(for: activeView.id)
+                        let mirrorStatus = store.appleCalendarMirror.statusSubtitle(for: activeView.id)
+                        let exportItem: ICalendarExportItem? = (activeView.viewAs == .calendar)
+                            ? ICalendarExportItem(
+                                filename: ICalendarExporter.suggestedFilename(for: activeView.title),
+                                data: ICalendarExporter.export(
+                                    items: evaluation.calendarItems,
+                                    viewTitle: activeView.title,
+                                    groupID: store.groupID
+                                )
+                            )
+                            : nil
                         ViewDisplayToolbarControls(
                             sort: $draftSort,
                             viewAs: $draftViewAs,
@@ -151,7 +169,17 @@ struct SavedViewDetailView: View {
                             showMatchingCount: $draftShowCount,
                             showUnreadIndicator: $draftShowUnread,
                             showFilterPillsToggle: !draftFilter.isEmpty,
-                            isShowingFilterPills: $isShowingFilterPills
+                            isShowingFilterPills: $isShowingFilterPills,
+                            isAppleCalendarMirrored: isMirrored,
+                            appleCalendarStatus: mirrorStatus,
+                            onToggleAppleCalendarMirror: activeView.viewAs == .calendar ? {
+                                if isMirrored {
+                                    showingDisableAppleCalendarDialog = true
+                                } else {
+                                    enableAppleCalendarMirror(view: activeView, items: evaluation.calendarItems)
+                                }
+                            } : nil,
+                            icsExportItem: exportItem
                         )
                     }
                     if dirty {
@@ -210,6 +238,42 @@ struct SavedViewDetailView: View {
                 }
                 .onDisappear {
                     stickyRetention.clear()
+                }
+                .confirmationDialog(
+                    "Stop showing “\(activeView.title)” in Apple Calendar?",
+                    isPresented: $showingDisableAppleCalendarDialog,
+                    titleVisibility: .visible
+                ) {
+                    Button("Remove Calendar from Apple Calendar", role: .destructive) {
+                        store.appleCalendarMirror.disable(viewID: activeView.id, removeCalendar: true)
+                    }
+                    Button("Keep Events, Stop Syncing") {
+                        store.appleCalendarMirror.disable(viewID: activeView.id, removeCalendar: false)
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    let calendarName = store.appleCalendarMirror.config(for: activeView.id)?.calendarTitle
+                        ?? AppleCalendarMirrorCoordinator.managedCalendarTitle(
+                            viewTitle: activeView.title,
+                            groupName: store.groupName
+                        )
+                    Text("You can remove “\(calendarName)” or leave its current events in Apple Calendar without further updates.")
+                }
+                .alert(
+                    "Apple Calendar",
+                    isPresented: Binding(
+                        get: { appleCalendarErrorMessage != nil },
+                        set: { if !$0 { appleCalendarErrorMessage = nil; appleCalendarNeedsSettings = false } }
+                    )
+                ) {
+                    if appleCalendarNeedsSettings, let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                        Button("Open Settings") {
+                            openURL(settingsURL)
+                        }
+                    }
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text(appleCalendarErrorMessage ?? "")
                 }
         } else {
             ContentUnavailableView {
@@ -377,6 +441,26 @@ struct SavedViewDetailView: View {
             try? sync.upsertHouseholdSavedView(updated)
         } else {
             store.upsertPersonalSavedView(updated)
+        }
+        store.reconcileAppleCalendarMirrorsIfNeeded()
+    }
+
+    private func enableAppleCalendarMirror(view: SavedView, items: [WorkspaceCalendarItem]) {
+        Task {
+            do {
+                try await store.appleCalendarMirror.enable(
+                    view: view,
+                    items: items,
+                    groupID: store.groupID,
+                    groupName: store.groupName
+                )
+            } catch let mirrorError as AppleCalendarMirrorError {
+                appleCalendarNeedsSettings = (mirrorError == .permissionDenied)
+                appleCalendarErrorMessage = mirrorError.errorDescription
+            } catch {
+                appleCalendarNeedsSettings = false
+                appleCalendarErrorMessage = error.localizedDescription
+            }
         }
     }
 

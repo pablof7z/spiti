@@ -1,0 +1,787 @@
+import CoreTransferable
+import EventKit
+import Foundation
+import UniformTypeIdentifiers
+
+// MARK: - Spiti Note Deep Link (spiti://note)
+
+struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
+    static let localGroupToken = "local"
+
+    let groupID: UUID?
+    let path: String
+    let itemID: String?
+
+    init?(groupID: UUID?, path: String, itemID: String? = nil) {
+        guard let normalized = WorkspacePath.normalize(path) else { return nil }
+        self.groupID = groupID
+        self.path = normalized
+        if let itemID, !itemID.isEmpty {
+            self.itemID = itemID
+        } else {
+            self.itemID = nil
+        }
+    }
+
+    init?(url: URL) {
+        guard url.scheme?.lowercased() == "spiti",
+              url.host?.lowercased() == "note",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = components.queryItems
+        else {
+            return nil
+        }
+
+        let rawPath = items.first(where: { $0.name == "path" })?.value ?? ""
+        guard let normalized = WorkspacePath.normalize(rawPath) else { return nil }
+
+        let rawGroup = items.first(where: { $0.name == "group" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedGroup: UUID?
+        if let rawGroup, !rawGroup.isEmpty, rawGroup.lowercased() != Self.localGroupToken {
+            guard let uuid = UUID(uuidString: rawGroup) else { return nil }
+            parsedGroup = uuid
+        } else {
+            parsedGroup = nil
+        }
+
+        let rawItem = items.first(where: { $0.name == "item" })?.value
+        self.groupID = parsedGroup
+        self.path = normalized
+        self.itemID = (rawItem?.isEmpty == false) ? rawItem : nil
+    }
+
+    var url: URL {
+        var components = URLComponents()
+        components.scheme = "spiti"
+        components.host = "note"
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "group", value: groupID?.uuidString.lowercased() ?? Self.localGroupToken),
+            URLQueryItem(name: "path", value: path),
+        ]
+        if let itemID {
+            queryItems.append(URLQueryItem(name: "item", value: itemID))
+        }
+        components.queryItems = queryItems
+        return components.url!
+    }
+
+    static func isSpitiNoteURL(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        return url.scheme?.lowercased() == "spiti" && url.host?.lowercased() == "note"
+    }
+}
+
+// MARK: - Mirror Configuration & Persistence
+
+struct AppleCalendarMirrorConfig: Codable, Equatable, Identifiable, Sendable {
+    let viewID: String
+    var isEnabled: Bool
+    var calendarIdentifier: String?
+    var calendarTitle: String
+    var lastSyncedAt: Date?
+    var lastError: String?
+
+    var id: String { viewID }
+}
+
+struct AppleCalendarMirrorSnapshot: Codable, Equatable {
+    static let currentVersion = 1
+
+    var version: Int = Self.currentVersion
+    var mirrorsByViewID: [String: AppleCalendarMirrorConfig] = [:]
+}
+
+/// Persists per-device, per-group Apple Calendar mirror opt-ins atomically in
+/// `<rootDirectory>/apple-calendar-mirrors.json`. Never synced to other household members.
+final class AppleCalendarMirrorStore {
+    private let fileURL: URL
+    private(set) var snapshot: AppleCalendarMirrorSnapshot
+
+    init(rootDirectory: URL) {
+        self.fileURL = rootDirectory.appendingPathComponent("apple-calendar-mirrors.json", isDirectory: false)
+        self.snapshot = Self.load(from: fileURL)
+    }
+
+    var allConfigs: [String: AppleCalendarMirrorConfig] {
+        snapshot.mirrorsByViewID
+    }
+
+    func config(for viewID: String) -> AppleCalendarMirrorConfig? {
+        snapshot.mirrorsByViewID[viewID]
+    }
+
+    @discardableResult
+    func upsert(_ config: AppleCalendarMirrorConfig) -> [String: AppleCalendarMirrorConfig] {
+        var updated = snapshot
+        updated.mirrorsByViewID[config.viewID] = config
+        persistIfChanged(updated)
+        return snapshot.mirrorsByViewID
+    }
+
+    @discardableResult
+    func remove(viewID: String) -> [String: AppleCalendarMirrorConfig] {
+        var updated = snapshot
+        updated.mirrorsByViewID.removeValue(forKey: viewID)
+        persistIfChanged(updated)
+        return snapshot.mirrorsByViewID
+    }
+
+    @discardableResult
+    private func persistIfChanged(_ updated: AppleCalendarMirrorSnapshot) -> Bool {
+        guard updated != snapshot else { return false }
+        snapshot = updated
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            let data = try encoder.encode(updated)
+            try FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true,
+                attributes: [.protectionKey: FileProtectionType.complete]
+            )
+            try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func load(from url: URL) -> AppleCalendarMirrorSnapshot {
+        guard let data = try? Data(contentsOf: url) else {
+            return AppleCalendarMirrorSnapshot()
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode(AppleCalendarMirrorSnapshot.self, from: data))
+            ?? AppleCalendarMirrorSnapshot()
+    }
+}
+
+// MARK: - EventKit Abstraction
+
+enum AppleCalendarAuthState: Equatable, Sendable {
+    case notDetermined
+    case fullAccess
+    case denied
+    case restricted
+}
+
+struct ManagedCalendarRecord: Equatable, Sendable {
+    let identifier: String
+    var title: String
+}
+
+struct ManagedCalendarEventRecord: Equatable, Sendable {
+    let eventIdentifier: String?
+    var title: String
+    var startDate: Date
+    var endDate: Date
+    var isAllDay: Bool
+    var url: URL?
+    var notes: String?
+}
+
+enum AppleCalendarMirrorError: LocalizedError, Equatable {
+    case permissionDenied
+    case permissionRestricted
+    case noWritableCalendarSource
+    case saveFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .permissionDenied:
+            return "Calendar access is turned off. Allow full access in Settings to show this view in Apple Calendar."
+        case .permissionRestricted:
+            return "Calendar access is restricted on this device."
+        case .noWritableCalendarSource:
+            return "No writable calendar account is available in Apple Calendar."
+        case .saveFailed(let detail):
+            return "Couldn’t update Apple Calendar (\(detail))."
+        }
+    }
+}
+
+protocol EventKitCalendarClient: AnyObject {
+    func authorizationState() -> AppleCalendarAuthState
+    func requestFullAccess() async throws -> Bool
+    func findCalendar(identifier: String?, fallbackTitle: String) -> ManagedCalendarRecord?
+    func createCalendar(title: String) throws -> ManagedCalendarRecord
+    func renameCalendar(identifier: String, title: String) throws
+    func removeCalendar(identifier: String) throws
+    func fetchEvents(inCalendar identifier: String, from start: Date, to end: Date) -> [ManagedCalendarEventRecord]
+    func saveEvent(_ event: ManagedCalendarEventRecord, inCalendar identifier: String) throws
+    func deleteEvent(identifier: String) throws
+}
+
+final class EKEventStoreCalendarClient: EventKitCalendarClient {
+    private let eventStore: EKEventStore
+
+    init(eventStore: EKEventStore = EKEventStore()) {
+        self.eventStore = eventStore
+    }
+
+    func authorizationState() -> AppleCalendarAuthState {
+        switch EKEventStore.authorizationStatus(for: .event) {
+        case .fullAccess:
+            return .fullAccess
+        case .notDetermined:
+            return .notDetermined
+        case .restricted:
+            return .restricted
+        case .denied, .writeOnly:
+            return .denied
+        @unknown default:
+            return .denied
+        }
+    }
+
+    func requestFullAccess() async throws -> Bool {
+        try await eventStore.requestFullAccessToEvents()
+    }
+
+    func findCalendar(identifier: String?, fallbackTitle: String) -> ManagedCalendarRecord? {
+        if let identifier, let cal = eventStore.calendar(withIdentifier: identifier) {
+            return ManagedCalendarRecord(identifier: cal.calendarIdentifier, title: cal.title)
+        }
+        let targetSourceID = preferredWritableSource()?.sourceIdentifier
+        let calendars = eventStore.calendars(for: .event)
+        if let match = calendars.first(where: {
+            $0.allowsContentModifications
+                && $0.title == fallbackTitle
+                && (targetSourceID == nil || $0.source.sourceIdentifier == targetSourceID)
+        }) {
+            return ManagedCalendarRecord(identifier: match.calendarIdentifier, title: match.title)
+        }
+        if let anyMatch = calendars.first(where: {
+            $0.allowsContentModifications && $0.title == fallbackTitle
+        }) {
+            return ManagedCalendarRecord(identifier: anyMatch.calendarIdentifier, title: anyMatch.title)
+        }
+        return nil
+    }
+
+    func createCalendar(title: String) throws -> ManagedCalendarRecord {
+        guard let source = preferredWritableSource() else {
+            throw AppleCalendarMirrorError.noWritableCalendarSource
+        }
+        let calendar = EKCalendar(for: .event, eventStore: eventStore)
+        calendar.title = title
+        calendar.source = source
+        do {
+            try eventStore.saveCalendar(calendar, commit: true)
+            return ManagedCalendarRecord(identifier: calendar.calendarIdentifier, title: calendar.title)
+        } catch {
+            throw AppleCalendarMirrorError.saveFailed(error.localizedDescription)
+        }
+    }
+
+    func renameCalendar(identifier: String, title: String) throws {
+        guard let calendar = eventStore.calendar(withIdentifier: identifier),
+              calendar.title != title else {
+            return
+        }
+        calendar.title = title
+        do {
+            try eventStore.saveCalendar(calendar, commit: true)
+        } catch {
+            throw AppleCalendarMirrorError.saveFailed(error.localizedDescription)
+        }
+    }
+
+    func removeCalendar(identifier: String) throws {
+        guard let calendar = eventStore.calendar(withIdentifier: identifier) else { return }
+        do {
+            try eventStore.removeCalendar(calendar, commit: true)
+        } catch {
+            throw AppleCalendarMirrorError.saveFailed(error.localizedDescription)
+        }
+    }
+
+    func fetchEvents(inCalendar identifier: String, from start: Date, to end: Date) -> [ManagedCalendarEventRecord] {
+        guard let calendar = eventStore.calendar(withIdentifier: identifier) else { return [] }
+        let predicate = eventStore.predicateForEvents(withStart: start, end: end, calendars: [calendar])
+        return eventStore.events(matching: predicate).map { event in
+            ManagedCalendarEventRecord(
+                eventIdentifier: event.eventIdentifier,
+                title: event.title ?? "",
+                startDate: event.startDate,
+                endDate: event.endDate,
+                isAllDay: event.isAllDay,
+                url: event.url,
+                notes: event.notes
+            )
+        }
+    }
+
+    func saveEvent(_ record: ManagedCalendarEventRecord, inCalendar identifier: String) throws {
+        guard let calendar = eventStore.calendar(withIdentifier: identifier) else {
+            throw AppleCalendarMirrorError.noWritableCalendarSource
+        }
+        let event: EKEvent
+        if let existingID = record.eventIdentifier,
+           let existing = eventStore.event(withIdentifier: existingID) {
+            event = existing
+        } else {
+            event = EKEvent(eventStore: eventStore)
+            event.calendar = calendar
+        }
+        event.title = record.title
+        event.isAllDay = record.isAllDay
+        event.startDate = record.startDate
+        event.endDate = record.endDate
+        event.url = record.url
+        event.notes = record.notes
+        do {
+            try eventStore.save(event, span: .thisEvent, commit: true)
+        } catch {
+            throw AppleCalendarMirrorError.saveFailed(error.localizedDescription)
+        }
+    }
+
+    func deleteEvent(identifier: String) throws {
+        guard let event = eventStore.event(withIdentifier: identifier) else { return }
+        do {
+            try eventStore.remove(event, span: .thisEvent, commit: true)
+        } catch {
+            throw AppleCalendarMirrorError.saveFailed(error.localizedDescription)
+        }
+    }
+
+    /// Resolves a writable `EKSource` without assuming `.local` is enabled (on iOS with
+    /// iCloud Calendar active, Apple disables `.local` sources).
+    private func preferredWritableSource() -> EKSource? {
+        if let defaultSource = eventStore.defaultCalendarForNewEvents?.source {
+            return defaultSource
+        }
+        let preferredOrder: [EKSourceType] = [.calDAV, .exchange, .local]
+        for type in preferredOrder {
+            if let source = eventStore.sources.first(where: { $0.sourceType == type }) {
+                return source
+            }
+        }
+        return eventStore.sources.first(where: {
+            $0.sourceType != .subscribed && $0.sourceType != .birthdays
+        })
+    }
+}
+
+// MARK: - Mirror Coordinator
+
+struct AppleCalendarReconcileStats: Equatable, Sendable {
+    var inserted: Int = 0
+    var updated: Int = 0
+    var deleted: Int = 0
+    var unchanged: Int = 0
+}
+
+@MainActor
+final class AppleCalendarMirrorCoordinator: ObservableObject {
+    @Published private(set) var configsByViewID: [String: AppleCalendarMirrorConfig]
+    @Published private(set) var syncingViewIDs: Set<String> = []
+
+    private let store: AppleCalendarMirrorStore
+    private let client: EventKitCalendarClient
+    private let calendar: Calendar
+
+    init(
+        rootDirectory: URL,
+        client: EventKitCalendarClient = EKEventStoreCalendarClient(),
+        calendar: Calendar = .current
+    ) {
+        let mirrorStore = AppleCalendarMirrorStore(rootDirectory: rootDirectory)
+        self.store = mirrorStore
+        self.client = client
+        self.calendar = calendar
+        self.configsByViewID = mirrorStore.allConfigs
+    }
+
+    var hasAnyEnabledMirror: Bool {
+        configsByViewID.values.contains(where: \.isEnabled)
+    }
+
+    func config(for viewID: String) -> AppleCalendarMirrorConfig? {
+        configsByViewID[viewID]
+    }
+
+    func isEnabled(for viewID: String) -> Bool {
+        configsByViewID[viewID]?.isEnabled == true
+    }
+
+    func statusSubtitle(for viewID: String) -> String? {
+        guard let config = configsByViewID[viewID], config.isEnabled else { return nil }
+        if syncingViewIDs.contains(viewID) {
+            return "Syncing…"
+        }
+        if let error = config.lastError, !error.isEmpty {
+            return error
+        }
+        return "Synced to \(config.calendarTitle)"
+    }
+
+    static func managedCalendarTitle(viewTitle: String, groupName: String?) -> String {
+        let trimmedView = viewTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeView = trimmedView.isEmpty ? "Calendar" : trimmedView
+        if let groupName {
+            let trimmedGroup = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedGroup.isEmpty {
+                return "Spiti+ · \(trimmedGroup) · \(safeView)"
+            }
+        }
+        return "Spiti+ · \(safeView)"
+    }
+
+    static func desiredEventRecord(
+        for item: WorkspaceCalendarItem,
+        viewTitle: String,
+        groupID: UUID?
+    ) -> ManagedCalendarEventRecord {
+        let formattedTitle: String
+        if item.kind == .due, !item.title.lowercased().hasPrefix("due") {
+            formattedTitle = "Due: \(item.title)"
+        } else {
+            formattedTitle = item.title
+        }
+        let deepLinkURL = SpitiNoteDeepLink(
+            groupID: groupID,
+            path: item.pagePath,
+            itemID: item.id
+        )?.url
+        let notesFooter = "Synced from Spiti+ (\(viewTitle)). Edit in Spiti+."
+        return ManagedCalendarEventRecord(
+            eventIdentifier: nil,
+            title: formattedTitle,
+            startDate: item.startDate,
+            endDate: item.endDate,
+            isAllDay: item.isAllDay,
+            url: deepLinkURL,
+            notes: notesFooter
+        )
+    }
+
+    @discardableResult
+    func enable(
+        view: SavedView,
+        items: [WorkspaceCalendarItem],
+        groupID: UUID?,
+        groupName: String?,
+        now: Date = Date()
+    ) async throws -> AppleCalendarReconcileStats {
+        let auth = client.authorizationState()
+        switch auth {
+        case .notDetermined:
+            let granted = try await client.requestFullAccess()
+            if !granted {
+                recordFailure(view: view, groupName: groupName, error: .permissionDenied)
+                throw AppleCalendarMirrorError.permissionDenied
+            }
+        case .fullAccess:
+            break
+        case .denied:
+            recordFailure(view: view, groupName: groupName, error: .permissionDenied)
+            throw AppleCalendarMirrorError.permissionDenied
+        case .restricted:
+            recordFailure(view: view, groupName: groupName, error: .permissionRestricted)
+            throw AppleCalendarMirrorError.permissionRestricted
+        }
+
+        let title = Self.managedCalendarTitle(viewTitle: view.title, groupName: groupName)
+        var config = configsByViewID[view.id] ?? AppleCalendarMirrorConfig(
+            viewID: view.id,
+            isEnabled: true,
+            calendarIdentifier: nil,
+            calendarTitle: title,
+            lastSyncedAt: nil,
+            lastError: nil
+        )
+        config.isEnabled = true
+        config.calendarTitle = title
+        config.lastError = nil
+        configsByViewID = store.upsert(config)
+
+        return try reconcile(
+            view: view,
+            items: items,
+            groupID: groupID,
+            groupName: groupName,
+            now: now
+        )
+    }
+
+    func disable(viewID: String, removeCalendar: Bool) {
+        if removeCalendar, let identifier = configsByViewID[viewID]?.calendarIdentifier {
+            try? client.removeCalendar(identifier: identifier)
+        }
+        configsByViewID = store.remove(viewID: viewID)
+    }
+
+    @discardableResult
+    func reconcile(
+        view: SavedView,
+        items: [WorkspaceCalendarItem],
+        groupID: UUID?,
+        groupName: String?,
+        now: Date = Date()
+    ) throws -> AppleCalendarReconcileStats {
+        guard var config = configsByViewID[view.id], config.isEnabled else {
+            return AppleCalendarReconcileStats()
+        }
+
+        syncingViewIDs.insert(view.id)
+        defer { syncingViewIDs.remove(view.id) }
+
+        let auth = client.authorizationState()
+        guard auth == .fullAccess else {
+            let error: AppleCalendarMirrorError = (auth == .restricted) ? .permissionRestricted : .permissionDenied
+            config.lastError = error.errorDescription
+            configsByViewID = store.upsert(config)
+            throw error
+        }
+
+        let desiredTitle = Self.managedCalendarTitle(viewTitle: view.title, groupName: groupName)
+        let managedCalendar: ManagedCalendarRecord
+        if let found = client.findCalendar(identifier: config.calendarIdentifier, fallbackTitle: config.calendarTitle)
+            ?? client.findCalendar(identifier: nil, fallbackTitle: desiredTitle) {
+            if found.title != desiredTitle {
+                try client.renameCalendar(identifier: found.identifier, title: desiredTitle)
+            }
+            managedCalendar = ManagedCalendarRecord(identifier: found.identifier, title: desiredTitle)
+        } else {
+            managedCalendar = try client.createCalendar(title: desiredTitle)
+        }
+
+        config.calendarIdentifier = managedCalendar.identifier
+        config.calendarTitle = managedCalendar.title
+
+        let windowStart = calendar.date(byAdding: .year, value: -2, to: now) ?? now.addingTimeInterval(-63_072_000)
+        let windowEnd = calendar.date(byAdding: .year, value: 5, to: now) ?? now.addingTimeInterval(157_680_000)
+
+        let existingEvents = client.fetchEvents(
+            inCalendar: managedCalendar.identifier,
+            from: windowStart,
+            to: windowEnd
+        )
+
+        var existingByURL: [String: ManagedCalendarEventRecord] = [:]
+        var duplicateEventIDsToDelete: [String] = []
+        for event in existingEvents where SpitiNoteDeepLink.isSpitiNoteURL(event.url) {
+            guard let key = event.url?.absoluteString else { continue }
+            if existingByURL[key] == nil {
+                existingByURL[key] = event
+            } else if let dupID = event.eventIdentifier {
+                duplicateEventIDsToDelete.append(dupID)
+            }
+        }
+
+        var desiredByURL: [String: ManagedCalendarEventRecord] = [:]
+        for item in items {
+            let record = Self.desiredEventRecord(for: item, viewTitle: view.title, groupID: groupID)
+            if let key = record.url?.absoluteString {
+                desiredByURL[key] = record
+            }
+        }
+
+        var stats = AppleCalendarReconcileStats()
+
+        for dupID in duplicateEventIDsToDelete {
+            try client.deleteEvent(identifier: dupID)
+            stats.deleted += 1
+        }
+
+        for (urlKey, existing) in existingByURL where desiredByURL[urlKey] == nil {
+            if let eventID = existing.eventIdentifier {
+                try client.deleteEvent(identifier: eventID)
+                stats.deleted += 1
+            }
+        }
+
+        for (urlKey, desired) in desiredByURL {
+            if let existing = existingByURL[urlKey] {
+                if Self.eventsEqual(existing, desired) {
+                    stats.unchanged += 1
+                } else {
+                    var updated = desired
+                    updated = ManagedCalendarEventRecord(
+                        eventIdentifier: existing.eventIdentifier,
+                        title: desired.title,
+                        startDate: desired.startDate,
+                        endDate: desired.endDate,
+                        isAllDay: desired.isAllDay,
+                        url: desired.url,
+                        notes: desired.notes
+                    )
+                    try client.saveEvent(updated, inCalendar: managedCalendar.identifier)
+                    stats.updated += 1
+                }
+            } else {
+                try client.saveEvent(desired, inCalendar: managedCalendar.identifier)
+                stats.inserted += 1
+            }
+        }
+
+        config.lastSyncedAt = now
+        config.lastError = nil
+        configsByViewID = store.upsert(config)
+        return stats
+    }
+
+    func reconcileAllEnabled(
+        views: [SavedView],
+        evaluate: (SavedView) -> [WorkspaceCalendarItem],
+        groupID: UUID?,
+        groupName: String?,
+        now: Date = Date()
+    ) {
+        let viewsByID = Dictionary(uniqueKeysWithValues: views.map { ($0.id, $0) })
+        let enabledIDs = configsByViewID.values.filter(\.isEnabled).map(\.viewID)
+        for viewID in enabledIDs {
+            guard let view = viewsByID[viewID], view.viewAs == .calendar else {
+                disable(viewID: viewID, removeCalendar: true)
+                continue
+            }
+            let items = evaluate(view)
+            _ = try? reconcile(
+                view: view,
+                items: items,
+                groupID: groupID,
+                groupName: groupName,
+                now: now
+            )
+        }
+    }
+
+    private func recordFailure(view: SavedView, groupName: String?, error: AppleCalendarMirrorError) {
+        let title = Self.managedCalendarTitle(viewTitle: view.title, groupName: groupName)
+        var config = configsByViewID[view.id] ?? AppleCalendarMirrorConfig(
+            viewID: view.id,
+            isEnabled: false,
+            calendarIdentifier: nil,
+            calendarTitle: title,
+            lastSyncedAt: nil,
+            lastError: nil
+        )
+        config.lastError = error.errorDescription
+        configsByViewID = store.upsert(config)
+    }
+
+    private static func eventsEqual(
+        _ lhs: ManagedCalendarEventRecord,
+        _ rhs: ManagedCalendarEventRecord
+    ) -> Bool {
+        lhs.title == rhs.title
+            && lhs.isAllDay == rhs.isAllDay
+            && abs(lhs.startDate.timeIntervalSince(rhs.startDate)) < 1.0
+            && abs(lhs.endDate.timeIntervalSince(rhs.endDate)) < 1.0
+            && lhs.url == rhs.url
+            && lhs.notes == rhs.notes
+    }
+}
+
+// MARK: - Zero-Permission .ics Exporter (RFC 5545)
+
+enum ICalendarExporter {
+    static func export(
+        items: [WorkspaceCalendarItem],
+        viewTitle: String,
+        groupID: UUID?,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Data {
+        var lines: [String] = [
+            "BEGIN:VCALENDAR",
+            "VERSION:2.0",
+            "PRODID:-//Spiti+//Calendar View//EN",
+            "CALSCALE:GREGORIAN",
+            "X-WR-CALNAME:\(escapeText(viewTitle))",
+        ]
+
+        let dtStamp = utcDateTimeString(now)
+        for item in items {
+            let summary: String
+            if item.kind == .due, !item.title.lowercased().hasPrefix("due") {
+                summary = "Due: \(item.title)"
+            } else {
+                summary = item.title
+            }
+            let uidSeed = "\(groupID?.uuidString.lowercased() ?? "local")-\(item.id)"
+            let uid = uidSeed.replacingOccurrences(of: " ", with: "_") + "@spiti.app"
+            let deepLink = SpitiNoteDeepLink(groupID: groupID, path: item.pagePath, itemID: item.id)?.url
+
+            lines.append("BEGIN:VEVENT")
+            lines.append("UID:\(uid)")
+            lines.append("DTSTAMP:\(dtStamp)")
+            if item.isAllDay {
+                let startDay = calendar.startOfDay(for: item.startDate)
+                let endDay = calendar.startOfDay(for: item.endDate)
+                let exclusiveEnd = calendar.date(byAdding: .day, value: 1, to: endDay) ?? endDay.addingTimeInterval(86_400)
+                lines.append("DTSTART;VALUE=DATE:\(localDateString(startDay, calendar: calendar))")
+                lines.append("DTEND;VALUE=DATE:\(localDateString(exclusiveEnd, calendar: calendar))")
+            } else {
+                lines.append("DTSTART:\(utcDateTimeString(item.startDate))")
+                let effectiveEnd = item.endDate > item.startDate
+                    ? item.endDate
+                    : item.startDate.addingTimeInterval(1800)
+                lines.append("DTEND:\(utcDateTimeString(effectiveEnd))")
+            }
+            lines.append("SUMMARY:\(escapeText(summary))")
+            if let deepLink {
+                lines.append("URL:\(deepLink.absoluteString)")
+            }
+            lines.append("DESCRIPTION:\(escapeText("Exported from Spiti+ (\(viewTitle)). Edit in Spiti+."))")
+            lines.append("END:VEVENT")
+        }
+
+        lines.append("END:VCALENDAR")
+        let payload = lines.joined(separator: "\r\n") + "\r\n"
+        return Data(payload.utf8)
+    }
+
+    static func suggestedFilename(for viewTitle: String) -> String {
+        let slug = WorkspacePath.slugify(viewTitle.isEmpty ? "calendar" : viewTitle)
+        return "\(slug.isEmpty ? "calendar" : slug).ics"
+    }
+
+    private static func escapeText(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: ";", with: "\\;")
+            .replacingOccurrences(of: ",", with: "\\,")
+            .replacingOccurrences(of: "\r\n", with: "\\n")
+            .replacingOccurrences(of: "\n", with: "\\n")
+    }
+
+    private static func localDateString(_ date: Date, calendar: Calendar) -> String {
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d%02d%02d", comps.year ?? 1970, comps.month ?? 1, comps.day ?? 1)
+    }
+
+    private static func utcDateTimeString(_ date: Date) -> String {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let comps = utc.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        return String(
+            format: "%04d%02d%02dT%02d%02d%02dZ",
+            comps.year ?? 1970,
+            comps.month ?? 1,
+            comps.day ?? 1,
+            comps.hour ?? 0,
+            comps.minute ?? 0,
+            comps.second ?? 0
+        )
+    }
+}
+
+struct ICalendarExportItem: Transferable {
+    let filename: String
+    let data: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .calendarEvent) { item in
+            item.data
+        }
+        .suggestedFileName { item in
+            item.filename
+        }
+    }
+}
