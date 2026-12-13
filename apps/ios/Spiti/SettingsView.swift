@@ -143,6 +143,7 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.sidebar)
+            .toolbar(removing: .sidebarToggle)
             .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 280)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
