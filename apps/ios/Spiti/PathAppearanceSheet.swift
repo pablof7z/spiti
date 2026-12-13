@@ -116,6 +116,7 @@ struct PathAppearanceContentView: View {
             if canEditShared {
                 Section {
                     Toggle("Change only for me", isOn: $onlyForMe)
+                        .toggleStyle(.switch)
                         .accessibilityIdentifier("path-appearance-scope-toggle")
                 }
             }
