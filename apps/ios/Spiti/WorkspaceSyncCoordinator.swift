@@ -180,6 +180,25 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         store.notes.nudgeSync()
     }
 
+    func setSharedPathFont(_ font: FontSetting, for target: SettingsPathTarget) throws {
+        if isLinked && !canRenameGroup {
+            throw WorkspaceError.ApprovalRequired
+        }
+        let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForFont(
+            font,
+            target: target,
+            shared: store.sharedPathSettings
+        )
+        try store.notes.setPathSettings(
+            path: update.directoryPath,
+            settingsJson: update.node?.jsonString()
+        )
+        try store.reload()
+        if isLinked {
+            store.notes.nudgeSync()
+        }
+    }
+
     func setActive(_ active: Bool) {
         store.setAppActive(active)
         guard active != self.active else { return }

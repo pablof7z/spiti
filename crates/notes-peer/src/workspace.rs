@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use anyhow::{Context, Result, bail, ensure};
-use loro::{LoroDoc, LoroValue, VersionVector};
+use loro::{LoroDoc, LoroMap, LoroValue, ValueOrContainer, VersionVector};
+use serde_json::{Map as JsonMap, Value as JsonValue};
 use uuid::Uuid;
 
 use crate::{
     checkpoint::CheckpointStore,
     group::{PeerAuthor, People},
-    workspace_path::{AssetPath, WorkspacePath},
+    workspace_path::{AssetPath, SettingsPath, WorkspacePath},
 };
 
 pub fn remote_version_token(
@@ -44,6 +45,8 @@ pub fn remote_version_token(
 
 pub const CATALOG_ROOM: &str = "catalog";
 pub const ASSETS_ROOM: &str = "assets";
+pub const SETTINGS_ROOM: &str = "settings";
+const SETTINGS_ROOT_MAP: &str = "settings";
 const PATHS: &str = "paths";
 const TOMBSTONES: &str = "tombstones";
 
@@ -271,6 +274,252 @@ impl AssetsCatalog {
                 .push(entry);
         }
         claims
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettingsEntry {
+    pub document: Uuid,
+    pub path: SettingsPath,
+}
+
+pub struct SettingsCatalog {
+    paths: BTreeMap<Uuid, SettingsPath>,
+    tombstones: BTreeSet<Uuid>,
+}
+
+impl SettingsCatalog {
+    pub fn load(document: &LoroDoc) -> Result<Self> {
+        let LoroValue::Map(paths) = document.get_map(PATHS).get_deep_value() else {
+            bail!("invalid settings catalog");
+        };
+        let LoroValue::Map(tombstones) = document.get_map(TOMBSTONES).get_deep_value() else {
+            bail!("invalid settings tombstones");
+        };
+        let paths = paths
+            .iter()
+            .map(|(key, value)| {
+                let id = canonical_id(key)?;
+                let LoroValue::String(path) = value else {
+                    bail!("invalid settings catalog entry");
+                };
+                Ok((id, SettingsPath::parse(path)?))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let tombstones = tombstones
+            .iter()
+            .map(|(key, value)| {
+                let id = canonical_id(key)?;
+                ensure!(matches!(value, LoroValue::Bool(true)), "invalid tombstone");
+                Ok(id)
+            })
+            .collect::<Result<BTreeSet<_>>>()?;
+        Ok(Self { paths, tombstones })
+    }
+
+    pub fn validate_successor(&self, candidate: &Self) -> Result<()> {
+        ensure!(
+            self.tombstones.is_subset(&candidate.tombstones),
+            "settings catalog removed a tombstone"
+        );
+        for (id, path) in &self.paths {
+            ensure!(
+                candidate.paths.get(id) == Some(path),
+                "settings catalog changed an existing path"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn insert(&self, document: &LoroDoc, id: Uuid, path: &SettingsPath) -> Result<()> {
+        ensure!(
+            !self.paths.contains_key(&id) && !self.tombstones.contains(&id),
+            "settings ID is already in use"
+        );
+        document
+            .get_map(PATHS)
+            .insert(&id.to_string(), path.as_str())?;
+        document.commit();
+        Ok(())
+    }
+
+    pub fn tombstone(&self, document: &LoroDoc, id: Uuid) -> Result<()> {
+        ensure!(self.paths.contains_key(&id), "unknown settings ID");
+        document.get_map(TOMBSTONES).insert(&id.to_string(), true)?;
+        document.commit();
+        Ok(())
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = SettingsEntry> + '_ {
+        self.paths
+            .iter()
+            .filter(|(id, _)| !self.tombstones.contains(id))
+            .map(|(id, path)| SettingsEntry {
+                document: *id,
+                path: path.clone(),
+            })
+    }
+
+    pub fn tombstoned_entries(&self) -> impl Iterator<Item = SettingsEntry> + '_ {
+        self.paths
+            .iter()
+            .filter(|(id, _)| self.tombstones.contains(id))
+            .map(|(id, path)| SettingsEntry {
+                document: *id,
+                path: path.clone(),
+            })
+    }
+
+    pub fn claims(&self) -> BTreeMap<String, Vec<SettingsEntry>> {
+        let mut claims = BTreeMap::<String, Vec<SettingsEntry>>::new();
+        for entry in self.entries() {
+            claims
+                .entry(entry.path.comparison_key())
+                .or_default()
+                .push(entry);
+        }
+        claims
+    }
+}
+
+pub fn read_settings_json(document: &LoroDoc) -> Result<JsonMap<String, JsonValue>> {
+    let deep = document.get_map(SETTINGS_ROOT_MAP).get_deep_value();
+    match loro_value_to_json(&deep) {
+        JsonValue::Object(map) => Ok(map),
+        _ => bail!("invalid settings map"),
+    }
+}
+
+pub fn apply_settings_json(document: &LoroDoc, next: &JsonMap<String, JsonValue>) -> Result<()> {
+    let root = document.get_map(SETTINGS_ROOT_MAP);
+    sync_loro_map(&root, next)?;
+    document.commit();
+    Ok(())
+}
+
+/// Merges keys from `source` into `target` without overwriting existing keys in `target`
+/// (recursing into nested JSON objects so disjoint keys in sub-maps are both preserved).
+pub fn merge_settings_json(target: &LoroDoc, source: &LoroDoc) -> Result<bool> {
+    let src_map = read_settings_json(source)?;
+    if src_map.is_empty() {
+        return Ok(false);
+    }
+    let mut dst_map = read_settings_json(target)?;
+    let changed = merge_json_objects(&mut dst_map, &src_map);
+    if changed {
+        apply_settings_json(target, &dst_map)?;
+    }
+    Ok(changed)
+}
+
+fn merge_json_objects(
+    target: &mut JsonMap<String, JsonValue>,
+    source: &JsonMap<String, JsonValue>,
+) -> bool {
+    let mut changed = false;
+    for (key, src_val) in source {
+        match target.get_mut(key) {
+            Some(JsonValue::Object(dst_obj)) if src_val.is_object() => {
+                if let JsonValue::Object(src_obj) = src_val {
+                    changed |= merge_json_objects(dst_obj, src_obj);
+                }
+            }
+            Some(_) => {}
+            None => {
+                target.insert(key.clone(), src_val.clone());
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn sync_loro_map(map: &LoroMap, next: &JsonMap<String, JsonValue>) -> Result<()> {
+    let existing_keys: Vec<String> = match map.get_deep_value() {
+        LoroValue::Map(existing) => existing.keys().cloned().collect(),
+        _ => Vec::new(),
+    };
+    for key in existing_keys {
+        if !next.contains_key(&key) {
+            map.delete(&key)?;
+        }
+    }
+    for (key, value) in next {
+        match value {
+            JsonValue::Object(child_obj) => {
+                let existing_is_map = matches!(
+                    map.get(key),
+                    Some(ValueOrContainer::Container(loro::Container::Map(_)))
+                );
+                if !existing_is_map && map.get(key).is_some() {
+                    map.delete(key)?;
+                }
+                let child_map = map.ensure_mergeable_map(key)?;
+                sync_loro_map(&child_map, child_obj)?;
+            }
+            other => {
+                let desired = json_to_loro_value(other);
+                let unchanged = map
+                    .get(key)
+                    .and_then(|v| match v {
+                        ValueOrContainer::Value(val) => Some(val == desired),
+                        ValueOrContainer::Container(_) => Some(false),
+                    })
+                    .unwrap_or(false);
+                if !unchanged {
+                    map.insert(key, desired)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn loro_value_to_json(value: &LoroValue) -> JsonValue {
+    match value {
+        LoroValue::Null => JsonValue::Null,
+        LoroValue::Bool(b) => JsonValue::Bool(*b),
+        LoroValue::Double(d) => serde_json::Number::from_f64(*d)
+            .map(JsonValue::Number)
+            .unwrap_or(JsonValue::Null),
+        LoroValue::I64(i) => JsonValue::Number((*i).into()),
+        LoroValue::String(s) => JsonValue::String((**s).clone()),
+        LoroValue::List(items) => JsonValue::Array(items.iter().map(loro_value_to_json).collect()),
+        LoroValue::Map(entries) => {
+            let mut out = JsonMap::new();
+            for (k, v) in entries.iter() {
+                out.insert(k.clone(), loro_value_to_json(v));
+            }
+            JsonValue::Object(out)
+        }
+        LoroValue::Binary(_) | LoroValue::Container(_) => JsonValue::Null,
+    }
+}
+
+fn json_to_loro_value(value: &JsonValue) -> LoroValue {
+    match value {
+        JsonValue::Null => LoroValue::Null,
+        JsonValue::Bool(b) => LoroValue::Bool(*b),
+        JsonValue::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                LoroValue::I64(i)
+            } else if let Some(f) = n.as_f64() {
+                LoroValue::Double(f)
+            } else {
+                LoroValue::Null
+            }
+        }
+        JsonValue::String(s) => LoroValue::from(s.as_str()),
+        JsonValue::Array(items) => {
+            LoroValue::from(items.iter().map(json_to_loro_value).collect::<Vec<_>>())
+        }
+        JsonValue::Object(entries) => {
+            let mut map = std::collections::HashMap::new();
+            for (k, v) in entries {
+                map.insert(k.clone(), json_to_loro_value(v));
+            }
+            LoroValue::from(map)
+        }
     }
 }
 

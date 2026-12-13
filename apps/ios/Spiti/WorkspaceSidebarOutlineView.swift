@@ -25,6 +25,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     let onDeleteNotes: ([String]) -> Void
     let onMoveNode: (WorkspaceSidebarNode, String, String?) -> Void
     var onMarkSeen: (([String]) -> Void)? = nil
+    var onOpenAppearance: ((String, String) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> WorkspaceSidebarOutlineController {
         let controller = WorkspaceSidebarOutlineController()
@@ -35,6 +36,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onDeleteNotes = onDeleteNotes
         controller.onMoveNode = onMoveNode
         controller.onMarkSeen = onMarkSeen
+        controller.onOpenAppearance = onOpenAppearance
         controller.onExpandedChange = { updated in
             if expandedNodeIDs != updated {
                 expandedNodeIDs = updated
@@ -64,6 +66,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onDeleteNotes = onDeleteNotes
         controller.onMoveNode = onMoveNode
         controller.onMarkSeen = onMarkSeen
+        controller.onOpenAppearance = onOpenAppearance
         controller.folderIconImage = folderIconImage
         controller.noteIconImage = noteIconImage
         controller.onExpandedChange = { updated in
@@ -666,6 +669,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var onMoveNode: ((WorkspaceSidebarNode, String, String?) -> Void)?
     var onExpandedChange: ((Set<String>) -> Void)?
     var onMarkSeen: (([String]) -> Void)?
+    var onOpenAppearance: ((String, String) -> Void)?
 
     private var collectionView: SidebarTreeCollectionView!
     private let treeGuidesOverlay = SidebarTreeGuidesOverlayView()
@@ -2285,6 +2289,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     },
                     UIAction(title: "New note in \(node.title)", image: UIImage(systemName: "plus")) { _ in
                         self?.onCreateNote?(node.childDirectory)
+                    },
+                    UIAction(title: "Appearance…", image: UIImage(systemName: "textformat")) { _ in
+                        self?.onOpenAppearance?(node.notePath, node.title)
                     },
                 ])
                 if WorkspaceSidebarTree.canMove(node: node, toDirectory: "") {

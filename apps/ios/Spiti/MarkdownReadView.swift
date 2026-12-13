@@ -6,6 +6,7 @@ import UIKit
 struct MarkdownReadView: View {
     let markdown: String
     let accentColor: Color
+    var fontSetting: FontSetting = .default
     let workspaceRevisionTick: Int
     let liveMarkers: [LiveCollaboratorMarker]
     let liveHighlights: [AuthoredRange]
@@ -95,7 +96,7 @@ struct MarkdownReadView: View {
 
         case .paragraph(_, let inlines):
             return AnyView(
-                Text(buildAttributedString(inlines, baseFont: .preferredFont(forTextStyle: .body), baseColor: .label))
+                Text(buildAttributedString(inlines, baseFont: AppearanceTypography.uiFont(for: fontSetting, textStyle: .body), baseColor: .label))
                     .textSelection(.enabled)
                     .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
@@ -345,13 +346,13 @@ struct MarkdownReadView: View {
     }
 
     private func headingFont(for level: Int) -> UIFont {
-        let body = UIFont.preferredFont(forTextStyle: .body)
+        let bodySize = UIFont.preferredFont(forTextStyle: .body).pointSize
         switch level {
-        case 1: return UIFont.systemFont(ofSize: body.pointSize + 9, weight: .bold)
-        case 2: return UIFont.systemFont(ofSize: body.pointSize + 4, weight: .bold)
-        case 3: return UIFont.systemFont(ofSize: body.pointSize + 2, weight: .semibold)
-        case 4: return UIFont.systemFont(ofSize: body.pointSize + 1, weight: .semibold)
-        default: return UIFont.systemFont(ofSize: body.pointSize, weight: .semibold)
+        case 1: return AppearanceTypography.uiFont(for: fontSetting, pointSize: bodySize + 9, weight: .bold)
+        case 2: return AppearanceTypography.uiFont(for: fontSetting, pointSize: bodySize + 4, weight: .bold)
+        case 3: return AppearanceTypography.uiFont(for: fontSetting, pointSize: bodySize + 2, weight: .semibold)
+        case 4: return AppearanceTypography.uiFont(for: fontSetting, pointSize: bodySize + 1, weight: .semibold)
+        default: return AppearanceTypography.uiFont(for: fontSetting, pointSize: bodySize, weight: .semibold)
         }
     }
 
@@ -370,13 +371,11 @@ struct MarkdownReadView: View {
     }
 
     private func fontWithTraits(_ base: UIFont, traits: MarkdownInlineTraits) -> UIFont {
-        var symbolic = base.fontDescriptor.symbolicTraits
-        if traits.contains(.bold) { symbolic.insert(.traitBold) }
-        if traits.contains(.italic) { symbolic.insert(.traitItalic) }
-        if let desc = base.fontDescriptor.withSymbolicTraits(symbolic) {
-            return UIFont(descriptor: desc, size: base.pointSize)
-        }
-        return base
+        AppearanceTypography.applyTraits(
+            to: base,
+            bold: traits.contains(.bold),
+            italic: traits.contains(.italic)
+        )
     }
 
     private func textAlignment(for alignment: MarkdownTableAlignment) -> TextAlignment {

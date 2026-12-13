@@ -17,8 +17,11 @@ use crate::{
     history::{self, RESTORE_COMMIT_MESSAGE},
     markdown::{MAX_ASSET_BYTES, MarkdownRoot},
     presence::PeerPresence,
-    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, remote_version_token},
-    workspace_path::{AssetPath, WorkspacePath},
+    workspace::{
+        ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
+        apply_settings_json, read_settings_json, remote_version_token,
+    },
+    workspace_path::{AssetPath, SettingsPath, WorkspacePath},
 };
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -230,6 +233,129 @@ impl LocalNotes {
             .set_auto_hide_properties(&mut store, &keys)
             .map(|_| ())
             .map_err(|_| WorkspaceError::Save)
+    }
+
+    pub fn path_settings(&self) -> Result<std::collections::HashMap<String, String>, WorkspaceError> {
+        let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        if !store.contains(SETTINGS_ROOM).map_err(|_| WorkspaceError::Read)? {
+            return Ok(std::collections::HashMap::new());
+        }
+        let catalog_doc = store.load(SETTINGS_ROOM).map_err(|_| WorkspaceError::Read)?;
+        let catalog = SettingsCatalog::load(&catalog_doc.document).map_err(|_| WorkspaceError::Read)?;
+        let mut by_key: std::collections::BTreeMap<String, (Uuid, SettingsPath)> =
+            std::collections::BTreeMap::new();
+        for entry in catalog.entries() {
+            let key = entry.path.comparison_key();
+            match by_key.get(&key) {
+                Some((existing_id, _)) if *existing_id <= entry.document => {}
+                _ => {
+                    by_key.insert(key, (entry.document, entry.path));
+                }
+            }
+        }
+        let mut out = std::collections::HashMap::new();
+        for (_, (id, settings_path)) in by_key {
+            let room = format!("settings/{id}");
+            if !store.contains(&room).map_err(|_| WorkspaceError::Read)? {
+                continue;
+            }
+            let doc = store.load(&room).map_err(|_| WorkspaceError::Read)?;
+            let map = read_settings_json(&doc.document).map_err(|_| WorkspaceError::Read)?;
+            if map.is_empty() {
+                continue;
+            }
+            let json = serde_json::to_string(&serde_json::Value::Object(map))
+                .map_err(|_| WorkspaceError::Read)?;
+            out.insert(settings_path.scope_path(), json);
+        }
+        Ok(out)
+    }
+
+    pub fn set_path_settings(
+        &self,
+        path: String,
+        settings_json: Option<String>,
+    ) -> Result<(), WorkspaceError> {
+        let requested_path =
+            SettingsPath::from_scope_path(&path).map_err(|_| WorkspaceError::Save)?;
+        let parsed_map = match settings_json {
+            None => None,
+            Some(raw) => {
+                let value: serde_json::Value =
+                    serde_json::from_str(&raw).map_err(|_| WorkspaceError::Save)?;
+                let serde_json::Value::Object(map) = value else {
+                    return Err(WorkspaceError::Save);
+                };
+                if map.is_empty() { None } else { Some(map) }
+            }
+        };
+
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        if let Some(people) = GroupMobile::people(&store).map_err(|_| WorkspaceError::Save)?
+            && !people.peers.contains_key(&self.peer.endpoint_id())
+        {
+            return Err(WorkspaceError::ApprovalRequired);
+        }
+
+        let key = requested_path.comparison_key();
+        let catalog_doc = store.load(SETTINGS_ROOM).map_err(|_| WorkspaceError::Save)?;
+        let catalog =
+            SettingsCatalog::load(&catalog_doc.document).map_err(|_| WorkspaceError::Save)?;
+        let matching: Vec<_> = catalog
+            .entries()
+            .filter(|entry| entry.path.comparison_key() == key)
+            .collect();
+
+        let Some(map) = parsed_map else {
+            if matching.is_empty() {
+                return Ok(());
+            }
+            for entry in &matching {
+                catalog
+                    .tombstone(&catalog_doc.document, entry.document)
+                    .map_err(|_| WorkspaceError::Save)?;
+            }
+            store
+                .save(SETTINGS_ROOM, &catalog_doc)
+                .map_err(|_| WorkspaceError::Save)?;
+            if let Some(folder) = &self.folder {
+                let mut projection = FolderProjection::new(&mut store, folder);
+                for entry in &matching {
+                    let room = format!("settings/{}", entry.document);
+                    let _ = projection.remove_projected_settings_room(&room, &entry.path);
+                }
+            }
+            return Ok(());
+        };
+
+        let (id, effective_path, is_new) = match matching.iter().min_by_key(|e| e.document) {
+            Some(existing) => (existing.document, existing.path.clone(), false),
+            None => (Uuid::new_v4(), requested_path, true),
+        };
+        let room = format!("settings/{id}");
+        if is_new {
+            catalog
+                .insert(&catalog_doc.document, id, &effective_path)
+                .map_err(|_| WorkspaceError::Save)?;
+        }
+        let checkpoint = store.load(&room).map_err(|_| WorkspaceError::Save)?;
+        apply_settings_json(&checkpoint.document, &map).map_err(|_| WorkspaceError::Save)?;
+        if is_new {
+            store
+                .save_all(&[(SETTINGS_ROOM, &catalog_doc), (room.as_str(), &checkpoint)])
+                .map_err(|_| WorkspaceError::Save)?;
+        } else {
+            store
+                .save(room.as_str(), &checkpoint)
+                .map_err(|_| WorkspaceError::Save)?;
+        }
+        if let Some(folder) = &self.folder {
+            let formatted = serde_json::to_string_pretty(&serde_json::Value::Object(map))
+                .map_err(|_| WorkspaceError::Save)?;
+            let mut projection = FolderProjection::new(&mut store, folder);
+            let _ = projection.project_settings_room(&room, &effective_path, &formatted);
+        }
+        Ok(())
     }
 
     pub fn create_group(

@@ -14,7 +14,7 @@ use rustix::{
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
-use crate::workspace_path::{AssetPath, WorkspacePath};
+use crate::workspace_path::{AssetPath, SETTINGS_FILE_NAME, SettingsPath, WorkspacePath};
 
 pub(crate) const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_ASSET_BYTES: usize = 6 * 1024 * 1024;
@@ -147,6 +147,56 @@ impl MarkdownRoot {
         let mut paths = BTreeSet::new();
         list_asset_files(&self.directory, "", &mut paths)?;
         Ok(paths)
+    }
+
+    pub fn list_settings(&self) -> Result<BTreeSet<String>> {
+        let mut paths = BTreeSet::new();
+        list_settings_files(&self.directory, "", &mut paths)?;
+        Ok(paths)
+    }
+
+    pub fn read_settings(&self, path: &SettingsPath) -> Result<Option<String>> {
+        match self.parent_str(path.as_str(), false) {
+            Ok((parent, name)) => read_file(&parent, name),
+            Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn project_settings(
+        &self,
+        id: Uuid,
+        path: &SettingsPath,
+        expected: Option<Hash>,
+        text: &str,
+    ) -> Result<ProjectionOutcome> {
+        let (parent, name) = self.parent_str(path.as_str(), true)?;
+        project_file(&parent, name, id, expected, text)
+    }
+
+    pub fn remove_settings_if_unmodified(
+        &self,
+        path: &SettingsPath,
+        expected: Hash,
+    ) -> Result<bool> {
+        let (parent, name) = match self.parent_str(path.as_str(), false) {
+            Ok(parts) => parts,
+            Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        match fingerprint(&parent, name)? {
+            None => Ok(true),
+            Some(current) if current == expected => {
+                match fs::unlinkat(&parent, name, fs::AtFlags::empty()) {
+                    Ok(()) | Err(Errno::NOENT) => {
+                        parent.sync_all()?;
+                        Ok(true)
+                    }
+                    Err(error) => Err(error.into()),
+                }
+            }
+            Some(_) => Ok(false),
+        }
     }
 
     pub fn read_bytes(&self, path: &AssetPath) -> Result<Option<Vec<u8>>> {
@@ -384,6 +434,43 @@ fn list_asset_files(directory: &File, prefix: &str, paths: &mut BTreeSet<String>
                 }
             }
             fs::FileType::RegularFile if AssetPath::parse(&path).is_ok() => {
+                paths.insert(path);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn list_settings_files(directory: &File, prefix: &str, paths: &mut BTreeSet<String>) -> Result<()> {
+    for entry in fs::Dir::read_from(directory)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        let normalized: String = name.nfc().collect();
+        let is_settings_file = normalized == SETTINGS_FILE_NAME;
+        if normalized.starts_with('.') && !is_settings_file {
+            continue;
+        }
+        let path = format!("{prefix}{normalized}");
+        if path.len() > 1024 {
+            continue;
+        }
+        let stat = match fs::statat(directory, name, fs::AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        match fs::FileType::from_raw_mode(stat.st_mode) {
+            fs::FileType::Directory if !is_settings_file => {
+                match fs::openat(directory, name, directory_flags(), Mode::empty()) {
+                    Ok(fd) => list_settings_files(&File::from(fd), &format!("{path}/"), paths)?,
+                    Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            fs::FileType::RegularFile if is_settings_file && SettingsPath::parse(&path).is_ok() => {
                 paths.insert(path);
             }
             _ => {}

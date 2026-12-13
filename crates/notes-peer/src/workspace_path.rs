@@ -6,11 +6,16 @@ use uuid::Uuid;
 const MAX_PATH_BYTES: usize = 1024;
 const MAX_COMPONENT_BYTES: usize = 240;
 
+pub const SETTINGS_FILE_NAME: &str = ".settings.json";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkspacePath(String);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AssetPath(String);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettingsPath(String);
 
 impl WorkspacePath {
     pub fn parse(path: &str) -> Result<Self> {
@@ -68,6 +73,51 @@ impl AssetPath {
             "asset path must not name a Markdown file"
         );
         Ok(Self(path.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn comparison_key(&self) -> String {
+        self.0.as_str().case_fold().nfc().collect()
+    }
+}
+
+impl SettingsPath {
+    pub fn parse(path: &str) -> Result<Self> {
+        ensure!(
+            path.len() <= MAX_PATH_BYTES && is_nfc(path),
+            "settings path is not a portable Unicode path"
+        );
+        if path == SETTINGS_FILE_NAME {
+            return Ok(Self(path.to_owned()));
+        }
+        let Some(dir) = path.strip_suffix(&format!("/{SETTINGS_FILE_NAME}")) else {
+            anyhow::bail!("settings path must end with .settings.json");
+        };
+        ensure!(!dir.is_empty(), "settings directory must not be empty");
+        validate_portable_path(dir)?;
+        Ok(Self(path.to_owned()))
+    }
+
+    pub fn from_scope_path(scope: &str) -> Result<Self> {
+        let trimmed = scope.trim().trim_matches('/');
+        if trimmed.is_empty() {
+            return Self::parse(SETTINGS_FILE_NAME);
+        }
+        Self::parse(&format!("{trimmed}/{SETTINGS_FILE_NAME}"))
+    }
+
+    pub fn scope_path(&self) -> String {
+        if self.0 == SETTINGS_FILE_NAME {
+            return "/".to_owned();
+        }
+        let dir = self
+            .0
+            .strip_suffix(&format!("/{SETTINGS_FILE_NAME}"))
+            .unwrap_or(&self.0);
+        format!("/{dir}")
     }
 
     pub fn as_str(&self) -> &str {

@@ -1513,6 +1513,7 @@ struct SpitiApp: App {
 
     private func unlink(_ current: WorkspaceSyncCoordinator) async throws {
         let unlinkingLocation = activeLocation
+        let unlinkingGroupID = current.store.groupID ?? groupRegistry.entry(forLocation: unlinkingLocation)?.groupID
         let backupID = UUID()
         let backupLocation = WorkspaceLocation.workspace(backupID)
         let backupStore = try WorkspaceStore(
@@ -1525,6 +1526,9 @@ struct SpitiApp: App {
             try current.store.copyNotesForOfflineUse(to: backupStore)
             var nextRegistry = groupRegistry
             nextRegistry.remove(location: unlinkingLocation)
+            if let unlinkingGroupID {
+                current.store.prunePersonalSettings(forGroupID: unlinkingGroupID)
+            }
 
             if let fallback = nextRegistry.fallbackEntry(excluding: unlinkingLocation) {
                 let fallbackDir = fallback.location.directory(in: storageDirectory)
