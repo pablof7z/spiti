@@ -498,6 +498,7 @@ extension WorkspaceIndex {
         sessionCompletedIDs: Set<String> = [],
         includeHiddenCompleted: Bool = false,
         allowedItemIDs: Set<String>? = nil,
+        nonMatchingItemIDs: Set<String> = [],
         includeMatchedCompletedInSections: Bool = false
     ) -> WorkspaceTodoOutline {
         let pages = todos.sourceGroups
@@ -553,24 +554,29 @@ extension WorkspaceIndex {
             if let allowedItemIDs, !allowedItemIDs.contains(item.id) { return false }
             return scope.contains(path: item.pagePath) || scope.contains(path: rootItem(for: item).pagePath)
         }
-        let open = matches.filter { !$0.isChecked }
+        let open = matches.filter { !$0.isChecked && !nonMatchingItemIDs.contains($0.id) }
         var visible = Set<String>()
+        var visiblePagePaths = Set<String>()
         var openByFile: [String: Int] = [:]
         var completedByFile: [String: Int] = [:]
         var rootPathByItemID: [String: String] = [:]
 
         for item in matches {
             var root = item
-            let showInline = !item.isChecked || includeMatchedCompletedInSections
+            let isRetainedNonMatching = nonMatchingItemIDs.contains(item.id)
+            let showInline = !item.isChecked || includeMatchedCompletedInSections || isRetainedNonMatching
             if showInline { visible.insert(root.id) }
             while let parent = parentByID[root.id].flatMap({ itemsByID[$0] }) {
                 root = parent
                 if showInline { visible.insert(root.id) }
             }
             rootPathByItemID[item.id] = root.pagePath
+            if showInline {
+                visiblePagePaths.insert(root.pagePath)
+            }
             if item.isChecked && !includeMatchedCompletedInSections {
                 completedByFile[root.pagePath, default: 0] += 1
-            } else {
+            } else if !isRetainedNonMatching {
                 openByFile[root.pagePath, default: 0] += 1
             }
         }
@@ -605,7 +611,9 @@ extension WorkspaceIndex {
             parentByID[$0.id]
         }
         let roots = Dictionary(grouping: shown.filter { parentByID[$0.id] == nil }, by: \.pagePath)
-        let activePagePaths = Set(openByFile.keys).union(recentlyCompletedByFile.keys)
+        let activePagePaths = Set(openByFile.keys)
+            .union(recentlyCompletedByFile.keys)
+            .union(visiblePagePaths)
         let orderedPages = todos.sortGroups(
             activePagePaths.compactMap { pagesByPath[$0] },
             by: sort,

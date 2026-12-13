@@ -27,6 +27,7 @@ struct SavedViewDetailView: View {
     @State private var isShowingFilterPills = false
     @State private var activeCriterionDraft: FilterCriterionDraft?
     @State private var dummyNavPath: [WorkspaceDestination] = []
+    @State private var stickyRetention = SavedViewStickyRetention()
 
     private var liveDraftView: SavedView? {
         guard let original = store.savedView(id: viewID) else { return nil }
@@ -64,6 +65,18 @@ struct SavedViewDetailView: View {
 
         if let original = store.savedView(id: viewID), let activeView = liveDraftView {
             let evaluation = store.evaluateSavedView(activeView, extraSearchText: inlineSearchQuery)
+            let retentionKey = SavedViewStickyRetention.ResetKey(
+                viewID: viewID,
+                filter: activeView.filter,
+                viewAs: activeView.viewAs,
+                searchQuery: inlineSearchQuery
+            )
+            let resolved = stickyRetention.resolved(
+                against: evaluation,
+                key: retentionKey,
+                view: activeView,
+                index: store.index
+            )
             let dirty = isDirty(comparedTo: original)
 
             Group {
@@ -87,10 +100,10 @@ struct SavedViewDetailView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
                         Divider()
-                        resultsContent(activeView: activeView, evaluation: evaluation)
+                        resultsContent(activeView: activeView, evaluation: evaluation, resolved: resolved)
                     }
                 } else {
-                    resultsContent(activeView: activeView, evaluation: evaluation)
+                    resultsContent(activeView: activeView, evaluation: evaluation, resolved: resolved)
                 }
             }
             .navigationTitle("")
@@ -150,12 +163,49 @@ struct SavedViewDetailView: View {
                     )
                 }
                 .onAppear {
+                    let wasLoaded = (loadedViewID == original.id)
                     syncDraftFromStoreIfNeeded(original)
+                    let seedView = wasLoaded ? activeView : original
+                    let seedKey = SavedViewStickyRetention.ResetKey(
+                        viewID: seedView.id,
+                        filter: seedView.filter,
+                        viewAs: seedView.viewAs,
+                        searchQuery: inlineSearchQuery
+                    )
+                    let seedEval = store.evaluateSavedView(seedView, extraSearchText: inlineSearchQuery)
+                    stickyRetention.sync(with: seedEval, key: seedKey)
                 }
                 .onChange(of: viewID) { _, _ in
                     if let next = store.savedView(id: viewID) {
                         loadDraft(from: next)
+                        let nextKey = SavedViewStickyRetention.ResetKey(
+                            viewID: next.id,
+                            filter: next.filter,
+                            viewAs: next.viewAs,
+                            searchQuery: inlineSearchQuery
+                        )
+                        let nextEval = store.evaluateSavedView(next, extraSearchText: inlineSearchQuery)
+                        stickyRetention.sync(with: nextEval, key: nextKey)
                     }
+                }
+                .onChange(of: retentionKey) { _, nextKey in
+                    guard let current = liveDraftView else { return }
+                    let nextEval = store.evaluateSavedView(current, extraSearchText: inlineSearchQuery)
+                    stickyRetention.sync(with: nextEval, key: nextKey)
+                }
+                .onChange(of: store.revisionTick) { _, _ in
+                    guard let current = liveDraftView else { return }
+                    let currentKey = SavedViewStickyRetention.ResetKey(
+                        viewID: viewID,
+                        filter: current.filter,
+                        viewAs: current.viewAs,
+                        searchQuery: inlineSearchQuery
+                    )
+                    let nextEval = store.evaluateSavedView(current, extraSearchText: inlineSearchQuery)
+                    stickyRetention.sync(with: nextEval, key: currentKey)
+                }
+                .onDisappear {
+                    stickyRetention.clear()
                 }
         } else {
             ContentUnavailableView {
@@ -171,10 +221,13 @@ struct SavedViewDetailView: View {
     }
 
     @ViewBuilder
-    private func resultsContent(activeView: SavedView, evaluation: SavedViewEvaluationResult) -> some View {
+    private func resultsContent(
+        activeView: SavedView,
+        evaluation: SavedViewEvaluationResult,
+        resolved: SavedViewStickyRetention.Resolved
+    ) -> some View {
         switch activeView.viewAs {
         case .todos:
-            let allowedIDs = Set(evaluation.todoGroups.flatMap(\.allItems).map(\.id))
             let includesCompleted = evaluation.todoGroups.contains { $0.items.contains(where: \.isChecked) }
             TodosView(
                 store: store,
@@ -185,7 +238,8 @@ struct SavedViewDetailView: View {
                 onJumpToNotes: onJumpToHome,
                 onOpenTreeSheet: nil,
                 customTitle: activeView.title,
-                allowedItemIDs: allowedIDs,
+                allowedItemIDs: resolved.allowedTodoItemIDs,
+                nonMatchingItemIDs: resolved.nonMatchingTodoItemIDs,
                 includeMatchedCompletedInSections: includesCompleted,
                 initialSortOption: Self.todoSortOption(for: activeView.sort),
                 todoLayout: activeView.todoLayout,
@@ -201,7 +255,8 @@ struct SavedViewDetailView: View {
                 onJumpToHome: onJumpToHome,
                 onOpenTreeSheet: nil,
                 customTitle: activeView.title,
-                overrideItems: evaluation.calendarItems,
+                overrideItems: resolved.calendarItems,
+                nonMatchingItemIDs: resolved.nonMatchingCalendarItemIDs,
                 initialCalendarLayout: activeView.calendarLayout,
                 embeddedInSavedView: true,
                 editableTitle: $draftTitle
@@ -216,13 +271,14 @@ struct SavedViewDetailView: View {
                 onOpenTreeSheet: nil,
                 embedInNavigationStack: false,
                 customTitle: activeView.title,
-                overrideContacts: evaluation.entries,
+                overrideContacts: resolved.entries,
+                nonMatchingPaths: resolved.nonMatchingEntryPaths,
                 embeddedInSavedView: true,
                 editableTitle: $draftTitle,
                 onSelectContact: onOpenPage
             )
         case .notes:
-            if evaluation.entries.isEmpty {
+            if resolved.entries.isEmpty {
                 List {
                     SavedViewInlineTitleField(title: $draftTitle)
                         .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
@@ -258,7 +314,11 @@ struct SavedViewDetailView: View {
                         .padding(.horizontal, 20)
                         .padding(.top, 4)
                     }
-                    NotesCardGridView(entries: evaluation.entries, onSelectPath: onOpenPage)
+                    NotesCardGridView(
+                        entries: resolved.entries,
+                        nonMatchingPaths: resolved.nonMatchingEntryPaths,
+                        onSelectPath: onOpenPage
+                    )
                 }
             } else {
                 List {
@@ -275,13 +335,16 @@ struct SavedViewDetailView: View {
                         .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 20))
                         .listRowSeparator(.hidden)
                     }
-                    ForEach(evaluation.entries) { entry in
+                    ForEach(resolved.entries) { entry in
+                        let isNonMatching = resolved.nonMatchingEntryPaths.contains(entry.path.lowercased())
                         Button {
                             onOpenPage(entry.path)
                         } label: {
                             WorkspaceEntryRow(entry: entry)
+                                .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
                         .accessibilityIdentifier("saved-view-note-\(entry.path)")
                     }
                 }

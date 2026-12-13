@@ -12,6 +12,7 @@ struct TodosView: View {
     let scopeHeaderTitle: (title: String, isFilenameFallback: Bool)?
     let customTitle: String?
     let allowedItemIDs: Set<String>?
+    let nonMatchingItemIDs: Set<String>
     let includeMatchedCompletedInSections: Bool
     let todoLayout: TodoViewLayout
     let embeddedInSavedView: Bool
@@ -64,6 +65,7 @@ struct TodosView: View {
         scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil,
         customTitle: String? = nil,
         allowedItemIDs: Set<String>? = nil,
+        nonMatchingItemIDs: Set<String> = [],
         includeMatchedCompletedInSections: Bool = false,
         initialSortOption: TodoSortOption? = nil,
         todoLayout: TodoViewLayout = .nested,
@@ -82,6 +84,7 @@ struct TodosView: View {
         self.scopeHeaderTitle = scopeHeaderTitle
         self.customTitle = customTitle
         self.allowedItemIDs = allowedItemIDs
+        self.nonMatchingItemIDs = nonMatchingItemIDs
         self.includeMatchedCompletedInSections = includeMatchedCompletedInSections
         self.todoLayout = todoLayout
         self.embeddedInSavedView = embeddedInSavedView
@@ -124,6 +127,7 @@ struct TodosView: View {
             sessionCompletedIDs: sessionCompletedIDs,
             includeHiddenCompleted: showingHiddenCompleted,
             allowedItemIDs: allowedItemIDs,
+            nonMatchingItemIDs: nonMatchingItemIDs,
             includeMatchedCompletedInSections: includeMatchedCompletedInSections
         )
         let scopedTotalOpenCount = filter.hasAnyFilter
@@ -132,6 +136,7 @@ struct TodosView: View {
                 sort: sortOption,
                 scope: activeScope,
                 allowedItemIDs: allowedItemIDs,
+                nonMatchingItemIDs: nonMatchingItemIDs,
                 includeMatchedCompletedInSections: includeMatchedCompletedInSections
             ).openCount
             : outline.openCount
@@ -233,6 +238,8 @@ struct TodosView: View {
             } else if todoLayout == .list {
                 Section {
                     ForEach(outline.sections) { section in
+                        let isSectionNonMatching = !section.rows.isEmpty
+                            && section.rows.allSatisfy { nonMatchingItemIDs.contains($0.id) }
                         Button {
                             onOpenPage(section.page.pagePath)
                         } label: {
@@ -260,8 +267,10 @@ struct TodosView: View {
                             }
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
+                            .opacity(isSectionNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityValue(isSectionNonMatching ? "No longer matches filter" : "")
                         .accessibilityIdentifier("todo-list-row-\(section.page.pagePath)")
                     }
                 }
@@ -737,6 +746,7 @@ struct TodosView: View {
         let rowID = item.isChecked ? "completed-\(item.occurrenceIndex)" : "\(item.occurrenceIndex)"
         let sourceTitle = store.index.entry(forPath: item.pagePath)?.title ?? section.page.title
         let isFocused = focusedRowID == row.id && !isRecentlyCompleted
+        let isNonMatching = nonMatchingItemIDs.contains(item.id)
         let itemDueDate = row.linkedNote?.dueDate
         let itemDueLabel = row.linkedNote?.dueLabel()
 
@@ -826,7 +836,10 @@ struct TodosView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityValue(row.parentTitle.map { "Child of \($0)" } ?? "")
+                        .accessibilityValue([
+                            row.parentTitle.map { "Child of \($0)" },
+                            isNonMatching ? "No longer matches filter" : nil
+                        ].compactMap { $0 }.joined(separator: ", "))
                         .accessibilityHint("Tap to edit or add to \(section.page.title)")
                         .accessibilityIdentifier("todo-row-\(item.pagePath)-\(rowID)")
                     }
@@ -926,6 +939,8 @@ struct TodosView: View {
                     .opacity(0.5)
             }
         }
+        .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isNonMatching)
         .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82), value: isFocused)
         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
         .listRowSeparator(.hidden)

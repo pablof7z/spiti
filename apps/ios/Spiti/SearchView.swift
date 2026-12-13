@@ -24,6 +24,7 @@ struct WorkspaceSearchView: View {
     @State private var calendarLayout = CalendarViewLayout.month
     @State private var dummyShowCount = true
     @State private var dummyShowUnread = false
+    @State private var stickyRetention = SavedViewStickyRetention()
 
     init(
         store: WorkspaceStore,
@@ -97,10 +98,22 @@ struct WorkspaceSearchView: View {
         let evaluation = hasActiveSearch
             ? store.evaluateSavedView(previewView, extraSearchText: query)
             : .empty
+        let retentionKey = SavedViewStickyRetention.ResetKey(
+            viewID: "__search_preview__",
+            filter: previewView.filter,
+            viewAs: viewAs,
+            searchQuery: query
+        )
+        let resolved = stickyRetention.resolved(
+            against: evaluation,
+            key: retentionKey,
+            view: previewView,
+            index: store.index
+        )
 
         Group {
             if hasActiveSearch {
-                activeResultsBody(evaluation: evaluation)
+                activeResultsBody(resolved: resolved)
             } else {
                 recentSearchesList
             }
@@ -236,6 +249,26 @@ struct WorkspaceSearchView: View {
                 pendingFocus = false
                 isSearchFieldPresented = true
             }
+            if hasActiveSearch {
+                stickyRetention.sync(with: evaluation, key: retentionKey)
+            }
+        }
+        .onChange(of: retentionKey) { _, nextKey in
+            if hasActiveSearch {
+                let nextEval = store.evaluateSavedView(previewView, extraSearchText: query)
+                stickyRetention.sync(with: nextEval, key: nextKey)
+            } else {
+                stickyRetention.clear()
+            }
+        }
+        .onChange(of: store.revisionTick) { _, _ in
+            if hasActiveSearch {
+                let nextEval = store.evaluateSavedView(previewView, extraSearchText: query)
+                stickyRetention.sync(with: nextEval, key: retentionKey)
+            }
+        }
+        .onDisappear {
+            stickyRetention.clear()
         }
         .onChange(of: selectedTags) { _, _ in
             absorbIncomingSelectedTags()
@@ -339,8 +372,8 @@ struct WorkspaceSearchView: View {
     }
 
     @ViewBuilder
-    private func activeResultsBody(evaluation: SavedViewEvaluationResult) -> some View {
-        if evaluation.matchingCount == 0 {
+    private func activeResultsBody(resolved: SavedViewStickyRetention.Resolved) -> some View {
+        if resolved.isEmpty(for: viewAs) {
             List {
                 if !filterGroup.isEmpty {
                     Section {
@@ -370,7 +403,10 @@ struct WorkspaceSearchView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                 }
-                NotesCardGridView(entries: evaluation.entries) { path in
+                NotesCardGridView(
+                    entries: resolved.entries,
+                    nonMatchingPaths: resolved.nonMatchingEntryPaths
+                ) { path in
                     recordCurrentSearchIfMeaningful()
                     onSelectPath(path)
                 }
@@ -391,7 +427,8 @@ struct WorkspaceSearchView: View {
                 }
                 switch viewAs {
                 case .todos:
-                    ForEach(evaluation.todoGroups) { group in
+                    ForEach(resolved.todoGroups) { group in
+                        let isNonMatching = resolved.nonMatchingTodoGroupPaths.contains(group.pagePath.lowercased())
                         Button {
                             recordCurrentSearchIfMeaningful()
                             onSelectPath(group.pagePath)
@@ -414,12 +451,15 @@ struct WorkspaceSearchView: View {
                                     .foregroundStyle(.secondary)
                             }
                             .frame(minHeight: 44)
+                            .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
                         .accessibilityIdentifier("search-result-\(group.pagePath)")
                     }
                 case .calendar:
-                    ForEach(evaluation.calendarItems) { item in
+                    ForEach(resolved.calendarItems) { item in
+                        let isNonMatching = resolved.nonMatchingCalendarItemIDs.contains(item.id)
                         Button {
                             recordCurrentSearchIfMeaningful()
                             onSelectPath(item.pagePath)
@@ -436,19 +476,24 @@ struct WorkspaceSearchView: View {
                                 Spacer()
                             }
                             .frame(minHeight: 44)
+                            .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
                         .accessibilityIdentifier("search-result-\(item.pagePath)")
                     }
                 case .notes, .contacts:
-                    ForEach(evaluation.entries) { entry in
+                    ForEach(resolved.entries) { entry in
+                        let isNonMatching = resolved.nonMatchingEntryPaths.contains(entry.path.lowercased())
                         Button {
                             recordCurrentSearchIfMeaningful()
                             onSelectPath(entry.path)
                         } label: {
                             WorkspaceEntryRow(entry: entry)
+                                .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
                         .accessibilityIdentifier("search-result-\(entry.path)")
                     }
                 }

@@ -420,4 +420,190 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(result.entries.map(\.path), ["kitchen.md"])
         XCTAssertEqual(result.matchingCount, 1)
     }
+
+    func testStickyRetentionKeepsToggledTodoInPlaceAndAllowsLiveAdditions() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("errands.md", text: "# Errands\n\n- [ ] Buy milk\n- [ ] Buy eggs\n")
+
+        let openTodosView = SavedView.defaultHouseholdViews.first { $0.id == SavedView.defaultTodosID }!
+        let key = SavedViewStickyRetention.ResetKey(
+            viewID: openTodosView.id,
+            filter: openTodosView.filter,
+            viewAs: openTodosView.viewAs,
+            searchQuery: ""
+        )
+
+        var retention = SavedViewStickyRetention()
+        let initialEval = store.evaluateSavedView(openTodosView)
+        retention.sync(with: initialEval, key: key)
+
+        let initialItems = initialEval.todoGroups.flatMap(\.allItems)
+        XCTAssertEqual(initialItems.count, 2)
+        let milkItem = try XCTUnwrap(initialItems.first { $0.displayText == "Buy milk" })
+        let eggsItem = try XCTUnwrap(initialItems.first { $0.displayText == "Buy eggs" })
+
+        // Toggle "Buy milk" to done -> no longer matches `status != done`,
+        // but must stay visible in place and be flagged as non-matching.
+        let toggled = store.editTodoBranch(milkItem, action: .toggle, expectedSource: store.text(for: "errands.md"))
+        XCTAssertNotNil(toggled)
+
+        let afterToggleEval = store.evaluateSavedView(openTodosView)
+        XCTAssertEqual(afterToggleEval.matchingCount, 1)
+
+        let resolvedAfterToggle = retention.resolved(
+            against: afterToggleEval,
+            key: key,
+            view: openTodosView,
+            index: store.index
+        )
+        XCTAssertEqual(resolvedAfterToggle.allowedTodoItemIDs, [milkItem.id, eggsItem.id])
+        XCTAssertEqual(resolvedAfterToggle.nonMatchingTodoItemIDs, [milkItem.id])
+
+        // Verify TodoOutline keeps the checked item inline in section.rows with openCount == 1
+        let outline = store.index.todoOutline(
+            filter: .init(),
+            sort: .mostRecent,
+            allowedItemIDs: resolvedAfterToggle.allowedTodoItemIDs,
+            nonMatchingItemIDs: resolvedAfterToggle.nonMatchingTodoItemIDs
+        )
+        XCTAssertEqual(outline.sections.count, 1)
+        XCTAssertEqual(outline.sections[0].openCount, 1)
+        XCTAssertEqual(outline.sections[0].rows.map(\.item.displayText), ["Buy milk", "Buy eggs"])
+        XCTAssertTrue(outline.sections[0].rows[0].item.isChecked)
+
+        // Toggle the remaining item ("Buy eggs") to done -> section STILL stays visible with openCount == 0
+        let refreshedEggs = try XCTUnwrap(store.index.todos.sourceGroups.flatMap(\.allItems).first { $0.id == eggsItem.id })
+        _ = store.editTodoBranch(refreshedEggs, action: .toggle, expectedSource: store.text(for: "errands.md"))
+        let afterAllDoneEval = store.evaluateSavedView(openTodosView)
+        XCTAssertEqual(afterAllDoneEval.matchingCount, 0)
+
+        let resolvedAllDone = retention.resolved(
+            against: afterAllDoneEval,
+            key: key,
+            view: openTodosView,
+            index: store.index
+        )
+        XCTAssertEqual(resolvedAllDone.nonMatchingTodoItemIDs, [milkItem.id, eggsItem.id])
+        let allDoneOutline = store.index.todoOutline(
+            filter: .init(),
+            sort: .mostRecent,
+            allowedItemIDs: resolvedAllDone.allowedTodoItemIDs,
+            nonMatchingItemIDs: resolvedAllDone.nonMatchingTodoItemIDs
+        )
+        XCTAssertEqual(allDoneOutline.sections.count, 1)
+        XCTAssertEqual(allDoneOutline.sections[0].openCount, 0)
+        XCTAssertEqual(allDoneOutline.sections[0].rows.count, 2)
+
+        // Live addition: collaborator adds a new open item -> immediately pops into view (full opacity)
+        store.edit("kitchen.md", text: "# Kitchen\n\n- [ ] Fix sink\n")
+        let afterRemoteAddEval = store.evaluateSavedView(openTodosView)
+        let sinkItem = try XCTUnwrap(afterRemoteAddEval.todoGroups.flatMap(\.allItems).first { $0.displayText == "Fix sink" })
+        let resolvedAfterAdd = retention.resolved(
+            against: afterRemoteAddEval,
+            key: key,
+            view: openTodosView,
+            index: store.index
+        )
+        XCTAssertTrue(resolvedAfterAdd.allowedTodoItemIDs.contains(sinkItem.id))
+        XCTAssertFalse(resolvedAfterAdd.nonMatchingTodoItemIDs.contains(sinkItem.id))
+        XCTAssertTrue(resolvedAfterAdd.nonMatchingTodoItemIDs.contains(milkItem.id))
+        retention.sync(with: afterRemoteAddEval, key: key)
+
+        // Reopening "Buy milk" returns it to matching (not in nonMatchingTodoItemIDs)
+        let refreshedMilk = try XCTUnwrap(store.index.todos.sourceGroups.flatMap(\.allItems).first { $0.id == milkItem.id })
+        _ = store.editTodoBranch(refreshedMilk, action: .toggle, expectedSource: store.text(for: "errands.md"))
+        let afterReopenEval = store.evaluateSavedView(openTodosView)
+        let resolvedAfterReopen = retention.resolved(
+            against: afterReopenEval,
+            key: key,
+            view: openTodosView,
+            index: store.index
+        )
+        XCTAssertFalse(resolvedAfterReopen.nonMatchingTodoItemIDs.contains(milkItem.id))
+        XCTAssertEqual(resolvedAfterReopen.nonMatchingTodoItemIDs, [eggsItem.id])
+
+        // Navigating away clears retention so no-longer-matching items are dropped
+        retention.clear()
+        let resolvedAfterNavigate = retention.resolved(
+            against: afterReopenEval,
+            key: key,
+            view: openTodosView,
+            index: store.index
+        )
+        XCTAssertTrue(resolvedAfterNavigate.nonMatchingTodoItemIDs.isEmpty)
+        XCTAssertFalse(resolvedAfterNavigate.allowedTodoItemIDs.contains(eggsItem.id))
+        XCTAssertTrue(resolvedAfterNavigate.allowedTodoItemIDs.contains(milkItem.id))
+        XCTAssertTrue(resolvedAfterNavigate.allowedTodoItemIDs.contains(sinkItem.id))
+    }
+
+    func testStickyRetentionForNotesDropsOnFilterChangeOrDeletion() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("urgent-a.md", text: "# Urgent A\n\nNeeds action #urgent\n")
+        store.edit("urgent-b.md", text: "# Urgent B\n\nAlso #urgent\n")
+
+        let urgentNotesView = SavedView(
+            id: "urgent-notes",
+            title: "Urgent",
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .tags, op: .inList, value: .stringList(["urgent"])))
+            ]),
+            viewAs: .notes
+        )
+        let key = SavedViewStickyRetention.ResetKey(
+            viewID: urgentNotesView.id,
+            filter: urgentNotesView.filter,
+            viewAs: .notes,
+            searchQuery: ""
+        )
+
+        var retention = SavedViewStickyRetention()
+        retention.sync(with: store.evaluateSavedView(urgentNotesView), key: key)
+
+        // Remove #urgent from urgent-a.md -> stays visible as non-matching
+        store.edit("urgent-a.md", text: "# Urgent A\n\nResolved now\n")
+        let evalAfterUntag = store.evaluateSavedView(urgentNotesView)
+        let resolvedAfterUntag = retention.resolved(
+            against: evalAfterUntag,
+            key: key,
+            view: urgentNotesView,
+            index: store.index
+        )
+        XCTAssertEqual(Set(resolvedAfterUntag.entries.map(\.path)), ["urgent-a.md", "urgent-b.md"])
+        XCTAssertEqual(resolvedAfterUntag.nonMatchingEntryPaths, ["urgent-a.md"])
+
+        // Changing the search query resets retention immediately
+        let narrowedKey = SavedViewStickyRetention.ResetKey(
+            viewID: urgentNotesView.id,
+            filter: urgentNotesView.filter,
+            viewAs: .notes,
+            searchQuery: "Urgent B"
+        )
+        let narrowedEval = store.evaluateSavedView(urgentNotesView, extraSearchText: "Urgent B")
+        let resolvedNarrowed = retention.resolved(
+            against: narrowedEval,
+            key: narrowedKey,
+            view: urgentNotesView,
+            index: store.index
+        )
+        XCTAssertEqual(resolvedNarrowed.entries.map(\.path), ["urgent-b.md"])
+        XCTAssertTrue(resolvedNarrowed.nonMatchingEntryPaths.isEmpty)
+
+        // Deleting a retained note drops it even within the same session
+        try store.softDelete("urgent-a.md")
+        let evalAfterDelete = store.evaluateSavedView(urgentNotesView)
+        let resolvedAfterDelete = retention.resolved(
+            against: evalAfterDelete,
+            key: key,
+            view: urgentNotesView,
+            index: store.index
+        )
+        XCTAssertEqual(resolvedAfterDelete.entries.map(\.path), ["urgent-b.md"])
+        XCTAssertTrue(resolvedAfterDelete.nonMatchingEntryPaths.isEmpty)
+    }
 }

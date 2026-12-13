@@ -708,7 +708,7 @@ enum SavedViewEvaluator {
 
     // MARK: - Sorting
 
-    private static func sortEntries(_ entries: [WorkspaceEntrySummary], by sort: SavedViewSort) -> [WorkspaceEntrySummary] {
+    static func sortEntries(_ entries: [WorkspaceEntrySummary], by sort: SavedViewSort) -> [WorkspaceEntrySummary] {
         let asc = sort.direction == .ascending
         return entries.sorted { lhs, rhs in
             switch sort.field {
@@ -744,7 +744,7 @@ enum SavedViewEvaluator {
         }
     }
 
-    private static func sortTodoGroups(
+    static func sortTodoGroups(
         _ groups: [WorkspaceTodoPageGroup],
         by sort: SavedViewSort,
         index: WorkspaceIndex
@@ -790,7 +790,7 @@ enum SavedViewEvaluator {
         }
     }
 
-    private static func sortCalendarItems(
+    static func sortCalendarItems(
         _ items: [WorkspaceCalendarItem],
         by sort: SavedViewSort,
         index: WorkspaceIndex
@@ -825,5 +825,202 @@ enum SavedViewEvaluator {
             }
             return lhs.startDate < rhs.startDate
         }
+    }
+}
+
+/// Retains items that matched a filtered view during the current viewing session so that
+/// data mutations causing an already-visible item to stop matching keep it visible (dimmed)
+/// until the user navigates away or changes the view's filter/query.
+/// Newly matching items appear live, and deleted items are dropped automatically.
+struct SavedViewStickyRetention: Equatable {
+    static let nonMatchingOpacity: Double = 0.55
+
+    struct ResetKey: Equatable {
+        let viewID: String
+        let filter: FilterGroup
+        let viewAs: SavedViewPresentation
+        let searchQuery: String
+
+        init(viewID: String, filter: FilterGroup, viewAs: SavedViewPresentation, searchQuery: String = "") {
+            self.viewID = viewID
+            self.filter = filter
+            self.viewAs = viewAs
+            self.searchQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    struct Resolved {
+        let entries: [WorkspaceEntrySummary]
+        let nonMatchingEntryPaths: Set<String>
+        let allowedTodoItemIDs: Set<String>
+        let nonMatchingTodoItemIDs: Set<String>
+        let todoGroups: [WorkspaceTodoPageGroup]
+        let nonMatchingTodoGroupPaths: Set<String>
+        let calendarItems: [WorkspaceCalendarItem]
+        let nonMatchingCalendarItemIDs: Set<String>
+
+        func isEmpty(for presentation: SavedViewPresentation) -> Bool {
+            switch presentation {
+            case .todos:
+                return allowedTodoItemIDs.isEmpty
+            case .calendar:
+                return calendarItems.isEmpty
+            case .notes, .contacts:
+                return entries.isEmpty
+            }
+        }
+    }
+
+    private(set) var resetKey: ResetKey?
+    private(set) var seenTodoIDs: Set<String> = []
+    private(set) var seenEntryPaths: Set<String> = []
+    private(set) var seenCalendarIDs: Set<String> = []
+
+    /// Updates retained IDs for the current evaluation. Resets when the view/filter/query changes,
+    /// otherwise unions newly matching IDs so live additions also become sticky for this session.
+    mutating func sync(with evaluation: SavedViewEvaluationResult, key: ResetKey) {
+        let liveTodoIDs = Set(evaluation.todoGroups.flatMap(\.allItems).map(\.id))
+        let liveEntryPaths = Set(evaluation.entries.map { $0.path.lowercased() })
+        let liveCalendarIDs = Set(evaluation.calendarItems.map(\.id))
+
+        if resetKey != key {
+            resetKey = key
+            seenTodoIDs = liveTodoIDs
+            seenEntryPaths = liveEntryPaths
+            seenCalendarIDs = liveCalendarIDs
+        } else {
+            seenTodoIDs.formUnion(liveTodoIDs)
+            seenEntryPaths.formUnion(liveEntryPaths)
+            seenCalendarIDs.formUnion(liveCalendarIDs)
+        }
+    }
+
+    mutating func clear() {
+        resetKey = nil
+        seenTodoIDs.removeAll()
+        seenEntryPaths.removeAll()
+        seenCalendarIDs.removeAll()
+    }
+
+    /// Computes the items to render right now, merging live matches with any previously seen items
+    /// that still exist in `index` (marked as non-matching so the UI can dim them).
+    func resolved(
+        against evaluation: SavedViewEvaluationResult,
+        key: ResetKey,
+        view: SavedView,
+        index: WorkspaceIndex
+    ) -> Resolved {
+        let isSameSession = (resetKey == key)
+        let activeSeenTodoIDs = isSameSession ? seenTodoIDs : []
+        let activeSeenEntryPaths = isSameSession ? seenEntryPaths : []
+        let activeSeenCalendarIDs = isSameSession ? seenCalendarIDs : []
+
+        // Todos
+        let liveTodoIDs = Set(evaluation.todoGroups.flatMap(\.allItems).map(\.id))
+        let candidateStaleTodos = activeSeenTodoIDs.subtracting(liveTodoIDs)
+        let nonMatchingTodoIDs: Set<String>
+        let allowedTodoIDs: Set<String>
+        let resolvedTodoGroups: [WorkspaceTodoPageGroup]
+        let nonMatchingTodoGroupPaths: Set<String>
+
+        if candidateStaleTodos.isEmpty {
+            nonMatchingTodoIDs = []
+            allowedTodoIDs = liveTodoIDs
+            resolvedTodoGroups = evaluation.todoGroups
+            nonMatchingTodoGroupPaths = []
+        } else {
+            let existingTodoIDs = Set(index.todos.sourceGroups.flatMap(\.allItems).map(\.id))
+            nonMatchingTodoIDs = candidateStaleTodos.intersection(existingTodoIDs)
+            allowedTodoIDs = liveTodoIDs.union(nonMatchingTodoIDs)
+
+            if nonMatchingTodoIDs.isEmpty {
+                resolvedTodoGroups = evaluation.todoGroups
+                nonMatchingTodoGroupPaths = []
+            } else {
+                var groups: [WorkspaceTodoPageGroup] = []
+                var staleGroupPaths = Set<String>()
+                for pageGroup in index.todos.sourceGroups {
+                    let matchedItems = pageGroup.allItems.filter { allowedTodoIDs.contains($0.id) }
+                    guard !matchedItems.isEmpty else { continue }
+                    let hasAnyLiveMatch = matchedItems.contains { liveTodoIDs.contains($0.id) }
+                    if !hasAnyLiveMatch {
+                        staleGroupPaths.insert(pageGroup.pagePath.lowercased())
+                    }
+                    groups.append(WorkspaceTodoPageGroup(
+                        pagePath: pageGroup.pagePath,
+                        title: pageGroup.title,
+                        icon: pageGroup.icon,
+                        isContact: pageGroup.isContact,
+                        directoryLabel: pageGroup.directoryLabel,
+                        topLevelFolder: pageGroup.topLevelFolder,
+                        updatedAt: pageGroup.updatedAt,
+                        dueDate: pageGroup.dueDate,
+                        pageTags: pageGroup.pageTags,
+                        assignedToMemberID: pageGroup.assignedToMemberID,
+                        assignedToFallbackName: pageGroup.assignedToFallbackName,
+                        frontmatterProperties: pageGroup.frontmatterProperties,
+                        items: matchedItems,
+                        completedItems: []
+                    ))
+                }
+                resolvedTodoGroups = SavedViewEvaluator.sortTodoGroups(groups, by: view.sort, index: index)
+                nonMatchingTodoGroupPaths = staleGroupPaths
+            }
+        }
+
+        // Entries (Notes & Contacts)
+        let liveEntryPaths = Set(evaluation.entries.map { $0.path.lowercased() })
+        let candidateStaleEntryPaths = activeSeenEntryPaths.subtracting(liveEntryPaths)
+        let resolvedEntries: [WorkspaceEntrySummary]
+        let nonMatchingEntryPaths: Set<String>
+
+        if candidateStaleEntryPaths.isEmpty {
+            resolvedEntries = evaluation.entries
+            nonMatchingEntryPaths = []
+        } else {
+            let surviving = index.entries.filter { candidateStaleEntryPaths.contains($0.path.lowercased()) }
+            if surviving.isEmpty {
+                resolvedEntries = evaluation.entries
+                nonMatchingEntryPaths = []
+            } else {
+                nonMatchingEntryPaths = Set(surviving.map { $0.path.lowercased() })
+                resolvedEntries = SavedViewEvaluator.sortEntries(evaluation.entries + surviving, by: view.sort)
+            }
+        }
+
+        // Calendar
+        let liveCalendarIDs = Set(evaluation.calendarItems.map(\.id))
+        let candidateStaleCalendarIDs = activeSeenCalendarIDs.subtracting(liveCalendarIDs)
+        let resolvedCalendarItems: [WorkspaceCalendarItem]
+        let nonMatchingCalendarIDs: Set<String>
+
+        if candidateStaleCalendarIDs.isEmpty {
+            resolvedCalendarItems = evaluation.calendarItems
+            nonMatchingCalendarIDs = []
+        } else {
+            let surviving = index.calendar.items.filter { candidateStaleCalendarIDs.contains($0.id) }
+            if surviving.isEmpty {
+                resolvedCalendarItems = evaluation.calendarItems
+                nonMatchingCalendarIDs = []
+            } else {
+                nonMatchingCalendarIDs = Set(surviving.map(\.id))
+                resolvedCalendarItems = SavedViewEvaluator.sortCalendarItems(
+                    evaluation.calendarItems + surviving,
+                    by: view.sort,
+                    index: index
+                )
+            }
+        }
+
+        return Resolved(
+            entries: resolvedEntries,
+            nonMatchingEntryPaths: nonMatchingEntryPaths,
+            allowedTodoItemIDs: allowedTodoIDs,
+            nonMatchingTodoItemIDs: nonMatchingTodoIDs,
+            todoGroups: resolvedTodoGroups,
+            nonMatchingTodoGroupPaths: nonMatchingTodoGroupPaths,
+            calendarItems: resolvedCalendarItems,
+            nonMatchingCalendarItemIDs: nonMatchingCalendarIDs
+        )
     }
 }

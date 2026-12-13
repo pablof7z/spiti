@@ -11,6 +11,7 @@ struct CalendarView: View {
     let scopeHeaderTitle: (title: String, isFilenameFallback: Bool)?
     let customTitle: String?
     let overrideItems: [WorkspaceCalendarItem]?
+    let nonMatchingItemIDs: Set<String>
     let embeddedInSavedView: Bool
     let editableTitle: Binding<String>?
     let onOpenSearch: (() -> Void)?
@@ -36,6 +37,7 @@ struct CalendarView: View {
         scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil,
         customTitle: String? = nil,
         overrideItems: [WorkspaceCalendarItem]? = nil,
+        nonMatchingItemIDs: Set<String> = [],
         initialCalendarLayout: CalendarViewLayout? = nil,
         embeddedInSavedView: Bool = false,
         editableTitle: Binding<String>? = nil,
@@ -51,6 +53,7 @@ struct CalendarView: View {
         self.scopeHeaderTitle = scopeHeaderTitle
         self.customTitle = customTitle
         self.overrideItems = overrideItems
+        self.nonMatchingItemIDs = nonMatchingItemIDs
         self.embeddedInSavedView = embeddedInSavedView
         self.editableTitle = editableTitle
         self.onOpenSearch = onOpenSearch
@@ -702,6 +705,7 @@ struct CalendarView: View {
                     .fill(Color(.secondarySystemGroupedBackground))
             )
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .opacity(nonMatchingItemIDs.contains(item.id) ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.accessibilityDescription(for: day, relativeTo: now, calendar: calendar))
@@ -818,6 +822,7 @@ struct CalendarView: View {
                                     .padding(.vertical, 3)
                             }
                             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .opacity(nonMatchingItemIDs.contains(block.item.id) ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
                         }
                         .buttonStyle(.plain)
                         .offset(x: xOffset, y: yOffset)
@@ -1323,6 +1328,7 @@ struct CalendarView: View {
                     .fill(tintColor)
             )
             .contentShape(Rectangle())
+            .opacity(nonMatchingItemIDs.contains(item.id) ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.accessibilityDescription(for: day, relativeTo: now, calendar: calendar))
@@ -1781,6 +1787,7 @@ struct CalendarView: View {
                                 .padding(.vertical, 2)
                         }
                         .contentShape(Rectangle())
+                        .opacity(nonMatchingItemIDs.contains(layout.item.id) ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
                     }
                     .buttonStyle(.plain)
                     .offset(x: x, y: y)
@@ -2000,10 +2007,12 @@ struct CalendarView: View {
             .padding(.vertical, 4)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
+            .opacity(nonMatchingItemIDs.contains(item.id) ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(item.accessibilityDescription(for: day, relativeTo: now, calendar: calendar))
+        .accessibilityValue(nonMatchingItemIDs.contains(item.id) ? "No longer matches filter" : "")
         .accessibilityHint("Opens page")
         .accessibilityIdentifier("calendar-event-\(item.id)")
     }

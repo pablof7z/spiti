@@ -3,6 +3,7 @@ import SwiftUI
 /// Responsive card-grid layout for Notes views showing tiles with title, preview, due badge, and colored tags.
 struct NotesCardGridView: View {
     let entries: [WorkspaceEntrySummary]
+    var nonMatchingPaths: Set<String> = []
     let onSelectPath: (String) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -17,12 +18,15 @@ struct NotesCardGridView: View {
     var body: some View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
             ForEach(entries) { entry in
+                let isNonMatching = nonMatchingPaths.contains(entry.path.lowercased())
                 Button {
                     onSelectPath(entry.path)
                 } label: {
                     NotePreviewCard(entry: entry)
+                        .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
                 }
                 .buttonStyle(.plain)
+                .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
                 .accessibilityIdentifier("note-card-\(entry.path)")
             }
         }

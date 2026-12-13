@@ -11,6 +11,7 @@ struct ContactsTabView: View {
     let embedInNavigationStack: Bool
     let customTitle: String?
     let overrideContacts: [WorkspaceEntrySummary]?
+    let nonMatchingPaths: Set<String>
     let embeddedInSavedView: Bool
     let editableTitle: Binding<String>?
     let onSelectContact: ((String) -> Void)?
@@ -35,6 +36,7 @@ struct ContactsTabView: View {
         embedInNavigationStack: Bool = true,
         customTitle: String? = nil,
         overrideContacts: [WorkspaceEntrySummary]? = nil,
+        nonMatchingPaths: Set<String> = [],
         embeddedInSavedView: Bool = false,
         editableTitle: Binding<String>? = nil,
         onSelectContact: ((String) -> Void)? = nil,
@@ -51,6 +53,7 @@ struct ContactsTabView: View {
         self.embedInNavigationStack = embedInNavigationStack
         self.customTitle = customTitle
         self.overrideContacts = overrideContacts
+        self.nonMatchingPaths = nonMatchingPaths
         self.embeddedInSavedView = embeddedInSavedView
         self.editableTitle = editableTitle
         self.onSelectContact = onSelectContact
@@ -169,18 +172,23 @@ struct ContactsTabView: View {
                             ForEach(Self.groupedByInitial(contacts), id: \.letter) { section in
                                 Section(section.letter) {
                                     ForEach(section.contacts) { contact in
+                                        let isNonMatching = nonMatchingPaths.contains(contact.path.lowercased())
                                         if let onSelectContact {
                                             Button {
                                                 onSelectContact(contact.path)
                                             } label: {
                                                 ContactListRow(contact: contact)
+                                                    .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
                                             }
                                             .buttonStyle(.plain)
+                                            .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
                                             .accessibilityIdentifier("contact-row-\(contact.path)")
                                         } else {
                                             NavigationLink(value: WorkspaceDestination.file(path: contact.path, autoFocus: false)) {
                                                 ContactListRow(contact: contact)
+                                                    .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
                                             }
+                                            .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
                                             .accessibilityIdentifier("contact-row-\(contact.path)")
                                         }
                                     }
