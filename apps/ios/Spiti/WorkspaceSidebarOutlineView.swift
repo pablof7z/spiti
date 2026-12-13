@@ -535,10 +535,13 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         }
         let symbolConfig = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
         let symbolName = isExpanded ? "chevron.down" : "chevron.forward"
+        let caretColor = isSelected ? UIColor.white.withAlphaComponent(0.85) : UIColor.tertiaryLabel
         var config = UIButton.Configuration.plain()
-        config.image = UIImage(systemName: symbolName, withConfiguration: symbolConfig)
-        config.baseForegroundColor = isSelected ? UIColor.white.withAlphaComponent(0.85) : UIColor.secondaryLabel
+        config.image = UIImage(systemName: symbolName, withConfiguration: symbolConfig)?
+            .withTintColor(caretColor, renderingMode: .alwaysOriginal)
+        config.baseForegroundColor = caretColor
         config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: trailingInset)
+        disclosureButton.tintColor = caretColor
         disclosureButton.configuration = config
         disclosureButton.accessibilityIdentifier = "sidebar-disclosure-\(notePath)"
         disclosureButton.accessibilityLabel = isExpanded ? "Collapse \(title)" : "Expand \(title)"
