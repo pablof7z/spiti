@@ -28,6 +28,7 @@ private enum UIReviewScenario: String {
     case multiHouseholdShowcase = "multi-household-showcase"
     case agentShowcase = "agent-showcase"
     case gfmShowcase = "gfm-showcase"
+    case linkListShowcase = "link-list-showcase"
 }
 
 private final class ShowcaseAgentBackend: AgentBackend {
@@ -685,6 +686,7 @@ struct SpitiApp: App {
                 || scenario == .calendarShowcase
                 || scenario == .noteImageDisplay
                 || scenario == .linkedNoteRendering
+                || scenario == .linkListShowcase
                 || scenario == .agentShowcase,
                store.groupName == nil {
                 let notes = store.notes
@@ -901,6 +903,64 @@ struct SpitiApp: App {
                 short-description: 'Measure the window'
                 ---
                 # Guest room details
+                """)
+            }
+            if reviewScenario == .linkListShowcase, store.paths.isEmpty {
+                if let iconData = Self.makeSampleAvatarJPEG() {
+                    try? store.saveAsset(path: "projects/spiti/icon.jpg", data: iconData)
+                }
+                store.edit("README.md", text: """
+                # Projects
+
+                Browse active projects, tools and infrastructure.
+
+                ## All Projects
+
+                - [[projects/spiti/README|Spiti+]]
+                - [[projects/pod0/README|Pod0]]
+                - [[projects/kalymnos/README|Kalymnos guidebook]]
+                - [[projects/cut-tracker/README|Cut Tracker]]
+                - [Apple HIG](https://developer.apple.com/design/human-interface-guidelines/)
+
+                ## Mixed Notes
+
+                - [[projects/spiti/README|Spiti+]] — stays a normal bullet when mixed
+                - Plain bullet item without a link
+                """)
+                store.edit("projects/spiti/README.md", text: """
+                ---
+                short-description: Shared Markdown workspace for household notes and peer sync
+                ---
+                # Spiti+
+
+                Shared household notes app.
+                """)
+                store.edit("projects/pod0/README.md", text: """
+                ---
+                icon: 🎙️
+                short-description: Podcast player with transcripts and conversational playback
+                description: Podcast player with transcripts and conversational playback
+                ---
+                # Pod0
+
+                Podcast player.
+                """)
+                store.edit("projects/kalymnos/README.md", text: """
+                ---
+                icon: 🧗
+                short-description: Offline climbing guide with topos, logbook and Watch timer
+                ---
+                # Kalymnos guidebook
+
+                Climbing guide.
+                """)
+                store.edit("projects/cut-tracker/README.md", text: """
+                ---
+                short-description: iPhone and Apple Watch weight tracker
+                ---
+                # Cut Tracker
+
+                Weight tracker.
                 """)
             }
             if reviewScenario == .noteImageDisplay, store.paths.isEmpty {

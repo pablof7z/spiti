@@ -178,4 +178,142 @@ final class MarkdownReadParserTests: XCTestCase {
             XCTFail("Expected indented code to stay prose")
         }
     }
+
+    func testLinkListExtractionMatchesAllLinkUnorderedListWithDescriptionsAndIcons() {
+        let md = """
+        - [[projects/spiti/README|Spiti+]]
+        - [[projects/pod0/README]]
+        - [Kalymnos](projects/kalymnos/README.md)
+        - [Apple](https://apple.com)
+        """
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        guard case .unorderedList(_, let items) = blocks.first else {
+            return XCTFail("Expected unorderedList")
+        }
+
+        let spitiImage = UIImage(systemName: "house.fill")!
+        let spitiEntry = WorkspaceEntrySummary(
+            path: "projects/spiti/README.md",
+            title: "Spiti+",
+            preview: nil,
+            updatedAt: .distantPast,
+            dueDateString: nil,
+            dueDate: nil,
+            tags: [],
+            isContact: false,
+            phone: nil,
+            email: nil,
+            role: nil,
+            directoryLabel: nil,
+            icon: "icon.png",
+            isPinned: false,
+            shortDescription: "Shared Markdown workspace",
+            description: "Longer description"
+        )
+        let pod0Entry = WorkspaceEntrySummary(
+            path: "projects/pod0/README.md",
+            title: "Pod0",
+            preview: nil,
+            updatedAt: .distantPast,
+            dueDateString: nil,
+            dueDate: nil,
+            tags: [],
+            isContact: false,
+            phone: nil,
+            email: nil,
+            role: nil,
+            directoryLabel: nil,
+            icon: "🎙️",
+            isPinned: false,
+            shortDescription: nil,
+            description: "Podcast player with transcripts"
+        )
+        let kalymnosEntry = WorkspaceEntrySummary(
+            path: "projects/kalymnos/README.md",
+            title: "Kalymnos guidebook",
+            preview: nil,
+            updatedAt: .distantPast,
+            dueDateString: nil,
+            dueDate: nil,
+            tags: [],
+            isContact: false,
+            phone: nil,
+            email: nil,
+            role: nil,
+            directoryLabel: nil,
+            icon: nil,
+            isPinned: false,
+            shortDescription: "Offline climbing guide",
+            description: nil
+        )
+
+        let linkItems = MarkdownReadView.extractLinkListItems(
+            from: items,
+            resolveLinkedEntry: { target in
+                switch target {
+                case "projects/spiti/README": return spitiEntry
+                case "projects/pod0/README": return pod0Entry
+                case "projects/kalymnos/README.md": return kalymnosEntry
+                default: return nil
+                }
+            },
+            resolveEntryIconImage: { entry in
+                entry.path == spitiEntry.path ? spitiImage : nil
+            }
+        )
+
+        XCTAssertEqual(linkItems?.count, 4)
+        XCTAssertEqual(linkItems?[0].title, "Spiti+")
+        XCTAssertEqual(linkItems?[0].subtitle, "Shared Markdown workspace")
+        XCTAssertTrue(linkItems?[0].iconImage === spitiImage)
+        XCTAssertNil(linkItems?[0].emojiIcon)
+        XCTAssertEqual(linkItems?[0].isExternal, false)
+
+        XCTAssertEqual(linkItems?[1].title, "Pod0")
+        XCTAssertEqual(linkItems?[1].subtitle, "Podcast player with transcripts")
+        XCTAssertNil(linkItems?[1].iconImage)
+        XCTAssertEqual(linkItems?[1].emojiIcon, "🎙️")
+        XCTAssertEqual(linkItems?[1].isExternal, false)
+
+        XCTAssertEqual(linkItems?[2].title, "Kalymnos")
+        XCTAssertEqual(linkItems?[2].subtitle, "Offline climbing guide")
+        XCTAssertNil(linkItems?[2].iconImage)
+        XCTAssertNil(linkItems?[2].emojiIcon)
+        XCTAssertEqual(linkItems?[2].isExternal, false)
+
+        XCTAssertEqual(linkItems?[3].title, "Apple")
+        XCTAssertNil(linkItems?[3].subtitle)
+        XCTAssertEqual(linkItems?[3].isExternal, true)
+    }
+
+    func testLinkListExtractionRejectsMixedTrailingTextOrNestedBulletLists() {
+        let mixed = """
+        - [[projects/spiti/README|Spiti+]]
+        - Just a regular bullet
+        """
+        if case .unorderedList(_, let items) = MarkdownProseParser.parseReadBlocks(mixed).first {
+            XCTAssertNil(MarkdownReadView.extractLinkListItems(from: items, resolveLinkedEntry: { _ in nil }))
+        } else {
+            XCTFail("Expected unorderedList")
+        }
+
+        let withTrailingTag = """
+        - [[projects/spiti/README|Spiti+]] #status/plan
+        """
+        if case .unorderedList(_, let items) = MarkdownProseParser.parseReadBlocks(withTrailingTag).first {
+            XCTAssertNil(MarkdownReadView.extractLinkListItems(from: items, resolveLinkedEntry: { _ in nil }))
+        } else {
+            XCTFail("Expected unorderedList")
+        }
+
+        let nested = """
+        - [[projects/spiti/README|Spiti+]]
+          - [[projects/pod0/README|Pod0]]
+        """
+        if case .unorderedList(_, let items) = MarkdownProseParser.parseReadBlocks(nested).first {
+            XCTAssertNil(MarkdownReadView.extractLinkListItems(from: items, resolveLinkedEntry: { _ in nil }))
+        } else {
+            XCTFail("Expected unorderedList")
+        }
+    }
 }

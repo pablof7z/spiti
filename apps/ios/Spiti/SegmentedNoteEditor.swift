@@ -289,6 +289,9 @@ struct SegmentedNoteEditor: View {
                                         resolveLinkedEntry: { target in
                                             store.index.checklistLinkedNote(target, from: path)
                                         },
+                                        resolveEntryIconImage: { entry in
+                                            store.noteIconImage(forPath: entry.path, frontmatterIcon: entry.icon)
+                                        },
                                         onOpenLink: { target in
                                             onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
                                         },

@@ -11,6 +11,7 @@ struct MarkdownReadView: View {
     let liveMarkers: [LiveCollaboratorMarker]
     let liveHighlights: [AuthoredRange]
     let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
+    var resolveEntryIconImage: (WorkspaceEntrySummary) -> UIImage? = { _ in nil }
     let onOpenLink: (String) -> Void
     let onOpenTag: (String) -> Void
 
@@ -144,6 +145,19 @@ struct MarkdownReadView: View {
             )
 
         case .unorderedList(_, let items):
+            if let linkItems = Self.extractLinkListItems(
+                from: items,
+                resolveLinkedEntry: resolveLinkedEntry,
+                resolveEntryIconImage: resolveEntryIconImage
+            ) {
+                return AnyView(
+                    MarkdownLinkListContainer(
+                        items: linkItems,
+                        fontSetting: fontSetting,
+                        onOpenLink: onOpenLink
+                    )
+                )
+            }
             return AnyView(
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(items) { item in
@@ -275,6 +289,87 @@ struct MarkdownReadView: View {
         .padding(.vertical, 2)
     }
 
+    struct LinkListItem: Equatable, Identifiable {
+        let id: Int
+        let target: String
+        let title: String
+        let subtitle: String?
+        let emojiIcon: String?
+        let iconImage: UIImage?
+        let isExternal: Bool
+
+        static func == (lhs: LinkListItem, rhs: LinkListItem) -> Bool {
+            lhs.id == rhs.id
+                && lhs.target == rhs.target
+                && lhs.title == rhs.title
+                && lhs.subtitle == rhs.subtitle
+                && lhs.emojiIcon == rhs.emojiIcon
+                && (lhs.iconImage === rhs.iconImage)
+                && lhs.isExternal == rhs.isExternal
+        }
+    }
+
+    static func extractLinkListItems(
+        from items: [MarkdownReadListItem],
+        resolveLinkedEntry: (String) -> WorkspaceEntrySummary?,
+        resolveEntryIconImage: (WorkspaceEntrySummary) -> UIImage? = { _ in nil }
+    ) -> [LinkListItem]? {
+        guard !items.isEmpty else { return nil }
+        var resolvedItems: [LinkListItem] = []
+        resolvedItems.reserveCapacity(items.count)
+
+        for item in items {
+            guard item.blocks.count == 1,
+                  case .paragraph(_, let inlines) = item.blocks[0] else {
+                return nil
+            }
+            let meaningful = inlines.filter { inline in
+                if case .text(let s, _) = inline {
+                    return !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+                return true
+            }
+            guard meaningful.count == 1,
+                  case .link(let target, let label, let alias, let usesWikilink, _) = meaningful[0] else {
+                return nil
+            }
+
+            let resolved = resolveLinkedEntry(target)
+            let title: String
+            if usesWikilink {
+                title = alias ?? resolved?.title ?? label
+            } else {
+                title = label.isEmpty ? (resolved?.title ?? WorkspacePath.displayName(for: target)) : label
+            }
+
+            let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: resolved)
+            let subtitle = descriptions.short ?? descriptions.long
+
+            let iconImage = resolved.flatMap(resolveEntryIconImage)
+            let emojiIcon: String? = {
+                guard iconImage == nil,
+                      let icon = resolved?.icon,
+                      !icon.isEmpty,
+                      !WorkspacePath.isSupportedImagePath(icon) else {
+                    return nil
+                }
+                return icon
+            }()
+
+            resolvedItems.append(LinkListItem(
+                id: item.id,
+                target: target,
+                title: title,
+                subtitle: subtitle,
+                emojiIcon: emojiIcon,
+                iconImage: iconImage,
+                isExternal: WorkspacePath.isExternalURL(target)
+            ))
+        }
+
+        return resolvedItems
+    }
+
     private func standaloneBulletPreview(for item: MarkdownReadListItem) -> String? {
         guard item.blocks.count == 1,
               case .paragraph(_, let inlines) = item.blocks[0],
@@ -284,10 +379,7 @@ struct MarkdownReadView: View {
         }
         let resolved = resolveLinkedEntry(target)
         let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: resolved)
-        return [descriptions.short, descriptions.long]
-            .compactMap { $0 }
-            .joined(separator: "\n")
-            .nilIfEmpty
+        return (descriptions.short ?? descriptions.long)?.nilIfEmpty
     }
 
     private func handleMarkdownURL(_ url: URL) {
@@ -461,6 +553,89 @@ struct MarkdownReadView: View {
             .queryItems?
             .first(where: { $0.name == "v" })?
             .value
+    }
+}
+
+private struct MarkdownLinkListContainer: View {
+    let items: [MarkdownReadView.LinkListItem]
+    let fontSetting: FontSetting
+    let onOpenLink: (String) -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 28
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                Button {
+                    onOpenLink(item.target)
+                } label: {
+                    HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 12) {
+                        if let iconImage = item.iconImage {
+                            Image(uiImage: iconImage)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: iconSize, height: iconSize)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .accessibilityHidden(true)
+                        } else if let emojiIcon = item.emojiIcon {
+                            Text(emojiIcon)
+                                .font(.title3)
+                                .frame(width: iconSize, height: iconSize)
+                                .accessibilityHidden(true)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title)
+                                .font(AppearanceTypography.swiftUIFont(for: fontSetting, textStyle: .body, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            if let subtitle = item.subtitle {
+                                Text(subtitle)
+                                    .font(AppearanceTypography.swiftUIFont(for: fontSetting, textStyle: .subheadline))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+
+                        Spacer(minLength: 8)
+
+                        Image(systemName: item.isExternal ? "arrow.up.right" : "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(MarkdownLinkRowButtonStyle())
+                .accessibilityHint(item.isExternal ? "Opens external link" : "Opens page")
+                .accessibilityIdentifier("markdown-link-list-row-\(index)")
+
+                if index < items.count - 1 {
+                    Divider()
+                }
+            }
+        }
+        .accessibilityIdentifier("markdown-link-list")
+    }
+}
+
+private struct MarkdownLinkRowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                configuration.isPressed
+                    ? Color(uiColor: .systemFill)
+                    : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
