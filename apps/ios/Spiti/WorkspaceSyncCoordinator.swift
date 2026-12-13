@@ -162,6 +162,15 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         store.notes.nudgeSync()
     }
 
+    func removeMember(personID: String) throws {
+        guard canRenameGroup else {
+            throw WorkspaceError.ApprovalRequired
+        }
+        try store.notes.removeMember(personId: personID)
+        try store.reload()
+        store.notes.nudgeSync()
+    }
+
     func setActive(_ active: Bool) {
         store.setAppActive(active)
         guard active != self.active else { return }

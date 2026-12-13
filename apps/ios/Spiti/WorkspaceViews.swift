@@ -71,18 +71,15 @@ enum WorkspaceTab: Hashable, CaseIterable {
     }
 }
 
+extension Notification.Name {
+    static let spitiCreateNewNote = Notification.Name("app.pfer.spiti.createNewNote")
+}
+
 struct WorkspaceRootView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @ObservedObject var agentStore: AgentStore
-    let joinedGroups: [JoinedGroupEntry]
-    let activeGroupLocation: WorkspaceLocation?
-    let fallbackGroupName: String?
-    let changeFolder: (URL?) throws -> Void
-    let switchGroup: (JoinedGroupEntry) async throws -> Void
-    let createGroup: (String, String) throws -> Void
-    let joinGroup: (NotesInvite) async throws -> Void
-    let unlink: () async throws -> Void
+    let openSettings: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -101,7 +98,6 @@ struct WorkspaceRootView: View {
     @State private var sidebarHistoryIndex = 0
     @State private var isNavigatingSidebarHistory = false
     @State private var pendingAutoFocusPath: String?
-    @State private var showingSettings = false
     @State private var showingQuickOpen = false
     @State private var searchQuery = ""
     @State private var searchSelectedTags: Set<String> = []
@@ -189,7 +185,7 @@ struct WorkspaceRootView: View {
                     searchQuery: $searchQuery,
                     searchSelectedTags: $searchSelectedTags,
                     pendingSearchFocus: $pendingSearchFocus,
-                    onShowSettings: { showingSettings = true },
+                    onShowSettings: openSettings,
                     onShowSearch: openSearch(tag:focusField:),
                     onOpenEntry: openEntry,
                     onCreateNote: createNewNote(inDirectory:),
@@ -219,7 +215,7 @@ struct WorkspaceRootView: View {
                     WorkspaceSidebarDrawerOverlay(
                         isPresented: $showingTreeSheet,
                         store: store,
-                        fallbackGroupName: fallbackGroupName,
+                        fallbackGroupName: store.groupName,
                         activeScope: effectiveCompactScope,
                         onSelectPath: { selectedPath in
                             selectCompactScope(selectedPath)
@@ -229,7 +225,7 @@ struct WorkspaceRootView: View {
                         },
                         onOpenSettings: {
                             showingTreeSheet = false
-                            showingSettings = true
+                            openSettings()
                         }
                     )
                 }
@@ -301,9 +297,7 @@ struct WorkspaceRootView: View {
             showSearch: {
                 openSearch(tag: nil, focusField: true)
             },
-            showSettings: {
-                showingSettings = true
-            },
+            showSettings: openSettings,
             goBack: canGoBack ? goBackInSidebar : nil,
             goForward: canGoForward ? goForwardInSidebar : nil
         ))
@@ -321,20 +315,8 @@ struct WorkspaceRootView: View {
                 )
             }
         }
-        .sheet(isPresented: $showingSettings) {
-            SettingsView(
-                store: store,
-                sync: sync,
-                agentStore: agentStore,
-                joinedGroups: joinedGroups,
-                activeGroupLocation: activeGroupLocation,
-                fallbackGroupName: fallbackGroupName,
-                changeFolder: changeFolder,
-                switchGroup: switchGroup,
-                createGroup: createGroup,
-                joinGroup: joinGroup,
-                unlink: unlink
-            )
+        .onReceive(NotificationCenter.default.publisher(for: .spitiCreateNewNote)) { _ in
+            createNewNote(inDirectory: activeNewNoteDirectory)
         }
         .sheet(isPresented: $showingQuickOpen) {
             QuickOpenView(

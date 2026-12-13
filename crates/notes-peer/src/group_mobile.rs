@@ -390,6 +390,10 @@ impl GroupMobile {
         group::rename_group(store, self.endpoint_id(), name)
     }
 
+    pub fn remove_member(&self, store: &mut CheckpointStore, person_id: Uuid) -> Result<()> {
+        group::remove_member(store, self.endpoint_id(), person_id)
+    }
+
     pub fn set_auto_hide_properties(
         &self,
         store: &mut CheckpointStore,
@@ -656,7 +660,7 @@ async fn catch_up(
         let storage = lock(store)?;
         let people = GroupMobile::people(&storage)?.context("missing people file")?;
         ensure!(
-            people.peers.contains_key(&own) && people.peers.contains_key(&remote),
+            people.is_active_peer(&own) && people.is_active_peer(&remote),
             "peer was removed from the group"
         );
     }
@@ -939,7 +943,7 @@ fn routes(
     own: EndpointId,
 ) -> Result<(Group, PeerNetwork, Vec<EndpointAddr>)> {
     let people = GroupMobile::people(storage)?.context("this device is unlinked")?;
-    if !people.peers.contains_key(&own) {
+    if !people.is_active_peer(&own) {
         return Err(RoomDeclined(JoinErrorCode::AuthFailed).into());
     }
     let local = storage
@@ -951,7 +955,7 @@ fn routes(
         .peers
         .keys()
         .copied()
-        .filter(|peer| *peer != own)
+        .filter(|peer| *peer != own && people.is_active_peer(peer))
         .filter_map(|peer| {
             if let Some((id, local)) = local {
                 (id == peer).then(|| EndpointAddr::new(id).with_ip_addr(local))
@@ -1174,8 +1178,8 @@ fn room_permission(
     let storage = lock(store)?;
     let people = GroupMobile::people(&storage)?.context("missing people file")?;
     if people.group.id != group_id
-        || !people.peers.contains_key(&own)
-        || !people.peers.contains_key(&remote)
+        || !people.is_active_peer(&own)
+        || !people.is_active_peer(&remote)
     {
         return Ok(None);
     }
@@ -1311,7 +1315,7 @@ impl RoomStore for SharedRooms<'_> {
             if let Some((invite, contact)) = self.joining {
                 let key = invite.secret();
                 ensure!(
-                    people.peers.contains_key(&key.public()) && people.peers.contains_key(&contact),
+                    people.is_active_peer(&key.public()) && people.is_active_peer(&contact),
                     "invite key or contact is missing from the people file"
                 );
                 let key = key.to_bytes();

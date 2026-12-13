@@ -1,6 +1,9 @@
 //! Membership shared by the peers of one notes group.
 
-use std::{collections::BTreeMap, net::SocketAddr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::SocketAddr,
+};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -18,6 +21,7 @@ const AUTO_HIDE_PROPERTIES: &str = "auto_hide_properties";
 const PEOPLE: &str = "people";
 const PEERS: &str = "peers";
 const AVATARS: &str = "avatars";
+const REVOKED_PEOPLE: &str = "revoked_people";
 const MAX_INVITE: usize = 2048;
 pub const MAX_AVATAR_BYTES: usize = 128 * 1024;
 pub const DEFAULT_AUTO_HIDE_PROPERTIES: &[&str] = &["short-description", "description"];
@@ -113,15 +117,16 @@ fn issue_with_receipt(
     let checkpoint = store.load(PEOPLE_ROOM)?;
     let roster = People::load(&checkpoint.document)?;
     let inviting_peer = roster
-        .peers
-        .get(&issuer)
+        .is_active_peer(&issuer)
+        .then(|| roster.peers.get(&issuer))
+        .flatten()
         .context("only a group member can invite")?;
     if let Some(receipt) = receipt
         && let Some(token) = store.setting(receipt)?
     {
         let invite = GroupInvite::decode(std::str::from_utf8(&token)?)?;
         ensure!(
-            roster.peers.contains_key(&invite.secret().public()),
+            roster.is_active_peer(&invite.secret().public()),
             "this invitation was revoked; use a different recipient label for a new invitation"
         );
         return Ok(invite);
@@ -149,10 +154,15 @@ fn issue_with_receipt(
         },
     )?;
     let invite = GroupInvite {
-        group: roster.group,
+        group: roster.group.clone(),
         key: key.to_bytes(),
         contact: std::iter::once(inviting_peer)
-            .chain(roster.peers.values().filter(|peer| peer.endpoint != issuer))
+            .chain(
+                roster
+                    .peers
+                    .values()
+                    .filter(|peer| peer.endpoint != issuer && roster.is_active_peer(&peer.endpoint)),
+            )
             .take(8)
             .map(|peer| peer.endpoint)
             .collect(),
@@ -267,7 +277,7 @@ pub fn rename_group(
     let checkpoint = store.load(PEOPLE_ROOM)?;
     let roster = People::load(&checkpoint.document)?;
     ensure!(
-        roster.peers.contains_key(&endpoint),
+        roster.is_active_peer(&endpoint),
         "only a group member can rename the group"
     );
     let mut group = roster.group;
@@ -309,6 +319,38 @@ pub fn set_auto_hide_properties(
     )?;
     store.save(PEOPLE_ROOM, &checkpoint)?;
     Ok(normalized)
+}
+
+pub fn remove_member(
+    store: &mut CheckpointStore,
+    issuer: EndpointId,
+    person_id: Uuid,
+) -> Result<()> {
+    ensure!(
+        store.contains(PEOPLE_ROOM)?,
+        "this device is not linked to a group"
+    );
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    ensure!(
+        roster.is_active_peer(&issuer),
+        "only an active group member can remove a member"
+    );
+    let caller_person = roster.peers.get(&issuer).and_then(|peer| peer.person);
+    ensure!(
+        caller_person != Some(person_id),
+        "cannot remove yourself; leave the group instead"
+    );
+    if roster.revoked_people.contains(&person_id) || !roster.people.contains_key(&person_id) {
+        return Ok(());
+    }
+    checkpoint
+        .document
+        .get_map(REVOKED_PEOPLE)
+        .insert(&person_id.to_string(), LoroValue::from(true))?;
+    checkpoint.document.commit();
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(())
 }
 
 /// Records this device's local Loro `peer_id` on its `GroupPeer` entry in `.household.json`
@@ -428,6 +470,7 @@ pub struct People {
     pub peers: BTreeMap<EndpointId, GroupPeer>,
     pub avatars: BTreeMap<Uuid, Vec<u8>>,
     pub auto_hide_properties: Vec<String>,
+    pub revoked_people: BTreeSet<Uuid>,
 }
 
 impl People {
@@ -457,6 +500,7 @@ impl People {
         };
         let mut loaded = Self::from_file(group, file)?;
         loaded.avatars = load_avatars(document, &loaded.people)?;
+        loaded.revoked_people = load_revoked_people(document)?;
         Ok(loaded)
     }
 
@@ -491,7 +535,21 @@ impl People {
             peers,
             avatars: BTreeMap::new(),
             auto_hide_properties,
+            revoked_people: BTreeSet::new(),
         })
+    }
+
+    pub fn is_active_person(&self, person_id: &Uuid) -> bool {
+        self.people.contains_key(person_id) && !self.revoked_people.contains(person_id)
+    }
+
+    pub fn is_active_peer(&self, endpoint: &EndpointId) -> bool {
+        let Some(peer) = self.peers.get(endpoint) else {
+            return false;
+        };
+        !peer
+            .person
+            .is_some_and(|id| self.revoked_people.contains(&id))
     }
 
     pub fn file(&self) -> PeopleFile {
@@ -713,6 +771,24 @@ fn load_avatars(
         }
     }
     Ok(avatars)
+}
+
+fn load_revoked_people(document: &LoroDoc) -> Result<BTreeSet<Uuid>> {
+    let LoroValue::Map(records) = document.get_map(REVOKED_PEOPLE).get_deep_value() else {
+        anyhow::bail!("invalid revoked people table");
+    };
+    let mut revoked = BTreeSet::new();
+    for (key, value) in records.iter() {
+        let id = Uuid::parse_str(key)?;
+        ensure!(
+            id.to_string() == *key,
+            "revoked person record has noncanonical key"
+        );
+        if matches!(value, LoroValue::Bool(true)) {
+            revoked.insert(id);
+        }
+    }
+    Ok(revoked)
 }
 
 fn write(document: &LoroDoc, map: &str, key: &str, value: &impl Serialize) -> Result<()> {

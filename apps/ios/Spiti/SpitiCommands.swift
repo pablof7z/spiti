@@ -26,23 +26,33 @@ extension FocusedValues {
 }
 
 struct SpitiCommands: Commands {
+    var openSettings: (() -> Void)? = nil
+    var createNewNote: (() -> Void)? = nil
     @FocusedValue(\.workspaceActions) private var actions
 
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") {
-                actions?.showSettings()
+                if let openSettings {
+                    openSettings()
+                } else {
+                    actions?.showSettings()
+                }
             }
             .keyboardShortcut(",", modifiers: .command)
-            .disabled(actions == nil)
+            .disabled(openSettings == nil && actions == nil)
         }
 
         CommandGroup(replacing: .newItem) {
             Button("New Note") {
-                actions?.newNote()
+                if let actions {
+                    actions.newNote()
+                } else {
+                    createNewNote?()
+                }
             }
             .keyboardShortcut("n", modifiers: .command)
-            .disabled(actions == nil)
+            .disabled(actions == nil && createNewNote == nil)
         }
 
         CommandGroup(after: .textEditing) {

@@ -192,7 +192,7 @@ impl LocalNotes {
         let people = GroupMobile::people(&store)
             .map_err(|_| WorkspaceError::Save)?
             .ok_or(WorkspaceError::ApprovalRequired)?;
-        if !people.peers.contains_key(&self.peer.endpoint_id()) {
+        if !people.is_active_peer(&self.peer.endpoint_id()) {
             return Err(WorkspaceError::ApprovalRequired);
         }
         self.peer
@@ -214,7 +214,7 @@ impl LocalNotes {
         let people = GroupMobile::people(&store)
             .map_err(|_| WorkspaceError::Save)?
             .ok_or(WorkspaceError::ApprovalRequired)?;
-        if !people.peers.contains_key(&self.peer.endpoint_id()) {
+        if !people.is_active_peer(&self.peer.endpoint_id()) {
             return Err(WorkspaceError::ApprovalRequired);
         }
         self.peer
@@ -255,7 +255,9 @@ impl LocalNotes {
                 .map(|id| id.to_string());
             let mut endpoints_by_person = std::collections::BTreeMap::<Uuid, Vec<String>>::new();
             for peer in roster.peers.values() {
-                if let Some(person_id) = peer.person {
+                if let Some(person_id) = peer.person
+                    && roster.is_active_peer(&peer.endpoint)
+                {
                     endpoints_by_person
                         .entry(person_id)
                         .or_default()
@@ -263,17 +265,19 @@ impl LocalNotes {
                 }
             }
             let avatars = roster.avatars;
+            let revoked = roster.revoked_people;
             let members = roster
                 .people
                 .into_values()
                 .map(|person| {
+                    let active = !revoked.contains(&person.id);
                     let avatar = avatars.get(&person.id).cloned();
                     let endpoints = endpoints_by_person.remove(&person.id).unwrap_or_default();
                     PeerPerson {
                         id: person.id.to_string(),
                         name: person.name,
                         detail: person.detail,
-                        active: true,
+                        active,
                         avatar,
                         endpoints,
                     }
@@ -305,6 +309,16 @@ impl LocalNotes {
         self.peer
             .set_avatar(&mut store, bytes.as_deref())
             .map_err(|_| WorkspaceError::Save)
+    }
+
+    pub fn remove_member(&self, person_id: String) -> Result<(), WorkspaceError> {
+        let uuid = Uuid::parse_str(&person_id).map_err(|_| WorkspaceError::Save)?;
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        self.peer
+            .remove_member(&mut store, uuid)
+            .map_err(|_| WorkspaceError::Save)?;
+        self.peer.nudge_sync();
+        Ok(())
     }
 
     pub async fn enroll(&self, token: String, local_fixture: bool) -> Result<(), WorkspaceError> {

@@ -42,6 +42,8 @@ targets:
         NSCameraUsageDescription: Take photos to insert into notes or scan a Spiti+ invite QR code.
         LSApplicationCategoryType: public.app-category.productivity
         UIApplicationSupportsIndirectInputEvents: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
