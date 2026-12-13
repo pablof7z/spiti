@@ -156,6 +156,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                 .offset(x: isPresented ? min(0, dragOffset) : -drawerWidth - 24)
                 .allowsHitTesting(isPresented)
                 .accessibilityHidden(!isPresented)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("workspace-sidebar-drawer")
             }
             .animation(isDraggingHorizontally ? nil : drawerAnimation, value: isPresented)

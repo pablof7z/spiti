@@ -43,6 +43,7 @@ struct SettingsView: View {
     let acceptPairingLink: (DevicePairingLink) async throws -> Int
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dismiss) private var dismiss
     @State private var selection: SettingsDestination? = .groups
 
@@ -104,22 +105,6 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    NavigationLink(value: SettingsDestination.appearance) {
-                        HStack(spacing: 10) {
-                            SettingsIconBadge(systemImage: "textformat", color: .indigo, size: 24)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Appearance")
-                                    .foregroundStyle(.primary)
-                                Text(store.appFontSetting.displayName)
-                                    .font(.caption)
-                                    .foregroundStyle(HighContrastTint.secondaryText)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .padding(.vertical, 1)
-                    }
-                    .accessibilityIdentifier("settings-appearance-row")
-
                     if sync.sharingEnabled {
                         NavigationLink(value: SettingsDestination.groups) {
                             HStack(spacing: 10) {
@@ -273,12 +258,30 @@ struct SettingsView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 SettingsIconBadge(systemImage: "house.fill", color: .blue)
-                                Text("Groups")
-                                    .foregroundStyle(.primary)
-                                Spacer(minLength: 8)
-                                Text(activeGroupName)
-                                    .foregroundStyle(HighContrastTint.secondaryText)
-                                    .lineLimit(1)
+                                if dynamicTypeSize.isAccessibilitySize {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Groups")
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.7)
+                                        Text(activeGroupName)
+                                            .foregroundStyle(HighContrastTint.secondaryText)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.7)
+                                    }
+                                    .padding(.vertical, 2)
+                                } else {
+                                    Text("Groups")
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                        .padding(.vertical, 2)
+                                    Spacer(minLength: 8)
+                                    Text(activeGroupName)
+                                        .foregroundStyle(HighContrastTint.secondaryText)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                }
                             }
                         }
                         .accessibilityIdentifier("settings-groups-row")
@@ -297,6 +300,8 @@ struct SettingsView: View {
                                 SettingsIconBadge(systemImage: "laptopcomputer.and.iphone", color: .teal)
                                 Text("Devices")
                                     .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
                                     .padding(.vertical, 2)
                             }
                         }
@@ -310,6 +315,9 @@ struct SettingsView: View {
                             SettingsIconBadge(systemImage: "textformat.size", color: .purple)
                             Text("Appearance")
                                 .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .padding(.vertical, 2)
                         }
                     }
                     .accessibilityIdentifier("settings-appearance-row")
@@ -749,7 +757,7 @@ struct ProfileSettingsView: View {
             }
             Text(avatarActionTitle)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Color(.label))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
                 .frame(minWidth: 44, minHeight: 32)
@@ -1104,6 +1112,8 @@ struct GroupSettingsView: View {
                         SettingsIconBadge(systemImage: "person.2.fill", color: .green, size: 26)
                         Text("Members")
                             .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                         Spacer(minLength: 8)
                         Text("\(activeMembersCount)")
                             .foregroundStyle(HighContrastTint.secondaryText)
@@ -1127,6 +1137,8 @@ struct GroupSettingsView: View {
                         SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 26)
                         Text("Appearance")
                             .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     }
                 }
                 .accessibilityIdentifier("group-appearance-row")
@@ -1138,6 +1150,8 @@ struct GroupSettingsView: View {
                         SettingsIconBadge(systemImage: "gearshape.2.fill", color: .gray, size: 26)
                         Text("Advanced")
                             .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     }
                 }
                 .accessibilityIdentifier("group-advanced-row")

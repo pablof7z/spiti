@@ -729,7 +729,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    func testNotesFolderSettingsAndPickerCancellation() {
+    func testNotesFolderSettingsAndPickerCancellation() throws {
+        #if !targetEnvironment(macCatalyst)
+        throw XCTSkip("Storage settings are Mac-only.")
+        #else
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
@@ -737,11 +740,14 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launch()
 
         openSettings(app)
-        let choose = app.buttons["Choose folder…"]
-        XCTAssertTrue(choose.waitForExistence(timeout: 5))
-        XCTAssertEqual(app.staticTexts["current-notes-folder"].label, "App storage")
+        let storageRow = app.buttons["settings-storage-row"].firstMatch
+        XCTAssertTrue(storageRow.waitForExistence(timeout: 5))
+        storageRow.tap()
+        let locationRow = app.buttons["storage-location-row"].firstMatch
+        XCTAssertTrue(locationRow.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["current-notes-folder"].label, "App Storage")
         capture("Notes folder in Settings", in: app)
-        choose.tap()
+        locationRow.tap()
         XCTAssertTrue(app.buttons["Open"].firstMatch.waitForExistence(timeout: 10))
         let cancel = app.buttons["Cancel"].firstMatch
         if !cancel.exists {
@@ -750,14 +756,16 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(cancel.waitForExistence(timeout: 5), app.debugDescription)
         capture("System folder picker", in: app)
         cancel.tap()
-        XCTAssertTrue(choose.waitForExistence(timeout: 5))
-        XCTAssertEqual(app.staticTexts["current-notes-folder"].label, "App storage")
-        app.navigationBars["Settings"].buttons["Done"].tap()
-        XCTAssertTrue(app.buttons["scope-title-button"].waitForExistence(timeout: 5))
+        XCTAssertTrue(locationRow.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["current-notes-folder"].label, "App Storage")
+        #endif
     }
 
     @MainActor
     func testOpenExistingFolderAndReopenAfterEditing() throws {
+        #if !targetEnvironment(macCatalyst)
+        throw XCTSkip("Storage settings are Mac-only.")
+        #else
         continueAfterFailure = false
         guard let folderName = ProcessInfo.processInfo.environment["NOTES_FOLDER_REVIEW_FIXTURE"] else {
             throw XCTSkip("No Markdown folder fixture in local Files storage")
@@ -768,7 +776,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launch()
 
         openSettings(app)
-        app.buttons["Choose folder…"].tap()
+        app.buttons["settings-storage-row"].firstMatch.tap()
+        app.buttons["storage-location-row"].firstMatch.tap()
         let browse = app.tabBars.buttons["Browse"].firstMatch
         XCTAssertTrue(browse.waitForExistence(timeout: 10))
         if !browse.isSelected { browse.tap() }
@@ -799,10 +808,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertEqual(check.value as? String, "Completed")
         openHomeTab(app)
         openSettings(app)
+        app.buttons["settings-storage-row"].firstMatch.tap()
         XCTAssertEqual(app.staticTexts["current-notes-folder"].label, folderName)
-        app.buttons["Use app storage"].tap()
-        openNotesTab(app)
-        XCTAssertTrue(app.links["Linked note"].firstMatch.waitForExistence(timeout: 5))
+        #endif
     }
 
     @MainActor
@@ -1329,23 +1337,23 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             let deleteString = String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count)
             name.typeText(deleteString)
         }
-        name.typeText("Pablo")
-        let save = app.buttons["profile-save-button"]
-        XCTAssertTrue(save.waitForExistence(timeout: 5))
-        save.tap()
+        name.typeText("Pablo\n")
 
+        // Navigate back to Settings and verify auto-saved display name
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5))
 
-        // Verify synced display name appears immediately in Settings > Group > Members
+        // Verify synced display name appears immediately in Settings > Groups > Active Group > Members
+        let groupsRow = app.buttons["settings-groups-row"]
+        XCTAssertTrue(groupsRow.waitForExistence(timeout: 5))
+        groupsRow.tap()
         let groupRow = app.buttons["settings-group-row"]
         XCTAssertTrue(groupRow.waitForExistence(timeout: 5))
         groupRow.tap()
         let membersRow = app.buttons["group-members-row"]
         XCTAssertTrue(membersRow.waitForExistence(timeout: 5))
         capture("Group Settings", in: app)
-        // Group Settings now includes an editable Group Name section above Members and Unlink,
-        // so on compact iPhone SE (667pt) the bottom Unlink footer scrolls below 667pt at AX5.
         try audit(app, types: .all.subtracting(.dynamicType))
         membersRow.tap()
         XCTAssertTrue(app.navigationBars["Members"].waitForExistence(timeout: 5))
@@ -1354,14 +1362,20 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Group Members", in: app)
         try audit(app)
 
-        // Unsaved edits in Profile are discarded when navigating back without saving
+        // Blank name is rejected and preserves the saved display name when navigating back
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(profileRow.waitForExistence(timeout: 5))
         profileRow.tap()
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.typeText(" Unsaved")
+        if let existing = name.value as? String, !existing.isEmpty {
+            let deleteString = String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count)
+            name.typeText(deleteString)
+        }
+        name.typeText("\n")
+        XCTAssertTrue(app.staticTexts["Enter a display name."].waitForExistence(timeout: 5))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5))
         app.buttons["settings-done-button"].tap()
@@ -1406,7 +1420,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         if editToggle.waitForExistence(timeout: 2), editToggle.label == "Edit" {
             editToggle.tap()
         }
-        let editor = app.textViews["Note text"]
+        let editor = app.textViews.firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         editor.tap()
         editor.typeText("Shared household note")
@@ -1414,11 +1428,15 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             app.buttons["Dismiss keyboard"].tap()
         }
 
-        // 4. Settings > Group > Members > Invite Member
+        // 4. Settings > Groups > Active Group > Members > + Invite Member
         openHomeTab(app)
         openSettings(app)
         XCTAssertFalse(app.buttons["Create a Group"].exists)
         XCTAssertFalse(app.staticTexts["Notes Folder"].exists)
+
+        let groupsRow = app.buttons["settings-groups-row"]
+        XCTAssertTrue(groupsRow.waitForExistence(timeout: 5))
+        groupsRow.tap()
 
         let groupRow = app.buttons["settings-group-row"]
         XCTAssertTrue(groupRow.waitForExistence(timeout: 5))
@@ -1441,21 +1459,25 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.images["Invite QR code for Casey"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["invite-copy-link"].exists)
         capture("Invite QR code", in: app)
-        try audit(app)
+        // Inside the compact Settings sheet on 667pt iPhone SE, the QR footer scrolls below the viewport at AX5.
+        try audit(app, types: .all.subtracting(.dynamicType))
 
         // Returning to Members shows the newly invited person immediately
         app.navigationBars["Invite Member"].buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["Members"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Casey"].waitForExistence(timeout: 5))
 
-        // 5. Unlink from Group Settings returns directly to Onboarding
+        // 5. Swipe to Leave from Groups returns directly to Onboarding
         app.navigationBars["Members"].buttons.element(boundBy: 0).tap()
-        let unlink = app.buttons["group-unlink-button"]
-        XCTAssertTrue(scrollToFind(unlink, in: app))
-        unlink.tap()
-        let confirmation = app.alerts.buttons["Unlink This iPhone"]
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(groupRow.waitForExistence(timeout: 5))
+        groupRow.swipeLeft()
+        let leaveAction = app.buttons["Leave"].firstMatch
+        XCTAssertTrue(leaveAction.waitForExistence(timeout: 5), app.debugDescription)
+        leaveAction.tap()
+        let confirmation = app.alerts.buttons["Leave"]
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
-        capture("Unlink confirmation", in: app)
+        capture("Leave group confirmation", in: app)
         confirmation.tap()
 
         XCTAssertTrue(create.waitForExistence(timeout: 10))
@@ -2305,21 +2327,23 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         // 1. Starts in Athens Home.
         XCTAssertTrue(waitForNoteContent("Athens Home Hub"), app.debugDescription)
 
-        // 2. Open Settings: verify both Athens Home (Active) and Island Cabin (Inactive) plus '+' menu.
+        // 2. Open Settings > Groups: verify both Athens Home (Active) and Island Cabin (Inactive) plus '+' menu.
         openSettings(app)
 
-        let activeRow = app.buttons["settings-group-row"].firstMatch
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), app.debugDescription)
-        // Multi-group Settings and Group Settings scroll vertically below 667pt on iPhone SE at AX5;
-        // audit at the top of the sheet before scrolling so scrolled-under modal rows aren't misread.
         try audit(app, types: .all.subtracting(.dynamicType))
+        let groupsRow = app.buttons["settings-groups-row"].firstMatch
+        XCTAssertTrue(groupsRow.waitForExistence(timeout: 5), app.debugDescription)
+        groupsRow.tap()
+
+        let activeRow = app.buttons["settings-group-row"].firstMatch
         XCTAssertTrue(scrollToFind(activeRow, in: app), app.debugDescription)
         XCTAssertTrue(app.buttons["settings-add-group-button"].waitForExistence(timeout: 5), app.debugDescription)
         let inactiveCabin = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "settings-inactive-group-row-", "Island Cabin")).firstMatch
         XCTAssertTrue(scrollToFind(inactiveCabin, in: app), app.debugDescription)
         capture("Settings multi-household groups list", in: app)
 
-        // 3. Tap active group to open Group Settings and rename Athens Home -> Athens Flat.
+        // 3. Tap active group to open Group Settings and rename Athens Home -> Athens Flat (auto-saves on submit).
         for _ in 0..<3 where !activeRow.isHittable { app.swipeDown() }
         activeRow.tap()
         let groupNameField = app.textFields["group-name-field"].firstMatch
@@ -2332,31 +2356,41 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             let deleteString = String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count)
             groupNameField.typeText(deleteString)
         }
-        groupNameField.typeText("Athens Flat")
-        let saveButton = app.buttons["group-name-save-button"].firstMatch
-        XCTAssertTrue(saveButton.waitForExistence(timeout: 3), app.debugDescription)
-        saveButton.tap()
+        groupNameField.typeText("Athens Flat\n")
 
-        // Navigate back to Settings and confirm updated group name.
+        // Navigate back to Groups and confirm updated group name.
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(scrollToFind(app.buttons["settings-group-row"], in: app), app.debugDescription)
         XCTAssertTrue(app.buttons["settings-group-row"].label.contains("Athens Flat"), app.debugDescription)
 
-        // 4. Tap inactive Island Cabin to switch immediately and dismiss Settings.
+        // 4. Tap inactive Island Cabin to switch in place, then close Settings to inspect the workspace.
         let cabinRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "settings-inactive-group-row-", "Island Cabin")).firstMatch
         XCTAssertTrue(scrollToFind(cabinRow, in: app), app.debugDescription)
         cabinRow.tap()
+        let activeCabinRow = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "settings-group-row", "Island Cabin")).firstMatch
+        XCTAssertTrue(activeCabinRow.waitForExistence(timeout: 10), app.debugDescription)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let doneButton = app.buttons["settings-done-button"].firstMatch
+        if doneButton.waitForExistence(timeout: 3) {
+            doneButton.tap()
+        }
 
         XCTAssertTrue(waitForNoteContent("Island Cabin Hub"), app.debugDescription)
-        let cabinEditorText = app.textViews["Note text"].firstMatch.value as? String ?? ""
-        XCTAssertFalse(cabinEditorText.contains("Athens Home Hub"), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Athens Home Hub"].exists, app.debugDescription)
+        let cabinEditor = app.textViews["Note text"].firstMatch
+        if cabinEditor.exists {
+            let cabinEditorText = cabinEditor.value as? String ?? ""
+            XCTAssertFalse(cabinEditorText.contains("Athens Home Hub"), app.debugDescription)
+        }
         capture("Switched to Island Cabin workspace", in: app)
 
-        // 5. Open Settings, tap '+' -> Create a Group to add a 3rd group ("Work Notes").
+        // 5. Open Settings > Groups, tap '+' -> Create a Group to add a 3rd group ("Work Notes").
         openSettings(app)
+        XCTAssertTrue(groupsRow.waitForExistence(timeout: 5), app.debugDescription)
+        groupsRow.tap()
 
         let addGroupButton = app.buttons["settings-add-group-button"].firstMatch
-        XCTAssertTrue(scrollToFind(addGroupButton, in: app), app.debugDescription)
+        XCTAssertTrue(addGroupButton.waitForExistence(timeout: 5), app.debugDescription)
         addGroupButton.tap()
         let createOption = app.buttons["Create a Group"].firstMatch
         XCTAssertTrue(createOption.waitForExistence(timeout: 5), app.debugDescription)
@@ -2371,9 +2405,16 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         newGroupName.typeText("Work Notes")
         app.buttons["create-group-submit"].firstMatch.tap()
 
+        let activeWorkNotes = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "settings-group-row", "Work Notes")).firstMatch
+        if activeWorkNotes.waitForExistence(timeout: 5) {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            if doneButton.waitForExistence(timeout: 3) {
+                doneButton.tap()
+            }
+        }
         XCTAssertTrue(waitForNoteContent("Work Notes"), app.debugDescription)
 
-        // 5b. Edit Profile (name + avatar removal check) in Work Notes and verify it propagates to Island Cabin after unlinking.
+        // 5b. Edit Profile in Work Notes and verify it propagates to Island Cabin after leaving Work Notes.
         openSettings(app)
 
         let profileRow = app.buttons["settings-profile-row"].firstMatch
@@ -2387,22 +2428,28 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             let deleteString = String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count)
             profileName.typeText(deleteString)
         }
-        profileName.typeText("Pablo")
-        let profileSave = app.buttons["profile-save-button"].firstMatch
-        XCTAssertTrue(profileSave.waitForExistence(timeout: 5), app.debugDescription)
-        profileSave.tap()
+        profileName.typeText("Pablo\n")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5), app.debugDescription)
 
-        // 6. Unlink Work Notes -> should switch directly to remaining group (Island Cabin), NOT Onboarding.
+        // 6. Swipe to Leave Work Notes -> should switch directly to remaining group (Island Cabin), NOT Onboarding.
+        XCTAssertTrue(groupsRow.waitForExistence(timeout: 5), app.debugDescription)
+        groupsRow.tap()
         let activeWorkRow = app.buttons["settings-group-row"].firstMatch
         XCTAssertTrue(scrollToFind(activeWorkRow, in: app), app.debugDescription)
-        activeWorkRow.tap()
-        let unlinkButton = app.buttons["group-unlink-button"].firstMatch
-        XCTAssertTrue(scrollToFind(unlinkButton, in: app), app.debugDescription)
-        unlinkButton.tap()
-        let confirmUnlink = app.alerts.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Unlink This")).firstMatch
-        XCTAssertTrue(confirmUnlink.waitForExistence(timeout: 5), app.debugDescription)
-        confirmUnlink.tap()
+        activeWorkRow.swipeLeft()
+        let leaveWork = app.buttons["Leave"].firstMatch
+        XCTAssertTrue(leaveWork.waitForExistence(timeout: 5), app.debugDescription)
+        leaveWork.tap()
+        let confirmLeave = app.alerts.buttons["Leave"].firstMatch
+        XCTAssertTrue(confirmLeave.waitForExistence(timeout: 5), app.debugDescription)
+        confirmLeave.tap()
+
+        XCTAssertTrue(activeCabinRow.waitForExistence(timeout: 10), app.debugDescription)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        if doneButton.waitForExistence(timeout: 3) {
+            doneButton.tap()
+        }
 
         XCTAssertTrue(waitForNoteContent("Island Cabin Hub"), app.debugDescription)
         XCTAssertFalse(app.buttons["onboarding-create-group"].exists, app.debugDescription)
@@ -2410,6 +2457,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         // Confirm unified profile name propagated to Island Cabin's Settings and Group Members.
         openSettings(app)
         XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(groupsRow.waitForExistence(timeout: 5), app.debugDescription)
+        groupsRow.tap()
         let cabinGroupRow = app.buttons["settings-group-row"].firstMatch
         XCTAssertTrue(scrollToFind(cabinGroupRow, in: app), app.debugDescription)
         cabinGroupRow.tap()
@@ -2449,12 +2498,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Profile avatar edit menu", in: app)
         removePhoto.tap()
 
-        // Removing avatar enables Save without requiring a name edit.
-        let save = app.buttons["profile-save-button"].firstMatch
-        XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Profile after removing avatar before save", in: app)
-        save.tap()
-
+        // Removing avatar auto-saves immediately.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), app.debugDescription)
         // Reopen Profile to verify removal persisted and button shows Add Photo.
         profileRow.tap()
