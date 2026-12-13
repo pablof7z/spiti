@@ -14,6 +14,7 @@ struct TodosView: View {
     let allowedItemIDs: Set<String>?
     let includeMatchedCompletedInSections: Bool
     let todoLayout: TodoViewLayout
+    let embeddedInSavedView: Bool
     let onOpenSearch: (() -> Void)?
     let onEditView: (() -> Void)?
 
@@ -58,6 +59,7 @@ struct TodosView: View {
         includeMatchedCompletedInSections: Bool = false,
         initialSortOption: TodoSortOption? = nil,
         todoLayout: TodoViewLayout = .nested,
+        embeddedInSavedView: Bool = false,
         onOpenSearch: (() -> Void)? = nil,
         onEditView: (() -> Void)? = nil
     ) {
@@ -73,6 +75,7 @@ struct TodosView: View {
         self.allowedItemIDs = allowedItemIDs
         self.includeMatchedCompletedInSections = includeMatchedCompletedInSections
         self.todoLayout = todoLayout
+        self.embeddedInSavedView = embeddedInSavedView
         self.onOpenSearch = onOpenSearch
         self.onEditView = onEditView
         _filter = State(initialValue: WorkspaceFilterState())
@@ -264,8 +267,30 @@ struct TodosView: View {
                         ForEach(section.recentlyCompletedRows) { row in
                             todoRow(row, in: section, isRecentlyCompleted: true)
                         }
-                        if sectionEditable && quickAddPagePath == section.page.pagePath {
-                            quickAddRow(for: section)
+                        if sectionEditable {
+                            if quickAddPagePath == section.page.pagePath {
+                                quickAddRow(for: section)
+                            } else {
+                                Button {
+                                    quickAddText = ""
+                                    quickAddPagePath = section.page.pagePath
+                                    quickAddFocusedPath = section.page.pagePath
+                                } label: {
+                                    HStack {
+                                        Image(systemName: "plus")
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                    }
+                                    .frame(minHeight: 32)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .deleteDisabled(true)
+                                .moveDisabled(true)
+                                .accessibilityLabel("Add todo to \(section.page.title)")
+                                .accessibilityIdentifier("todos-quick-add-\(section.page.pagePath)")
+                            }
                         }
                     } header: {
                         pageSectionHeader(section, editable: sectionEditable)
@@ -312,8 +337,7 @@ struct TodosView: View {
             }
         }
         .id(activeScope.rootPath)
-        .listStyle(.insetGrouped)
-        .environment(\.editMode, $editMode)
+        .listStyle(.plain)
         .alert("Checklist changed", isPresented: $staleAction) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -334,47 +358,40 @@ struct TodosView: View {
                 quickAddText = ""
             }
         }
-        .searchable(
-            text: $filter.searchQuery,
-            placement: horizontalSizeClass == .regular ? .toolbar : .automatic,
-            prompt: "Search todos"
-        )
+        .modifier(OptionalTodosSearchModifier(
+            isEnabled: !embeddedInSavedView,
+            query: $filter.searchQuery,
+            isRegular: horizontalSizeClass == .regular
+        ))
         .toolbar {
             if let onOpenTreeSheet {
                 ToolbarItem(placement: .topBarLeading) {
                     WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
                 }
             }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if let onOpenSearch {
-                    Button(action: onOpenSearch) {
-                        Label("Search", systemImage: "magnifyingglass")
-                    }
-                    .accessibilityIdentifier("open-search-button")
-                }
-                if let onEditView {
-                    Button(action: onEditView) {
-                        Label("Edit View", systemImage: "slider.horizontal.3")
-                    }
-                    .accessibilityIdentifier("saved-view-edit-button")
-                }
-                WorkspaceFilterMenu(
-                    filter: $filter,
-                    facets: snapshot.facets,
-                    currentMember: currentMember,
-                    personChoices: personChoices,
-                    showsPersonFilter: showsPersonFilter,
-                    accessibilityIDPrefix: "todos"
-                )
-                sortMenu
-                if outline.sections.contains(where: { $0.rows.count > 1 }) || editMode.isEditing {
-                    Button(editMode.isEditing ? "Done" : "Reorder", systemImage: editMode.isEditing ? "checkmark" : "line.3.horizontal") {
-                        withAnimation(reduceMotion ? nil : .default) {
-                            editMode = editMode.isEditing ? .inactive : .active
+            if !embeddedInSavedView {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let onOpenSearch {
+                        Button(action: onOpenSearch) {
+                            Label("Search", systemImage: "magnifyingglass")
                         }
+                        .accessibilityIdentifier("open-search-button")
                     }
-                    .labelStyle(.iconOnly)
-                    .accessibilityIdentifier("todos-reorder")
+                    if let onEditView {
+                        Button(action: onEditView) {
+                            Label("Edit View", systemImage: "slider.horizontal.3")
+                        }
+                        .accessibilityIdentifier("saved-view-edit-button")
+                    }
+                    WorkspaceFilterMenu(
+                        filter: $filter,
+                        facets: snapshot.facets,
+                        currentMember: currentMember,
+                        personChoices: personChoices,
+                        showsPersonFilter: showsPersonFilter,
+                        accessibilityIDPrefix: "todos"
+                    )
+                    sortMenu
                 }
             }
         }
@@ -468,23 +485,6 @@ struct TodosView: View {
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
                 .accessibilityHidden(true)
-
-            if editable {
-                Button {
-                    quickAddText = ""
-                    quickAddPagePath = group.pagePath
-                    quickAddFocusedPath = group.pagePath
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.spitiAccent)
-                        .frame(minWidth: 28, minHeight: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Add todo to \(group.title)")
-                .accessibilityIdentifier("todos-quick-add-\(group.pagePath)")
-            }
         }
         .textCase(nil)
     }
@@ -902,5 +902,23 @@ struct TodosView: View {
         )
         .shadow(color: Color.black.opacity(0.12), radius: 8, y: 4)
         .accessibilityElement(children: .contain)
+    }
+}
+
+private struct OptionalTodosSearchModifier: ViewModifier {
+    let isEnabled: Bool
+    @Binding var query: String
+    let isRegular: Bool
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.searchable(
+                text: $query,
+                placement: isRegular ? .toolbar : .automatic,
+                prompt: "Search todos"
+            )
+        } else {
+            content
+        }
     }
 }

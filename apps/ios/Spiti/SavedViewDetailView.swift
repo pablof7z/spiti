@@ -188,7 +188,8 @@ struct SavedViewDetailView: View {
                 allowedItemIDs: allowedIDs,
                 includeMatchedCompletedInSections: includesCompleted,
                 initialSortOption: Self.todoSortOption(for: activeView.sort),
-                todoLayout: activeView.todoLayout
+                todoLayout: activeView.todoLayout,
+                embeddedInSavedView: true
             )
         case .calendar:
             CalendarView(
