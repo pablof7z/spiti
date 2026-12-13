@@ -87,63 +87,68 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     .accessibilityLabel("Close sidebar")
                     .accessibilityAddTraits(.isButton)
 
-                VStack(spacing: 0) {
-                    drawerHeader(rootIcon: rootIcon)
+                GlassEffectContainer(spacing: 12) {
+                    VStack(spacing: 0) {
+                        drawerHeader(rootIcon: rootIcon)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 12)
+                            .padding(.bottom, 6)
 
-                    WorkspaceSidebarOutlineView(
-                        mode: .compactDrawer,
-                        tree: tree,
-                        savedViews: store.savedViewSidebarSummaries,
-                        pinnedItems: store.index.pinnedItems,
-                        rootIcon: rootIcon,
-                        assetRevisionTick: store.assetRevisionTick,
-                        unseenPaths: store.unseenPaths,
-                        hasUnseenContacts: store.hasUnseenContacts,
-                        folderIconImage: { store.folderIconImage(forDirectory: $0) },
-                        noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
-                        selection: drawerSelection,
-                        expandedNodeIDs: $expandedNodeIDs,
-                        onSelect: { target in
-                            onSelectDestination(target)
-                        },
-                        onDeleteSavedView: onDeleteSavedView,
-                        onOpenPinned: { entry in
-                            onSelectDestination(.note(path: entry.path))
-                        },
-                        onSetPinned: { path, isPinned in
-                            if let updated = try? NoteDocument(store.text(for: path)).settingPinned(isPinned) {
-                                store.edit(path, text: updated)
+                        WorkspaceSidebarOutlineView(
+                            mode: .compactDrawer,
+                            tree: tree,
+                            savedViews: store.savedViewSidebarSummaries,
+                            pinnedItems: store.index.pinnedItems,
+                            rootIcon: rootIcon,
+                            assetRevisionTick: store.assetRevisionTick,
+                            unseenPaths: store.unseenPaths,
+                            hasUnseenContacts: store.hasUnseenContacts,
+                            folderIconImage: { store.folderIconImage(forDirectory: $0) },
+                            noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
+                            selection: drawerSelection,
+                            expandedNodeIDs: $expandedNodeIDs,
+                            onSelect: { target in
+                                onSelectDestination(target)
+                            },
+                            onDeleteSavedView: onDeleteSavedView,
+                            onOpenPinned: { entry in
+                                onSelectDestination(.note(path: entry.path))
+                            },
+                            onSetPinned: { path, isPinned in
+                                if let updated = try? NoteDocument(store.text(for: path)).settingPinned(isPinned) {
+                                    store.edit(path, text: updated)
+                                }
+                            },
+                            onCreateNote: { directory in
+                                dismissDrawer()
+                                onCreateNote(directory)
+                            },
+                            onDeleteNotes: { paths in
+                                let existing = paths.filter { store.exists($0) }
+                                if !existing.isEmpty {
+                                    pendingDeletePaths = existing
+                                }
+                            },
+                            onMoveNode: { _, _, _ in },
+                            onMarkSeen: { paths in
+                                store.markNotesSeen(paths: paths)
                             }
-                        },
-                        onCreateNote: { directory in
-                            dismissDrawer()
-                            onCreateNote(directory)
-                        },
-                        onDeleteNotes: { paths in
-                            let existing = paths.filter { store.exists($0) }
-                            if !existing.isEmpty {
-                                pendingDeletePaths = existing
-                            }
-                        },
-                        onMoveNode: { _, _, _ in },
-                        onMarkSeen: { paths in
-                            store.markNotesSeen(paths: paths)
-                        }
+                        )
+
+                        profileSettingsFooter
+                    }
+                    .frame(width: drawerWidth)
+                    .frame(maxHeight: .infinity)
+                    .glassEffect(
+                        .regular.tint(Color(.systemBackground).opacity(0.32)),
+                        in: RoundedRectangle(cornerRadius: 32, style: .continuous)
                     )
-
-                    profileSettingsFooter
+                    .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
+                    .shadow(color: Color.black.opacity(isPresented ? 0.16 : 0), radius: 22, x: 0, y: 8)
+                    .padding(.leading, 8)
+                    .padding(.vertical, 6)
                 }
-                .frame(width: drawerWidth)
-                .frame(maxHeight: .infinity)
-                .background(.thickMaterial)
-                .overlay(alignment: .trailing) {
-                    Rectangle()
-                        .fill(Color(.separator).opacity(0.45))
-                        .frame(width: 0.5)
-                        .ignoresSafeArea()
-                }
-                .shadow(color: Color.black.opacity(isPresented ? 0.18 : 0), radius: 18, x: 4, y: 0)
-                .offset(x: isPresented ? min(0, dragOffset) : -drawerWidth - 24)
+                .offset(x: isPresented ? min(0, dragOffset) : -drawerWidth - 32)
                 .allowsHitTesting(isPresented)
                 .accessibilityHidden(!isPresented)
                 .accessibilityElement(children: .contain)
@@ -248,49 +253,43 @@ struct WorkspaceSidebarDrawerOverlay: View {
     }
 
     private var profileSettingsFooter: some View {
-        VStack(spacing: 0) {
-            Divider()
-                .opacity(0.55)
-            Button(action: onOpenSettings) {
-                HStack(spacing: 12) {
-                    if let avatar = WorkspaceMedia.avatarImage(for: store.avatarData) {
-                        Image(uiImage: avatar)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 34, height: 34)
-                            .clipShape(Circle())
-                            .accessibilityHidden(true)
-                    } else {
-                        ContactAvatarBadge(name: profileDisplayName, size: 34)
-                    }
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(profileDisplayName)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color(.label))
-                            .lineLimit(1)
-                        Text(groupTitle)
-                            .font(.caption)
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    Image(systemName: "gearshape")
-                        .font(.title3)
-                        .foregroundStyle(Color(.secondaryLabel))
-                        .frame(width: 44, height: 44)
+        Button(action: onOpenSettings) {
+            HStack(spacing: 10) {
+                if let avatar = WorkspaceMedia.avatarImage(for: store.avatarData) {
+                    Image(uiImage: avatar)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 30, height: 30)
+                        .clipShape(Circle())
                         .accessibilityHidden(true)
+                } else {
+                    ContactAvatarBadge(name: profileDisplayName, size: 30)
                 }
-                .contentShape(Rectangle())
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+
+                Text(profileDisplayName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color(.label))
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "gearshape")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Color(.secondaryLabel))
+                    .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Settings, \(profileDisplayName), \(groupTitle)")
-            .accessibilityIdentifier("tree-sheet-settings-button")
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .contentShape(Capsule())
         }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 12)
+        .accessibilityLabel("Settings, \(profileDisplayName), \(groupTitle)")
+        .accessibilityIdentifier("tree-sheet-settings-button")
     }
 
     private func performDrawerDelete(_ paths: [String]) {

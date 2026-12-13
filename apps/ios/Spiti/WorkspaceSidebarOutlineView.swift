@@ -323,7 +323,11 @@ private final class SidebarTreeGuidesOverlayView: UIView {
         }
     }
 
-    private static let selectedTreeGuideColor = UIColor.white.withAlphaComponent(0.28)
+    private static let selectedTreeGuideColor = UIColor { traits in
+        let base = UIColor.label.resolvedColor(with: traits)
+        let alpha: CGFloat = traits.accessibilityContrast == .high ? 0.22 : 0.14
+        return base.withAlphaComponent(alpha)
+    }
 
     private var renderState: RenderState = .empty
 
@@ -541,7 +545,7 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         }
         let symbolConfig = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
         let symbolName = isExpanded ? "chevron.down" : "chevron.forward"
-        let caretColor = isSelected ? UIColor.white.withAlphaComponent(0.85) : UIColor.tertiaryLabel
+        let caretColor = isSelected ? UIColor.secondaryLabel : UIColor.tertiaryLabel
         var config = UIButton.Configuration.plain()
         config.image = UIImage(systemName: symbolName, withConfiguration: symbolConfig)?
             .withTintColor(caretColor, renderingMode: .alwaysOriginal)
@@ -616,7 +620,7 @@ private final class SidebarUnseenIndicatorView: UIView {
 
     override func draw(_ rect: CGRect) {
         guard kind != .none, let ctx = UIGraphicsGetCurrentContext() else { return }
-        let baseColor: UIColor = isRowSelected ? UIColor.white.withAlphaComponent(0.92) : UIColor.spitiAccent
+        let baseColor: UIColor = UIColor.spitiAccent
         let color = baseColor.resolvedColor(with: traitCollection)
         switch kind {
         case .none:
@@ -1483,7 +1487,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             let isPinnedSectionAmbientTarget = isPinnedRow && self.isPinnedSectionDropTargeted
             let isSelected = state.isSelected && !isPlaceholder
 
-            var content = UIListContentConfiguration.sidebarCell()
+            var content = UIListContentConfiguration.sidebarCell().updated(for: state)
             let metrics = Self.treeGuideMetrics(
                 isAccessibility: isAccessibility,
                 fallbackBaseLeading: content.directionalLayoutMargins.leading
@@ -1496,7 +1500,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                summary.view.showMatchingCount {
                 content.secondaryText = "\(summary.matchingCount)"
                 content.prefersSideBySideTextAndSecondaryText = true
-                content.secondaryTextProperties.color = isSelected ? UIColor.white.withAlphaComponent(0.9) : UIColor.secondaryLabel
+                content.secondaryTextProperties.color = UIColor.secondaryLabel
                 content.secondaryTextProperties.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
             }
             let effectiveSystemImage: String? = (isPlaceholder && self.isPinnedSectionDropTargeted) ? "pin.fill" : systemImage
@@ -1545,17 +1549,12 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             if isPlaceholder {
                 content.textProperties.color = self.isPinnedSectionDropTargeted ? accent : .secondaryLabel
                 content.imageProperties.tintColor = accent
-            } else if isSelected && !isDropTarget {
-                content.textProperties.color = .white
-                content.imageProperties.tintColor = .white
             } else {
-                content.textProperties.color = .label
                 content.imageProperties.tintColor = accent
             }
             listCell.contentConfiguration = content
 
             var bg = UIBackgroundConfiguration.listSidebarCell().updated(for: state)
-            bg.cornerRadius = metrics.selectedCornerRadius
 
             if isDropTarget {
                 bg.backgroundColor = accent.withAlphaComponent(0.18)
@@ -1565,17 +1564,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 bg.backgroundColor = accent.withAlphaComponent(0.06)
                 bg.strokeColor = accent.withAlphaComponent(0.35)
                 bg.strokeWidth = 1.0
-            } else if isSelected {
-                bg.backgroundColor = accent
-                bg.strokeWidth = 0
             } else if isPinnedSectionAmbientTarget {
                 bg.backgroundColor = accent.withAlphaComponent(0.10)
-                bg.strokeWidth = 0
-            } else if state.isHighlighted {
-                bg.backgroundColor = UIColor.secondarySystemFill
-                bg.strokeWidth = 0
-            } else {
-                bg.backgroundColor = .clear
                 bg.strokeWidth = 0
             }
             listCell.backgroundConfiguration = bg

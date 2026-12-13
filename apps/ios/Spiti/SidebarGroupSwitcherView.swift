@@ -3,7 +3,7 @@ import SwiftUI
 struct SidebarGroupSwitcherView: View {
     enum Style {
         case compactDrawer
-        case sidebar
+        case toolbar
     }
 
     let groupTitle: String
@@ -19,7 +19,6 @@ struct SidebarGroupSwitcherView: View {
 
     @State private var isSwitching = false
     @State private var switchErrorMessage: String?
-    @State private var isHovering = false
 
     private var selectedGroupBinding: Binding<WorkspaceLocation?> {
         Binding(
@@ -37,6 +36,33 @@ struct SidebarGroupSwitcherView: View {
     }
 
     var body: some View {
+        Group {
+            switch style {
+            case .toolbar:
+                menuControl
+                    .menuIndicator(.hidden)
+            case .compactDrawer:
+                menuControl
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+            }
+        }
+        .disabled(isSwitching)
+        .accessibilityLabel(groupTitle)
+        .accessibilityValue(hasUnreadRoot ? "Unread changes" : "")
+        .accessibilityHint("Shows your groups to switch workspaces")
+        .accessibilityIdentifier(accessibilityID)
+        .alert("Couldn’t switch groups", isPresented: Binding(
+            get: { switchErrorMessage != nil },
+            set: { if !$0 { switchErrorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(switchErrorMessage ?? "")
+        }
+    }
+
+    private var menuControl: some View {
         Menu {
             if !joinedGroups.isEmpty {
                 Picker("Groups", selection: selectedGroupBinding) {
@@ -57,73 +83,62 @@ struct SidebarGroupSwitcherView: View {
         } label: {
             switcherLabel
         }
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .disabled(isSwitching)
-        .accessibilityLabel(groupTitle)
-        .accessibilityValue(hasUnreadRoot ? "Unread changes" : "")
-        .accessibilityHint("Shows your groups to switch workspaces")
-        .accessibilityIdentifier(accessibilityID)
-        .alert("Couldn’t switch groups", isPresented: Binding(
-            get: { switchErrorMessage != nil },
-            set: { if !$0 { switchErrorMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(switchErrorMessage ?? "")
-        }
     }
 
     @ViewBuilder
     private var switcherLabel: some View {
-        let content = HStack(spacing: style == .compactDrawer ? 10 : 8) {
-            if let rootIcon, !rootIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rootIcon) {
-                Text(rootIcon)
-                    .font(style == .compactDrawer ? .title3 : .body)
-                    .accessibilityHidden(true)
-            }
-            Text(groupTitle)
-                .font(style == .compactDrawer ? .title3.weight(.bold) : .headline.weight(.semibold))
-                .foregroundStyle(Color(.label))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if hasUnreadRoot {
-                Circle()
-                    .fill(Color.spitiAccent)
-                    .frame(width: 7, height: 7)
-                    .accessibilityHidden(true)
-            }
-            Spacer(minLength: 6)
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color(.secondaryLabel))
-                .accessibilityHidden(true)
-        }
-
         switch style {
-        case .compactDrawer:
-            content
-                .padding(.horizontal, 18)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                .contentShape(Rectangle())
-        case .sidebar:
-            content
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(isHovering ? Color(.tertiarySystemFill) : .clear)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .padding(.horizontal, 8)
-                .padding(.top, 6)
-                .padding(.bottom, 2)
-                .onHover { hovering in
-                    isHovering = hovering
+        case .toolbar:
+            HStack(spacing: 5) {
+                if let rootIcon, !rootIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rootIcon) {
+                    Text(rootIcon)
+                        .accessibilityHidden(true)
                 }
+                Text(groupTitle)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if hasUnreadRoot {
+                    Circle()
+                        .fill(Color.spitiAccent)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                }
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 4)
+        case .compactDrawer:
+            HStack(spacing: 8) {
+                if let rootIcon, !rootIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rootIcon) {
+                    Text(rootIcon)
+                        .font(.headline)
+                        .accessibilityHidden(true)
+                }
+                Text(groupTitle)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(Color(.label))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if hasUnreadRoot {
+                    Circle()
+                        .fill(Color.spitiAccent)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                }
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color(.secondaryLabel))
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .contentShape(Capsule())
         }
     }
 

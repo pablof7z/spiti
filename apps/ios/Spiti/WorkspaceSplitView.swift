@@ -50,6 +50,8 @@ struct WorkspaceSplitView: View {
     @State private var pendingDeletePaths: [String] = []
     @State private var appearanceTarget: SettingsPathTarget?
     @State private var deleteErrorMessage: String?
+    @State private var switchGroupErrorMessage: String?
+    @State private var isSwitchingGroup = false
     @State private var agentNavPath: [AgentSessionsView.AgentSessionRoute] = []
 
     var body: some View {
@@ -123,6 +125,37 @@ struct WorkspaceSplitView: View {
         } message: {
             Text(deleteErrorMessage ?? "")
         }
+        .alert("Couldn’t switch groups", isPresented: Binding(
+            get: { switchGroupErrorMessage != nil },
+            set: { if !$0 { switchGroupErrorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(switchGroupErrorMessage ?? "")
+        }
+    }
+
+    private var toolbarGroupSelectionBinding: Binding<WorkspaceLocation?> {
+        Binding(
+            get: { activeGroupLocation },
+            set: { newLocation in
+                guard let newLocation,
+                      newLocation != activeGroupLocation,
+                      !isSwitchingGroup,
+                      let entry = joinedGroups.first(where: { $0.location == newLocation }) else {
+                    return
+                }
+                Task { @MainActor in
+                    isSwitchingGroup = true
+                    defer { isSwitchingGroup = false }
+                    do {
+                        try await onSwitchGroup(entry)
+                    } catch {
+                        switchGroupErrorMessage = error.localizedDescription
+                    }
+                }
+            }
+        )
     }
 
     private var resolvedGroupTitle: String {
@@ -143,75 +176,93 @@ struct WorkspaceSplitView: View {
         let rootIcon = store.index.iconsByPath[WorkspacePath.rootReadme.lowercased()]
         let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootReadme.lowercased())
 
-        VStack(spacing: 0) {
-            SidebarGroupSwitcherView(
-                groupTitle: resolvedGroupTitle,
-                rootIcon: rootIcon,
-                joinedGroups: joinedGroups,
-                activeGroupLocation: activeGroupLocation,
-                hasUnreadRoot: isRootUnseen,
-                style: .sidebar,
-                accessibilityID: "sidebar-group-switcher",
-                onSwitchGroup: onSwitchGroup,
-                onOpenSettings: onShowSettings
-            )
-
-            WorkspaceSidebarOutlineView(
-                tree: tree,
-                savedViews: store.savedViewSidebarSummaries,
-                pinnedItems: store.index.pinnedItems,
-                rootIcon: rootIcon,
-                assetRevisionTick: store.assetRevisionTick,
-                unseenPaths: store.unseenPaths,
-                hasUnseenContacts: store.hasUnseenContacts,
-                folderIconImage: { store.folderIconImage(forDirectory: $0) },
-                noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
-                selection: $selection,
-                expandedNodeIDs: $expandedNodeIDs,
-                onSelect: { target in
-                    onSelectHistoryTarget(target)
-                },
-                onDeleteSavedView: { view in
-                    if view.scope == .household {
-                        try? sync.deleteHouseholdSavedView(id: view.id)
-                    } else {
-                        store.deletePersonalSavedView(id: view.id)
-                    }
-                    if selection == .savedView(id: view.id) {
-                        onSelectHistoryTarget(.home)
-                    }
-                },
-                onOpenPinned: { entry in
-                    onOpenEntry(entry.path)
-                },
-                onSetPinned: { path, isPinned in
-                    if let updated = try? NoteDocument(store.text(for: path)).settingPinned(isPinned) {
-                        store.edit(path, text: updated)
-                    }
-                },
-                onCreateNote: onCreateNote,
-                onDeleteNotes: { paths in
-                    let existing = paths.filter { store.exists($0) }
-                    if !existing.isEmpty {
-                        pendingDeletePaths = existing
-                    }
-                },
-                onMoveNode: { sourceNode, destinationDirectory, targetNodeID in
-                    handleMoveNode(sourceNode, toDirectory: destinationDirectory, expandTargetID: targetNodeID)
-                },
-                onMarkSeen: { paths in
-                    store.markNotesSeen(paths: paths)
-                },
-                onOpenAppearance: { path, title in
-                    appearanceTarget = LayeredSettingsResolver.target(forNotePath: path, title: title)
+        WorkspaceSidebarOutlineView(
+            tree: tree,
+            savedViews: store.savedViewSidebarSummaries,
+            pinnedItems: store.index.pinnedItems,
+            rootIcon: rootIcon,
+            assetRevisionTick: store.assetRevisionTick,
+            unseenPaths: store.unseenPaths,
+            hasUnseenContacts: store.hasUnseenContacts,
+            folderIconImage: { store.folderIconImage(forDirectory: $0) },
+            noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
+            selection: $selection,
+            expandedNodeIDs: $expandedNodeIDs,
+            onSelect: { target in
+                onSelectHistoryTarget(target)
+            },
+            onDeleteSavedView: { view in
+                if view.scope == .household {
+                    try? sync.deleteHouseholdSavedView(id: view.id)
+                } else {
+                    store.deletePersonalSavedView(id: view.id)
                 }
-            )
-            .ignoresSafeArea(edges: .bottom)
-        }
+                if selection == .savedView(id: view.id) {
+                    onSelectHistoryTarget(.home)
+                }
+            },
+            onOpenPinned: { entry in
+                onOpenEntry(entry.path)
+            },
+            onSetPinned: { path, isPinned in
+                if let updated = try? NoteDocument(store.text(for: path)).settingPinned(isPinned) {
+                    store.edit(path, text: updated)
+                }
+            },
+            onCreateNote: onCreateNote,
+            onDeleteNotes: { paths in
+                let existing = paths.filter { store.exists($0) }
+                if !existing.isEmpty {
+                    pendingDeletePaths = existing
+                }
+            },
+            onMoveNode: { sourceNode, destinationDirectory, targetNodeID in
+                handleMoveNode(sourceNode, toDirectory: destinationDirectory, expandTargetID: targetNodeID)
+            },
+            onMarkSeen: { paths in
+                store.markNotesSeen(paths: paths)
+            },
+            onOpenAppearance: { path, title in
+                appearanceTarget = LayeredSettingsResolver.target(forNotePath: path, title: title)
+            }
+        )
+        .ignoresSafeArea(edges: .bottom)
         #if !targetEnvironment(macCatalyst)
+        .navigationTitle(resolvedGroupTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleMenu {
+            if !joinedGroups.isEmpty {
+                Picker("Groups", selection: toolbarGroupSelectionBinding) {
+                    ForEach(joinedGroups) { entry in
+                        Text(entry.name)
+                            .tag(Optional(entry.location))
+                    }
+                }
+            } else {
+                Text(resolvedGroupTitle)
+            }
+            Divider()
+            Button(action: onShowSettings) {
+                Label("Manage Groups…", systemImage: "gearshape")
+            }
+        }
         #endif
         .toolbar {
+            #if targetEnvironment(macCatalyst)
+            ToolbarItem(placement: .topBarLeading) {
+                SidebarGroupSwitcherView(
+                    groupTitle: resolvedGroupTitle,
+                    rootIcon: rootIcon,
+                    joinedGroups: joinedGroups,
+                    activeGroupLocation: activeGroupLocation,
+                    hasUnreadRoot: isRootUnseen,
+                    style: .toolbar,
+                    accessibilityID: "sidebar-group-switcher",
+                    onSwitchGroup: onSwitchGroup,
+                    onOpenSettings: onShowSettings
+                )
+            }
+            #endif
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: onShowSettings) {
                     Label("Settings", systemImage: "gearshape")
