@@ -984,23 +984,25 @@ struct WorkspaceDocumentScreen: View {
                             } label: {
                                 Label(document.isPinned ? "Unpin" : "Pin", systemImage: document.isPinned ? "pin.slash" : "pin")
                             }
-                            Button {
-                                performNoteAction {
-                                    let nextLocked = !isLocked
-                                    let locker = nextLocked ? store.currentMemberReference : nil
-                                    try saveMetadata(NoteDocument(currentSource).settingLocked(nextLocked, by: locker), at: path)
-                                    if nextLocked && !isContact {
-                                        showsProperties = false
+                            if !isLocked || document.canBeUnlocked(by: store.roster, displayName: store.displayName) {
+                                Button {
+                                    performNoteAction {
+                                        let nextLocked = !isLocked
+                                        let locker = nextLocked ? store.currentMemberReference : nil
+                                        try saveMetadata(NoteDocument(currentSource).settingLocked(nextLocked, by: locker), at: path)
+                                        if nextLocked && !isContact {
+                                            showsProperties = false
+                                        }
+                                        if nextLocked {
+                                            isEditing = false
+                                        }
+                                        lockToggleTrigger += 1
                                     }
-                                    if nextLocked {
-                                        isEditing = false
-                                    }
-                                    lockToggleTrigger += 1
+                                } label: {
+                                    Label(isLocked ? "Unlock" : "Lock", systemImage: isLocked ? "lock.open" : "lock")
                                 }
-                            } label: {
-                                Label(isLocked ? "Unlock" : "Lock", systemImage: isLocked ? "lock.open" : "lock")
+                                .accessibilityIdentifier("note-lock-toggle")
                             }
-                            .accessibilityIdentifier("note-lock-toggle")
                             if hasSavedDocument && store.supportsChangeHistory {
                                 Button { showsChanges = true } label: {
                                     Label("Changes", systemImage: "clock.arrow.circlepath")

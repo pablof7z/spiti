@@ -245,7 +245,7 @@ struct NoteDocument {
         }
 
         static func isReserved(_ key: String) -> Bool {
-            PersonField.contains(key: key) || ["due", "date", "date-range", "created_at", "icon", "pinned", "lock", "locked by"].contains(NoteDocument.normalizedKey(key))
+            PersonField.contains(key: key) || ["due", "date", "date-range", "created_at", "icon", "pinned", "lock", "locked_by", "locked by"].contains(NoteDocument.normalizedKey(key))
         }
     }
 
@@ -421,7 +421,7 @@ struct NoteDocument {
             switch row.id {
             case "due", "pinned", "lock":
                 return false
-            case "locked by":
+            case "locked_by", "locked by":
                 return lockedBy == nil
             case "date":
                 return calendarDateString == nil
@@ -452,7 +452,7 @@ struct NoteDocument {
     }
 
     var lockedBy: String? {
-        guard let row = rows.first(where: { $0.id == "locked by" }) else { return nil }
+        guard let row = rows.first(where: { $0.id == "locked_by" || $0.id == "locked by" }) else { return nil }
         if let value = row.value {
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
@@ -466,6 +466,30 @@ struct NoteDocument {
         }
         let trimmed = unquoted.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    func canBeUnlocked(by roster: HouseholdRoster?, displayName: String? = nil) -> Bool {
+        guard isLocked else { return true }
+        guard let lockedBy else { return true }
+        let trimmedDisplayName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let lockerID = HouseholdMember.id(for: lockedBy) {
+            if let currentID = roster?.currentMemberID {
+                return lockerID == currentID
+            }
+            guard !trimmedDisplayName.isEmpty else { return false }
+            return HouseholdMember.fallbackName(for: lockedBy)
+                .caseInsensitiveCompare(trimmedDisplayName) == .orderedSame
+        }
+        if let currentName = roster?.currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines),
+           !currentName.isEmpty,
+           lockedBy.caseInsensitiveCompare(currentName) == .orderedSame {
+            return true
+        }
+        if !trimmedDisplayName.isEmpty,
+           lockedBy.caseInsensitiveCompare(trimmedDisplayName) == .orderedSame {
+            return true
+        }
+        return false
     }
 
     var noteType: String? {
@@ -525,7 +549,7 @@ struct NoteDocument {
             replacingKey: previousLockKey
         )
         let doc = NoteDocument(afterLock)
-        let previousLockedBy = doc.rows.first { $0.id == "locked by" }
+        let previousLockedBy = doc.rows.first { $0.id == "locked_by" || $0.id == "locked by" }
         let previousLockedByKey = previousLockedBy?.key
         guard locked else {
             guard let previousLockedByKey else { return afterLock }
@@ -535,7 +559,12 @@ struct NoteDocument {
               !trimmedRef.isEmpty else {
             return afterLock
         }
-        let targetKey = previousLockedByKey ?? "locked by"
+        let targetKey: String
+        if let previousLockedBy, previousLockedBy.id == "locked_by", let key = previousLockedBy.key {
+            targetKey = key
+        } else {
+            targetKey = "locked_by"
+        }
         if Self.parseValue(trimmedRef) == trimmedRef {
             return try doc.changingRawScalarProperty(key: targetKey, rawValue: trimmedRef, replacingKey: previousLockedByKey)
         }

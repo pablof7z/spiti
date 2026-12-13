@@ -291,16 +291,19 @@ final class NoteDocumentTests: XCTestCase {
     func testLockFrontmatterRecordsAndClearsLockedByMember() throws {
         let plain = "# House Rules\n- [ ] Check gas valve\n"
         let lockedByName = try NoteDocument(plain).settingLocked(true, by: "Pablo")
-        XCTAssertEqual(lockedByName, "---\nlock: true\nlocked by: Pablo\n---\n" + plain)
+        XCTAssertEqual(lockedByName, "---\nlock: true\nlocked_by: Pablo\n---\n" + plain)
         let docByName = NoteDocument(lockedByName)
         XCTAssertTrue(docByName.isLocked)
         XCTAssertEqual(docByName.lockedBy, "Pablo")
         XCTAssertFalse(docByName.hasUnsupportedProperties)
         XCTAssertTrue(docByName.customProperties.isEmpty)
+        XCTAssertThrowsError(try docByName.settingProperty(key: "locked_by", value: "Other")) {
+            XCTAssertEqual($0 as? NoteDocument.EditError, .reservedKey)
+        }
         XCTAssertThrowsError(try docByName.settingProperty(key: "locked by", value: "Other")) {
             XCTAssertEqual($0 as? NoteDocument.EditError, .reservedKey)
         }
-        XCTAssertThrowsError(try docByName.removingProperty(key: "Locked By")) {
+        XCTAssertThrowsError(try docByName.removingProperty(key: "Locked_By")) {
             XCTAssertEqual($0 as? NoteDocument.EditError, .reservedKey)
         }
 
@@ -318,13 +321,42 @@ final class NoteDocumentTests: XCTestCase {
         XCTAssertTrue(docByRef.customProperties.isEmpty)
         XCTAssertNil(NoteDocument(try docByRef.settingLocked(false)).lockedBy)
 
-        // Preserves existing key casing and reads case-insensitively
-        let existingCasing = "---\nLOCK: false\nLocked By:   Alex  \n---\n# Plan\n"
-        XCTAssertEqual(NoteDocument(existingCasing).lockedBy, "Alex")
+        // Reads legacy `Locked By` and normalizes to `locked_by` on re-lock; preserves `LOCKED_BY` casing
+        let legacyKey = "---\nLOCK: false\nLocked By:   Alex  \n---\n# Plan\n"
+        XCTAssertEqual(NoteDocument(legacyKey).lockedBy, "Alex")
+        let relockedFromLegacy = try NoteDocument(legacyKey).settingLocked(true, by: "Marina")
+        XCTAssertTrue(relockedFromLegacy.contains("LOCK: true"))
+        XCTAssertTrue(relockedFromLegacy.contains("locked_by: Marina"))
+        XCTAssertEqual(NoteDocument(relockedFromLegacy).lockedBy, "Marina")
+
+        let existingCasing = "---\nLOCK: false\nLOCKED_BY: Alex\n---\n# Plan\n"
         let relocked = try NoteDocument(existingCasing).settingLocked(true, by: "Marina")
-        XCTAssertTrue(relocked.contains("LOCK: true"))
-        XCTAssertTrue(relocked.contains("Locked By: Marina"))
+        XCTAssertTrue(relocked.contains("LOCKED_BY: Marina"))
         XCTAssertEqual(NoteDocument(relocked).lockedBy, "Marina")
+    }
+
+    func testCanBeUnlockedMatchesOnlyLocker() throws {
+        let pabloID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let eleniID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+        let pablo = HouseholdMember(id: pabloID, name: "Pablo", detail: nil, active: true)
+        let eleni = HouseholdMember(id: eleniID, name: "Eleni", detail: nil, active: true)
+        let pabloRoster = HouseholdRoster(currentMemberID: pabloID, members: [pablo, eleni])
+        let eleniRoster = HouseholdRoster(currentMemberID: eleniID, members: [pablo, eleni])
+
+        let lockedByPablo = NoteDocument(try NoteDocument("# Notes\n").settingLocked(true, by: pablo.reference(in: pabloRoster)))
+        XCTAssertTrue(lockedByPablo.canBeUnlocked(by: pabloRoster, displayName: "Pablo"))
+        XCTAssertFalse(lockedByPablo.canBeUnlocked(by: eleniRoster, displayName: "Eleni"))
+
+        // Plain-name fallback when locked without roster reference
+        let lockedByPlainName = NoteDocument("---\nlock: true\nlocked_by: Pablo\n---\n# Notes\n")
+        XCTAssertTrue(lockedByPlainName.canBeUnlocked(by: pabloRoster, displayName: "Pablo"))
+        XCTAssertTrue(lockedByPlainName.canBeUnlocked(by: nil, displayName: "pablo"))
+        XCTAssertFalse(lockedByPlainName.canBeUnlocked(by: eleniRoster, displayName: "Eleni"))
+        XCTAssertFalse(lockedByPlainName.canBeUnlocked(by: nil, displayName: "Eleni"))
+
+        // Legacy lock without locked_by stays unlockable
+        let lockWithoutOwner = NoteDocument("---\nlock: true\n---\n# Notes\n")
+        XCTAssertTrue(lockWithoutOwner.canBeUnlocked(by: eleniRoster, displayName: "Eleni"))
     }
 
     func testSummaryItemsIncludeLockedByOnlyWhenLockedAndResolveRoster() throws {
