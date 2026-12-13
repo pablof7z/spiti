@@ -395,4 +395,29 @@ final class SavedViewsTests: XCTestCase {
         let decoded = try JSONDecoder().decode(SavedView.self, from: encoded)
         XCTAssertEqual(decoded.notesLayout, .cards)
     }
+
+    func testTodoViewSwitchedToNotesShowsContainingNotes() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("kitchen.md", text: "# Kitchen\n\n- [ ] Fix sink\n")
+        store.edit("done-list.md", text: "# Done List\n\n- [x] Already finished\n")
+        store.edit("plain-note.md", text: "# Plain Note\n\nNo todos here.\n")
+
+        let openTodosAsNotes = SavedView(
+            title: "Todos as Notes",
+            filter: FilterGroup(
+                match: .all,
+                children: [
+                    .rule(FilterRule(field: .type, op: .inList, value: .stringList(["todo"]))),
+                    .rule(FilterRule(field: .status, op: .inList, value: .stringList(["open"])))
+                ]
+            ),
+            viewAs: .notes
+        )
+        let result = store.evaluateSavedView(openTodosAsNotes)
+        XCTAssertEqual(result.entries.map(\.path), ["kitchen.md"])
+        XCTAssertEqual(result.matchingCount, 1)
+    }
 }

@@ -355,8 +355,8 @@ struct TodosView: View {
         } message: {
             Text("Review the current checklist and try again.")
         }
-        .navigationTitle(customTitle ?? (onOpenTreeSheet != nil ? resolvedScopeHeader.title : "Todos"))
-        .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .large)
+        .navigationTitle(embeddedInSavedView ? "" : (customTitle ?? (onOpenTreeSheet != nil ? resolvedScopeHeader.title : "Todos")))
+        .navigationBarTitleDisplayMode(embeddedInSavedView || horizontalSizeClass == .regular ? .inline : .large)
         .onChange(of: activeScope) { _, _ in
             sessionCompletedIDs.removeAll()
             showingHiddenCompleted = false

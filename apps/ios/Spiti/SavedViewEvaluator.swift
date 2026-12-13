@@ -287,8 +287,14 @@ enum SavedViewEvaluator {
         contactsOnlyDefault: Bool,
         context: Context
     ) -> SavedViewEvaluationResult {
-        let todoPathsLower = Set(context.index.todos.sourceGroups.map { $0.pagePath.lowercased() })
+        var todoGroupsByPath: [String: WorkspaceTodoPageGroup] = [:]
+        for pageGroup in context.index.todos.sourceGroups {
+            todoGroupsByPath[pageGroup.pagePath.lowercased()] = pageGroup
+        }
         let calendarPathsLower = Set(context.index.calendar.items.map { $0.pagePath.lowercased() })
+        let todoMatchedPaths: Set<String> = contactsOnlyDefault
+            ? []
+            : evaluateTodos(group: group, sort: sort, context: context).matchingNotePaths
 
         var matched: [WorkspaceEntrySummary] = []
         var matchingPaths = Set<String>()
@@ -298,7 +304,10 @@ enum SavedViewEvaluator {
                 continue
             }
             let lowerPath = entry.path.lowercased()
-            let hasTodo = todoPathsLower.contains(lowerPath)
+            let todoGroup = todoGroupsByPath[lowerPath]
+            let hasTodo = todoGroup != nil
+            let hasOpenTodo = todoGroup?.allItems.contains(where: { !$0.isChecked }) ?? false
+            let derivedStatus: String? = hasTodo ? (hasOpenTodo ? "open" : "done") : nil
             let hasCalendar = calendarPathsLower.contains(lowerPath)
             let kind = entry.isContact ? "contact" : "note"
             let searchable = [entry.title, entry.path, entry.preview, entry.phone, entry.email, entry.role]
@@ -310,7 +319,7 @@ enum SavedViewEvaluator {
                 isContact: entry.isContact,
                 hasTodo: hasTodo,
                 hasCalendarDate: hasCalendar,
-                status: nil,
+                status: derivedStatus,
                 path: entry.path,
                 title: entry.title,
                 searchableText: searchable,
@@ -324,7 +333,7 @@ enum SavedViewEvaluator {
                 properties: entry.frontmatterProperties,
                 fallbackPageText: nil
             )
-            if evaluateGroup(group, against: target, context: context) {
+            if todoMatchedPaths.contains(lowerPath) || evaluateGroup(group, against: target, context: context) {
                 matched.append(entry)
                 matchingPaths.insert(lowerPath)
             }
