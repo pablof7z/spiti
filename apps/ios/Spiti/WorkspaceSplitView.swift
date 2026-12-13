@@ -478,7 +478,7 @@ struct WorkspaceSplitView: View {
                         Button(action: open) {
                             breadcrumbLabel(crumb, isCurrent: isCurrent)
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.plain)
                         .help(crumb.title)
                     } else {
                         breadcrumbLabel(crumb, isCurrent: true)
@@ -497,8 +497,11 @@ struct WorkspaceSplitView: View {
                 }
             } label: {
                 Text(breadcrumbs.last?.title ?? "Home")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("Current path")
             .accessibilityValue(breadcrumbs.map(\.title).joined(separator: ", "))
         }
@@ -831,6 +834,9 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
                     }
                 }
                 if let breadcrumbTitle {
+                    if canGoBack || canGoForward {
+                        ToolbarSpacer(.fixed, placement: .topBarLeading)
+                    }
                     ToolbarItem(placement: .topBarLeading) { breadcrumbTitle }
                         .sharedBackgroundVisibility(.hidden)
                 }

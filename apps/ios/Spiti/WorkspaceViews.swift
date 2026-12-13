@@ -944,6 +944,7 @@ struct WorkspaceDocumentScreen: View {
                 }
                 #if targetEnvironment(macCatalyst)
                 if showsBackButton, let breadcrumbTitle {
+                    ToolbarSpacer(.fixed, placement: .topBarLeading)
                     ToolbarItem(placement: .topBarLeading) { breadcrumbTitle }
                         .sharedBackgroundVisibility(.hidden)
                 }
