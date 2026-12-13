@@ -21,8 +21,11 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var displayName = ""
     @Published private(set) var avatarData: Data?
     @Published private(set) var roster: HouseholdRoster?
+    static let defaultAutoHidePropertyKeys: [String] = ["short-description", "description"]
+
     @Published private(set) var groupID: UUID?
     @Published private(set) var groupName: String?
+    @Published private(set) var autoHidePropertyKeys: [String] = WorkspaceStore.defaultAutoHidePropertyKeys
     @Published private(set) var pendingPaths: Set<String> = []
     @Published private(set) var unseenPaths: Set<String> = []
 
@@ -144,6 +147,8 @@ final class WorkspaceStore: ObservableObject {
         if groupID != remoteGroupID { groupID = remoteGroupID }
         let name = try notes.groupName()
         if groupName != name { groupName = name }
+        let hiddenProperties = (try? notes.autoHideProperties()) ?? Self.defaultAutoHidePropertyKeys
+        if autoHidePropertyKeys != hiddenProperties { autoHidePropertyKeys = hiddenProperties }
         let changed = (previous != files)
         updateFiles(files, modifiedAt: dates)
         if changed {

@@ -390,6 +390,14 @@ impl GroupMobile {
         group::rename_group(store, self.endpoint_id(), name)
     }
 
+    pub fn set_auto_hide_properties(
+        &self,
+        store: &mut CheckpointStore,
+        keys: &[String],
+    ) -> Result<Vec<String>> {
+        group::set_auto_hide_properties(store, self.endpoint_id(), keys)
+    }
+
     pub async fn enroll(
         &self,
         store: &Mutex<CheckpointStore>,

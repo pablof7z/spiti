@@ -92,18 +92,29 @@ enum NotePropertiesView {
         }
     }
 
-    static func summaryItems(for document: NoteDocument, roster: HouseholdRoster?) -> [String] {
+    static func summaryItems(
+        for document: NoteDocument,
+        roster: HouseholdRoster?,
+        autoHiddenKeys: [String] = WorkspaceStore.defaultAutoHidePropertyKeys
+    ) -> [String] {
+        let hidden = Set(
+            autoHiddenKeys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        )
+        func isHidden(_ key: String) -> Bool {
+            hidden.contains(key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
         var items: [String] = []
         if document.isLocked, let lockedBy = document.lockedBy {
             items.append("Locked by: \(personLabel(lockedBy, roster: roster))")
         }
-        if let createdBy = document.createdBy {
+        if !isHidden("created by"), let createdBy = document.createdBy {
             items.append("Created by: \(personLabel(createdBy, roster: roster))")
         }
-        if let assignedTo = document.assignedTo {
+        if !isHidden("assigned to"), let assignedTo = document.assignedTo {
             items.append("Assigned to: \(personLabel(assignedTo, roster: roster))")
         }
         for prop in document.customProperties {
+            if isHidden(prop.key) { continue }
             let trimmedVal = prop.value.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmedVal.isEmpty {
                 items.append(prop.key)
@@ -111,13 +122,13 @@ enum NotePropertiesView {
                 items.append("\(prop.key): \(trimmedVal)")
             }
         }
-        if let calDate = document.calendarDate {
+        if !isHidden("date"), let calDate = document.calendarDate {
             items.append("Date: \(calDate.formatted(date: .numeric, time: .omitted))")
         }
-        if let due = document.dueDate {
+        if !isHidden("due"), let due = document.dueDate {
             items.append("Due: \(due.formatted(date: .numeric, time: .omitted))")
         }
-        if let range = document.dateRange {
+        if !isHidden("date-range"), let range = document.dateRange {
             items.append("Date range: \(formattedDateRangeSummary(range))")
         }
         return items
@@ -228,13 +239,18 @@ private struct KeyFieldRectKey: PreferenceKey {
 struct InlinePropertiesSummaryBar: View {
     let source: String
     let roster: HouseholdRoster?
+    var autoHiddenKeys: [String] = WorkspaceStore.defaultAutoHidePropertyKeys
     let isReadOnly: Bool
     let onTap: () -> Void
     var onHeightChange: ((CGFloat) -> Void)? = nil
 
     var body: some View {
         let document = NoteDocument(source)
-        let items = NotePropertiesView.summaryItems(for: document, roster: roster)
+        let items = NotePropertiesView.summaryItems(
+            for: document,
+            roster: roster,
+            autoHiddenKeys: autoHiddenKeys
+        )
         let summaryText = items.joined(separator: " • ")
 
         Group {

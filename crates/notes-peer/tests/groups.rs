@@ -136,3 +136,114 @@ fn person_avatar_persists_validates_bounds_and_keeps_people_file_clean() -> Resu
     assert!(!cleared.avatars.contains_key(&person_id));
     Ok(())
 }
+
+#[test]
+fn auto_hide_properties_defaults_updates_dedupes_and_preserves_empty_list() -> Result<()> {
+    let fixture = tempdir()?;
+    let mut store = CheckpointStore::open(&fixture.path().join("group.sqlite"))?;
+    let founder = SecretKey::generate().public();
+    let outsider = SecretKey::generate().public();
+    group::create(&mut store, "Home", founder, "Alex")?;
+
+    let initial = People::load(&store.load(PEOPLE_ROOM)?.document)?;
+    assert_eq!(
+        initial.auto_hide_properties,
+        vec!["short-description", "description"]
+    );
+    assert_eq!(
+        initial.file().auto_hide_properties,
+        vec!["short-description", "description"]
+    );
+
+    // Updating trims, deduplicates case-insensitively, and persists.
+    let updated = group::set_auto_hide_properties(
+        &mut store,
+        founder,
+        &[
+            "  short-description ".into(),
+            "SHORT-DESCRIPTION".into(),
+            "aliases".into(),
+            "Description".into(),
+        ],
+    )?;
+    assert_eq!(updated, vec!["short-description", "aliases", "Description"]);
+    let reloaded = People::load(&store.load(PEOPLE_ROOM)?.document)?;
+    assert_eq!(
+        reloaded.auto_hide_properties,
+        vec!["short-description", "aliases", "Description"]
+    );
+
+    // Explicitly clearing to empty stays empty instead of reverting to defaults.
+    let cleared = group::set_auto_hide_properties(&mut store, founder, &[])?;
+    assert!(cleared.is_empty());
+    let after_clear = People::load(&store.load(PEOPLE_ROOM)?.document)?;
+    assert!(after_clear.auto_hide_properties.is_empty());
+
+    // Outsider or invalid keys are rejected.
+    assert!(group::set_auto_hide_properties(&mut store, outsider, &["aliases".into()]).is_err());
+    assert!(group::set_auto_hide_properties(&mut store, founder, &["   ".into()]).is_err());
+    assert!(
+        group::set_auto_hide_properties(&mut store, founder, &[("x".repeat(121))]).is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn legacy_people_file_without_auto_hide_defaults_and_reconciles() -> Result<()> {
+    let fixture = tempdir()?;
+    let mut store = CheckpointStore::open(&fixture.path().join("group.sqlite"))?;
+    let founder = SecretKey::generate().public();
+    group::create(&mut store, "Home", founder, "Alex")?;
+
+    // Simulate a legacy Loro doc missing the auto_hide_properties key.
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    checkpoint
+        .document
+        .get_map("group")
+        .delete("auto_hide_properties")?;
+    checkpoint.document.commit();
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+
+    let loaded = People::load(&store.load(PEOPLE_ROOM)?.document)?;
+    assert_eq!(
+        loaded.auto_hide_properties,
+        vec!["short-description", "description"]
+    );
+
+    // Simulate a legacy .household.json file on disk without auto_hide_properties.
+    let mut legacy_value = serde_json::to_value(loaded.file())?;
+    legacy_value
+        .as_object_mut()
+        .unwrap()
+        .remove("auto_hide_properties");
+    let legacy_json = serde_json::to_string_pretty(&legacy_value)? + "\n";
+
+    let folder_path = fixture.path().join("notes");
+    std::fs::create_dir_all(&folder_path)?;
+    std::fs::write(folder_path.join(".household.json"), &legacy_json)?;
+    let root = std::sync::Arc::new(notes_peer::markdown::MarkdownRoot::open(&folder_path)?);
+    notes_peer::folder::FolderProjection::new(&mut store, &root).reconcile_people()?;
+
+    let projected: notes_peer::group::PeopleFile =
+        serde_json::from_str(&std::fs::read_to_string(folder_path.join(".household.json"))?)?;
+    assert_eq!(
+        projected.auto_hide_properties,
+        vec!["short-description", "description"]
+    );
+
+    // Editing .household.json on disk propagates back into PEOPLE_ROOM.
+    let mut edited = projected;
+    edited.auto_hide_properties = vec!["short-description".into(), "aliases".into()];
+    std::fs::write(
+        folder_path.join(".household.json"),
+        serde_json::to_string_pretty(&edited)? + "\n",
+    )?;
+    notes_peer::folder::FolderProjection::new(&mut store, &root).reconcile_people()?;
+
+    let synced = People::load(&store.load(PEOPLE_ROOM)?.document)?;
+    assert_eq!(
+        synced.auto_hide_properties,
+        vec!["short-description", "aliases"]
+    );
+    Ok(())
+}

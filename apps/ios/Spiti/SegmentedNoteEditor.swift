@@ -30,6 +30,7 @@ struct SegmentedNoteEditor: View {
     let canShowProperties: Bool
     let propertiesSource: String
     let workspacePropertyKeys: [String]
+    var autoHiddenPropertyKeys: [String] = WorkspaceStore.defaultAutoHidePropertyKeys
     let roster: HouseholdRoster?
     let isContact: Bool
     let pageIcon: String?
@@ -167,6 +168,7 @@ struct SegmentedNoteEditor: View {
                                 InlinePropertiesSummaryBar(
                                     source: propertiesSource,
                                     roster: roster,
+                                    autoHiddenKeys: autoHiddenPropertyKeys,
                                     isReadOnly: !interactionMode.allowsMetadataEditing,
                                     onTap: onShowProperties
                                 )

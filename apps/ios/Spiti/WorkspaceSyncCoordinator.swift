@@ -153,6 +153,15 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         try store.reload()
     }
 
+    func setAutoHideProperties(_ keys: [String]) throws {
+        guard canRenameGroup else {
+            throw WorkspaceError.ApprovalRequired
+        }
+        try store.notes.setAutoHideProperties(keys: keys)
+        try store.reload()
+        store.notes.nudgeSync()
+    }
+
     func setActive(_ active: Bool) {
         store.setAppActive(active)
         guard active != self.active else { return }

@@ -1403,6 +1403,7 @@ struct WorkspaceDocumentScreen: View {
             canShowProperties: !isDraft,
             propertiesSource: document.propertiesSource,
             workspacePropertyKeys: (!isDraft && showsProperties && (!isLocked || isContact)) ? store.index.allPropertyKeys : [],
+            autoHiddenPropertyKeys: store.autoHidePropertyKeys,
             roster: store.roster,
             isContact: isContact,
             pageIcon: document.icon,

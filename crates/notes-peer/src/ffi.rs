@@ -201,6 +201,28 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)
     }
 
+    pub fn auto_hide_properties(&self) -> Result<Vec<String>, WorkspaceError> {
+        let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        Ok(GroupMobile::people(&store)
+            .map_err(|_| WorkspaceError::Read)?
+            .map(|people| people.auto_hide_properties)
+            .unwrap_or_else(group::default_auto_hide_properties))
+    }
+
+    pub fn set_auto_hide_properties(&self, keys: Vec<String>) -> Result<(), WorkspaceError> {
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        let people = GroupMobile::people(&store)
+            .map_err(|_| WorkspaceError::Save)?
+            .ok_or(WorkspaceError::ApprovalRequired)?;
+        if !people.peers.contains_key(&self.peer.endpoint_id()) {
+            return Err(WorkspaceError::ApprovalRequired);
+        }
+        self.peer
+            .set_auto_hide_properties(&mut store, &keys)
+            .map(|_| ())
+            .map_err(|_| WorkspaceError::Save)
+    }
+
     pub fn create_group(
         &self,
         name: String,

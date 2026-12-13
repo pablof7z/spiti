@@ -366,6 +366,59 @@ final class NoteDocumentTests: XCTestCase {
         )
     }
 
+    func testSummaryItemsAutoHidesConfiguredFrontmatterKeysCaseInsensitively() throws {
+        let doc = NoteDocument("""
+        ---
+        short-description: Podcast player with transcripts
+        Description: Podcast player with transcripts and conversational playback
+        status: active
+        aliases: pod0
+        ---
+        # Pod0
+        """)
+
+        // Default auto-hide omits short-description and description (case-insensitive)
+        XCTAssertEqual(
+            NotePropertiesView.summaryItems(for: doc, roster: nil),
+            ["status: active", "aliases: pod0"]
+        )
+
+        // Custom auto-hide list can hide additional keys or show previously hidden ones
+        XCTAssertEqual(
+            NotePropertiesView.summaryItems(for: doc, roster: nil, autoHiddenKeys: ["aliases", "status"]),
+            [
+                "short-description: Podcast player with transcripts",
+                "Description: Podcast player with transcripts and conversational playback",
+            ]
+        )
+
+        // Empty auto-hide list shows every property
+        XCTAssertEqual(
+            NotePropertiesView.summaryItems(for: doc, roster: nil, autoHiddenKeys: []).count,
+            4
+        )
+
+        // Note with only default-hidden keys produces an empty preview bar
+        let onlyHidden = NoteDocument("""
+        ---
+        short-description: Brief summary
+        description: Full summary
+        ---
+        # Pod0
+        """)
+        XCTAssertEqual(
+            NotePropertiesView.summaryItems(for: onlyHidden, roster: nil),
+            []
+        )
+
+        // Locked by remains visible even if other keys are hidden
+        let locked = NoteDocument(try onlyHidden.settingLocked(true, by: "Pablo"))
+        XCTAssertEqual(
+            NotePropertiesView.summaryItems(for: locked, roster: nil),
+            ["Locked by: Pablo"]
+        )
+    }
+
     @MainActor
     func testWorkspaceStoreCurrentMemberReferenceResolvesRosterAndDisplayNameFallback() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-member-ref-\(UUID().uuidString)")

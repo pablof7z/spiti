@@ -14,11 +14,32 @@ use crate::checkpoint::CheckpointStore;
 pub const PEOPLE_ROOM: &str = ".household.json";
 const GROUP: &str = "group";
 const IDENTITY: &str = "identity";
+const AUTO_HIDE_PROPERTIES: &str = "auto_hide_properties";
 const PEOPLE: &str = "people";
 const PEERS: &str = "peers";
 const AVATARS: &str = "avatars";
 const MAX_INVITE: usize = 2048;
 pub const MAX_AVATAR_BYTES: usize = 128 * 1024;
+pub const DEFAULT_AUTO_HIDE_PROPERTIES: &[&str] = &["short-description", "description"];
+
+pub fn default_auto_hide_properties() -> Vec<String> {
+    DEFAULT_AUTO_HIDE_PROPERTIES
+        .iter()
+        .map(|key| (*key).to_owned())
+        .collect()
+}
+
+pub fn normalize_property_keys(keys: &[String]) -> Result<Vec<String>> {
+    let mut normalized = Vec::with_capacity(keys.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for raw in keys {
+        let trimmed = label(raw)?;
+        if seen.insert(trimmed.to_lowercase()) {
+            normalized.push(trimmed.to_owned());
+        }
+    }
+    Ok(normalized)
+}
 pub fn create(
     store: &mut CheckpointStore,
     name: &str,
@@ -259,6 +280,37 @@ pub fn rename_group(
     Ok(group)
 }
 
+pub fn set_auto_hide_properties(
+    store: &mut CheckpointStore,
+    endpoint: EndpointId,
+    keys: &[String],
+) -> Result<Vec<String>> {
+    let normalized = normalize_property_keys(keys)?;
+    ensure!(
+        store.contains(PEOPLE_ROOM)?,
+        "this device is not linked to a group"
+    );
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    ensure!(
+        roster.peers.contains_key(&endpoint),
+        "only a group member can update group properties"
+    );
+    if read::<Vec<String>>(&checkpoint.document, GROUP, AUTO_HIDE_PROPERTIES)?.as_ref()
+        == Some(&normalized)
+    {
+        return Ok(normalized);
+    }
+    write(
+        &checkpoint.document,
+        GROUP,
+        AUTO_HIDE_PROPERTIES,
+        &normalized,
+    )?;
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(normalized)
+}
+
 /// Records this device's local Loro `peer_id` on its `GroupPeer` entry in `.household.json`
 /// so all household members can attribute historical CRDT edits to the right person.
 pub fn register_peer_author(store: &mut CheckpointStore, endpoint: EndpointId) -> Result<bool> {
@@ -366,6 +418,8 @@ pub enum PeerAuthor<'a> {
 pub struct PeopleFile {
     pub people: Vec<GroupPerson>,
     pub peers: Vec<GroupPeer>,
+    #[serde(default = "default_auto_hide_properties")]
+    pub auto_hide_properties: Vec<String>,
 }
 
 pub struct People {
@@ -373,6 +427,7 @@ pub struct People {
     pub people: BTreeMap<Uuid, GroupPerson>,
     pub peers: BTreeMap<EndpointId, GroupPeer>,
     pub avatars: BTreeMap<Uuid, Vec<u8>>,
+    pub auto_hide_properties: Vec<String>,
 }
 
 impl People {
@@ -382,14 +437,23 @@ impl People {
             "group is already initialized"
         );
         label(&group.name)?;
-        write(document, GROUP, IDENTITY, group)
+        write(document, GROUP, IDENTITY, group)?;
+        write(
+            document,
+            GROUP,
+            AUTO_HIDE_PROPERTIES,
+            &default_auto_hide_properties(),
+        )
     }
 
     pub fn load(document: &LoroDoc) -> Result<Self> {
         let group: Group = read(document, GROUP, IDENTITY)?.context("missing group identity")?;
+        let auto_hide_properties = read::<Vec<String>>(document, GROUP, AUTO_HIDE_PROPERTIES)?
+            .unwrap_or_else(default_auto_hide_properties);
         let file = PeopleFile {
             people: entries(document, PEOPLE)?,
             peers: entries(document, PEERS)?,
+            auto_hide_properties,
         };
         let mut loaded = Self::from_file(group, file)?;
         loaded.avatars = load_avatars(document, &loaded.people)?;
@@ -398,6 +462,7 @@ impl People {
 
     pub fn from_file(group: Group, file: PeopleFile) -> Result<Self> {
         label(&group.name)?;
+        let auto_hide_properties = normalize_property_keys(&file.auto_hide_properties)?;
         let mut people = BTreeMap::new();
         for person in file.people {
             label(&person.name)?;
@@ -425,6 +490,7 @@ impl People {
             people,
             peers,
             avatars: BTreeMap::new(),
+            auto_hide_properties,
         })
     }
 
@@ -432,6 +498,7 @@ impl People {
         PeopleFile {
             people: self.people.values().cloned().collect(),
             peers: self.peers.values().cloned().collect(),
+            auto_hide_properties: self.auto_hide_properties.clone(),
         }
     }
 
@@ -499,6 +566,14 @@ impl People {
         {
             document.get_map(PEOPLE).delete(&id.to_string())?;
             document.get_map(AVATARS).delete(&id.to_string())?;
+        }
+        if previous.auto_hide_properties != next.auto_hide_properties {
+            write(
+                document,
+                GROUP,
+                AUTO_HIDE_PROPERTIES,
+                &next.auto_hide_properties,
+            )?;
         }
         Self::load(document)?;
         document.commit();

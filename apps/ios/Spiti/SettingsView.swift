@@ -822,6 +822,20 @@ struct GroupSettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("group-members-row")
+
+                NavigationLink {
+                    GroupPropertiesSettingsView(store: store, sync: sync)
+                } label: {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemImage: "list.bullet.rectangle", color: .indigo)
+                        Text("Properties")
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 8)
+                        Text("\(store.autoHidePropertyKeys.count)")
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                    }
+                }
+                .accessibilityIdentifier("group-properties-row")
             }
 
             if let rawID = try? store.notes.groupId(), let groupID = UUID(uuidString: rawID) {
@@ -932,6 +946,190 @@ struct GroupSettingsView: View {
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             unlinkFailed = true
+        }
+    }
+}
+
+struct GroupPropertiesSettingsView: View {
+    @ObservedObject var store: WorkspaceStore
+    @ObservedObject var sync: WorkspaceSyncCoordinator
+    @State private var newKey = ""
+    @State private var errorMessage: String?
+    @FocusState private var isAddFieldFocused: Bool
+
+    private var canEdit: Bool {
+        sync.canRenameGroup
+    }
+
+    private var keys: [String] {
+        store.autoHidePropertyKeys
+    }
+
+    private var trimmedNewKey: String {
+        newKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var newKeyTooLong: Bool {
+        trimmedNewKey.utf8.count > NotesInvite.maxNameUTF8Bytes
+    }
+
+    private var newKeyAlreadyExists: Bool {
+        let lower = trimmedNewKey.lowercased()
+        return keys.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower }
+    }
+
+    private var canAddTypedKey: Bool {
+        canEdit && !trimmedNewKey.isEmpty && !newKeyTooLong && !newKeyAlreadyExists
+    }
+
+    private var suggestedWorkspaceKeys: [String] {
+        let hidden = Set(keys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        return store.index.allPropertyKeys.filter { key in
+            let normalized = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return !normalized.isEmpty && !hidden.contains(normalized)
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                if keys.isEmpty {
+                    Text("No auto-hidden properties")
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                } else {
+                    ForEach(keys, id: \.self) { key in
+                        HStack(spacing: 12) {
+                            Text(key)
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            if canEdit {
+                                Button {
+                                    removeKey(key)
+                                } label: {
+                                    Image(systemName: "minus.circle.fill")
+                                        .foregroundStyle(HighContrastTint.overdueText)
+                                        .imageScale(.medium)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove \(key)")
+                                .accessibilityIdentifier("auto-hide-remove-\(key)")
+                            }
+                        }
+                    }
+                    .onDelete { offsets in
+                        guard canEdit else { return }
+                        var updated = keys
+                        updated.remove(atOffsets: offsets)
+                        saveKeys(updated)
+                    }
+                }
+
+                if canEdit {
+                    HStack(spacing: 12) {
+                        TextField("Add property key", text: $newKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .focused($isAddFieldFocused)
+                            .onSubmit(addTypedKey)
+                            .onChange(of: newKey) { _, _ in errorMessage = nil }
+                            .accessibilityIdentifier("auto-hide-add-field")
+                        Button(action: addTypedKey) {
+                            Image(systemName: "plus.circle.fill")
+                                .foregroundStyle(canAddTypedKey ? Color.accentColor : Color(.tertiaryLabel))
+                                .imageScale(.medium)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canAddTypedKey)
+                        .accessibilityLabel("Add property key")
+                        .accessibilityIdentifier("auto-hide-add-button")
+                    }
+                }
+
+                if newKeyTooLong {
+                    Text("Shorten the property name to add it.")
+                        .font(.footnote)
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                } else if newKeyAlreadyExists {
+                    Text("“\(trimmedNewKey)” is already auto-hidden.")
+                        .font(.footnote)
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                } else if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                }
+            } header: {
+                Text("Auto-hide")
+                    .foregroundStyle(HighContrastTint.secondaryText)
+            } footer: {
+                Text("Hidden in the note preview under the title, and shown when the properties editor is open. Synced across this group.")
+                    .font(.footnote)
+                    .foregroundStyle(HighContrastTint.secondaryText)
+            }
+
+            if canEdit && !suggestedWorkspaceKeys.isEmpty {
+                Section {
+                    ForEach(suggestedWorkspaceKeys, id: \.self) { suggestion in
+                        Button {
+                            addKey(suggestion)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Text(suggestion)
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                Image(systemName: "plus.circle.fill")
+                                    .foregroundStyle(Color.accentColor)
+                                    .imageScale(.medium)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Auto-hide \(suggestion)")
+                        .accessibilityIdentifier("auto-hide-suggest-\(suggestion)")
+                    }
+                } header: {
+                    Text("In This Workspace")
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                }
+            }
+        }
+        .navigationTitle("Properties")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func addTypedKey() {
+        guard canAddTypedKey else { return }
+        addKey(trimmedNewKey)
+        newKey = ""
+    }
+
+    private func addKey(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let lower = trimmed.lowercased()
+        guard !keys.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower }) else {
+            return
+        }
+        var updated = keys
+        updated.append(trimmed)
+        saveKeys(updated)
+    }
+
+    private func removeKey(_ key: String) {
+        let lower = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let updated = keys.filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != lower }
+        saveKeys(updated)
+    }
+
+    private func saveKeys(_ updated: [String]) {
+        do {
+            try sync.setAutoHideProperties(updated)
+            errorMessage = nil
+            UISelectionFeedbackGenerator().selectionChanged()
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            errorMessage = "Couldn’t save auto-hide properties. Try again."
         }
     }
 }
