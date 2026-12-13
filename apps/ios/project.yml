@@ -6,6 +6,9 @@ packages:
   Yams:
     url: https://github.com/jpsim/Yams.git
     exactVersion: 6.2.2
+  swift-markdown:
+    url: https://github.com/swiftlang/swift-markdown.git
+    from: 0.7.3
   NotesPeer:
     path: ../../build/notes-peer/NotesPeer
 configs:
@@ -23,6 +26,8 @@ targets:
         excludes: [Info.plist]
     dependencies:
       - package: Yams
+      - package: swift-markdown
+        product: Markdown
       - package: NotesPeer
         product: NotesPeer
     info:

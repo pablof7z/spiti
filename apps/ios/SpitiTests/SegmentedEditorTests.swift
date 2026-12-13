@@ -170,16 +170,21 @@ final class SegmentedEditorTests: XCTestCase {
         tv.selectedRange = NSRange(location: newlineLoc, length: 0)
         coord.textViewDidChange(tv)
 
-        XCTAssertEqual(getMD(), "IntroHeading\n- Bullet item")
+        XCTAssertEqual(getMD(), "Intro# Heading\n- Bullet item")
     }
 
     func testReturnBeforeBulletDoesNotCorruptBulletPrefix() {
         let (tv, coord, getMD) = makeProseHarness(initialMarkdown: "Alpha\n- Beta")
         let endOfAlpha = ("Alpha" as NSString).length
         let handled = coord.textView(tv, shouldChangeTextIn: NSRange(location: endOfAlpha, length: 0), replacementText: "\n")
-        XCTAssertFalse(handled)
+        XCTAssertTrue(handled)
+        let mutable = NSMutableAttributedString(attributedString: tv.attributedText)
+        mutable.insert(NSAttributedString(string: "\n"), at: endOfAlpha)
+        tv.attributedText = mutable
+        tv.selectedRange = NSRange(location: endOfAlpha + 1, length: 0)
+        coord.textViewDidChange(tv)
         XCTAssertEqual(getMD(), "Alpha\n\n- Beta")
-        XCTAssertEqual(tv.attributedText.string, "Alpha\n\n•  Beta")
+        XCTAssertEqual(tv.attributedText.string, "Alpha\n\n- Beta")
     }
 
     func testMultilinePasteBeforeBulletPreservesBullet() {
@@ -233,10 +238,10 @@ final class SegmentedEditorTests: XCTestCase {
 
     func testEmptyHeadingAndEmptyBulletReloadCleanly() {
         let (tv1, _, _) = makeProseHarness(initialMarkdown: "# ")
-        XCTAssertEqual(tv1.attributedText.string, "")
+        XCTAssertEqual(tv1.attributedText.string, "# ")
 
         let (tv2, _, _) = makeProseHarness(initialMarkdown: "Some prose\n- ")
-        XCTAssertEqual(tv2.attributedText.string, "Some prose\n•  ")
+        XCTAssertEqual(tv2.attributedText.string, "Some prose\n- ")
     }
 
     func testConvertProseLineToChecklistPreservesLinkAndBold() {
@@ -277,7 +282,7 @@ final class SegmentedEditorTests: XCTestCase {
         }
     }
 
-    func testReadOnlyHashtagsRenderAsLinkBackedPillAttachmentsAndRoundTrip() {
+    func testReadOnlyLinksAndHashtagsRenderAsPillsAndRoundTrip() {
         var openedTags: [String] = []
         var openedLinks: [String] = []
         let original = "- [[plans/spec.md|Spec 019]] #status/plan #status/needs-decision"
@@ -288,20 +293,13 @@ final class SegmentedEditorTests: XCTestCase {
             onOpenTag: { openedTags.append($0) }
         )
         let attr = tv.attributedText!
-        var attachmentCount = 0
-        var linkSchemes: [String] = []
-        attr.enumerateAttributes(in: NSRange(location: 0, length: attr.length), options: []) { attrs, _, _ in
-            if let attachment = attrs[.attachment] as? NSTextAttachment {
-                XCTAssertNotNil(attachment.image, "Expected rendered pill image for inline attachment")
-                attachmentCount += 1
-            }
-            if let url = attrs[.link] as? URL, let scheme = url.scheme {
-                linkSchemes.append(scheme)
+        var pillTexts: [String] = []
+        attr.enumerateAttribute(.segmentedPillColor, in: NSRange(location: 0, length: attr.length), options: []) { value, range, _ in
+            if value is UIColor {
+                pillTexts.append((attr.string as NSString).substring(with: range))
             }
         }
-        // 1 link pill + 2 hashtag pills
-        XCTAssertEqual(attachmentCount, 3)
-        XCTAssertEqual(linkSchemes, ["spiti-link", "spiti-tag", "spiti-tag"])
+        XCTAssertEqual(pillTexts, ["[[plans/spec.md|Spec 019]]", "#status/plan", "#status/needs-decision"])
 
         // Round-trip serialization preserves both link and hashtags verbatim
         coord.textViewDidChange(tv)
@@ -383,10 +381,15 @@ final class SegmentedEditorTests: XCTestCase {
     func testInlineItalicCodeStrikethroughBlockquoteAndOrderedListRoundTrip() {
         let original = "Check *italic*, `code`, and ~~old~~\n> Quoted thought\n1. First step\n2. Second step"
         let (tv, coord, getMD) = makeProseHarness(initialMarkdown: original)
-        XCTAssertFalse(tv.attributedText.string.contains("*italic*"))
-        XCTAssertFalse(tv.attributedText.string.contains("`code`"))
-        XCTAssertFalse(tv.attributedText.string.contains("~~old~~"))
-        XCTAssertFalse(tv.attributedText.string.contains("> "))
+        let attr = tv.attributedText!
+        let ns = attr.string as NSString
+        XCTAssertEqual(attr.string, original)
+        let italicFont = attr.attribute(.font, at: ns.range(of: "italic").location, effectiveRange: nil) as? UIFont
+        XCTAssertTrue(italicFont?.fontDescriptor.symbolicTraits.contains(.traitItalic) == true)
+        let codeBg = attr.attribute(.backgroundColor, at: ns.range(of: "code").location, effectiveRange: nil) as? UIColor
+        XCTAssertNotNil(codeBg)
+        let strike = attr.attribute(.strikethroughStyle, at: ns.range(of: "old").location, effectiveRange: nil) as? Int
+        XCTAssertEqual(strike, NSUnderlineStyle.single.rawValue)
         coord.textViewDidChange(tv)
         XCTAssertEqual(getMD(), original)
     }
@@ -398,7 +401,6 @@ final class SegmentedEditorTests: XCTestCase {
             coord.perform(action: .toggleBold)
         }
         XCTAssertEqual(getMD(), "Hello **world**")
-        tv.selectedRange = NSRange(location: 6, length: 5)
         withExtendedLifetime(tv) {
             coord.perform(action: .toggleBold)
         }
@@ -435,18 +437,30 @@ final class SegmentedEditorTests: XCTestCase {
             textForPath: { files[$0] ?? "" },
             modifiedAtForPath: { _ in .distantPast }
         )
-        let original = "- [[projects/spiti.md]]\n- [[journal/2026-10.md]]"
+        let linked = try XCTUnwrap(index.entry(forPath: "projects/spiti.md"))
+        let original = "- [[projects/spiti.md]]"
+        let readBlocks = MarkdownProseParser.parseReadBlocks(original)
+        guard case .unorderedList(_, let items) = readBlocks.first,
+              case .paragraph(_, let inlines) = items.first?.blocks.first,
+              case .link(let target, _, _, true, _) = inlines.first else {
+            return XCTFail("Expected standalone bullet wikilink in read mode")
+        }
+        XCTAssertEqual(target, "projects/spiti.md")
+        let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: linked)
+        XCTAssertEqual(descriptions.short, "Household notes")
+        XCTAssertEqual(
+            descriptions.long,
+            "Local-first workspace\u{2028}with Nostr sync"
+        )
+        XCTAssertEqual(
+            SegmentedProseTextView.bulletLinkDescriptions(for: index.entry(forPath: "journal/2026-10.md")).long,
+            nil
+        )
         let (tv, coord, getMD) = makeProseHarness(
             initialMarkdown: original,
             resolveLinkedEntry: { index.entry(forPath: $0) }
         )
-        let rendered = tv.attributedText.string
-        XCTAssertTrue(rendered.contains("Household notes"))
-        XCTAssertTrue(rendered.contains("Local-first workspace\u{2028}with Nostr sync"))
-        XCTAssertFalse(rendered.contains("Body line should not appear"))
-        XCTAssertFalse(rendered.contains("2026-10-29"))
-        XCTAssertFalse(rendered.contains("2026-10-28"))
-
+        XCTAssertEqual(tv.attributedText.string, original)
         coord.textViewDidChange(tv)
         XCTAssertEqual(getMD(), original)
     }

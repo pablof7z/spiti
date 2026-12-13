@@ -1,0 +1,181 @@
+import UIKit
+import XCTest
+@testable import Spiti
+
+@MainActor
+final class MarkdownReadParserTests: XCTestCase {
+
+    func testParsesGFMTableWithAlignmentsAndWikilinkAliasWithoutSplittingColumns() {
+        let md = """
+        | Item | Qty | Notes |
+        | :--- | :---: | ---: |
+        | [[items/milk.md|Organic Milk]] | **2** | Buy today |
+        """
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        XCTAssertEqual(blocks.count, 1)
+        guard case .table(_, let alignments, let header, let rows) = blocks[0] else {
+            return XCTFail("Expected table block")
+        }
+        XCTAssertEqual(alignments, [.left, .center, .right])
+        XCTAssertEqual(header.count, 3)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows[0].count, 3, "Wikilink pipe must not split table cell or drop trailing column")
+        XCTAssertEqual(
+            rows[0][0].inlines,
+            [.link(target: "items/milk.md", label: "Organic Milk", explicitAlias: "Organic Milk", usesWikilink: true, traits: [])]
+        )
+        XCTAssertEqual(rows[0][1].inlines, [.text("2", traits: [.bold])])
+        XCTAssertEqual(rows[0][2].inlines, [.text("Buy today", traits: [])])
+    }
+
+    func testDisableSmartOptsPreservesWikilinkApostrophesHyphensAndASCIIPunctuation() {
+        let md = #"See [[Trader Joe's.md]] and [[2026--plan.md]] and "hello"... don't use --flag"#
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        guard case .paragraph(_, let inlines) = blocks.first else {
+            return XCTFail("Expected paragraph")
+        }
+        XCTAssertTrue(inlines.contains {
+            if case .link(let target, _, nil, true, _) = $0 { return target == "Trader Joe's.md" }
+            return false
+        })
+        XCTAssertTrue(inlines.contains {
+            if case .link(let target, _, nil, true, _) = $0 { return target == "2026--plan.md" }
+            return false
+        })
+        let allText = inlines.compactMap { inline -> String? in
+            if case .text(let s, _) = inline { return s }
+            return nil
+        }.joined()
+        XCTAssertTrue(allText.contains(#""hello"... don't use --flag"#))
+    }
+
+    func testParsesFencedCodeBlockAndIgnoresWikilinksAndHashtagsInsideCode() {
+        let md = """
+        Inline `[[not-a-link]] #notatag *notitalic*` here.
+
+        ```swift
+        let x = "[[also-not-a-link]] #notatag"
+        ```
+        """
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        XCTAssertEqual(blocks.count, 2)
+        guard case .paragraph(_, let inlines) = blocks[0] else {
+            return XCTFail("Expected paragraph")
+        }
+        XCTAssertTrue(inlines.contains(.code("[[not-a-link]] #notatag *notitalic*")))
+        XCTAssertFalse(inlines.contains {
+            if case .hashtag = $0 { return true }
+            if case .link = $0 { return true }
+            return false
+        })
+
+        guard case .codeBlock(_, let lang, let code) = blocks[1] else {
+            return XCTFail("Expected codeBlock")
+        }
+        XCTAssertEqual(lang, "swift")
+        XCTAssertEqual(code, #"let x = "[[also-not-a-link]] #notatag""#)
+    }
+
+    func testParsesHeadingsH1ToH6BlockquoteRuleAndNestedInlineTraits() {
+        let md = """
+        # H1
+        #### H4
+        ###### H6
+
+        > Quoted **bold** and ***bold italic*** with _underscore_ and __strong__ and ~~strike~~
+
+        ---
+        """
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        XCTAssertEqual(blocks.count, 5)
+        if case .heading(_, let l1, _) = blocks[0] { XCTAssertEqual(l1, 1) } else { XCTFail("Expected H1") }
+        if case .heading(_, let l4, _) = blocks[1] { XCTAssertEqual(l4, 4) } else { XCTFail("Expected H4") }
+        if case .heading(_, let l6, _) = blocks[2] { XCTAssertEqual(l6, 6) } else { XCTFail("Expected H6") }
+        guard case .blockquote(_, let children) = blocks[3],
+              case .paragraph(_, let inlines) = children.first else {
+            return XCTFail("Expected blockquote paragraph")
+        }
+        XCTAssertTrue(inlines.contains(.text("bold italic", traits: [.bold, .italic])))
+        XCTAssertTrue(inlines.contains(.text("underscore", traits: [.italic])))
+        XCTAssertTrue(inlines.contains(.text("strong", traits: [.bold])))
+        XCTAssertTrue(inlines.contains(.text("strike", traits: [.strikethrough])))
+        if case .thematicBreak = blocks[4] {} else { XCTFail("Expected thematicBreak") }
+    }
+
+    func testBareURLAutolinksAreDetectedInReadMode() {
+        let md = "Visit https://example.com for details"
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        guard case .paragraph(_, let inlines) = blocks.first else {
+            return XCTFail("Expected paragraph")
+        }
+        XCTAssertTrue(inlines.contains {
+            if case .link(let target, let label, _, false, _) = $0 {
+                return target == "https://example.com" && label == "https://example.com"
+            }
+            return false
+        })
+    }
+
+    func testHashtagsMatchWholeDocumentSemanticsWithoutLeafBoundaryFalsePositives() {
+        let md = "See `code`#notatag and **bold**#notatag and [My #project](https://example.com) and #real"
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        guard case .paragraph(_, let inlines) = blocks.first else {
+            return XCTFail("Expected paragraph")
+        }
+        let foundTags = inlines.compactMap { inline -> String? in
+            if case .hashtag(let tag, _, _) = inline { return tag }
+            return nil
+        }
+        XCTAssertEqual(foundTags, ["real"])
+    }
+
+    func testTableSpansSkipZeroColspanAndRowspanPhantomCells() {
+        let md = """
+        | A | B | C |
+        | --- | --- | --- |
+        | 1 || 3 |
+        | ^ | 2 | 3 |
+        """
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        guard case .table(_, _, _, let rows) = blocks.first else {
+            return XCTFail("Expected table")
+        }
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows[0].count, 2)
+        XCTAssertEqual(rows[0][0].colspan, 2)
+        XCTAssertEqual(rows[1].count, 2)
+    }
+
+    func testUTF8ToUTF16SourceMapperHandlesEmojiAndAccentsAccurately() {
+        let md = "# Kitchen 🫖\n\n**café** and `tea`"
+        let styled = MarkdownProseStyler.style(markdown: md, accentColor: .systemBlue)
+        XCTAssertEqual(styled.attributedText.string, md)
+        let ns = md as NSString
+        let cafeRange = ns.range(of: "café")
+        let font = styled.attributedText.attribute(.font, at: cafeRange.location, effectiveRange: nil) as? UIFont
+        XCTAssertTrue(font?.fontDescriptor.symbolicTraits.contains(.traitBold) == true)
+    }
+
+    func testCodecHardeningProtectsLeadingTablesUnclosedFencesAndIndentedCode() {
+        // 1. Leading table is not treated as lead-note text
+        let tableNote = "# Budget\n\n| Item | Cost |\n| --- | --- |\n| Rent | 1000 |\n"
+        XCTAssertEqual(SegmentedDocumentCodec.extractLeadNoteText(from: tableNote), "")
+
+        // 2. Unclosed fence does not swallow subsequent checklist
+        let unclosed = "# Notes\n\n```swift\nlet x = 1\n\n- [ ] Buy milk\n"
+        let parsedUnclosed = SegmentedDocumentCodec.parse(unclosed)
+        XCTAssertTrue(parsedUnclosed.blocks.contains {
+            if case .checklist(_, let items) = $0 { return items.first?.title == "Buy milk" }
+            return false
+        })
+
+        // 3. 4-space indented code is not stolen as H1 title or checklist
+        let indented = "    # Python comment\n    - [ ] Not a checklist\n"
+        let parsedIndented = SegmentedDocumentCodec.parse(indented)
+        XCTAssertFalse(parsedIndented.hasLeadingTitle)
+        XCTAssertEqual(parsedIndented.blocks.count, 1)
+        if case .prose = parsedIndented.blocks[0] {} else {
+            XCTFail("Expected indented code to stay prose")
+        }
+    }
+}

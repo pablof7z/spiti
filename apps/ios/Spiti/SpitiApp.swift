@@ -27,6 +27,7 @@ private enum UIReviewScenario: String {
     case linkedNoteRendering = "linked-note-rendering"
     case multiHouseholdShowcase = "multi-household-showcase"
     case agentShowcase = "agent-showcase"
+    case gfmShowcase = "gfm-showcase"
 }
 
 private final class ShowcaseAgentBackend: AgentBackend {
@@ -566,6 +567,7 @@ struct SpitiApp: App {
             if let scenario = reviewScenario,
                scenario == .sampleWorkspace
                 || scenario == .checklistQuickAdd
+                || scenario == .gfmShowcase
                 || scenario == .sidebarShowcase
                 || scenario == .saveFailure
                 || scenario == .linkedSettings
@@ -608,6 +610,33 @@ struct SpitiApp: App {
                     sessionTitle: "Kitchen tile research"
                 )
                 try? store.reload()
+            }
+            if reviewScenario == .gfmShowcase, store.paths.isEmpty {
+                store.edit("README.md", text: """
+                # Weekly Kitchen Plan
+
+                Check **bold**, *italic*, ***bold italic***, `inline code`, ~~old~~, [[pantry.md|Pantry List]], and #kitchen.
+
+                > Always check the freezer before ordering groceries.
+
+                #### Grocery Budget
+
+                | Item | Qty | Notes |
+                | :--- | :---: | ---: |
+                | [[pantry.md|Organic Milk]] | **2** | €4.50 |
+                | Espresso Beans | 1 | €14.00 |
+
+                ```swift
+                let budget = 18.50
+                print("Total: \\(budget)")
+                ```
+
+                ---
+
+                - [ ] Restock oat milk
+                - [x] Clean coffee grinder
+                """)
+                store.edit("pantry.md", text: "# Pantry List\n\nDry goods and dairy inventory.\n")
             }
             if reviewScenario == .checklistQuickAdd, store.paths.isEmpty {
                 store.edit("README.md", text: """

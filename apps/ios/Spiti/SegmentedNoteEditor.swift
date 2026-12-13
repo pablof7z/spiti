@@ -178,7 +178,8 @@ struct SegmentedNoteEditor: View {
                         ForEach(Array(session.parsed.blocks.enumerated()), id: \.element.id) { blockIndex, block in
                             switch block {
                             case .prose(let blockID, let text):
-                                SegmentedProseTextView(
+                                if allowsDocumentEditing {
+                                    SegmentedProseTextView(
                                     markdown: Binding(
                                         get: {
                                             if let currentBlock = session.parsed.blocks.first(where: { $0.id == blockID }),
@@ -267,9 +268,27 @@ struct SegmentedNoteEditor: View {
                                     autocompleteItems: { trigger in
                                         SegmentedAutocompleteItem.items(for: trigger, store: store, currentPath: path)
                                     }
-                                )
-                                .padding(.horizontal, 16)
-                                .id(blockID)
+                                    )
+                                    .padding(.horizontal, 16)
+                                    .id(blockID)
+                                } else {
+                                    MarkdownReadView(
+                                        markdown: text,
+                                        accentColor: accent,
+                                        workspaceRevisionTick: store.revisionTick,
+                                        liveMarkers: session.markers(for: blockID),
+                                        liveHighlights: session.highlights(for: blockID),
+                                        resolveLinkedEntry: { target in
+                                            store.index.checklistLinkedNote(target, from: path)
+                                        },
+                                        onOpenLink: { target in
+                                            onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
+                                        },
+                                        onOpenTag: onOpenTag
+                                    )
+                                    .padding(.horizontal, 20)
+                                    .id(blockID)
+                                }
 
                             case .checklist(let blockID, let items):
                                 SegmentedChecklistSection(
