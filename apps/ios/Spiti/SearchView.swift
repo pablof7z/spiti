@@ -283,12 +283,8 @@ struct WorkspaceSearchView: View {
     @ViewBuilder
     private var recentSearchesList: some View {
         if store.recentSearches.isEmpty {
-            ContentUnavailableView {
-                Label("Search Household", systemImage: "magnifyingglass")
-            } description: {
-                Text("Type above or tap + Filter to narrow by tags, person, path, or dates.")
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ContentUnavailableView("Search", systemImage: "magnifyingglass")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             List {
                 Section {
@@ -338,7 +334,7 @@ struct WorkspaceSearchView: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
+            .listStyle(.plain)
         }
     }
 
@@ -560,7 +556,7 @@ struct TagFilterSheet: View {
                             }
                         }
                     }
-                    .listStyle(.insetGrouped)
+                    .listStyle(.plain)
                 }
             }
             .navigationTitle(title)

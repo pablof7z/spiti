@@ -341,8 +341,8 @@ struct ViewDisplayToolbarControls: View {
 
             if showSidebarToggles {
                 Divider()
-                Toggle("Show item count in sidebar", isOn: $showMatchingCount)
-                Toggle("Show unread dot in sidebar", isOn: $showUnreadIndicator)
+                Toggle("Show Count", isOn: $showMatchingCount)
+                Toggle("Unread Dot", isOn: $showUnreadIndicator)
             }
         } label: {
             Label("View Options", systemImage: "ellipsis.circle")
@@ -455,25 +455,40 @@ struct FilterCriterionPickerSheet: View {
         SavedViewRuleFormatter.englishPhrase(for: builtRule, roster: store.roster)
     }
 
+    private var supportsExclusionToggle: Bool {
+        switch rule.field {
+        case .tags, .path, .text:
+            return true
+        default:
+            return false
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                // Live English preview + negative toggle
-                Section {
-                    HStack(spacing: 10) {
-                        Image(systemName: isNegated ? "minus.circle.fill" : "checkmark.circle.fill")
-                            .foregroundStyle(isNegated ? Color.red : Color.spitiAccent)
-                            .accessibilityHidden(true)
-                        Text(englishPreview)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(canCommit ? .primary : .secondary)
+                if supportsExclusionToggle {
+                    Section {
+                        Picker("Match Mode", selection: $isNegated) {
+                            Text("Include").tag(false)
+                            Text("Exclude").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                        .accessibilityIdentifier("criterion-negate-toggle")
+                    } footer: {
+                        if canCommit {
+                            Text(englishPreview)
+                                .accessibilityIdentifier("criterion-english-preview")
+                        }
                     }
-                    .accessibilityIdentifier("criterion-english-preview")
-
-                    if !useRelativeDays {
-                        Toggle(negationToggleLabel, isOn: $isNegated)
-                            .tint(.red)
-                            .accessibilityIdentifier("criterion-negate-toggle")
+                } else if canCommit {
+                    Section {
+                        Text(englishPreview)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("criterion-english-preview")
                     }
                 }
 
@@ -514,20 +529,10 @@ struct FilterCriterionPickerSheet: View {
         }
     }
 
-    private var negationToggleLabel: String {
-        switch rule.field {
-        case .tags: return "Not tagged (exclude)"
-        case .assigned: return "Not assigned to (exclude)"
-        case .path: return "Not in path (exclude)"
-        case .text: return "Does not contain (exclude)"
-        default: return "Negate (NOT)"
-        }
-    }
-
     private var searchPrompt: String {
         switch rule.field {
         case .tags: return "Search tags"
-        case .path: return "Search paths"
+        case .path: return "Search folders"
         case .assigned: return "Search people"
         default: return "Search"
         }
@@ -582,14 +587,11 @@ struct FilterCriterionPickerSheet: View {
                                 .font(.body)
                                 .foregroundStyle(HashtagColor.color(for: typed))
                             Spacer()
-                            Text("Custom")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
                         }
                     }
                     .buttonStyle(.plain)
                 } else {
-                    Text("No tags found in this household yet.")
+                    Text("No tags yet")
                         .foregroundStyle(.secondary)
                 }
             } else {
@@ -614,14 +616,14 @@ struct FilterCriterionPickerSheet: View {
             trimmed.isEmpty || member.name.lowercased().contains(trimmed)
         }
         return Section {
-            if trimmed.isEmpty || "me".contains(trimmed) {
+            if trimmed.isEmpty || "current user".contains(trimmed) || "me".contains(trimmed) {
                 checkboxRow(
-                    title: "Me (dynamic)",
+                    title: "Current user",
                     token: SavedViewAssigneeToken.currentUser,
                     leadingIcon: "person.fill"
                 )
             }
-            if trimmed.isEmpty || "unassigned".contains(trimmed) {
+            if trimmed.isEmpty || "unassigned".contains(trimmed) || "not assigned".contains(trimmed) {
                 checkboxRow(
                     title: "Unassigned",
                     token: SavedViewAssigneeToken.unassigned,
@@ -695,8 +697,8 @@ struct FilterCriterionPickerSheet: View {
 
     private var pathPickerSection: some View {
         Group {
-            Section("Path Prefix") {
-                TextField("/projects/move-to-platy-gialos", text: $singleText)
+            Section("Folder") {
+                TextField("/projects/...", text: $singleText)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("criterion-path-textfield")
@@ -729,8 +731,8 @@ struct FilterCriterionPickerSheet: View {
     // MARK: - Contains text
 
     private var textPickerSection: some View {
-        Section("Match Text") {
-            TextField("Type words to match…", text: $singleText)
+        Section {
+            TextField("Text to match", text: $singleText)
                 .autocorrectionDisabled()
                 .accessibilityIdentifier("criterion-text-textfield")
         }
@@ -740,7 +742,7 @@ struct FilterCriterionPickerSheet: View {
 
     private var datePickerSection: some View {
         Group {
-            Section("Quick Presets") {
+            Section {
                 ForEach(DateFilterPreset.allCases) { preset in
                     Button {
                         useRelativeDays = false
@@ -752,7 +754,7 @@ struct FilterCriterionPickerSheet: View {
                             Spacer()
                             if !useRelativeDays && selectedDatePreset == preset {
                                 Image(systemName: "checkmark")
-                                    .foregroundStyle(Color.spitiAccent)
+                                    .foregroundStyle(.primary)
                             }
                         }
                     }
@@ -760,10 +762,10 @@ struct FilterCriterionPickerSheet: View {
                 }
             }
 
-            Section("Custom Relative Date") {
-                Toggle("Use relative days from today", isOn: $useRelativeDays)
+            Section("Custom") {
+                Toggle("Days from today", isOn: $useRelativeDays)
                 if useRelativeDays {
-                    Picker("Comparison", selection: $dateComparisonOp) {
+                    Picker("When", selection: $dateComparisonOp) {
                         Text("On or before").tag(FilterOperator.lessThanOrEqual)
                         Text("Before").tag(FilterOperator.lessThan)
                         Text("On or after").tag(FilterOperator.greaterThanOrEqual)
@@ -859,28 +861,16 @@ struct SaveViewNameSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("View Name") {
-                    TextField("e.g. Move Tasks", text: $title)
+                Section {
+                    TextField("Name", text: $title)
                         .accessibilityIdentifier("save-view-title-field")
-                    if !englishSummary.isEmpty {
-                        Text(englishSummary)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
                 }
 
-                Section("Pin To Sidebar") {
+                Section {
                     Toggle("Pin for everybody", isOn: $pinForEverybody)
                         .accessibilityIdentifier("save-view-pin-everybody")
                     Toggle("Pin for me", isOn: $pinForMe)
                         .accessibilityIdentifier("save-view-pin-me")
-                }
-
-                Section("Sidebar Indicators") {
-                    Toggle("Show item count", isOn: $showMatchingCount)
-                        .accessibilityIdentifier("save-view-show-count")
-                    Toggle("Show unread dot", isOn: $showUnreadIndicator)
-                        .accessibilityIdentifier("save-view-show-unread")
                 }
             }
             .navigationTitle("Save View")

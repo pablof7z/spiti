@@ -332,31 +332,49 @@ final class SavedViewsTests: XCTestCase {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
+        let pabloID = UUID()
         let marinaID = UUID()
         let eleniID = UUID()
         let roster = HouseholdRoster(
             currentMemberID: marinaID,
             members: [
+                HouseholdMember(id: pabloID, name: "Pablo", detail: nil, active: true, avatarData: nil),
                 HouseholdMember(id: marinaID, name: "Marina", detail: nil, active: true, avatarData: nil),
                 HouseholdMember(id: eleniID, name: "Eleni", detail: nil, active: true, avatarData: nil)
             ]
         )
 
         let tagged = FilterRule(field: .tags, op: .inList, value: .stringList(["1", "2"]))
-        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: tagged, roster: roster), "tagged #1 or #2")
+        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: tagged, roster: roster), "Tagged #1 or #2")
 
         let notTagged = FilterRule(field: .tags, op: .notInList, value: .stringList(["1", "2"]))
-        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: notTagged, roster: roster), "not tagged #1 or #2")
+        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: notTagged, roster: roster), "Not tagged #1 or #2")
+
+        let unassignedOnly = FilterRule(field: .assigned, op: .inList, value: .stringList([SavedViewAssigneeToken.unassigned]))
+        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: unassignedOnly, roster: roster), "Unassigned")
+
+        let currentUserOnly = FilterRule(field: .assigned, op: .inList, value: .stringList([SavedViewAssigneeToken.currentUser]))
+        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: currentUserOnly, roster: roster), "Assigned to current user")
+
+        let unassignedAndPeople = FilterRule(
+            field: .assigned,
+            op: .inList,
+            value: .stringList([SavedViewAssigneeToken.unassigned, pabloID.uuidString, eleniID.uuidString, marinaID.uuidString])
+        )
+        XCTAssertEqual(
+            SavedViewRuleFormatter.englishPhrase(for: unassignedAndPeople, roster: roster),
+            "Unassigned or assigned to Pablo, Eleni, or Marina"
+        )
 
         let assigned = FilterRule(field: .assigned, op: .inList, value: .stringList([marinaID.uuidString, eleniID.uuidString]))
         let combined = FilterGroup(match: .all, children: [.rule(notTagged), .rule(assigned)])
         XCTAssertEqual(
             SavedViewRuleFormatter.englishSummary(for: combined, roster: roster),
-            "not tagged #1 or #2 and assigned to Marina or Eleni"
+            "Not tagged #1 or #2 and Assigned to Marina or Eleni"
         )
 
         let textRule = FilterRule(field: .text, op: .contains, value: .string("plumber"))
-        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: textRule, roster: roster), "contains \"plumber\"")
+        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: textRule, roster: roster), "Contains \"plumber\"")
 
         // RecentSearchesStore records, dedupes, persists, and clears
         let store = try WorkspaceStore(rootDirectory: dir)

@@ -364,8 +364,10 @@ enum FilterDateValue: Codable, Equatable, Hashable, Sendable {
             return iso
         case .relativeDays(let days):
             if days == 0 { return "Today" }
-            if days > 0 { return "Today + \(days)d" }
-            return "Today - \(abs(days))d"
+            if days == 1 { return "Tomorrow" }
+            if days == -1 { return "Yesterday" }
+            if days > 0 { return "\(days) days from now" }
+            return "\(abs(days)) days ago"
         case .preset(let preset):
             return preset.label
         }
@@ -637,70 +639,93 @@ enum SavedViewRuleFormatter {
 
         switch rule.field {
         case .tags:
-            if rule.op == .isEmpty { return "untagged" }
-            if rule.op == .exists { return "has any tag" }
+            if rule.op == .isEmpty { return "Untagged" }
+            if rule.op == .exists { return "Any tag" }
             let tags = rule.value.listValue.map { "#\($0.trimmingCharacters(in: CharacterSet(charactersIn: "# ")))" }
-            guard !tags.isEmpty else { return isNegated ? "not tagged" : "tagged" }
+            guard !tags.isEmpty else { return isNegated ? "Not tagged" : "Any tag" }
             let joined = joinWithOr(tags)
-            return isNegated ? "not tagged \(joined)" : "tagged \(joined)"
+            return isNegated ? "Not tagged \(joined)" : "Tagged \(joined)"
 
         case .assigned:
-            if rule.op == .isEmpty { return "unassigned" }
-            if rule.op == .exists { return "assigned to anyone" }
-            let names = rule.value.listValue.map { displayAssigneeName($0, roster: roster) }
-            guard !names.isEmpty else { return isNegated ? "not assigned" : "assigned" }
-            let joined = joinWithOr(names)
-            return isNegated ? "not assigned to \(joined)" : "assigned to \(joined)"
+            if rule.op == .isEmpty { return "Unassigned" }
+            if rule.op == .exists { return "Assigned" }
+            let tokens = rule.value.listValue
+            let hasUnassigned = tokens.contains { $0.lowercased() == SavedViewAssigneeToken.unassigned }
+            let people = tokens
+                .filter { $0.lowercased() != SavedViewAssigneeToken.unassigned }
+                .map { displayAssigneeName($0, roster: roster) }
+            if isNegated {
+                if hasUnassigned && people.isEmpty {
+                    return "Assigned to someone"
+                }
+                if !hasUnassigned && !people.isEmpty {
+                    return "Not assigned to \(joinWithOr(people))"
+                }
+                if hasUnassigned && !people.isEmpty {
+                    return "Assigned to someone other than \(joinWithOr(people))"
+                }
+                return "Anyone"
+            }
+            if hasUnassigned && people.isEmpty {
+                return "Unassigned"
+            }
+            if !hasUnassigned && !people.isEmpty {
+                return "Assigned to \(joinWithOr(people))"
+            }
+            if hasUnassigned && !people.isEmpty {
+                return "Unassigned or assigned to \(joinWithOr(people))"
+            }
+            return "Anyone"
 
         case .type:
             let labels = rule.value.listValue.map { displayTypeName($0) }
-            guard !labels.isEmpty else { return "any type" }
+            guard !labels.isEmpty else { return "All types" }
             let joined = joinWithOr(labels)
-            return isNegated ? "not \(joined)" : "type is \(joined)"
+            return isNegated ? "Not \(joined)" : joined.prefix(1).uppercased() + joined.dropFirst()
 
         case .status:
-            let statuses = rule.value.listValue.map { $0.lowercased() }
-            if rule.op == .notEquals && statuses == ["done"] {
-                return "status is open"
+            let statuses = rule.value.listValue.map { displayStatusName($0) }
+            if rule.op == .notEquals && rule.value.listValue.map({ $0.lowercased() }) == ["done"] {
+                return "Open"
             }
-            guard !statuses.isEmpty else { return "any status" }
+            guard !statuses.isEmpty else { return "Any status" }
             let joined = joinWithOr(statuses)
-            return isNegated ? "status is not \(joined)" : "status is \(joined)"
+            return isNegated ? "Not \(joined)" : joined.prefix(1).uppercased() + joined.dropFirst()
 
         case .path:
             let paths = rule.value.listValue
-            guard !paths.isEmpty else { return "anywhere" }
+            guard !paths.isEmpty else { return "Anywhere" }
             let joined = joinWithOr(paths)
-            return isNegated ? "not in \(joined)" : "in \(joined)"
+            return isNegated ? "Not in \(joined)" : "In \(joined)"
 
         case .text:
             let query = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !query.isEmpty else { return isNegated ? "does not contain text" : "contains text" }
-            return isNegated ? "does not contain \"\(query)\"" : "contains \"\(query)\""
+            guard !query.isEmpty else { return isNegated ? "Doesn't contain text" : "Contains text" }
+            return isNegated ? "Doesn't contain \"\(query)\"" : "Contains \"\(query)\""
 
         case .due, .date, .dateRange, .createdAt, .updatedAt:
             let fieldName: String = switch rule.field {
-            case .due: "due"
-            case .date: "date"
-            case .dateRange: "date range"
-            case .createdAt: "created"
-            case .updatedAt: "updated"
-            default: rule.field.label.lowercased()
+            case .due: "Due"
+            case .date: "Date"
+            case .dateRange: "Date"
+            case .createdAt: "Created"
+            case .updatedAt: "Updated"
+            default: rule.field.label
             }
-            if rule.op == .exists { return "has \(fieldName)" }
-            if rule.op == .isEmpty { return "no \(fieldName)" }
+            if rule.op == .exists { return "Has \(fieldName.lowercased()) date" }
+            if rule.op == .isEmpty { return "No \(fieldName.lowercased()) date" }
             if case .date(let d) = rule.value {
                 switch d {
                 case .preset(let preset):
-                    return isNegated ? "\(fieldName) is not \(preset.label.lowercased())" : "\(fieldName) \(preset.label.lowercased())"
+                    return datePresetPhrase(field: rule.field, fieldName: fieldName, preset: preset, isNegated: isNegated)
                 case .relativeDays(let days):
-                    let when = days == 0 ? "today" : (days > 0 ? "today + \(days)d" : "today - \(abs(days))d")
-                    return "\(fieldName) \(rule.op.label) \(when)"
+                    let when = d.displayLabel.lowercased()
+                    return "\(fieldName) \(humanDateOperator(rule.op)) \(when)"
                 case .absolute(let iso):
-                    return "\(fieldName) \(rule.op.label) \(iso)"
+                    return "\(fieldName) \(humanDateOperator(rule.op)) \(iso)"
                 }
             }
-            return "\(fieldName) \(rule.op.label) \(rule.value.stringValue)"
+            return "\(fieldName) \(humanDateOperator(rule.op)) \(rule.value.stringValue)"
 
         case .property(let key):
             if rule.op == .exists { return "\(key) is set" }
@@ -731,14 +756,53 @@ enum SavedViewRuleFormatter {
         return parts.joined(separator: " and ")
     }
 
+    private static func datePresetPhrase(
+        field: FilterField,
+        fieldName: String,
+        preset: DateFilterPreset,
+        isNegated: Bool
+    ) -> String {
+        switch preset {
+        case .overdue:
+            return isNegated ? "Not overdue" : "Overdue"
+        case .today:
+            return isNegated ? "Not \(fieldName.lowercased()) today" : "\(fieldName) today"
+        case .next7Days:
+            return isNegated ? "Not \(fieldName.lowercased()) in next 7 days" : "\(fieldName) in next 7 days"
+        case .past7Days:
+            return isNegated ? "Not \(fieldName.lowercased()) in past 7 days" : "\(fieldName) in past 7 days"
+        case .hasDate:
+            let noun = (field == .due) ? "due date" : "date"
+            return isNegated ? "No \(noun)" : "Has a \(noun)"
+        }
+    }
+
+    private static func humanDateOperator(_ op: FilterOperator) -> String {
+        switch op {
+        case .lessThanOrEqual: return "on or before"
+        case .lessThan: return "before"
+        case .greaterThanOrEqual: return "on or after"
+        case .greaterThan: return "after"
+        case .equals: return "on"
+        case .notEquals: return "not on"
+        default: return op.label
+        }
+    }
+
     private static func joinWithOr(_ items: [String]) -> String {
-        if items.count == 1 { return items[0] }
-        return items.joined(separator: " or ")
+        switch items.count {
+        case 0: return ""
+        case 1: return items[0]
+        case 2: return "\(items[0]) or \(items[1])"
+        default:
+            let head = items.dropLast().joined(separator: ", ")
+            return "\(head), or \(items.last!)"
+        }
     }
 
     private static func displayAssigneeName(_ token: String, roster: HouseholdRoster?) -> String {
         let lower = token.lowercased()
-        if lower == SavedViewAssigneeToken.currentUser || lower == "me" { return "me" }
+        if lower == SavedViewAssigneeToken.currentUser || lower == "me" { return "current user" }
         if lower == SavedViewAssigneeToken.unassigned { return "unassigned" }
         if let uuid = UUID(uuidString: token),
            let member = roster?.members.first(where: { $0.id == uuid }) {
@@ -749,11 +813,19 @@ enum SavedViewRuleFormatter {
 
     private static func displayTypeName(_ token: String) -> String {
         switch token.lowercased() {
-        case "todo", "todos": return "todo"
-        case "note", "notes": return "note"
+        case "todo", "todos": return "todos"
+        case "note", "notes": return "notes"
         case "calendar", "event", "events": return "calendar"
-        case "contact", "contacts": return "contact"
+        case "contact", "contacts": return "contacts"
         default: return token
+        }
+    }
+
+    private static func displayStatusName(_ token: String) -> String {
+        switch token.lowercased() {
+        case "open": return "open"
+        case "done", "completed": return "completed"
+        default: return token.lowercased()
         }
     }
 }
