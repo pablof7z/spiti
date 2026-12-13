@@ -1753,15 +1753,10 @@ struct FontPickerView: View {
 
     var body: some View {
         List {
-            if !filteredBuiltIns.isEmpty {
-                Section {
-                    ForEach(filteredBuiltIns, id: \.self) { font in
-                        fontRow(font)
-                    }
-                }
-            }
-
             Section {
+                ForEach(filteredBuiltIns, id: \.self) { font in
+                    fontRow(font)
+                }
                 ForEach(installedFamilies, id: \.self) { family in
                     fontRow(.custom(family))
                 }
