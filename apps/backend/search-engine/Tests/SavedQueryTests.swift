@@ -81,6 +81,51 @@ final class SavedQueryTests: XCTestCase {
         }
     }
 
+    func testEditableWindowUsesTheSameBoundsAsTheCLIAndReopensAsOneRule() throws {
+        let calendar = Calendar.current
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 12)))
+        let texts = [
+            "overdue.md": "---\ndue: 2026-12-13\n---\n# Overdue",
+            "past.md": "---\ndue: 2026-12-02\n---\n# Past edge",
+            "before.md": "---\ndue: 2026-12-01\n---\n# Outside past window",
+            "today.md": "---\ndue: 2026-12-14\n---\n# Today",
+            "next.md": "---\ndue: 2026-12-26\n---\n# Next edge",
+            "after.md": "---\ndue: 2026-12-27\n---\n# Outside next window",
+            "missing.md": "# No due date",
+        ]
+        let read: (String) -> String = { texts[$0] ?? "" }
+        let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
+        let context = SavedViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now, calendar: calendar)
+        let cli = JSONDecoder()
+        cli.userInfo[.requireCanonicalSavedQuery] = true
+
+        let cases: [(RelativeDateWindow.Direction, Int, Set<String>)] = [
+            (.past, 12, ["past.md", "overdue.md", "today.md"]),
+            (.next, 12, ["today.md", "next.md"]),
+            (.past, Int.max, ["before.md", "past.md", "overdue.md", "today.md"]),
+            (.next, Int.max, ["today.md", "next.md", "after.md"]),
+        ]
+        for (direction, days, expected) in cases {
+            let window = RelativeDateWindow(direction: direction, days: days)
+            for op in [FilterOperator.equals, .notEquals] {
+                let rule = FilterRule(field: .due, op: op, value: .date(.window(window)))
+                let saved = SavedView(title: "Dates", filter: FilterGroup(children: [.rule(rule)]))
+                let expectedPaths = op == .equals ? expected : Set(texts.keys).subtracting(expected)
+                XCTAssertEqual(SavedViewEvaluator.evaluate(view: saved, context: context).matchingNotePaths, expectedPaths)
+                let persisted = try JSONEncoder().encode(saved)
+                let expression = try cli.decode(SavedView.self, from: persisted)
+                XCTAssertEqual(SavedViewEvaluator.evaluate(view: expression, context: context).matchingNotePaths, expectedPaths)
+
+                let reopened = try JSONDecoder().decode(SavedView.self, from: persisted)
+                guard reopened.filter.children.count == 1, case .rule(let reopenedRule) = reopened.filter.children[0] else {
+                    return XCTFail("Expected one editable date window")
+                }
+                XCTAssertEqual(reopenedRule.value, .date(.window(window)))
+                XCTAssertEqual(reopenedRule.op, op)
+            }
+        }
+    }
+
     func testOldRelativeStringsReadFromStorageAndRewriteToTuples() throws {
         let stored = Data("""
         {"id":"dates","title":"Dates","where":{"all":[["created_at",">=","today-12"],["due","<=","today+30"]]}}

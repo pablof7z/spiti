@@ -625,7 +625,19 @@ enum SavedViewEvaluator {
             return true
         }
 
+        func matchesWindow(_ window: RelativeDateWindow) -> Bool {
+            guard let offset = candidateDayOffset() else { return false }
+            let matches = window.bounds.contains(offset)
+            return op == .notEquals ? !matches : matches
+        }
+
+        func candidateDayOffset() -> Int? {
+            context.calendar.dateComponents([.day], from: today, to: candidateDay).day
+        }
+
         switch dateValue {
+        case .window(let window):
+            return matchesWindow(window)
         case .preset(let preset):
             let matched: Bool
             switch preset {
@@ -635,19 +647,13 @@ enum SavedViewEvaluator {
                 matched = candidateDay < today
             case .today:
                 matched = candidateDay == today
-            case .next7Days:
-                let cutoff = context.calendar.date(byAdding: .day, value: 7, to: today) ?? today
-                matched = candidateDay >= today && candidateDay <= cutoff
-            case .past7Days:
-                let cutoff = context.calendar.date(byAdding: .day, value: -7, to: today) ?? today
-                matched = candidateDay >= cutoff && candidateDay <= today
+            case .next7Days, .past7Days:
+                return preset.legacyWindow.map(matchesWindow) ?? false
             }
             return op == .notEquals ? !matched : matched
         case .relativeDays(let offset):
-            guard let threshold = context.calendar.date(byAdding: .day, value: offset, to: today) else {
-                return false
-            }
-            return compareDays(candidateDay, op: op, threshold: threshold)
+            guard let candidateOffset = candidateDayOffset() else { return false }
+            return compareDays(candidateOffset, op: op, threshold: offset)
         case .absolute(let iso):
             guard let parsed = NoteDocument.parseCreatedAt(iso) else { return false }
             let threshold = context.calendar.startOfDay(for: parsed)
@@ -655,7 +661,7 @@ enum SavedViewEvaluator {
         }
     }
 
-    private static func compareDays(_ lhs: Date, op: FilterOperator, threshold: Date) -> Bool {
+    private static func compareDays<Day: Comparable>(_ lhs: Day, op: FilterOperator, threshold: Day) -> Bool {
         switch op {
         case .equals: return lhs == threshold
         case .notEquals: return lhs != threshold

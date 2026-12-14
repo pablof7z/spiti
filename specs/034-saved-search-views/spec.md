@@ -141,7 +141,7 @@ As a household member creating views that filter or sort by recently created ite
   - Assignee (`Me` dynamic to current viewer, `Unassigned`, and any household member, with multi-select OR)
   - Path prefix (always matching the path itself and all descendants starting with that path)
   - Tags (include any from a set, and exclude any from a set)
-  - Dates (`due`, `date`, `date-range`, `updated_at`, and `created_at` with common presets and relative day offsets such as `TODAY - N days` / `TODAY + N days`)
+  - Dates (`due`, `date`, `date-range`, `updated_at`, and `created_at` with common presets, Past and Next windows with a user-entered positive whole number of days, and relative day offsets such as `TODAY - N days` / `TODAY + N days`)
   - Sort order and direction (e.g., due date ascending/descending, updated date, created date, name, item count)
   - View presentation (`Notes`, `Todos`, `Calendar`, `Contacts`)
 - **FR-007**: Search MUST provide an opt-in Advanced Rules editor (Tier 3), hidden behind an explicit disclosure so casual users do not encounter it by accident, allowing recursive `All` (AND) and `Any` (OR) nested condition groups across all supported filter fields.

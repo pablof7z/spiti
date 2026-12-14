@@ -635,6 +635,9 @@ struct FilterCriterionEditorView: View {
     @State private var selectedValues: Set<String>
     @State private var singleText: String
     @State private var selectedDatePreset: DateFilterPreset?
+    @State private var dateWindowDirection: RelativeDateWindow.Direction? = nil
+    @State private var dateWindowDays = "1"
+    @FocusState private var dateWindowDaysFocused: Bool
     @State private var useRelativeDays: Bool
     @State private var relativeDays: Int
     @State private var dateComparisonOp: FilterOperator
@@ -665,7 +668,18 @@ struct FilterCriterionEditorView: View {
         if case .date(let d) = resolvedRule.value {
             switch d {
             case .preset(let preset):
-                _selectedDatePreset = State(initialValue: preset)
+                _selectedDatePreset = State(initialValue: preset.legacyWindow == nil ? preset : nil)
+                if let window = preset.legacyWindow {
+                    _dateWindowDirection = State(initialValue: window.direction)
+                    _dateWindowDays = State(initialValue: window.days.formatted(.number.grouping(.never)))
+                }
+                _useRelativeDays = State(initialValue: false)
+                _relativeDays = State(initialValue: 0)
+                _dateComparisonOp = State(initialValue: .lessThanOrEqual)
+            case .window(let window):
+                _selectedDatePreset = State(initialValue: nil)
+                _dateWindowDirection = State(initialValue: window.direction)
+                _dateWindowDays = State(initialValue: window.days.formatted(.number.grouping(.never)))
                 _useRelativeDays = State(initialValue: false)
                 _relativeDays = State(initialValue: 0)
                 _dateComparisonOp = State(initialValue: .lessThanOrEqual)
@@ -683,9 +697,21 @@ struct FilterCriterionEditorView: View {
         } else {
             _selectedDatePreset = State(initialValue: nil)
             _useRelativeDays = State(initialValue: false)
-            _relativeDays = State(initialValue: -7)
+            _relativeDays = State(initialValue: 0)
             _dateComparisonOp = State(initialValue: .lessThanOrEqual)
         }
+    }
+
+    private var dateWindowIsActive: Bool {
+        dateWindowDirection != nil && !useRelativeDays
+    }
+
+    private var enteredWindowDays: Int? {
+        let text = dateWindowDays.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.allSatisfy(\.isWholeNumber),
+              let days = try? Int(text, format: .number.grouping(.never)),
+              days > 0 else { return nil }
+        return days
     }
 
     private var builtRule: FilterRule? {
@@ -714,6 +740,14 @@ struct FilterCriterionEditorView: View {
                     field: field,
                     op: dateComparisonOp,
                     value: .date(.relativeDays(relativeDays))
+                )
+            } else if let direction = dateWindowDirection {
+                guard let days = enteredWindowDays else { return nil }
+                return FilterRule(
+                    id: ruleID,
+                    field: field,
+                    op: isNegated ? .notEquals : .equals,
+                    value: .date(.window(RelativeDateWindow(direction: direction, days: days)))
                 )
             } else if let preset = selectedDatePreset {
                 return FilterRule(
@@ -772,17 +806,29 @@ struct FilterCriterionEditorView: View {
                         .accessibilityIdentifier("criterion-done-button")
                 }
             }
+            if dateWindowDaysFocused {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { dateWindowDaysFocused = false }
+                        .accessibilityIdentifier("criterion-date-window-keyboard-done")
+                }
+            }
         }
         .onChange(of: isNegated) { _, _ in syncToFilter() }
         .onChange(of: selectedValues) { _, _ in syncToFilter() }
         .onChange(of: singleText) { _, _ in syncToFilter() }
         .onChange(of: selectedDatePreset) { _, _ in syncToFilter() }
+        .onChange(of: dateWindowDirection) { _, _ in syncToFilter() }
+        .onChange(of: dateWindowDays) { _, _ in
+            if dateWindowIsActive { syncToFilter() }
+        }
         .onChange(of: useRelativeDays) { _, _ in syncToFilter() }
         .onChange(of: relativeDays) { _, _ in syncToFilter() }
         .onChange(of: dateComparisonOp) { _, _ in syncToFilter() }
     }
 
     private func syncToFilter() {
+        if dateWindowIsActive, enteredWindowDays == nil { return }
         if let updated = builtRule {
             if let idx = filter.children.firstIndex(where: {
                 if case .rule(let r) = $0 { return r.id == ruleID }
@@ -1116,27 +1162,36 @@ struct FilterCriterionEditorView: View {
     private var datePickerSection: some View {
         Group {
             Section {
-                ForEach(DateFilterPreset.allCases) { preset in
-                    Button {
+                ForEach(DateFilterPreset.allCases.filter { $0.legacyWindow == nil }) { preset in
+                    dateChoice(preset.label, selected: !useRelativeDays && selectedDatePreset == preset) {
                         useRelativeDays = false
-                        if selectedDatePreset == preset {
-                            selectedDatePreset = nil
-                        } else {
-                            selectedDatePreset = preset
-                        }
-                    } label: {
-                        HStack {
-                            Text(preset.label)
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            if !useRelativeDays && selectedDatePreset == preset {
-                                Image(systemName: "checkmark")
-                                    .foregroundStyle(Color.spitiAccent)
-                                    .fontWeight(.semibold)
-                            }
-                        }
+                        dateWindowDirection = nil
+                        selectedDatePreset = selectedDatePreset == preset ? nil : preset
                     }
-                    .buttonStyle(.plain)
+                }
+                ForEach(RelativeDateWindow.Direction.allCases) { direction in
+                    dateChoice(direction.label, selected: dateWindowIsActive && dateWindowDirection == direction) {
+                        let deselect = dateWindowIsActive && dateWindowDirection == direction
+                        useRelativeDays = false
+                        selectedDatePreset = nil
+                        dateWindowDirection = deselect ? nil : direction
+                    }
+                    .accessibilityIdentifier("criterion-date-window-\(direction.rawValue)")
+                }
+                if dateWindowIsActive {
+                    HStack {
+                        Text("Days")
+                            .accessibilityHidden(true)
+                        TextField("Days", text: $dateWindowDays)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .focused($dateWindowDaysFocused)
+                            .accessibilityIdentifier("criterion-date-window-days")
+                    }
+                }
+            } footer: {
+                if dateWindowIsActive, enteredWindowDays == nil {
+                    Text("Enter 1 or more days.")
                 }
             }
 
@@ -1159,6 +1214,25 @@ struct FilterCriterionEditorView: View {
                 }
             }
         }
+    }
+
+    private func dateChoice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                    .foregroundStyle(.primary)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(Color.spitiAccent)
+                        .fontWeight(.semibold)
+                        .accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func selection(for token: String) -> Binding<Bool> {

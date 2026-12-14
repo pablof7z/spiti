@@ -754,6 +754,78 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testSavedDateWindowAcceptsAndReopensCustomDayCounts() {
+        continueAfterFailure = false
+        let app = launchFilterReview()
+        let search = UIDevice.current.userInterfaceIdiom == .pad
+            ? app.cells["sidebar-search"]
+            : app.buttons["open-search-button"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
+        search.tap()
+        let closeKeyboard = app.buttons["close"].firstMatch
+        if closeKeyboard.waitForExistence(timeout: 2) {
+            let keyboardIntroduction = app.buttons["Continue"]
+            if keyboardIntroduction.isHittable { keyboardIntroduction.tap() }
+            closeKeyboard.tap()
+        }
+
+        let filters = app.buttons["add-filter-menu-button"]
+        XCTAssertTrue(filters.waitForExistence(timeout: 5), app.debugDescription)
+        filters.tap()
+        let due = app.descendants(matching: .any)["filter-category-due"].firstMatch
+        revealFilterRow(due, in: app)
+        due.tap()
+        let past = app.buttons["criterion-date-window-past"]
+        let next = app.buttons["criterion-date-window-next"]
+        let days = app.textFields["criterion-date-window-days"]
+        let preview = app.staticTexts["criterion-english-preview"]
+
+        func enterDays(_ value: String) {
+            revealFilterRow(days, in: app)
+            days.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.5)).tap()
+            let current = days.value as? String ?? ""
+            days.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count) + value)
+            XCTAssertEqual(days.value as? String, value, app.debugDescription)
+            capture("Entering \(value) days on the number pad", in: app)
+            let done = app.buttons["criterion-date-window-keyboard-done"].firstMatch
+            XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+            done.tap()
+        }
+
+        revealFilterRow(past, in: app)
+        past.tap()
+        enterDays("12")
+        revealFilterRow(preview, in: app, scrollingUp: true)
+        XCTAssertEqual(preview.label, "Due in the past 12 days")
+        capture("Past 12 days in the date editor", in: app)
+
+        revealFilterRow(next, in: app)
+        next.tap()
+        enterDays("23")
+        revealFilterRow(preview, in: app, scrollingUp: true)
+        XCTAssertEqual(preview.label, "Due in the next 23 days")
+        app.navigationBars["Due Date"].buttons.firstMatch.tap()
+        app.buttons["filter-builder-done"].tap()
+
+        let saveView = app.buttons["search-save-view-button"]
+        XCTAssertTrue(saveView.waitForExistence(timeout: 5), app.debugDescription)
+        saveView.tap()
+        let confirm = app.buttons["save-view-confirm-button"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), app.debugDescription)
+        confirm.tap()
+
+        let savedFilters = app.buttons["saved-view-filter-button"]
+        XCTAssertTrue(savedFilters.waitForExistence(timeout: 5), app.debugDescription)
+        savedFilters.tap()
+        let active = app.buttons["Due in the next 23 days"].firstMatch
+        XCTAssertTrue(active.waitForExistence(timeout: 5), app.debugDescription)
+        active.tap()
+        revealFilterRow(days, in: app)
+        XCTAssertEqual(days.value as? String, "23")
+        capture("Saved Next 23 days filter reopened", in: app)
+    }
+
+    @MainActor
     func testSavedViewFilterStaysOpenAfterRemovingLastOption() {
         continueAfterFailure = false
         let app = launchFilterReview()
