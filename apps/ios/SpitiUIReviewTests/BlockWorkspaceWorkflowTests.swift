@@ -3170,6 +3170,49 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testGroupPropertiesAutoHideUsedKeys() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "calendar-showcase"
+        app.launch()
+
+        func openProperties() {
+            openSettings(app)
+            for identifier in ["settings-groups-row", "settings-group-row", "group-advanced-row", "group-properties-row"] {
+                let row = app.buttons[identifier].firstMatch
+                XCTAssertTrue(scrollToFind(row, in: app), app.debugDescription)
+                row.tap()
+            }
+        }
+
+        openProperties()
+        capture("Group Properties before hiding a key", in: app)
+        let due = app.buttons["auto-hide-suggest-due"]
+        XCTAssertTrue(scrollToFind(due, in: app), app.debugDescription)
+        XCTAssertEqual(due.label, "Auto-hide due")
+        for key in ["date", "date-range", "role"] {
+            XCTAssertTrue(scrollToFind(app.buttons["auto-hide-suggest-\(key)"], in: app), key)
+        }
+        for _ in 0..<4 where !due.isHittable { app.swipeDown() }
+        XCTAssertTrue(due.isHittable)
+        due.tap()
+        let unhideDue = app.buttons["auto-hide-remove-due"]
+        XCTAssertTrue(unhideDue.waitForExistence(timeout: 5))
+        XCTAssertFalse(due.exists)
+        capture("Due in Auto-Hide", in: app)
+
+        app.terminate()
+        app.launch()
+        openProperties()
+        XCTAssertTrue(unhideDue.waitForExistence(timeout: 5))
+        XCTAssertFalse(due.exists)
+        unhideDue.tap()
+        XCTAssertTrue(scrollToFind(due, in: app))
+        XCTAssertFalse(unhideDue.exists)
+    }
+
+    @MainActor
     private func capture(_ name: String, in app: XCUIApplication) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name

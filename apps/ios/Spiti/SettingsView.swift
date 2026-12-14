@@ -1432,7 +1432,7 @@ struct GroupPropertiesSettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @State private var newKey = ""
-    @State private var errorMessage: String?
+    @State private var showSaveError = false
     @FocusState private var isAddFieldFocused: Bool
 
     private var canEdit: Bool {
@@ -1452,19 +1452,18 @@ struct GroupPropertiesSettingsView: View {
     }
 
     private var newKeyAlreadyExists: Bool {
-        let lower = trimmedNewKey.lowercased()
-        return keys.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower }
+        let id = NoteDocument.normalizedKey(trimmedNewKey)
+        return keys.contains { NoteDocument.normalizedKey($0) == id }
     }
 
     private var canAddTypedKey: Bool {
         canEdit && !trimmedNewKey.isEmpty && !newKeyTooLong && !newKeyAlreadyExists
     }
 
-    private var suggestedWorkspaceKeys: [String] {
-        let hidden = Set(keys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
-        return store.index.allPropertyKeys.filter { key in
-            let normalized = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return !normalized.isEmpty && !hidden.contains(normalized)
+    private var visiblePropertyKeys: [String] {
+        let hidden = Set(keys.map(NoteDocument.normalizedKey))
+        return store.index.summaryPropertyKeys.filter { key in
+            !hidden.contains(NoteDocument.normalizedKey(key))
         }
     }
 
@@ -1510,7 +1509,6 @@ struct GroupPropertiesSettingsView: View {
                             .submitLabel(.done)
                             .focused($isAddFieldFocused)
                             .onSubmit(addTypedKey)
-                            .onChange(of: newKey) { _, _ in errorMessage = nil }
                             .accessibilityIdentifier("auto-hide-add-field")
                         Button(action: addTypedKey) {
                             Image(systemName: "plus.circle.fill")
@@ -1532,21 +1530,22 @@ struct GroupPropertiesSettingsView: View {
                     Text("“\(trimmedNewKey)” is already auto-hidden.")
                         .font(.footnote)
                         .foregroundStyle(HighContrastTint.secondaryText)
-                } else if let errorMessage {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(HighContrastTint.secondaryText)
                 }
             }
 
-            if canEdit && !suggestedWorkspaceKeys.isEmpty {
-                Section("In This Workspace") {
-                    ForEach(suggestedWorkspaceKeys, id: \.self) { suggestion in
+            Section("Used in This Group") {
+                let propertyKeys = visiblePropertyKeys
+                if propertyKeys.isEmpty {
+                    Text("No other keys found")
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                }
+                ForEach(propertyKeys, id: \.self) { key in
+                    if canEdit {
                         Button {
-                            addKey(suggestion)
+                            addKey(key)
                         } label: {
                             HStack(spacing: 12) {
-                                Text(suggestion)
+                                Text(key)
                                     .foregroundStyle(.primary)
                                 Spacer(minLength: 8)
                                 Image(systemName: "plus.circle.fill")
@@ -1556,8 +1555,10 @@ struct GroupPropertiesSettingsView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Auto-hide \(suggestion)")
-                        .accessibilityIdentifier("auto-hide-suggest-\(suggestion)")
+                        .accessibilityLabel("Auto-hide \(key)")
+                        .accessibilityIdentifier("auto-hide-suggest-\(key)")
+                    } else {
+                        Text(key)
                     }
                 }
             }
@@ -1565,40 +1566,46 @@ struct GroupPropertiesSettingsView: View {
         .formStyle(.grouped)
         .navigationTitle("Properties")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("Couldn’t save auto-hide properties", isPresented: $showSaveError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Try again.")
+        }
     }
 
     private func addTypedKey() {
         guard canAddTypedKey else { return }
-        addKey(trimmedNewKey)
-        newKey = ""
+        if addKey(trimmedNewKey) {
+            newKey = ""
+        }
     }
 
-    private func addKey(_ raw: String) {
+    @discardableResult
+    private func addKey(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let lower = trimmed.lowercased()
-        guard !keys.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower }) else {
-            return
+        let id = NoteDocument.normalizedKey(trimmed)
+        guard !id.isEmpty, !keys.contains(where: { NoteDocument.normalizedKey($0) == id }) else {
+            return false
         }
-        var updated = keys
-        updated.append(trimmed)
-        saveKeys(updated)
+        return saveKeys(keys + [trimmed])
     }
 
     private func removeKey(_ key: String) {
-        let lower = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let updated = keys.filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != lower }
+        let id = NoteDocument.normalizedKey(key)
+        let updated = keys.filter { NoteDocument.normalizedKey($0) != id }
         saveKeys(updated)
     }
 
-    private func saveKeys(_ updated: [String]) {
+    @discardableResult
+    private func saveKeys(_ updated: [String]) -> Bool {
         do {
             try sync.setAutoHideProperties(updated)
-            errorMessage = nil
             UISelectionFeedbackGenerator().selectionChanged()
+            return true
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            errorMessage = "Couldn’t save auto-hide properties. Try again."
+            showSaveError = true
+            return false
         }
     }
 }
