@@ -23,7 +23,10 @@ find "$runs" -mindepth 1 -maxdepth 1 -type d -name '20??-??-??T*' -mtime +7 -exe
 run_dir=$(mktemp -d "$runs/$(date -u +%Y-%m-%dT%H%M%SZ).XXXXXX")
 echo "Spiti+ idle rendering results: $run_dir"
 exec >"$run_dir/run.log" 2>&1
-trap 'rm -rf "$run_dir/results/derived"' EXIT
+# The review builds notes-peer inside its own clone; its Cargo target is a 9-10 GiB
+cache that no later run reuses, so drop it with the derived data (each run is
+# otherwise kept for seven days).
+trap 'rm -rf "$run_dir/results/derived" "$run_dir/review-checkout/target"' EXIT
 
 cd "$checkout"
 revision=$(git rev-parse HEAD)
