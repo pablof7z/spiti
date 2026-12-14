@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
@@ -427,6 +428,25 @@ impl GroupMobile {
         group::revoke_device_peers(store, self.endpoint_id(), target_device_id, target_endpoint)
     }
 
+    pub fn local_route(&self, store: &CheckpointStore) -> Result<Option<(EndpointId, SocketAddr)>> {
+        let local_fixture =
+            store.setting(LOCAL_FIXTURE)?.is_some() || store.setting(LOCAL_ROUTE)?.is_some();
+        if !local_fixture {
+            return Ok(None);
+        }
+        if let Ok(active) = self.active.try_lock()
+            && let Some(endpoint) = active.peer.as_ref().map(|active| &active.endpoint)
+            && let Some(addr) = endpoint
+                .addr()
+                .ip_addrs()
+                .find(|address| address.ip().is_loopback())
+                .copied()
+        {
+            return Ok(Some((self.endpoint_id(), addr)));
+        }
+        read_local_route(store)
+    }
+
     pub fn enroll_paired(
         &self,
         store: &mut CheckpointStore,
@@ -452,6 +472,9 @@ impl GroupMobile {
         store.set_setting(ENDPOINT_KEY, &secret_key_bytes)?;
         if local_fixture {
             store.set_setting(LOCAL_FIXTURE, b"1")?;
+            if let Some(route) = crate::pairing::take_paired_local_route(&key.public()) {
+                store.set_setting(LOCAL_ROUTE, &serde_json::to_vec(&route)?)?;
+            }
         }
         store.save(PEOPLE_ROOM, &checkpoint)?;
         *self.key.write().expect("endpoint key lock") = key.clone();
@@ -1082,6 +1105,99 @@ fn is_approval_required(error: &anyhow::Error) -> bool {
         .is_some_and(|denial| denial.0 == JoinErrorCode::AuthFailed)
 }
 
+pub(crate) fn read_local_route(
+    storage: &CheckpointStore,
+) -> Result<Option<(EndpointId, SocketAddr)>> {
+    storage
+        .setting(LOCAL_ROUTE)?
+        .map(|bytes| serde_json::from_slice::<(EndpointId, SocketAddr)>(&bytes))
+        .transpose()
+        .map_err(Into::into)
+}
+
+fn read_secret_key(storage: &CheckpointStore) -> Result<Option<SecretKey>> {
+    let Some(bytes) = storage.setting(ENDPOINT_KEY)? else {
+        return Ok(None);
+    };
+    let arr: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid endpoint key"))?;
+    Ok(Some(SecretKey::from_bytes(&arr)))
+}
+
+const PEOPLE_PROPAGATION_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Best-effort propagation of `PEOPLE_ROOM` from an inactive group store on disk to its
+/// reachable peers so newly paired or revoked devices take effect without switching groups.
+pub(crate) async fn propagate_people_room(state_path: &Path) -> Result<()> {
+    let store = CheckpointStore::open(state_path)?;
+    let Some(key) = read_secret_key(&store)? else {
+        return Ok(());
+    };
+    let (group, peer_network, addresses) = match routes(&store, key.public()) {
+        Ok(value) => value,
+        Err(_) => return Ok(()),
+    };
+    if addresses.is_empty() {
+        return Ok(());
+    }
+    let store = Arc::new(Mutex::new(store));
+    let endpoint = peer_network.bind(key, 0).await?;
+    let group_id = group.id;
+    let _ = timeout(PEOPLE_PROPAGATION_TIMEOUT, async {
+        let mut rounds = addresses
+            .into_iter()
+            .map(|address| {
+                let endpoint = endpoint.clone();
+                let store = store.clone();
+                async move {
+                    let conn = dial(&endpoint, address).await?;
+                    let remote = conn.remote_id();
+                    let mut rooms = SharedRooms {
+                        store: &store,
+                        group_id,
+                        joining: None,
+                        remote_peer: Some(remote),
+                        sync: None,
+                    };
+                    exchange(&conn, PEOPLE_ROOM, group_id.as_bytes(), false, &mut rooms).await
+                }
+            })
+            .collect::<FuturesUnordered<_>>();
+        while rounds.next().await.is_some() {}
+    })
+    .await;
+    let _ = timeout(Duration::from_secs(2), endpoint.close()).await;
+    Ok(())
+}
+
+/// Runs `propagate_people_room` on the active Tokio runtime when called from async context
+/// (avoiding blocking a `current_thread` runtime), or on a short-lived local runtime when
+/// invoked synchronously from FFI / non-async callers.
+pub(crate) fn spawn_or_run_people_propagation(state_path: PathBuf) {
+    let has_routes = CheckpointStore::open(&state_path)
+        .ok()
+        .and_then(|store| {
+            let key = read_secret_key(&store).ok()??;
+            let (_, _, addresses) = routes(&store, key.public()).ok()?;
+            Some(!addresses.is_empty())
+        })
+        .unwrap_or(false);
+    if !has_routes {
+        return;
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            let _ = propagate_people_room(&state_path).await;
+        });
+    } else if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        let _ = rt.block_on(propagate_people_room(&state_path));
+    }
+}
+
 fn routes(
     storage: &CheckpointStore,
     own: EndpointId,
@@ -1090,10 +1206,7 @@ fn routes(
     if !people.is_active_peer(&own) {
         return Err(RoomDeclined(JoinErrorCode::AuthFailed).into());
     }
-    let local = storage
-        .setting(LOCAL_ROUTE)?
-        .map(|bytes| serde_json::from_slice::<(EndpointId, SocketAddr)>(&bytes))
-        .transpose()?;
+    let local = read_local_route(storage)?;
     let local_fixture = storage.setting(LOCAL_FIXTURE)?.is_some() || local.is_some();
     let addresses = people
         .peers
@@ -1445,6 +1558,9 @@ impl RoomStore for SharedRooms<'_> {
         let mut current = store.load(room)?;
         let version = current.document.oplog_vv();
         let coverage = current.confirmed_coverage.clone();
+        let before_people = (room == PEOPLE_ROOM && !current.document.oplog_vv().is_empty())
+            .then(|| People::load(&current.document))
+            .transpose()?;
         let before_catalog = (room == CATALOG_ROOM)
             .then(|| Catalog::load(&current.document))
             .transpose()?;
@@ -1474,6 +1590,9 @@ impl RoomStore for SharedRooms<'_> {
         }
         if room == PEOPLE_ROOM {
             let people = People::load(&current.document)?;
+            if let Some(before) = before_people {
+                before.validate_successor(&people)?;
+            }
             ensure!(
                 people.group.id == self.group_id,
                 "membership belongs to another group"

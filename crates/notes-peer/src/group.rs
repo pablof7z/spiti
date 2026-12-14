@@ -389,16 +389,16 @@ pub fn set_member_hidden(
     Ok(())
 }
 
-/// Issues a new device credential (`GroupPeer`) bound to the issuer's existing `GroupPerson`
-/// in this group, returning the group metadata, new secret key, full `PEOPLE_ROOM` Loro snapshot,
-/// and active peer contacts so a paired device can bootstrap immediately.
-pub fn issue_peer_for_person(
-    store: &mut CheckpointStore,
+/// Prepares a new device credential (`GroupPeer`) bound to the issuer's existing `GroupPerson`
+/// in this group without persisting it to `store` yet, returning the group metadata, new secret
+/// key, and full `PEOPLE_ROOM` Loro snapshot so a caller can transfer the bundle before committing.
+pub(crate) fn prepare_peer_for_person(
+    store: &CheckpointStore,
     issuer: EndpointId,
     device_id: Uuid,
     device_name: &str,
     device_class: Option<&str>,
-) -> Result<(Group, SecretKey, Vec<u8>, Vec<EndpointId>)> {
+) -> Result<(Group, SecretKey, Vec<u8>)> {
     let trimmed_name = label(device_name)?.to_owned();
     let trimmed_class = device_class
         .map(str::trim)
@@ -437,19 +437,54 @@ pub fn issue_peer_for_person(
             device_class: trimmed_class,
         },
     )?;
-    store.save(PEOPLE_ROOM, &checkpoint)?;
     let snapshot = checkpoint.document.export(loro::ExportMode::Snapshot)?;
+    Ok((roster.group, key, snapshot))
+}
+
+/// Persists a prepared `PEOPLE_ROOM` snapshot by merging it into the current store checkpoint
+/// so concurrent membership updates are preserved.
+pub(crate) fn commit_people_snapshot(
+    store: &mut CheckpointStore,
+    people_snapshot: &[u8],
+) -> Result<()> {
+    ensure!(
+        store.contains(PEOPLE_ROOM)?,
+        "this device is not linked to a group"
+    );
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let before = People::load(&checkpoint.document)?;
+    checkpoint.document.import(people_snapshot)?;
+    let after = People::load(&checkpoint.document)?;
+    before.validate_successor(&after)?;
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(())
+}
+
+/// Issues a new device credential (`GroupPeer`) bound to the issuer's existing `GroupPerson`
+/// in this group, returning the group metadata, new secret key, full `PEOPLE_ROOM` Loro snapshot,
+/// and active peer contacts so a paired device can bootstrap immediately.
+pub fn issue_peer_for_person(
+    store: &mut CheckpointStore,
+    issuer: EndpointId,
+    device_id: Uuid,
+    device_name: &str,
+    device_class: Option<&str>,
+) -> Result<(Group, SecretKey, Vec<u8>, Vec<EndpointId>)> {
+    let (group, key, snapshot) =
+        prepare_peer_for_person(store, issuer, device_id, device_name, device_class)?;
+    commit_people_snapshot(store, &snapshot)?;
+    let roster = People::load(&store.load(PEOPLE_ROOM)?.document)?;
     let contacts: Vec<EndpointId> = std::iter::once(issuer)
         .chain(
             roster
                 .peers
                 .keys()
                 .copied()
-                .filter(|ep| *ep != issuer && roster.is_active_peer(ep)),
+                .filter(|ep| *ep != issuer && *ep != key.public() && roster.is_active_peer(ep)),
         )
         .take(8)
         .collect();
-    Ok((roster.group, key, snapshot, contacts))
+    Ok((group, key, snapshot, contacts))
 }
 
 /// Stamps persistent per-install device metadata onto this device's `GroupPeer` entry.
@@ -797,11 +832,29 @@ impl People {
             .is_some_and(|id| self.revoked_people.contains(&id))
     }
 
+    /// Reject updates that change group identity or erase a monotonic revocation tombstone.
+    pub fn validate_successor(&self, candidate: &Self) -> Result<()> {
+        ensure!(
+            self.group.id == candidate.group.id,
+            "membership changed group identity"
+        );
+        ensure!(
+            self.revoked_people.is_subset(&candidate.revoked_people),
+            "people file removed a revoked person tombstone"
+        );
+        ensure!(
+            self.revoked_peers.is_subset(&candidate.revoked_peers),
+            "people file removed a revoked peer tombstone"
+        );
+        Ok(())
+    }
+
     pub fn file(&self) -> PeopleFile {
         PeopleFile {
             people: self
                 .people
                 .values()
+                .filter(|person| self.is_active_person(&person.id))
                 .map(|person| PersonFile {
                     id: person.id,
                     name: person.name.clone(),
@@ -809,7 +862,12 @@ impl People {
                     hidden: self.hidden_people.contains(&person.id),
                 })
                 .collect(),
-            peers: self.peers.values().cloned().collect(),
+            peers: self
+                .peers
+                .values()
+                .filter(|peer| self.is_active_peer(&peer.endpoint))
+                .cloned()
+                .collect(),
             auto_hide_properties: self.auto_hide_properties.clone(),
         }
     }
@@ -856,11 +914,25 @@ impl People {
         let next = Self::from_file(self.group.clone(), file)?;
         for (id, person) in &next.people {
             if previous.people.get(id) != Some(person) {
+                ensure!(
+                    !self.revoked_people.contains(id),
+                    "cannot modify or re-add a revoked person"
+                );
                 Self::put_person(document, person)?;
             }
         }
         for (endpoint, peer) in &next.peers {
             if previous.peers.get(endpoint) != Some(peer) {
+                ensure!(
+                    !self.revoked_peers.contains(endpoint),
+                    "cannot modify or re-add a revoked peer"
+                );
+                ensure!(
+                    !peer
+                        .person
+                        .is_some_and(|id| self.revoked_people.contains(&id)),
+                    "cannot bind a peer to a revoked person"
+                );
                 Self::put_peer(document, peer)?;
             }
         }
@@ -869,21 +941,27 @@ impl People {
             .keys()
             .filter(|key| !next.peers.contains_key(*key))
         {
-            document.get_map(PEERS).delete(&endpoint.to_string())?;
+            document
+                .get_map(REVOKED_PEERS)
+                .insert(&endpoint.to_string(), LoroValue::from(true))?;
         }
         for id in previous
             .people
             .keys()
             .filter(|key| !next.people.contains_key(*key))
         {
-            document.get_map(PEOPLE).delete(&id.to_string())?;
-            document.get_map(AVATARS).delete(&id.to_string())?;
-            document.get_map(HIDDEN_PEOPLE).delete(&id.to_string())?;
+            document
+                .get_map(REVOKED_PEOPLE)
+                .insert(&id.to_string(), LoroValue::from(true))?;
         }
         for id in next.people.keys() {
             let was_hidden = previous.hidden_people.contains(id);
             let is_hidden = next.hidden_people.contains(id);
             if was_hidden != is_hidden {
+                ensure!(
+                    !self.revoked_people.contains(id),
+                    "cannot update visibility of a revoked person"
+                );
                 document
                     .get_map(HIDDEN_PEOPLE)
                     .insert(&id.to_string(), LoroValue::from(is_hidden))?;
@@ -897,7 +975,8 @@ impl People {
                 &next.auto_hide_properties,
             )?;
         }
-        Self::load(document)?;
+        let updated = Self::load(document)?;
+        self.validate_successor(&updated)?;
         document.commit();
         Ok(())
     }

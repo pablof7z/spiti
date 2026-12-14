@@ -1212,31 +1212,45 @@ impl LocalNotes {
         }
         Ok(())
     }
-    pub(crate) fn issue_paired_bundle(
+    pub(crate) fn prepare_paired_bundle(
         &self,
         device_id: Uuid,
         device_name: &str,
         device_class: Option<&str>,
         existing: &std::collections::BTreeSet<Uuid>,
+        local_fixture: bool,
         is_active: bool,
     ) -> Result<Option<(Option<Uuid>, Option<crate::pairing::PairedGroupBundle>)>> {
-        let mut store = self
+        let store = self
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("store unavailable"))?;
-        let result = crate::pairing::issue_paired_bundle_in_store(
-            &mut store,
+        let local_route = if local_fixture {
+            self.peer.local_route(&store)?
+        } else {
+            None
+        };
+        crate::pairing::prepare_paired_bundle_in_store(
+            &store,
             self.peer.endpoint_id(),
             device_id,
             device_name,
             device_class,
             existing,
+            local_route,
             is_active,
-        )?;
-        if result.as_ref().is_some_and(|(_, bundle)| bundle.is_some()) {
-            self.peer.nudge_sync();
-        }
-        Ok(result)
+        )
+    }
+
+    pub(crate) fn commit_paired_people_snapshot(&self, people_snapshot: &[u8]) -> Result<()> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("store unavailable"))?;
+        group::commit_people_snapshot(&mut store, people_snapshot)?;
+        drop(store);
+        self.peer.nudge_sync();
+        Ok(())
     }
 }
 
@@ -1305,8 +1319,13 @@ pub fn remove_device_at_state_path(
     let Some(own) = endpoint_id_from_store(&store).map_err(|_| WorkspaceError::Read)? else {
         return Ok(false);
     };
-    group::revoke_device_peers(&mut store, own, parsed_id, parsed_ep)
-        .map_err(|_| WorkspaceError::Save)
+    let removed = group::revoke_device_peers(&mut store, own, parsed_id, parsed_ep)
+        .map_err(|_| WorkspaceError::Save)?;
+    if removed {
+        drop(store);
+        crate::group_mobile::spawn_or_run_people_propagation(Path::new(&state_path).to_path_buf());
+    }
+    Ok(removed)
 }
 
 fn unix_timestamp_ms() -> i64 {

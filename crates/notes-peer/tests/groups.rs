@@ -391,3 +391,127 @@ fn set_member_hidden_merges_cleanly_with_concurrent_renames_and_household_json()
     assert!(group::set_member_hidden(&mut founder_store, founder, daemon_person_id, true).is_err());
     Ok(())
 }
+
+#[test]
+fn apply_file_changes_revokes_via_tombstones_preserving_history_and_rejects_resurrection()
+-> Result<()> {
+    let fixture = tempdir()?;
+    let mut store = CheckpointStore::open(&fixture.path().join("group.sqlite"))?;
+    let founder = SecretKey::generate().public();
+    group::create(&mut store, "Home", founder, "Alex")?;
+    let invite = group::issue(&mut store, founder, Some("Casey"))?;
+    let casey_endpoint = invite.secret().public();
+
+    // Record Casey's Loro peer_id so we can verify historical attribution survives revocation.
+    let casey_loro_peer_id = 424242u64;
+    let cp = store.load(PEOPLE_ROOM)?;
+    let before = People::load(&cp.document)?;
+    let casey_person_id = before.peers[&casey_endpoint].person.unwrap();
+    let mut casey_peer = before.peers[&casey_endpoint].clone();
+    casey_peer.loro_peer_id = Some(casey_loro_peer_id);
+    People::put_peer(&cp.document, &casey_peer)?;
+    store.save(PEOPLE_ROOM, &cp)?;
+
+    // Remove Casey and Casey's peer via PeopleFile / apply_file_changes.
+    let cp = store.load(PEOPLE_ROOM)?;
+    let current = People::load(&cp.document)?;
+    let base_file = current.file();
+    let mut edited_file = base_file.clone();
+    edited_file.peers.retain(|p| p.endpoint != casey_endpoint);
+    edited_file.people.retain(|p| p.id != casey_person_id);
+    current.apply_file_changes(&cp.document, base_file.clone(), edited_file.clone())?;
+    store.save(PEOPLE_ROOM, &cp)?;
+
+    let after = People::load(&store.load(PEOPLE_ROOM)?.document)?;
+    // Tombstoned, NOT hard-deleted:
+    assert!(after.people.contains_key(&casey_person_id));
+    assert!(after.peers.contains_key(&casey_endpoint));
+    assert!(after.revoked_people.contains(&casey_person_id));
+    assert!(after.revoked_peers.contains(&casey_endpoint));
+    assert!(!after.is_active_person(&casey_person_id));
+    assert!(!after.is_active_peer(&casey_endpoint));
+    // Historical attribution stays intact:
+    assert!(matches!(
+        after.author_for_peer_id(casey_loro_peer_id),
+        Some(notes_peer::group::PeerAuthor::Person(p)) if p.id == casey_person_id
+    ));
+    // Projected PeopleFile omits revoked people and peers:
+    let projected = after.file();
+    assert!(!projected.people.iter().any(|p| p.id == casey_person_id));
+    assert!(!projected.peers.iter().any(|p| p.endpoint == casey_endpoint));
+
+    // Attempting to resurrect Casey via apply_file_changes must fail:
+    let cp = store.load(PEOPLE_ROOM)?;
+    assert!(
+        after
+            .apply_file_changes(&cp.document, projected, base_file)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn people_validate_successor_rejects_erased_revocation_tombstones_on_remote_import()
+-> Result<()> {
+    let fixture = tempdir()?;
+    let founder_path = fixture.path().join("founder.sqlite");
+    let peer_path = fixture.path().join("peer.sqlite");
+    let founder = notes_peer::LocalNotes::open(founder_path.to_string_lossy().into_owned())?;
+    let peer = notes_peer::LocalNotes::open(peer_path.to_string_lossy().into_owned())?;
+
+    founder.create_group("Home".into(), "Alex".into(), true)?;
+    founder.start_sync().await?;
+
+    let peer_invite = founder.issue_invite("Bob".into())?;
+    peer.enroll(peer_invite, true).await?;
+    peer.synchronize().await?;
+
+    // Add Casey and a second device for Alex, then revoke both.
+    let casey_invite = founder.issue_invite("Casey".into())?;
+    let casey_ep = GroupInvite::decode(&casey_invite)?.secret().public();
+    let roster_before = founder.roster()?.unwrap();
+    let casey_id = roster_before
+        .members
+        .iter()
+        .find(|m| m.name == "Casey")
+        .unwrap()
+        .id
+        .clone();
+    founder.remove_member(casey_id.clone())?;
+
+    // Sync revocation to Bob.
+    peer.synchronize().await?;
+    let founder_store = CheckpointStore::open(&founder_path)?;
+    let before_people = People::load(&founder_store.load(PEOPLE_ROOM)?.document)?;
+    let casey_uuid = uuid::Uuid::parse_str(&casey_id)?;
+    assert!(before_people.revoked_people.contains(&casey_uuid));
+    assert!(!before_people.is_active_peer(&casey_ep));
+
+    // Direct unit check on People::validate_successor:
+    let tampered_doc = founder_store.load(PEOPLE_ROOM)?.document;
+    tampered_doc.get_map("revoked_people").delete(&casey_id)?;
+    tampered_doc.commit();
+    let tampered_people = People::load(&tampered_doc)?;
+    assert!(before_people.validate_successor(&tampered_people).is_err());
+
+    // Malicious remote peer deletes the REVOKED_PEOPLE tombstone in its local store and tries to sync.
+    {
+        let mut peer_store = CheckpointStore::open(&peer_path)?;
+        let cp = peer_store.load(PEOPLE_ROOM)?;
+        cp.document.get_map("revoked_people").delete(&casey_id)?;
+        cp.document.commit();
+        peer_store.save(PEOPLE_ROOM, &cp)?;
+    }
+
+    // Founder must reject Bob's non-monotonic PEOPLE_ROOM update during sync!
+    assert!(peer.synchronize().await.is_err());
+
+    // Founder's tombstone must still be intact.
+    let after_people = People::load(&founder_store.load(PEOPLE_ROOM)?.document)?;
+    assert!(after_people.revoked_people.contains(&casey_uuid));
+    assert!(!after_people.is_active_person(&casey_uuid));
+
+    founder.pause().await;
+    peer.pause().await;
+    Ok(())
+}

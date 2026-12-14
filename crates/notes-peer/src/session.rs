@@ -291,6 +291,11 @@ fn import_batch(
     document: &loro::LoroDoc,
     updates: &[Vec<u8>],
 ) -> Result<loro::ImportStatus> {
+    let before_people = if room == crate::group::PEOPLE_ROOM && !document.oplog_vv().is_empty() {
+        Some(crate::group::People::load(document)?)
+    } else {
+        None
+    };
     let before_catalog = if room == CATALOG_ROOM {
         Some(Catalog::load(document)?)
     } else {
@@ -307,6 +312,9 @@ fn import_batch(
         None
     };
     let imported = document.import_batch(updates)?;
+    if let Some(before) = before_people {
+        before.validate_successor(&crate::group::People::load(document)?)?;
+    }
     if let Some(before) = before_catalog {
         before.validate_successor(&Catalog::load(document)?)?;
     }

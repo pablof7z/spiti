@@ -1,17 +1,17 @@
 //! Direct ephemeral Iroh device-to-device pairing across all joined groups.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     net::SocketAddr,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, stream::FuturesUnordered};
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::watch, time::timeout};
@@ -83,7 +83,8 @@ pub struct PairedGroupBundle {
     pub group_name: String,
     pub secret_key: [u8; 32],
     pub people_snapshot: Vec<u8>,
-    pub contacts: Vec<EndpointId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_route: Option<(EndpointId, SocketAddr)>,
     pub is_active: bool,
 }
 
@@ -133,13 +134,36 @@ fn network(local_fixture: bool) -> PeerNetwork {
     }
 }
 
-fn build_bundle_from_store(
-    store: &mut CheckpointStore,
+static PAIRED_LOCAL_ROUTES: OnceLock<Mutex<HashMap<EndpointId, (EndpointId, SocketAddr)>>> =
+    OnceLock::new();
+
+fn stash_paired_local_route(paired_endpoint: EndpointId, route: (EndpointId, SocketAddr)) {
+    if let Ok(mut map) = PAIRED_LOCAL_ROUTES.get_or_init(Default::default).lock() {
+        if map.len() >= 64 {
+            map.clear();
+        }
+        map.insert(paired_endpoint, route);
+    }
+}
+
+pub(crate) fn take_paired_local_route(
+    paired_endpoint: &EndpointId,
+) -> Option<(EndpointId, SocketAddr)> {
+    PAIRED_LOCAL_ROUTES
+        .get_or_init(Default::default)
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(paired_endpoint))
+}
+
+fn prepare_bundle_from_store(
+    store: &CheckpointStore,
     issuer: EndpointId,
     device_id: Uuid,
     device_name: &str,
     device_class: Option<&str>,
     existing: &BTreeSet<Uuid>,
+    local_route: Option<(EndpointId, SocketAddr)>,
     is_active: bool,
 ) -> Result<Option<(Option<Uuid>, Option<PairedGroupBundle>)>> {
     if !store.contains(PEOPLE_ROOM)? {
@@ -152,8 +176,8 @@ fn build_bundle_from_store(
     if existing.contains(&roster.group.id) {
         return Ok(Some((Some(roster.group.id), None)));
     }
-    let (group, key, people_snapshot, contacts) =
-        group::issue_peer_for_person(store, issuer, device_id, device_name, device_class)?;
+    let (group, key, people_snapshot) =
+        group::prepare_peer_for_person(store, issuer, device_id, device_name, device_class)?;
     Ok(Some((
         None,
         Some(PairedGroupBundle {
@@ -161,7 +185,7 @@ fn build_bundle_from_store(
             group_name: group.name,
             secret_key: key.to_bytes(),
             people_snapshot,
-            contacts,
+            local_route,
             is_active,
         }),
     )))
@@ -187,6 +211,12 @@ pub struct DevicePairingHost {
     inactive_state_paths: Vec<String>,
     display_name: String,
     avatar: Option<Vec<u8>>,
+    local_fixture: bool,
+}
+
+enum PairingAttemptError {
+    Client,
+    Host(WorkspaceError),
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -235,6 +265,7 @@ impl DevicePairingHost {
             inactive_state_paths,
             display_name,
             avatar,
+            local_fixture,
         }))
     }
 
@@ -304,10 +335,14 @@ impl DevicePairingHost {
             };
             match handle_result {
                 Ok(device_name) => break Ok(device_name),
-                Err(_) => {
-                    // Reject unauthenticated/malformed attempts and keep waiting until
-                    // a valid device pairs or the user cancels.
+                Err(PairingAttemptError::Client) => {
+                    // Reject unauthenticated/malformed/dropped client attempts and keep waiting
+                    // until a valid device pairs or the user cancels.
                     continue;
+                }
+                Err(PairingAttemptError::Host(err)) => {
+                    // Surface local storage or inactive-group errors instead of swallowing them.
+                    break Err(err);
                 }
             }
         };
@@ -317,8 +352,14 @@ impl DevicePairingHost {
 }
 
 impl DevicePairingHost {
-    async fn handle_connection(&self, conn: iroh::endpoint::Connection) -> Result<String> {
-        let (send, recv) = timeout(PAIRING_IO_TIMEOUT, conn.accept_bi()).await??;
+    async fn handle_connection(
+        &self,
+        conn: iroh::endpoint::Connection,
+    ) -> std::result::Result<String, PairingAttemptError> {
+        let (send, recv) = timeout(PAIRING_IO_TIMEOUT, conn.accept_bi())
+            .await
+            .map_err(|_| PairingAttemptError::Client)?
+            .map_err(|_| PairingAttemptError::Client)?;
         let codec = LengthDelimitedCodec::builder()
             .max_frame_length(MAX_PAIRING_FRAME)
             .new_codec();
@@ -326,32 +367,39 @@ impl DevicePairingHost {
         let mut writer = FramedWrite::new(send, codec);
 
         let raw = timeout(PAIRING_IO_TIMEOUT, reader.next())
-            .await?
-            .context("pairing client closed stream before request")??;
-        let req: PairRequest = serde_json::from_slice(&raw)?;
-        ensure!(
-            req.version == PAIRING_PROTOCOL_VERSION,
-            "unsupported pairing version"
-        );
-        ensure!(
-            constant_time_eq(&req.token, &self.secret_token),
-            "invalid pairing token"
-        );
-        let clean_name = group::label(&req.device_name)?.to_owned();
+            .await
+            .map_err(|_| PairingAttemptError::Client)?
+            .ok_or(PairingAttemptError::Client)?
+            .map_err(|_| PairingAttemptError::Client)?;
+        let req: PairRequest =
+            serde_json::from_slice(&raw).map_err(|_| PairingAttemptError::Client)?;
+        if req.version != PAIRING_PROTOCOL_VERSION {
+            return Err(PairingAttemptError::Client);
+        }
+        if !constant_time_eq(&req.token, &self.secret_token) {
+            return Err(PairingAttemptError::Client);
+        }
+        let clean_name = group::label(&req.device_name)
+            .map_err(|_| PairingAttemptError::Client)?
+            .to_owned();
         let existing: BTreeSet<Uuid> = req.existing_group_ids.into_iter().collect();
 
         let mut groups = Vec::new();
         let mut skipped = Vec::new();
         let mut seen_groups = BTreeSet::new();
+        let mut active_snapshot_to_commit: Option<Vec<u8>> = None;
 
         if let Some(active) = &self.active_group
-            && let Some((skipped_id, bundle)) = active.issue_paired_bundle(
-                req.device_id,
-                &clean_name,
-                req.device_class.as_deref(),
-                &existing,
-                true,
-            )?
+            && let Some((skipped_id, bundle)) = active
+                .prepare_paired_bundle(
+                    req.device_id,
+                    &clean_name,
+                    req.device_class.as_deref(),
+                    &existing,
+                    self.local_fixture,
+                    true,
+                )
+                .map_err(|_| PairingAttemptError::Host(WorkspaceError::Save))?
         {
             if let Some(id) = skipped_id {
                 seen_groups.insert(id);
@@ -359,6 +407,7 @@ impl DevicePairingHost {
             }
             if let Some(bundle) = bundle {
                 seen_groups.insert(bundle.group_id);
+                active_snapshot_to_commit = Some(bundle.people_snapshot.clone());
                 groups.push(bundle);
             }
         }
@@ -369,31 +418,42 @@ impl DevicePairingHost {
         let req_device_class = req.device_class.clone();
         let existing_bg = existing.clone();
         let seen_bg = seen_groups.clone();
-        let (inactive_groups, inactive_skipped) = tokio::task::spawn_blocking(move || {
-            let mut bg_groups = Vec::new();
+        let local_fixture = self.local_fixture;
+        let (inactive_prepared, inactive_skipped) = tokio::task::spawn_blocking(move || {
+            let mut bg_prepared: Vec<(String, PairedGroupBundle)> = Vec::new();
             let mut bg_skipped = Vec::new();
             let mut bg_seen = seen_bg;
             for path in &inactive_paths {
-                let Ok(mut store) = CheckpointStore::open(Path::new(path)) else {
-                    continue;
-                };
-                let Ok(Some(issuer)) = read_store_endpoint_id(&store) else {
-                    continue;
-                };
-                if let Ok(Some(people)) = crate::group_mobile::GroupMobile::people(&store)
-                    && bg_seen.contains(&people.group.id)
-                {
+                let state_path = Path::new(path);
+                if !state_path.exists() {
+                    bail!("inactive group state path does not exist: {path}");
+                }
+                let store = CheckpointStore::open(state_path)
+                    .with_context(|| format!("failed to open inactive group store: {path}"))?;
+                if !store.contains(PEOPLE_ROOM)? {
                     continue;
                 }
-                if let Ok(Some((skipped_id, bundle))) = build_bundle_from_store(
-                    &mut store,
+                let issuer = read_store_endpoint_id(&store)?
+                    .with_context(|| format!("missing endpoint key in inactive group: {path}"))?;
+                let people = People::load(&store.load(PEOPLE_ROOM)?.document)?;
+                if bg_seen.contains(&people.group.id) {
+                    continue;
+                }
+                let local_route = if local_fixture {
+                    crate::group_mobile::read_local_route(&store)?
+                } else {
+                    None
+                };
+                if let Some((skipped_id, bundle)) = prepare_bundle_from_store(
+                    &store,
                     issuer,
                     req_device_id,
                     &clean_name_bg,
                     req_device_class.as_deref(),
                     &existing_bg,
+                    local_route,
                     false,
-                ) {
+                )? {
                     if let Some(id) = skipped_id
                         && bg_seen.insert(id)
                     {
@@ -402,15 +462,21 @@ impl DevicePairingHost {
                     if let Some(bundle) = bundle
                         && bg_seen.insert(bundle.group_id)
                     {
-                        bg_groups.push(bundle);
+                        bg_prepared.push((path.clone(), bundle));
                     }
                 }
             }
-            (bg_groups, bg_skipped)
+            Ok::<_, anyhow::Error>((bg_prepared, bg_skipped))
         })
         .await
-        .context("inactive group pairing task failed")?;
-        groups.extend(inactive_groups);
+        .map_err(|_| PairingAttemptError::Host(WorkspaceError::Save))?
+        .map_err(|_| PairingAttemptError::Host(WorkspaceError::Open))?;
+
+        let inactive_commits: Vec<(String, Vec<u8>)> = inactive_prepared
+            .iter()
+            .map(|(path, bundle)| (path.clone(), bundle.people_snapshot.clone()))
+            .collect();
+        groups.extend(inactive_prepared.into_iter().map(|(_, bundle)| bundle));
         skipped.extend(inactive_skipped);
 
         let response = PairResponse {
@@ -420,31 +486,73 @@ impl DevicePairingHost {
             groups,
             skipped_group_ids: skipped,
         };
-        let payload = serde_json::to_vec(&response)?;
-        timeout(PAIRING_IO_TIMEOUT, writer.send(Bytes::from(payload))).await??;
-        writer.get_mut().finish()?;
+        let payload = serde_json::to_vec(&response)
+            .map_err(|_| PairingAttemptError::Host(WorkspaceError::Save))?;
+        timeout(PAIRING_IO_TIMEOUT, writer.send(Bytes::from(payload)))
+            .await
+            .map_err(|_| PairingAttemptError::Client)?
+            .map_err(|_| PairingAttemptError::Client)?;
+        writer
+            .get_mut()
+            .finish()
+            .map_err(|_| PairingAttemptError::Client)?;
+
+        // Persist prepared peer credentials only after the transfer succeeded so dropped
+        // connections never leave orphaned ghost peers in PEOPLE_ROOM.
+        if let (Some(active), Some(snapshot)) = (&self.active_group, active_snapshot_to_commit) {
+            active
+                .commit_paired_people_snapshot(&snapshot)
+                .map_err(|_| PairingAttemptError::Host(WorkspaceError::Save))?;
+        }
+        if !inactive_commits.is_empty() {
+            let paths_to_propagate: Vec<String> = inactive_commits
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect();
+            tokio::task::spawn_blocking(move || {
+                for (path, snapshot) in inactive_commits {
+                    let mut store = CheckpointStore::open(Path::new(&path))?;
+                    group::commit_people_snapshot(&mut store, &snapshot)?;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .map_err(|_| PairingAttemptError::Host(WorkspaceError::Save))?
+            .map_err(|_| PairingAttemptError::Host(WorkspaceError::Save))?;
+
+            let mut propagations = paths_to_propagate
+                .into_iter()
+                .map(|path| async move {
+                    let _ = crate::group_mobile::propagate_people_room(Path::new(&path)).await;
+                })
+                .collect::<FuturesUnordered<_>>();
+            while propagations.next().await.is_some() {}
+        }
+
         // Wait briefly for client to finish reading before closing connection.
         let _ = timeout(Duration::from_secs(5), reader.next()).await;
         Ok(clean_name)
     }
 }
 
-pub(crate) fn issue_paired_bundle_in_store(
-    store: &mut CheckpointStore,
+pub(crate) fn prepare_paired_bundle_in_store(
+    store: &CheckpointStore,
     issuer: EndpointId,
     device_id: Uuid,
     device_name: &str,
     device_class: Option<&str>,
     existing: &BTreeSet<Uuid>,
+    local_route: Option<(EndpointId, SocketAddr)>,
     is_active: bool,
 ) -> Result<Option<(Option<Uuid>, Option<PairedGroupBundle>)>> {
-    build_bundle_from_store(
+    prepare_bundle_from_store(
         store,
         issuer,
         device_id,
         device_name,
         device_class,
         existing,
+        local_route,
         is_active,
     )
 }
@@ -515,6 +623,14 @@ pub async fn pair_with_device(
             response.version == PAIRING_PROTOCOL_VERSION,
             "unsupported pairing response version"
         );
+        if invite.loopback.is_some() {
+            for g in &response.groups {
+                if let Some(route) = g.local_route {
+                    let paired_ep = SecretKey::from_bytes(&g.secret_key).public();
+                    stash_paired_local_route(paired_ep, route);
+                }
+            }
+        }
         Ok(PairingTransferResult {
             display_name: response.display_name,
             avatar: response.avatar,
