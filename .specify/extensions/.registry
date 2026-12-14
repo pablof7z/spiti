@@ -18,6 +18,21 @@
       },
       "registered_skills": [],
       "installed_at": "2026-12-04T10:09:10.673445+00:00"
+    },
+    "native-ui-audit": {
+      "version": "1.0.0",
+      "source": "local",
+      "manifest_hash": "sha256:04492427df8d8f3f8ef669e9a13b3e60b98f114330733b35a92b8f0a6b540034",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "codex": [
+          "speckit.native-ui-audit.plan",
+          "speckit.native-ui-audit.review"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-12-14T09:56:44.272368+00:00"
     }
   }
 }

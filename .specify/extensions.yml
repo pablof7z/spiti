@@ -1,5 +1,36 @@
 installed:
 - assess
+- native-ui-audit
 settings:
   auto_execute_hooks: true
-hooks: {}
+hooks:
+  after_plan:
+  - extension: native-ui-audit
+    command: speckit.native-ui-audit.plan
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Execute speckit.native-ui-audit.plan?
+    description: Verify plan.md commits to real native SwiftUI/UIKit controls (no
+      hand-rolled mimics) before implementation.
+    condition: null
+  after_implement:
+  - extension: native-ui-audit
+    command: speckit.native-ui-audit.review
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Execute speckit.native-ui-audit.review?
+    description: Run a zero-context independent diff audit to catch hand-rolled fake
+      native UI components before reporting completion.
+    condition: null
+  after_converge:
+  - extension: native-ui-audit
+    command: speckit.native-ui-audit.review
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Execute speckit.native-ui-audit.review?
+    description: Re-verify no hand-rolled fake native UI components were introduced
+      during convergence.
+    condition: null

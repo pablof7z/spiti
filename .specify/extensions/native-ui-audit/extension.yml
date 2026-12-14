@@ -1,0 +1,43 @@
+schema_version: "1.0"
+
+extension:
+  id: native-ui-audit
+  name: "Native UI Anti-Mimic Audit"
+  version: "1.0.0"
+  description: "Independent, zero-context Spec Kit hooks that block hand-rolled UI components pretending to be native SwiftUI/UIKit controls after plan, implement, and converge."
+  category: "quality"
+  effect: "read-only"
+  author: spiti
+  license: MIT
+
+requires:
+  speckit_version: ">=0.9.0"
+
+provides:
+  commands:
+    - name: speckit.native-ui-audit.plan
+      file: commands/speckit.native-ui-audit.plan.md
+      description: "Independently audit plan.md to ensure every planned iOS/macOS UI surface names a real SwiftUI or UIKit native component rather than a hand-rolled mimic."
+    - name: speckit.native-ui-audit.review
+      file: commands/speckit.native-ui-audit.review.md
+      description: "Independently audit the raw iOS Swift diff with a zero-context hostile reviewer to catch any hand-rolled mimic of a native SwiftUI/UIKit component and verify runtime hierarchy tests."
+
+hooks:
+  after_plan:
+    command: speckit.native-ui-audit.plan
+    optional: false
+    description: "Verify plan.md commits to real native SwiftUI/UIKit controls (no hand-rolled mimics) before implementation."
+  after_implement:
+    command: speckit.native-ui-audit.review
+    optional: false
+    description: "Run a zero-context independent diff audit to catch hand-rolled fake native UI components before reporting completion."
+  after_converge:
+    command: speckit.native-ui-audit.review
+    optional: false
+    description: "Re-verify no hand-rolled fake native UI components were introduced during convergence."
+
+tags:
+  - "ios"
+  - "native-ui"
+  - "review"
+  - "anti-mimic"
