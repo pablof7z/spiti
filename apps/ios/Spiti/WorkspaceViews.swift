@@ -780,7 +780,6 @@ struct WorkspaceDocumentScreen: View {
             && !(path.map { store.exists($0) || store.didFailSave($0) } ?? false)
         _activePath = State(initialValue: isUnwrittenSubNote ? nil : path)
         _draftBody = State(initialValue: pendingSubNote?.initialBody ?? "")
-        _showsProperties = State(initialValue: path.map { NoteDocument(store.text(for: $0)).isContact } ?? false)
         _isEditing = State(initialValue: autoFocus || path == nil || isUnwrittenSubNote)
     }
 
@@ -933,6 +932,13 @@ struct WorkspaceDocumentScreen: View {
         .navigationTitle(usesNativeLargeTitle ? scopeHeader.title : "")
         .navigationBarTitleDisplayMode(usesNativeLargeTitle ? .large : .inline)
         .navigationBarBackButtonHidden(!isRoot && showsBackButton)
+        #if !targetEnvironment(macCatalyst)
+        .background {
+            if !isRoot && showsBackButton {
+                WorkspaceInteractiveBack()
+            }
+        }
+        #endif
         .toolbar {
             if usesNativeLargeTitle, (pageIconImage != nil || inlinePageIconText != nil || hasCustomLargeTitleTypography) {
                 ToolbarItem(placement: .largeTitle) {
@@ -1229,6 +1235,7 @@ struct WorkspaceDocumentScreen: View {
         showsDocumentTitle: Bool = true
     ) -> some View {
         let isLocked = document.isLocked
+        let showsInlineProperties = !isDraft && (document.isContact || (showsProperties && !isLocked))
         return SegmentedNoteEditor(
             store: store,
             path: effectivePath,
@@ -1242,14 +1249,14 @@ struct WorkspaceDocumentScreen: View {
             pendingInsertToken: pendingInsertToken,
             pendingInsertText: pendingInsertText,
             flushHandle: editorFlushHandle,
-            showsProperties: !isDraft && showsProperties && (!isLocked || isContact),
+            showsProperties: showsInlineProperties,
             canShowProperties: !isDraft,
             propertiesSource: document.propertiesSource,
-            workspacePropertyKeys: (!isDraft && showsProperties && (!isLocked || isContact)) ? store.index.allPropertyKeys : [],
+            workspacePropertyKeys: showsInlineProperties ? store.index.allPropertyKeys : [],
             autoHiddenPropertyKeys: store.autoHidePropertyKeys,
             appearance: store.resolvedAppearance(forNotePath: activePath).effective,
             roster: store.roster,
-            isContact: isContact,
+            isContact: document.isContact,
             pageIcon: document.icon,
             pageIconImage: store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon),
             showsDocumentTitle: showsDocumentTitle,
@@ -1538,6 +1545,46 @@ struct WorkspaceDocumentScreen: View {
         .accessibilityLabel("People in this note")
     }
 }
+
+#if !targetEnvironment(macCatalyst)
+private struct WorkspaceInteractiveBack: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        private weak var edgeSwipe: UIGestureRecognizer?
+        private weak var originalDelegate: (any UIGestureRecognizerDelegate)?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard let gesture = navigationController?.interactivePopGestureRecognizer,
+                  gesture.delegate !== self else { return }
+            // UIKit disables swipe-to-pop when SwiftUI hides the system Back button.
+            // The workspace supplies its own Back button with a page hierarchy menu.
+            edgeSwipe = gesture
+            originalDelegate = gesture.delegate
+            gesture.delegate = self
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            if edgeSwipe?.delegate === self {
+                edgeSwipe?.delegate = originalDelegate
+            }
+            edgeSwipe = nil
+            originalDelegate = nil
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let navigationController, let topViewController = navigationController.topViewController,
+                  navigationController.viewControllers.count > 1,
+                  navigationController.transitionCoordinator == nil else { return false }
+            return view.isDescendant(of: topViewController.view)
+        }
+    }
+}
+#endif
 
 private struct BackHierarchyButton: View {
     let hierarchy: WorkspaceNavigationHierarchy?
