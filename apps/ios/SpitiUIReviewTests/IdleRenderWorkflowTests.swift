@@ -28,24 +28,29 @@ final class IdleRenderWorkflowTests: XCTestCase {
         UIPasteboard.general.url = invite
         paste.tap()
 
-        let notes = app.tabBars.buttons["Notes"]
         let sidebarButton = app.buttons["scope-title-button"]
         // The synthetic README has one inline link. UIKit can expose it without a label.
         let link = app.scrollViews.firstMatch.links.firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 20), app.debugDescription)
         let homeWindow = try await recordIdleWindow("home", in: app) {
-            notes.isSelected && sidebarButton.isHittable && app.navigationBars["Household Home"].exists && link.isHittable
+            sidebarButton.isHittable && app.navigationBars["Household Home"].exists && link.isHittable
         }
 
-        let contacts = app.tabBars.buttons["Contacts"]
+        sidebarButton.tap()
+        let contacts = app.cells["sidebar-view-default-contacts"]
+        XCTAssertTrue(contacts.waitForExistence(timeout: 5), app.debugDescription)
         contacts.tap()
         let contact = app.buttons["contact-row-contacts/maria-garcia.md"]
         XCTAssertTrue(contact.waitForExistence(timeout: 5), app.debugDescription)
+        let contactsTitle = app.textFields["saved-view-title-field"]
         let contactsWindow = try await recordIdleWindow("contacts", in: app) {
-            contacts.isSelected && contact.isHittable
+            contactsTitle.value as? String == "Contacts" && contact.isHittable
         }
 
-        notes.tap()
+        sidebarButton.tap()
+        let home = app.cells["sidebar-home"]
+        XCTAssertTrue(home.waitForExistence(timeout: 5), app.debugDescription)
+        home.tap()
         XCTAssertTrue(link.waitForExistence(timeout: 5), app.debugDescription)
         link.tap()
         let originalText = noteText("Opens directly from README.", in: app)
