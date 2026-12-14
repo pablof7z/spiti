@@ -573,7 +573,8 @@ class EditorAndHistoryUiTest {
         composeRule.onNodeWithTag("confirm-restore-button").performClick()
         assertEquals(v2, restoredMarkdown)
 
-        // After restore callback flipped locked = true, detail view disables Restore with lock notice.
+        // Restore pops back to the changes list; re-open row 1 to verify locked detail disables Restore with notice.
+        composeRule.onNodeWithTag("change-row-1").performClick()
         composeRule.onNodeWithTag("changes-locked-notice").assertIsDisplayed()
         composeRule.onNodeWithTag("restore-version-button").assertIsNotEnabled()
     }

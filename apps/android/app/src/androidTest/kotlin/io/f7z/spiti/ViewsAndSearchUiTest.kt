@@ -325,7 +325,7 @@ class ViewsAndSearchUiTest {
         assertEquals("210-555-0199", NoteDocument(createdMarkdown).propertyValue("phone"))
     }
 
-    @Test
+    @Test(timeout = 25_000)
     fun quickOpenRecentSearchesSaveViewAndLayeredAppearance() {
         val tempDir = Files.createTempDirectory("spiti-search-appearance-test").toFile()
         val recentStore = RecentSearchesStore(tempDir)
