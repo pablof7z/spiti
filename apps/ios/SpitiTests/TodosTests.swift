@@ -1,4 +1,6 @@
 import Foundation
+import SwiftUI
+import UIKit
 import XCTest
 @testable import Spiti
 
@@ -412,5 +414,123 @@ final class TodosTests: XCTestCase {
 
         let linked = MarkdownBlocks.extractLinkedWorkspacePaths(from: parentMD, sourcePath: "groceries.md")
         XCTAssertTrue(linked.contains("groceries/olive-oil.md"))
+    }
+
+    @MainActor
+    func testTodosViewSwitchPerformanceOn600NoteWorkspace() throws {
+        let store = try makeTempStore()
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        let now = makeDate(2026, 12, 14)
+
+        // Populate 600 notes: 250 with checklists (1,250 open + 500 completed) and 350 prose notes.
+        var files: [String: String] = [:]
+        var dates: [String: Date] = [:]
+        for i in 0..<600 {
+            let folder = "projects/area-\(i % 12)"
+            let path = "\(folder)/note-\(String(format: "%03d", i)).md"
+            dates[path] = now.addingTimeInterval(-Double(i) * 3600)
+            if i < 250 {
+                let hasFrontmatter = (i % 2 == 0)
+                let fm = hasFrontmatter
+                    ? "---\ndue: 2026-12-\(String(format: "%02d", (i % 20) + 10))\nicon: \"📌\"\n---\n"
+                    : ""
+                let tagSuffix = (i % 5 == 0) ? " #urgent" : ""
+                files[path] = """
+                \(fm)# Project Note \(i)
+
+                Overview paragraph for note \(i).
+
+                - [ ] Primary task 1 for note \(i)\(tagSuffix)
+                  - [ ] Nested subtask 1a for note \(i)
+                - [ ] Primary task 2 for note \(i)
+                - [ ] Primary task 3 for note \(i)
+                - [ ] Primary task 4 for note \(i)
+                - [x] Completed task A for note \(i)
+                - [x] Completed task B for note \(i)
+                """
+            } else {
+                files[path] = """
+                # Reference Note \(i)
+
+                Some prose content without checklist items for note \(i).
+                """
+            }
+        }
+        for (path, text) in files {
+            try store.notes.saveNote(path: path, markdown: text)
+        }
+        try store.reload()
+
+        let todosViewDef = try XCTUnwrap(store.savedView(id: SavedView.defaultTodosID))
+        let evalStart = CFAbsoluteTimeGetCurrent()
+        let evaluation = store.evaluateSavedView(todosViewDef)
+        let evalMs = (CFAbsoluteTimeGetCurrent() - evalStart) * 1000
+        let allowedIDs = Set(evaluation.todoGroups.flatMap { $0.allItems }.map { $0.id })
+
+        let outlineStart = CFAbsoluteTimeGetCurrent()
+        let outline = store.index.todoOutline(
+            sort: .mostRecent,
+            scope: .home,
+            allowedItemIDs: allowedIDs
+        )
+        let outlineMs = (CFAbsoluteTimeGetCurrent() - outlineStart) * 1000
+
+        XCTAssertEqual(outline.sections.count, 250)
+        XCTAssertEqual(outline.openCount, 1250)
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 900, height: 800))
+        // Warm up UIWindow + SwiftUI List hosting once so we don't measure one-time framework/AX init.
+        let warmupHost = UIHostingController(rootView: List { Text("Warmup") }.listStyle(.plain))
+        window.rootViewController = warmupHost
+        window.makeKeyAndVisible()
+        warmupHost.view.frame = window.bounds
+        warmupHost.view.setNeedsLayout()
+        warmupHost.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let view = TodosView(
+            store: store,
+            sync: sync,
+            activeScope: .home,
+            onOpenPage: { _ in },
+            onJumpToNotes: {},
+            customTitle: "Todos",
+            allowedItemIDs: allowedIDs,
+            initialSortOption: .mostRecent,
+            todoLayout: .nested,
+            embeddedInSavedView: true
+        )
+        let mountStart = CFAbsoluteTimeGetCurrent()
+        let host = UIHostingController(rootView: view)
+        window.rootViewController = host
+        host.view.frame = window.bounds
+        let layoutStart = CFAbsoluteTimeGetCurrent()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        let layoutMs = (CFAbsoluteTimeGetCurrent() - layoutStart) * 1000
+        let totalMountMs = (CFAbsoluteTimeGetCurrent() - mountStart) * 1000
+
+        let runloopStart = CFAbsoluteTimeGetCurrent()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        let runloopExtraMs = (CFAbsoluteTimeGetCurrent() - runloopStart) * 1000 - 10.0
+
+        // Measure bare List floor with 1,500 rows for comparison.
+        let floorStart = CFAbsoluteTimeGetCurrent()
+        let floorHost = UIHostingController(rootView: List { ForEach(0..<1500, id: \.self) { Text("\($0)") } }.listStyle(.plain))
+        window.rootViewController = floorHost
+        floorHost.view.frame = window.bounds
+        floorHost.view.setNeedsLayout()
+        floorHost.view.layoutIfNeeded()
+        let floorMs = (CFAbsoluteTimeGetCurrent() - floorStart) * 1000
+
+        print(String(
+            format: "[TodosPerf] evaluate=%.1fms outline=%.1fms mount=%.1fms layout=%.1fms runloopExtra=%.1fms listFloor1500=%.1fms sections=%d open=%d",
+            evalMs, outlineMs, totalMountMs, layoutMs, runloopExtraMs, floorMs, outline.sections.count, outline.openCount
+        ))
+        // Guard against regressing to eager per-row evaluation across all 1,250 rows.
+        XCTAssertLessThan(totalMountMs, 1000.0, "TodosView mount+layout should stay lazy and fast on a 600-note workspace")
+        XCTAssertLessThan(runloopExtraMs, 250.0, "TodosView post-layout runloop work should not eagerly materialize off-screen rows")
+        window.isHidden = true
+        window.rootViewController = nil
     }
 }
