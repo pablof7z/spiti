@@ -1048,7 +1048,7 @@ struct FilterCriterionEditorView: View {
 
     private var assignedPickerSection: some View {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let members = (store.roster?.members ?? []).filter { member in
+        let members = (store.roster?.choices ?? []).filter { member in
             trimmed.isEmpty || member.name.lowercased().contains(trimmed)
         }
         return Section {

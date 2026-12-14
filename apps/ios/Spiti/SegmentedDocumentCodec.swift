@@ -738,7 +738,7 @@ enum SegmentedDocumentCodec {
         from text: String,
         roster: HouseholdRoster?
     ) -> (cleanedText: String, member: HouseholdMember)? {
-        guard let roster, !roster.members.isEmpty, text.contains("@") else { return nil }
+        guard let roster, !roster.choices.isEmpty, text.contains("@") else { return nil }
         let ns = text as NSString
         let pattern = #"(?:^|\s)@([^\s@#]+)"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
@@ -748,7 +748,7 @@ enum SegmentedDocumentCodec {
             let token = ns.substring(with: match.range(at: 1))
                 .trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)]}"))
             guard !token.isEmpty else { continue }
-            if let member = roster.members.first(where: {
+            if let member = roster.choices.first(where: {
                 $0.name.caseInsensitiveCompare(token) == .orderedSame
                 || $0.name.split(separator: " ").first.map({ String($0).caseInsensitiveCompare(token) == .orderedSame }) == true
             }) {

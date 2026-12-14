@@ -180,6 +180,38 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(formerCasey.active)
     }
 
+    func testHideMemberExcludesFromPickersAndMentionsWhileKeepingActiveRecord() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: true)
+        try sync.createGroup(name: "Home", displayName: "Alex")
+        _ = try sync.issueInvite(name: "Kind2")
+
+        let initialRoster = try XCTUnwrap(store.roster)
+        let kind2 = try XCTUnwrap(initialRoster.choices.first { $0.name == "Kind2" })
+
+        try sync.setMemberHidden(personID: kind2.id.uuidString, hidden: true)
+        let hiddenRoster = try XCTUnwrap(store.roster)
+        XCTAssertEqual(hiddenRoster.choices.map(\.name), ["Alex"])
+        XCTAssertEqual(hiddenRoster.allActiveMembers.map(\.name), ["Alex", "Kind2"])
+        let hiddenKind2 = try XCTUnwrap(hiddenRoster.member(id: kind2.id))
+        XCTAssertTrue(hiddenKind2.active)
+        XCTAssertTrue(hiddenKind2.hidden)
+        XCTAssertNil(
+            SegmentedDocumentCodec.extractingMemberMention(from: "Check server @Kind2", roster: hiddenRoster),
+            "Hidden members must not auto-match @mention assignment"
+        )
+
+        try sync.setMemberHidden(personID: kind2.id.uuidString, hidden: false)
+        let restoredRoster = try XCTUnwrap(store.roster)
+        XCTAssertEqual(restoredRoster.choices.map(\.name), ["Alex", "Kind2"])
+        XCTAssertNotNil(
+            SegmentedDocumentCodec.extractingMemberMention(from: "Check server @Kind2", roster: restoredRoster)
+        )
+    }
+
     private func makeRectImage(size: CGSize, color: UIColor) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

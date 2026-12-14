@@ -145,7 +145,7 @@ function classifyToolActivity(toolName: string, args: Record<string, unknown> | 
     return { kind: 'webSearch', label: 'Searching the web…' };
   }
   if (command.includes('spiti') && command.includes('edit')) {
-    const match = /\bspiti\s+(?:--socket\s+\S+\s+)?edit\s+([^\s-]+\.md)/i.exec(command);
+    const match = /\bspiti\s+(?:(?:--socket|--group)\s+\S+\s+)*edit\s+([^\s-]+\.md)/i.exec(command);
     const notePath = match?.[1];
     return {
       kind: 'editingNote',
@@ -306,6 +306,7 @@ export class PiSessionManager {
       env: {
         ...process.env,
         SPITI_PEER_SOCKET: group.peerSocket,
+        SPITI_GROUP: group.groupId,
         SPITI_SESSION_ID: session.id,
         SPITI_SESSION_TITLE: session.title,
       },

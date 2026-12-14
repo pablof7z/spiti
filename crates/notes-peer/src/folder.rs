@@ -791,7 +791,7 @@ impl<'a> FolderProjection<'a> {
         self.store.save_with_projection(&[], Some(&job))
     }
 
-    /// Reconciles `.household.json` with the people CRDT room (used by `notes-kind2`).
+    /// Reconciles `.household.json` with the people CRDT room (used by `spiti daemon`).
     pub fn reconcile_people(&mut self) -> Result<()> {
         if !self.store.contains(PEOPLE_ROOM)? {
             return Ok(());

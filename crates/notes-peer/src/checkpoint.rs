@@ -157,6 +157,7 @@ pub struct FileProjection {
 impl CheckpointStore {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = FULL;

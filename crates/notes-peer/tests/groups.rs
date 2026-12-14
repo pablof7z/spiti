@@ -323,3 +323,67 @@ fn remove_member_tombstones_safely_across_concurrent_crdt_edits_and_preserves_hi
     ));
     Ok(())
 }
+
+#[test]
+fn set_member_hidden_merges_cleanly_with_concurrent_renames_and_household_json() -> Result<()> {
+    let fixture = tempdir()?;
+    let mut founder_store = CheckpointStore::open(&fixture.path().join("founder.sqlite"))?;
+    let mut daemon_store = CheckpointStore::open(&fixture.path().join("daemon.sqlite"))?;
+    let founder = SecretKey::generate().public();
+    group::create(&mut founder_store, "Home", founder, "Alex")?;
+    let invite = group::issue(&mut founder_store, founder, Some("Kind2"))?;
+    let daemon_endpoint = invite.secret().public();
+
+    // Seed daemon store from founder's PEOPLE_ROOM snapshot.
+    let initial = founder_store
+        .load(PEOPLE_ROOM)?
+        .document
+        .export(loro::ExportMode::Snapshot)?;
+    let daemon_cp = daemon_store.load(PEOPLE_ROOM)?;
+    daemon_cp.document.import(&initial)?;
+    daemon_store.save(PEOPLE_ROOM, &daemon_cp)?;
+
+    let people_before = People::load(&founder_store.load(PEOPLE_ROOM)?.document)?;
+    let daemon_person_id = people_before.peers[&daemon_endpoint].person.unwrap();
+
+    // Daemon auto-hides itself while founder concurrently renames daemon's peer or edits people.
+    group::set_member_hidden(&mut daemon_store, daemon_endpoint, daemon_person_id, true)?;
+    group::rename_person(&mut founder_store, founder, "Alex Updated")?;
+
+    // Merge both directions.
+    let daemon_snap = daemon_store
+        .load(PEOPLE_ROOM)?
+        .document
+        .export(loro::ExportMode::Snapshot)?;
+    let founder_cp = founder_store.load(PEOPLE_ROOM)?;
+    founder_cp.document.import(&daemon_snap)?;
+    founder_store.save(PEOPLE_ROOM, &founder_cp)?;
+
+    let merged = People::load(&founder_store.load(PEOPLE_ROOM)?.document)?;
+    assert!(merged.is_active_person(&daemon_person_id));
+    assert!(merged.is_active_peer(&daemon_endpoint));
+    assert!(merged.hidden_people.contains(&daemon_person_id));
+    assert_eq!(
+        merged.people[&merged.peers[&founder].person.unwrap()].name,
+        "Alex Updated"
+    );
+
+    // Unrelated .household.json edit must NOT clobber hidden_people.
+    let base_file = people_before.file();
+    let mut edited_file = base_file.clone();
+    edited_file.auto_hide_properties = vec!["description".into()];
+    let cp = founder_store.load(PEOPLE_ROOM)?;
+    merged.apply_file_changes(&cp.document, base_file, edited_file)?;
+    founder_store.save(PEOPLE_ROOM, &cp)?;
+    let after_unrelated = People::load(&founder_store.load(PEOPLE_ROOM)?.document)?;
+    assert!(after_unrelated.hidden_people.contains(&daemon_person_id));
+
+    // Founder unhides daemon; revoked member cannot be hidden.
+    group::set_member_hidden(&mut founder_store, founder, daemon_person_id, false)?;
+    let unhidden = People::load(&founder_store.load(PEOPLE_ROOM)?.document)?;
+    assert!(!unhidden.hidden_people.contains(&daemon_person_id));
+
+    group::remove_member(&mut founder_store, founder, daemon_person_id)?;
+    assert!(group::set_member_hidden(&mut founder_store, founder, daemon_person_id, true).is_err());
+    Ok(())
+}

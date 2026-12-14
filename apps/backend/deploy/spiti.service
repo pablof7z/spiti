@@ -1,5 +1,5 @@
 [Unit]
-Description=Spiti+ peer
+Description=Spiti+ multi-group daemon
 After=network.target
 
 [Service]
@@ -7,11 +7,13 @@ Type=simple
 User=spiti
 Group=spiti-agent
 StateDirectory=spiti
-StateDirectoryMode=0700
+StateDirectoryMode=0750
 RuntimeDirectory=spiti
 RuntimeDirectoryMode=0750
+Environment=SPITI_STATE_DIR=/var/lib/spiti
+Environment=SPITI_PEER_SOCKET=/run/spiti/peer.sock
 WorkingDirectory=/opt/spiti/current
-ExecStart=/opt/spiti/current/bin/notes-kind2 serve /var/lib/spiti/peer /var/lib/spiti/markdown --control-socket /run/spiti/peer.sock
+ExecStart=/opt/spiti/current/bin/spiti daemon
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes

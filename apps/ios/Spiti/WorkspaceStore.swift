@@ -286,6 +286,7 @@ final class WorkspaceStore: ObservableObject {
                     name: person.name,
                     detail: person.detail,
                     active: person.active,
+                    hidden: person.hidden,
                     avatarData: person.avatar,
                     endpoints: person.endpoints
                 )

@@ -23,6 +23,7 @@ const PEERS: &str = "peers";
 const AVATARS: &str = "avatars";
 const REVOKED_PEOPLE: &str = "revoked_people";
 const REVOKED_PEERS: &str = "revoked_peers";
+const HIDDEN_PEOPLE: &str = "hidden_people";
 const MAX_INVITE: usize = 2048;
 pub const MAX_AVATAR_BYTES: usize = 128 * 1024;
 pub const DEFAULT_AUTO_HIDE_PROPERTIES: &[&str] = &["short-description", "description"];
@@ -358,6 +359,38 @@ pub fn remove_member(
     Ok(())
 }
 
+pub fn set_member_hidden(
+    store: &mut CheckpointStore,
+    issuer: EndpointId,
+    person_id: Uuid,
+    hidden: bool,
+) -> Result<()> {
+    ensure!(
+        store.contains(PEOPLE_ROOM)?,
+        "this device is not linked to a group"
+    );
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    ensure!(
+        roster.is_active_peer(&issuer),
+        "only an active group member can update member visibility"
+    );
+    ensure!(
+        roster.is_active_person(&person_id),
+        "cannot update visibility of an unknown or revoked member"
+    );
+    if roster.hidden_people.contains(&person_id) == hidden {
+        return Ok(());
+    }
+    checkpoint
+        .document
+        .get_map(HIDDEN_PEOPLE)
+        .insert(&person_id.to_string(), LoroValue::from(hidden))?;
+    checkpoint.document.commit();
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(())
+}
+
 /// Issues a new device credential (`GroupPeer`) bound to the issuer's existing `GroupPerson`
 /// in this group, returning the group metadata, new secret key, full `PEOPLE_ROOM` Loro snapshot,
 /// and active peer contacts so a paired device can bootstrap immediately.
@@ -627,10 +660,24 @@ pub enum PeerAuthor<'a> {
     FolderPeer,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PersonFile {
+    pub id: Uuid,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PeopleFile {
-    pub people: Vec<GroupPerson>,
+    pub people: Vec<PersonFile>,
     pub peers: Vec<GroupPeer>,
     #[serde(default = "default_auto_hide_properties")]
     pub auto_hide_properties: Vec<String>,
@@ -644,6 +691,7 @@ pub struct People {
     pub auto_hide_properties: Vec<String>,
     pub revoked_people: BTreeSet<Uuid>,
     pub revoked_peers: BTreeSet<EndpointId>,
+    pub hidden_people: BTreeSet<Uuid>,
 }
 
 impl People {
@@ -666,8 +714,18 @@ impl People {
         let group: Group = read(document, GROUP, IDENTITY)?.context("missing group identity")?;
         let auto_hide_properties = read::<Vec<String>>(document, GROUP, AUTO_HIDE_PROPERTIES)?
             .unwrap_or_else(default_auto_hide_properties);
+        let hidden_people = load_hidden_people(document)?;
+        let raw_people: Vec<GroupPerson> = entries(document, PEOPLE)?;
         let file = PeopleFile {
-            people: entries(document, PEOPLE)?,
+            people: raw_people
+                .into_iter()
+                .map(|person| PersonFile {
+                    hidden: hidden_people.contains(&person.id),
+                    id: person.id,
+                    name: person.name,
+                    detail: person.detail,
+                })
+                .collect(),
             peers: entries(document, PEERS)?,
             auto_hide_properties,
         };
@@ -675,6 +733,7 @@ impl People {
         loaded.avatars = load_avatars(document, &loaded.people)?;
         loaded.revoked_people = load_revoked_people(document)?;
         loaded.revoked_peers = load_revoked_peers(document)?;
+        loaded.hidden_people = hidden_people;
         Ok(loaded)
     }
 
@@ -682,11 +741,20 @@ impl People {
         label(&group.name)?;
         let auto_hide_properties = normalize_property_keys(&file.auto_hide_properties)?;
         let mut people = BTreeMap::new();
-        for person in file.people {
-            label(&person.name)?;
-            if let Some(detail) = &person.detail {
+        let mut hidden_people = BTreeSet::new();
+        for entry in file.people {
+            label(&entry.name)?;
+            if let Some(detail) = &entry.detail {
                 label(detail)?;
             }
+            if entry.hidden {
+                hidden_people.insert(entry.id);
+            }
+            let person = GroupPerson {
+                id: entry.id,
+                name: entry.name,
+                detail: entry.detail,
+            };
             ensure!(
                 people.insert(person.id, person).is_none(),
                 "duplicate person"
@@ -711,6 +779,7 @@ impl People {
             auto_hide_properties,
             revoked_people: BTreeSet::new(),
             revoked_peers: BTreeSet::new(),
+            hidden_people,
         })
     }
 
@@ -738,7 +807,16 @@ impl People {
 
     pub fn file(&self) -> PeopleFile {
         PeopleFile {
-            people: self.people.values().cloned().collect(),
+            people: self
+                .people
+                .values()
+                .map(|person| PersonFile {
+                    id: person.id,
+                    name: person.name.clone(),
+                    detail: person.detail.clone(),
+                    hidden: self.hidden_people.contains(&person.id),
+                })
+                .collect(),
             peers: self.peers.values().cloned().collect(),
             auto_hide_properties: self.auto_hide_properties.clone(),
         }
@@ -808,6 +886,16 @@ impl People {
         {
             document.get_map(PEOPLE).delete(&id.to_string())?;
             document.get_map(AVATARS).delete(&id.to_string())?;
+            document.get_map(HIDDEN_PEOPLE).delete(&id.to_string())?;
+        }
+        for id in next.people.keys() {
+            let was_hidden = previous.hidden_people.contains(id);
+            let is_hidden = next.hidden_people.contains(id);
+            if was_hidden != is_hidden {
+                document
+                    .get_map(HIDDEN_PEOPLE)
+                    .insert(&id.to_string(), LoroValue::from(is_hidden))?;
+            }
         }
         if previous.auto_hide_properties != next.auto_hide_properties {
             write(
@@ -955,6 +1043,24 @@ fn load_avatars(
         }
     }
     Ok(avatars)
+}
+
+fn load_hidden_people(document: &LoroDoc) -> Result<BTreeSet<Uuid>> {
+    let LoroValue::Map(records) = document.get_map(HIDDEN_PEOPLE).get_deep_value() else {
+        anyhow::bail!("invalid hidden people table");
+    };
+    let mut hidden = BTreeSet::new();
+    for (key, value) in records.iter() {
+        let id = Uuid::parse_str(key)?;
+        ensure!(
+            id.to_string() == *key,
+            "hidden person record has noncanonical key"
+        );
+        if matches!(value, LoroValue::Bool(true)) {
+            hidden.insert(id);
+        }
+    }
+    Ok(hidden)
 }
 
 fn load_revoked_people(document: &LoroDoc) -> Result<BTreeSet<Uuid>> {

@@ -6,6 +6,7 @@ struct HouseholdMember: Codable, Equatable, Identifiable {
     let name: String
     let detail: String?
     let active: Bool
+    let hidden: Bool
     let avatarData: Data?
     let endpoints: [String]
 
@@ -14,6 +15,7 @@ struct HouseholdMember: Codable, Equatable, Identifiable {
         name: String,
         detail: String?,
         active: Bool,
+        hidden: Bool = false,
         avatarData: Data? = nil,
         endpoints: [String] = []
     ) {
@@ -21,8 +23,20 @@ struct HouseholdMember: Codable, Equatable, Identifiable {
         self.name = name
         self.detail = detail
         self.active = active
+        self.hidden = hidden
         self.avatarData = avatarData
         self.endpoints = endpoints
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.detail = try container.decodeIfPresent(String.self, forKey: .detail)
+        self.active = try container.decode(Bool.self, forKey: .active)
+        self.hidden = try container.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+        self.avatarData = try container.decodeIfPresent(Data.self, forKey: .avatarData)
+        self.endpoints = try container.decodeIfPresent([String].self, forKey: .endpoints) ?? []
     }
 
     var reference: String { reference(named: name) }
@@ -70,6 +84,13 @@ struct HouseholdRoster: Codable, Equatable {
     let members: [HouseholdMember]
 
     var choices: [HouseholdMember] {
+        members.filter { $0.active && !$0.hidden }.sorted { lhs, rhs in
+            let order = lhs.name.localizedStandardCompare(rhs.name)
+            return order == .orderedSame ? lhs.id.uuidString < rhs.id.uuidString : order == .orderedAscending
+        }
+    }
+
+    var allActiveMembers: [HouseholdMember] {
         members.filter(\.active).sorted { lhs, rhs in
             let order = lhs.name.localizedStandardCompare(rhs.name)
             return order == .orderedSame ? lhs.id.uuidString < rhs.id.uuidString : order == .orderedAscending

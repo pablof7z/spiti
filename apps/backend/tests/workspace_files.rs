@@ -78,7 +78,7 @@ fn never_follows_a_symlink_in_the_markdown_tree() -> Result<()> {
 
 #[test]
 fn kind2_handoff_is_on_disk_and_survives_reopen() -> Result<()> {
-    use notes_kind2::workspace_peer::FolderWorkspace;
+    use spiti::workspace_peer::FolderWorkspace;
     use notes_peer::{
         checkpoint::RoomStore,
         workspace::{CATALOG_ROOM, Catalog},
@@ -129,7 +129,7 @@ fn kind2_handoff_is_on_disk_and_survives_reopen() -> Result<()> {
 
 #[test]
 fn external_delete_and_recreation_never_reuse_the_old_note() -> Result<()> {
-    use notes_kind2::workspace_peer::FolderWorkspace;
+    use spiti::workspace_peer::FolderWorkspace;
     use notes_peer::{
         checkpoint::RoomStore,
         workspace::{CATALOG_ROOM, Catalog},
@@ -173,7 +173,7 @@ fn external_delete_and_recreation_never_reuse_the_old_note() -> Result<()> {
 
 #[test]
 fn recovers_an_external_save_displaced_by_projection() -> Result<()> {
-    use notes_kind2::workspace_peer::FolderWorkspace;
+    use spiti::workspace_peer::FolderWorkspace;
     use notes_peer::{
         checkpoint::{CheckpointStore, RoomStore},
         workspace::{CATALOG_ROOM, Catalog},
@@ -231,7 +231,7 @@ fn recovers_an_external_save_displaced_by_projection() -> Result<()> {
 
 #[test]
 fn projects_the_shared_people_file_and_merges_external_changes() -> Result<()> {
-    use notes_kind2::workspace_peer::FolderWorkspace;
+    use spiti::workspace_peer::FolderWorkspace;
     use notes_peer::group::PeopleFile;
 
     let fixture = tempdir()?;
@@ -265,7 +265,7 @@ fn projects_the_shared_people_file_and_merges_external_changes() -> Result<()> {
 
 #[test]
 fn tombstoned_notes_are_removed_from_disk_when_unmodified() -> Result<()> {
-    use notes_kind2::workspace_peer::FolderWorkspace;
+    use spiti::workspace_peer::FolderWorkspace;
     use notes_peer::PeerNoteWrite;
 
     let fixture = tempdir()?;

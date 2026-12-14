@@ -92,7 +92,7 @@ struct SegmentedAutocompleteItem: Equatable {
 
             // 1. Household members
             if let roster = store.roster {
-                for member in roster.members where lowered.isEmpty || member.name.lowercased().contains(lowered) {
+                for member in roster.choices where lowered.isEmpty || member.name.lowercased().contains(lowered) {
                     results.append(SegmentedAutocompleteItem(
                         id: "member:\(member.id.uuidString)",
                         displayText: member.name,

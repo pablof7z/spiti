@@ -394,6 +394,25 @@ impl GroupMobile {
         group::remove_member(store, self.endpoint_id(), person_id)
     }
 
+    pub fn set_member_hidden(
+        &self,
+        store: &mut CheckpointStore,
+        person_id: Uuid,
+        hidden: bool,
+    ) -> Result<()> {
+        group::set_member_hidden(store, self.endpoint_id(), person_id, hidden)
+    }
+
+    pub fn current_person_id(&self, store: &CheckpointStore) -> Result<Option<Uuid>> {
+        let Some(roster) = Self::people(store)? else {
+            return Ok(None);
+        };
+        Ok(roster
+            .peers
+            .get(&self.endpoint_id())
+            .and_then(|peer| peer.person))
+    }
+
     pub fn set_device_metadata(
         &self,
         store: &mut CheckpointStore,

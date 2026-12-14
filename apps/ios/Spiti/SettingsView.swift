@@ -1302,16 +1302,36 @@ struct GroupMembersView: View {
     }
 }
 
-// MARK: - Group Advanced (Properties >, Agent >)
+// MARK: - Group Advanced (Members >, Properties >, Agent >)
 
 struct GroupAdvancedView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     var agentStore: AgentStore? = nil
 
+    private var hiddenMemberCount: Int {
+        store.roster?.allActiveMembers.filter(\.hidden).count ?? 0
+    }
+
     var body: some View {
         Form {
             Section {
+                NavigationLink {
+                    GroupAdvancedMembersView(store: store, sync: sync)
+                } label: {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemImage: "person.2", color: .blue, size: 26)
+                        Text("Members")
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 8)
+                        if hiddenMemberCount > 0 {
+                            Text("\(hiddenMemberCount) hidden")
+                                .foregroundStyle(HighContrastTint.secondaryText)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("group-advanced-members-row")
+
                 NavigationLink {
                     GroupPropertiesSettingsView(store: store, sync: sync)
                 } label: {
@@ -1347,6 +1367,117 @@ struct GroupAdvancedView: View {
         .formStyle(.grouped)
         .navigationTitle("Advanced")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct GroupAdvancedMembersView: View {
+    @ObservedObject var store: WorkspaceStore
+    @ObservedObject var sync: WorkspaceSyncCoordinator
+    @State private var pendingRemoveMember: HouseholdMember?
+    @State private var memberError: String?
+
+    private var roster: HouseholdRoster? {
+        store.roster
+    }
+
+    private var activeMembers: [HouseholdMember] {
+        roster?.allActiveMembers ?? []
+    }
+
+    var body: some View {
+        Form {
+            if let roster, !activeMembers.isEmpty {
+                Section("Hide from Pickers") {
+                    ForEach(activeMembers) { member in
+                        let isCurrent = member.id == roster.currentMemberID
+                        let avatar = (isCurrent ? store.avatarData : nil) ?? member.avatarData
+                        Toggle(isOn: Binding(
+                            get: { member.hidden },
+                            set: { newHidden in
+                                updateHidden(member, hidden: newHidden)
+                            }
+                        )) {
+                            HStack(spacing: 12) {
+                                MemberAvatarView(name: member.name, avatarData: avatar, size: 32)
+                                Text(member.choiceLabel(in: roster))
+                                    .foregroundStyle(.primary)
+                                if isCurrent {
+                                    Text("You")
+                                        .font(.subheadline)
+                                        .foregroundStyle(HighContrastTint.secondaryText)
+                                }
+                            }
+                        }
+                        .toggleStyle(.switch)
+                        .disabled(!sync.canRenameGroup)
+                        .accessibilityIdentifier("advanced-member-toggle-\(member.name)")
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if !isCurrent && sync.canRenameGroup {
+                                Button("Remove", role: .destructive) {
+                                    pendingRemoveMember = member
+                                }
+                            }
+                        }
+                        .contextMenu {
+                            if !isCurrent && sync.canRenameGroup {
+                                Button(role: .destructive) {
+                                    pendingRemoveMember = member
+                                } label: {
+                                    Label("Remove", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Members")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert(
+            "Remove \(pendingRemoveMember?.name ?? "Member")?",
+            isPresented: Binding(
+                get: { pendingRemoveMember != nil },
+                set: { if !$0 { pendingRemoveMember = nil } }
+            )
+        ) {
+            Button("Remove", role: .destructive) {
+                if let member = pendingRemoveMember {
+                    pendingRemoveMember = nil
+                    removeMember(member)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingRemoveMember = nil
+            }
+        }
+        .alert("Members", isPresented: Binding(
+            get: { memberError != nil },
+            set: { if !$0 { memberError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(memberError ?? "")
+        }
+    }
+
+    private func updateHidden(_ member: HouseholdMember, hidden: Bool) {
+        do {
+            try sync.setMemberHidden(personID: member.id.uuidString, hidden: hidden)
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            memberError = "Couldn’t update \(member.name). Try again."
+        }
+    }
+
+    private func removeMember(_ member: HouseholdMember) {
+        do {
+            try sync.removeMember(personID: member.id.uuidString)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            memberError = "Couldn’t remove \(member.name). Try again."
+        }
     }
 }
 

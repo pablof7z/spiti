@@ -1,0 +1,394 @@
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use notes_peer::LocalNotes;
+use serde::Serialize;
+use tokio::{
+    sync::{RwLock, watch},
+    task::JoinHandle,
+    time::interval,
+};
+use uuid::Uuid;
+
+use crate::{
+    config::{slugify_group_name, sync_group_symlinks},
+    live_edit::PathLocks,
+    workspace_peer::FolderWorkspace,
+};
+
+/// Exclusive singleton lock held by `spiti daemon` so two daemons never steal
+/// the same socket or compete on SQLite / Iroh keys.
+pub struct DaemonLock {
+    _file: File,
+}
+
+impl DaemonLock {
+    pub fn acquire(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("create daemon lock directory {}", parent.display()))?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(path)
+            .with_context(|| format!("open daemon lock {}", path.display()))?;
+        file.try_lock().with_context(|| {
+            format!(
+                "another spiti daemon is already running (lock held at {})",
+                path.display()
+            )
+        })?;
+        Ok(Self { _file: file })
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct GroupSummary {
+    pub id: String,
+    pub name: Option<String>,
+    pub slug: Option<String>,
+    pub markdown_dir: String,
+    pub endpoint_id: String,
+}
+
+pub struct RunningGroup {
+    pub group_id: Uuid,
+    pub markdown_dir: PathBuf,
+    pub workspace: Arc<FolderWorkspace>,
+    pub peer: Arc<LocalNotes>,
+    pub path_locks: Arc<PathLocks>,
+    pub name: Arc<RwLock<Option<String>>>,
+    stop_tx: watch::Sender<bool>,
+    task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
+}
+
+impl RunningGroup {
+    async fn stop(&self) {
+        let _ = self.stop_tx.send(true);
+        if let Some(handle) = self.task.lock().await.take() {
+            let _ = handle.await;
+        }
+        self.peer.pause().await;
+    }
+}
+
+pub struct GroupManager {
+    groups_dir: Option<PathBuf>,
+    reconcile_interval: Duration,
+    groups: RwLock<BTreeMap<Uuid, Arc<RunningGroup>>>,
+}
+
+impl GroupManager {
+    pub fn new(groups_dir: PathBuf, reconcile_interval: Duration) -> Self {
+        Self {
+            groups_dir: Some(groups_dir),
+            reconcile_interval,
+            groups: RwLock::new(BTreeMap::new()),
+        }
+    }
+
+    /// Wraps a single in-memory/test `(FolderWorkspace, LocalNotes)` for unit tests.
+    pub fn from_single(
+        workspace: Arc<FolderWorkspace>,
+        peer: Arc<LocalNotes>,
+        markdown_dir: PathBuf,
+    ) -> Result<Self> {
+        let group_id = peer
+            .group_id()?
+            .as_deref()
+            .and_then(|raw| Uuid::parse_str(raw).ok())
+            .unwrap_or_else(Uuid::nil);
+        let group_name = peer.group_name().ok().flatten();
+        let (stop_tx, _stop_rx) = watch::channel(false);
+        let entry = Arc::new(RunningGroup {
+            group_id,
+            markdown_dir,
+            workspace,
+            peer,
+            path_locks: Arc::new(PathLocks::default()),
+            name: Arc::new(RwLock::new(group_name)),
+            stop_tx,
+            task: tokio::sync::Mutex::new(None),
+        });
+        let mut map = BTreeMap::new();
+        map.insert(group_id, entry);
+        Ok(Self {
+            groups_dir: None,
+            reconcile_interval: Duration::from_secs(2),
+            groups: RwLock::new(map),
+        })
+    }
+
+    pub async fn load_all(self: &Arc<Self>) -> Result<()> {
+        let Some(groups_dir) = &self.groups_dir else {
+            return Ok(());
+        };
+        fs::create_dir_all(groups_dir)
+            .with_context(|| format!("create groups dir {}", groups_dir.display()))?;
+        let mut ids = Vec::new();
+        for entry in fs::read_dir(groups_dir)? {
+            let entry = entry?;
+            let meta = fs::symlink_metadata(entry.path())?;
+            if !meta.file_type().is_dir() {
+                continue;
+            }
+            let Ok(group_id) = Uuid::parse_str(&entry.file_name().to_string_lossy()) else {
+                continue;
+            };
+            if entry.path().join("workspace.sqlite").exists() {
+                ids.push(group_id);
+            }
+        }
+        ids.sort();
+        for group_id in ids {
+            if let Err(err) = self.load_group(group_id).await {
+                eprintln!("Skipping group {group_id} on startup: {err:#}");
+            }
+        }
+        self.refresh_symlinks().await?;
+        Ok(())
+    }
+
+    pub async fn load_group(self: &Arc<Self>, group_id: Uuid) -> Result<GroupSummary> {
+        if let Some(existing) = self.groups.read().await.get(&group_id).cloned() {
+            return Ok(self.summary_for(&existing).await);
+        }
+        let Some(groups_dir) = &self.groups_dir else {
+            bail!("group manager has no groups directory");
+        };
+        let group_dir = groups_dir.join(group_id.to_string());
+        let db_path = group_dir.join("workspace.sqlite");
+        ensure!(
+            db_path.exists(),
+            "group {group_id} has no workspace.sqlite at {}",
+            db_path.display()
+        );
+        let markdown_dir = group_dir.join("markdown");
+        fs::create_dir_all(&markdown_dir)
+            .with_context(|| format!("create markdown dir {}", markdown_dir.display()))?;
+
+        let workspace = Arc::new(FolderWorkspace::open(&db_path, &markdown_dir)?);
+        let peer = Arc::new(workspace.peer()?);
+        let group_name = peer.group_name()?;
+        ensure!(
+            group_name.is_some(),
+            "group {group_id} is not enrolled yet"
+        );
+
+        if let Err(err) = peer.start_sync().await {
+            eprintln!("Initial sync start deferred for {group_id}: {err}");
+        }
+        let _ = peer.start_presence().await;
+
+        let name_lock = Arc::new(RwLock::new(group_name.clone()));
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+
+        let manager_weak = Arc::downgrade(self);
+        let ws_bg = workspace.clone();
+        let peer_bg = peer.clone();
+        let name_bg = name_lock.clone();
+        let interval_dur = self.reconcile_interval;
+        let handle = tokio::spawn(async move {
+            let mut poll = interval(interval_dur);
+            let mut ticks: u64 = 0;
+            loop {
+                tokio::select! {
+                    _ = poll.tick() => {}
+                    _ = stop_rx.changed() => {
+                        if *stop_rx.borrow() {
+                            break;
+                        }
+                    }
+                }
+                if let Err(err) = ws_bg.reconcile_files() {
+                    eprintln!("Folder reconciliation deferred for {group_id}: {err:#}");
+                }
+                if let Ok(latest_name) = peer_bg.group_name() {
+                    let changed = {
+                        let current = name_bg.read().await;
+                        *current != latest_name
+                    };
+                    if changed {
+                        *name_bg.write().await = latest_name;
+                        if let Some(mgr) = manager_weak.upgrade() {
+                            let _ = mgr.refresh_symlinks().await;
+                        }
+                    }
+                }
+                ticks = ticks.wrapping_add(1);
+                if ticks.is_multiple_of(15) {
+                    peer_bg.nudge_sync();
+                }
+            }
+        });
+
+        let entry = Arc::new(RunningGroup {
+            group_id,
+            markdown_dir,
+            workspace,
+            peer,
+            path_locks: Arc::new(PathLocks::default()),
+            name: name_lock,
+            stop_tx,
+            task: tokio::sync::Mutex::new(Some(handle)),
+        });
+        self.groups.write().await.insert(group_id, entry.clone());
+        self.refresh_symlinks().await?;
+        Ok(self.summary_for(&entry).await)
+    }
+
+    pub async fn unload_group(&self, group_id: Uuid) -> Result<bool> {
+        let removed = self.groups.write().await.remove(&group_id);
+        if let Some(entry) = removed {
+            entry.stop().await;
+            self.refresh_symlinks().await?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub async fn shutdown_all(&self) {
+        let entries: Vec<Arc<RunningGroup>> = {
+            let mut map = self.groups.write().await;
+            let list = map.values().cloned().collect();
+            map.clear();
+            list
+        };
+        for entry in entries {
+            entry.stop().await;
+        }
+    }
+
+    pub async fn refresh_symlinks(&self) -> Result<()> {
+        let Some(groups_dir) = &self.groups_dir else {
+            return Ok(());
+        };
+        let entries: Vec<(Uuid, Option<String>)> = {
+            let map = self.groups.read().await;
+            let mut out = Vec::with_capacity(map.len());
+            for (id, entry) in map.iter() {
+                out.push((*id, entry.name.read().await.clone()));
+            }
+            out
+        };
+        #[cfg(unix)]
+        {
+            sync_group_symlinks(groups_dir, &entries)?;
+        }
+        Ok(())
+    }
+
+    pub async fn list_groups(&self) -> Vec<GroupSummary> {
+        let entries: Vec<Arc<RunningGroup>> = self.groups.read().await.values().cloned().collect();
+        let mut pairs = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            pairs.push((entry.group_id, entry.name.read().await.clone()));
+        }
+        let slugs = crate::config::compute_group_slugs(&pairs);
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let name = entry.name.read().await.clone();
+            out.push(GroupSummary {
+                id: entry.group_id.to_string(),
+                name,
+                slug: slugs.get(&entry.group_id).cloned().flatten(),
+                markdown_dir: entry.markdown_dir.to_string_lossy().into_owned(),
+                endpoint_id: entry.peer.endpoint_id(),
+            });
+        }
+        out
+    }
+
+    pub async fn resolve(&self, selector: Option<&str>) -> Result<Arc<RunningGroup>> {
+        let map = self.groups.read().await;
+        if map.is_empty() {
+            bail!("no groups are joined yet; run `spiti join <invite>` first");
+        }
+        let Some(raw) = selector.map(str::trim).filter(|s| !s.is_empty()) else {
+            if map.len() == 1 {
+                return Ok(map.values().next().unwrap().clone());
+            }
+            let mut available = Vec::with_capacity(map.len());
+            for (id, entry) in map.iter() {
+                let name = entry.name.read().await.clone().unwrap_or_default();
+                let slug = slugify_group_name(&name);
+                if slug.is_empty() {
+                    available.push(id.to_string());
+                } else {
+                    available.push(format!("{slug} ({id})"));
+                }
+            }
+            bail!(
+                "multiple groups are active; pass --group <id-or-slug> or set SPITI_GROUP. Available: {}",
+                available.join(", ")
+            );
+        };
+
+        if let Ok(uuid) = Uuid::parse_str(raw)
+            && let Some(entry) = map.get(&uuid)
+        {
+            return Ok(entry.clone());
+        }
+
+        let needle = raw.to_ascii_lowercase();
+        let mut matches = Vec::new();
+        for entry in map.values() {
+            if entry.group_id.to_string().eq_ignore_ascii_case(&needle) {
+                return Ok(entry.clone());
+            }
+            if let Some(name) = entry.name.read().await.as_deref() {
+                if name.eq_ignore_ascii_case(raw) || slugify_group_name(name) == needle {
+                    matches.push(entry.clone());
+                }
+            }
+        }
+        match matches.as_slice() {
+            [single] => Ok(single.clone()),
+            [] => bail!("unknown group '{raw}'"),
+            _ => bail!("ambiguous group '{raw}'; specify the group UUID"),
+        }
+    }
+
+    pub async fn verify_peer(
+        &self,
+        endpoint_id: &str,
+        group_selector: Option<&str>,
+    ) -> Result<Option<(String, Option<String>, Option<String>)>> {
+        if let Some(sel) = group_selector {
+            let entry = self.resolve(Some(sel)).await?;
+            return entry.workspace.verify_enrolled_peer(endpoint_id);
+        }
+        let entries: Vec<Arc<RunningGroup>> = self.groups.read().await.values().cloned().collect();
+        for entry in entries {
+            if let Some(found) = entry.workspace.verify_enrolled_peer(endpoint_id)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn summary_for(&self, entry: &RunningGroup) -> GroupSummary {
+        let name = entry.name.read().await.clone();
+        let slug = name
+            .as_deref()
+            .map(slugify_group_name)
+            .filter(|s| !s.is_empty());
+        GroupSummary {
+            id: entry.group_id.to_string(),
+            name,
+            slug,
+            markdown_dir: entry.markdown_dir.to_string_lossy().into_owned(),
+            endpoint_id: entry.peer.endpoint_id(),
+        }
+    }
+}

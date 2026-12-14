@@ -1,13 +1,18 @@
 [package]
-name = "notes-kind2"
+name = "spiti"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 publish = false
-default-run = "notes-kind2"
+default-run = "spiti"
 
 [lib]
+name = "spiti"
 path = "src/peer.rs"
+
+[[bin]]
+name = "spiti"
+path = "src/bin/spiti.rs"
 
 [dependencies]
 anyhow = "1"

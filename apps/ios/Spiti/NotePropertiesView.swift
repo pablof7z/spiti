@@ -850,7 +850,7 @@ struct InlinePropertiesPanel: View {
             }
             let displayTitle = selected.map { NotePropertiesView.personLabel($0, roster: roster) } ?? "Choose member"
             Menu {
-                if let selected, member?.active != true {
+                if let selected, member.map({ !$0.active || $0.hidden }) == true {
                     Button {
                     } label: {
                         Label(label, systemImage: "checkmark")

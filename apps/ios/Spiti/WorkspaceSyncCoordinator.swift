@@ -180,6 +180,15 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         store.notes.nudgeSync()
     }
 
+    func setMemberHidden(personID: String, hidden: Bool) throws {
+        guard canRenameGroup else {
+            throw WorkspaceError.ApprovalRequired
+        }
+        try store.notes.setMemberHidden(personId: personID, hidden: hidden)
+        try store.reload()
+        store.notes.nudgeSync()
+    }
+
     private func commitSharedPathSettingsUpdate(_ update: (directoryPath: String, node: SettingsNode?)) throws {
         if isLinked && !canRenameGroup {
             throw WorkspaceError.ApprovalRequired

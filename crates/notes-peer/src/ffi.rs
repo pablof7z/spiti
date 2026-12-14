@@ -93,6 +93,7 @@ pub struct PeerPerson {
     pub name: String,
     pub detail: Option<String>,
     pub active: bool,
+    pub hidden: bool,
     pub avatar: Option<Vec<u8>>,
     pub endpoints: Vec<String>,
 }
@@ -420,11 +421,13 @@ impl LocalNotes {
             }
             let avatars = roster.avatars;
             let revoked = roster.revoked_people;
+            let hidden = roster.hidden_people;
             let members = roster
                 .people
                 .into_values()
                 .map(|person| {
                     let active = !revoked.contains(&person.id);
+                    let is_hidden = hidden.contains(&person.id);
                     let avatar = avatars.get(&person.id).cloned();
                     let endpoints = endpoints_by_person.remove(&person.id).unwrap_or_default();
                     PeerPerson {
@@ -432,6 +435,7 @@ impl LocalNotes {
                         name: person.name,
                         detail: person.detail,
                         active,
+                        hidden: is_hidden,
                         avatar,
                         endpoints,
                     }
@@ -473,6 +477,24 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)?;
         self.peer.nudge_sync();
         Ok(())
+    }
+
+    pub fn set_member_hidden(&self, person_id: String, hidden: bool) -> Result<(), WorkspaceError> {
+        let uuid = Uuid::parse_str(&person_id).map_err(|_| WorkspaceError::Save)?;
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        self.peer
+            .set_member_hidden(&mut store, uuid, hidden)
+            .map_err(|_| WorkspaceError::Save)?;
+        self.peer.nudge_sync();
+        Ok(())
+    }
+
+    pub fn current_person_id(&self) -> Result<Option<String>, WorkspaceError> {
+        let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        self.peer
+            .current_person_id(&store)
+            .map(|id| id.map(|uuid| uuid.to_string()))
+            .map_err(|_| WorkspaceError::Read)
     }
 
     pub fn set_device_metadata(

@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use notes_kind2::{
+use spiti::{
     control_socket::{ControlRequest, ControlSocketServer},
+    daemon::GroupManager,
     live_edit::{
         EditAfter, EditBase, EditItem, EditRequest, EditSession, MergeOutcome, PathLocks,
         apply_edit_request, has_frontmatter_lock, sha256_hex, three_way_merge,
@@ -202,7 +203,12 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
 
     // 4. Verify control Unix socket RPC end-to-end (`health`, `verify_peer`, `list`, `read`).
     let sock = dir.path().join("peer.sock");
-    let server = ControlSocketServer::bind(&sock, workspace.clone(), peer.clone())?;
+    let manager = Arc::new(GroupManager::from_single(
+        workspace.clone(),
+        peer.clone(),
+        dir.path().join("markdown"),
+    )?);
+    let server = ControlSocketServer::bind(&sock, manager)?;
     let task = tokio::spawn(async move {
         let _ = server.run().await;
     });
@@ -221,23 +227,30 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
         }
     };
 
-    let health = rpc(ControlRequest::Health).await?;
+    let health = rpc(ControlRequest::Health { group: None }).await?;
     assert_eq!(health["ok"], true);
     let verify_ok = rpc(ControlRequest::VerifyPeer {
         endpoint_id: peer.endpoint_id(),
+        group: None,
     })
     .await?;
     assert_eq!(verify_ok["authorized"], true);
     assert_eq!(verify_ok["member_name"], "Agent");
     let verify_bad = rpc(ControlRequest::VerifyPeer {
         endpoint_id: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+        group: None,
     })
     .await?;
     assert_eq!(verify_bad["authorized"], false);
 
-    let listed = rpc(ControlRequest::List { prefix: None }).await?;
+    let listed = rpc(ControlRequest::List {
+        group: None,
+        prefix: None,
+    })
+    .await?;
     assert_eq!(listed["notes"].as_array().map(Vec::len), Some(2));
     let read_locked = rpc(ControlRequest::Read {
+        group: None,
         path: "private/locked.md".into(),
     })
     .await?;

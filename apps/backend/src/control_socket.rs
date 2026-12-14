@@ -6,16 +6,17 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use notes_peer::{LocalNotes, workspace_path::WorkspacePath};
+use notes_peer::workspace_path::WorkspacePath;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
 };
+use uuid::Uuid;
 
 use crate::{
-    live_edit::{self, EditRequest, PathLocks, has_frontmatter_lock, sha256_hex},
-    workspace_peer::FolderWorkspace,
+    daemon::GroupManager,
+    live_edit::{self, EditRequest, has_frontmatter_lock, sha256_hex},
 };
 
 const MAX_RPC_LINE_BYTES: usize = 5 * 1024 * 1024;
@@ -23,18 +24,36 @@ const MAX_RPC_LINE_BYTES: usize = 5 * 1024 * 1024;
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ControlRequest {
-    Health,
+    Health {
+        #[serde(default)]
+        group: Option<String>,
+    },
+    ListGroups,
+    ReloadGroup {
+        group_id: String,
+    },
+    RemoveGroup {
+        group_id: String,
+    },
     VerifyPeer {
         endpoint_id: String,
+        #[serde(default)]
+        group: Option<String>,
     },
     List {
+        #[serde(default)]
+        group: Option<String>,
         #[serde(default)]
         prefix: Option<String>,
     },
     Read {
+        #[serde(default)]
+        group: Option<String>,
         path: String,
     },
     Edit {
+        #[serde(default)]
+        group: Option<String>,
         request: EditRequest,
         #[serde(default)]
         pace_ms: Option<u64>,
@@ -66,17 +85,11 @@ pub enum ControlResponse {
 pub struct ControlSocketServer {
     socket_path: PathBuf,
     listener: UnixListener,
-    workspace: Arc<FolderWorkspace>,
-    peer: Arc<LocalNotes>,
-    path_locks: Arc<PathLocks>,
+    manager: Arc<GroupManager>,
 }
 
 impl ControlSocketServer {
-    pub fn bind(
-        socket_path: &Path,
-        workspace: Arc<FolderWorkspace>,
-        peer: Arc<LocalNotes>,
-    ) -> Result<Self> {
+    pub fn bind(socket_path: &Path, manager: Arc<GroupManager>) -> Result<Self> {
         if let Some(parent) = socket_path.parent() {
             fs::create_dir_all(parent)
                 .with_context(|| format!("create control socket directory {:?}", parent))?;
@@ -91,20 +104,16 @@ impl ControlSocketServer {
         Ok(Self {
             socket_path: socket_path.to_owned(),
             listener,
-            workspace,
-            peer,
-            path_locks: Arc::new(PathLocks::default()),
+            manager,
         })
     }
 
     pub async fn run(self) -> Result<()> {
         loop {
             let (stream, _) = self.listener.accept().await?;
-            let workspace = self.workspace.clone();
-            let peer = self.peer.clone();
-            let path_locks = self.path_locks.clone();
+            let manager = self.manager.clone();
             tokio::spawn(async move {
-                let _ = handle_connection(stream, workspace, peer, path_locks).await;
+                let _ = handle_connection(stream, manager).await;
             });
         }
     }
@@ -116,12 +125,7 @@ impl Drop for ControlSocketServer {
     }
 }
 
-async fn handle_connection(
-    stream: UnixStream,
-    workspace: Arc<FolderWorkspace>,
-    peer: Arc<LocalNotes>,
-    path_locks: Arc<PathLocks>,
-) -> Result<()> {
+async fn handle_connection(stream: UnixStream, manager: Arc<GroupManager>) -> Result<()> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     let mut line = Vec::new();
@@ -130,7 +134,7 @@ async fn handle_connection(
         return Ok(());
     }
     let response = match serde_json::from_slice::<ControlRequest>(&line) {
-        Ok(req) => dispatch(req, &workspace, &peer, &path_locks).await,
+        Ok(req) => dispatch(req, &manager).await,
         Err(err) => ControlResponse::Error {
             ok: false,
             error: "invalid_request".into(),
@@ -175,29 +179,83 @@ async fn read_bounded_line(
     }
 }
 
-async fn dispatch(
-    request: ControlRequest,
-    workspace: &FolderWorkspace,
-    peer: &LocalNotes,
-    path_locks: &PathLocks,
-) -> ControlResponse {
+async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> ControlResponse {
     match request {
-        ControlRequest::Health => match peer.group_id() {
-            Ok(group_id) => ControlResponse::Ok {
+        ControlRequest::Health { group } => {
+            if let Some(selector) = group.as_deref() {
+                match manager.resolve(Some(selector)).await {
+                    Ok(entry) => ControlResponse::Ok {
+                        ok: true,
+                        body: serde_json::json!({
+                            "group_id": entry.group_id.to_string(),
+                            "endpoint_id": entry.peer.endpoint_id(),
+                        }),
+                    },
+                    Err(err) => ControlResponse::Error {
+                        ok: false,
+                        error: "peer_unavailable".into(),
+                        message: err.to_string(),
+                    },
+                }
+            } else {
+                let groups = manager.list_groups().await;
+                let single = (groups.len() == 1).then(|| &groups[0]);
+                ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::json!({
+                        "group_count": groups.len(),
+                        "group_id": single.map(|g| g.id.clone()),
+                        "endpoint_id": single.map(|g| g.endpoint_id.clone()),
+                        "groups": groups,
+                    }),
+                }
+            }
+        }
+        ControlRequest::ListGroups => {
+            let groups = manager.list_groups().await;
+            ControlResponse::Ok {
                 ok: true,
-                body: serde_json::json!({
-                    "group_id": group_id,
-                    "endpoint_id": peer.endpoint_id(),
-                }),
+                body: serde_json::json!({ "groups": groups }),
+            }
+        }
+        ControlRequest::ReloadGroup { group_id } => match Uuid::parse_str(group_id.trim()) {
+            Ok(id) => match manager.load_group(id).await {
+                Ok(summary) => ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::json!({ "group": summary }),
+                },
+                Err(err) => ControlResponse::Error {
+                    ok: false,
+                    error: "reload_failed".into(),
+                    message: err.to_string(),
+                },
             },
             Err(err) => ControlResponse::Error {
                 ok: false,
-                error: "peer_unavailable".into(),
-                message: err.to_string(),
+                error: "invalid_request".into(),
+                message: format!("invalid group_id: {err}"),
             },
         },
-        ControlRequest::VerifyPeer { endpoint_id } => {
-            match workspace.verify_enrolled_peer(&endpoint_id) {
+        ControlRequest::RemoveGroup { group_id } => match Uuid::parse_str(group_id.trim()) {
+            Ok(id) => match manager.unload_group(id).await {
+                Ok(removed) => ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::json!({ "removed": removed }),
+                },
+                Err(err) => ControlResponse::Error {
+                    ok: false,
+                    error: "remove_failed".into(),
+                    message: err.to_string(),
+                },
+            },
+            Err(err) => ControlResponse::Error {
+                ok: false,
+                error: "invalid_request".into(),
+                message: format!("invalid group_id: {err}"),
+            },
+        },
+        ControlRequest::VerifyPeer { endpoint_id, group } => {
+            match manager.verify_peer(&endpoint_id, group.as_deref()).await {
                 Ok(Some((group_id, member_id, member_name))) => ControlResponse::Ok {
                     ok: true,
                     body: serde_json::json!({
@@ -218,22 +276,44 @@ async fn dispatch(
                 },
             }
         }
-        ControlRequest::List { prefix } => match workspace.list_live_notes(prefix.as_deref()) {
-            Ok((group_id, notes)) => ControlResponse::Ok {
-                ok: true,
-                body: serde_json::json!({
-                    "version": 1,
-                    "group_id": group_id,
-                    "notes": notes,
-                }),
-            },
-            Err(err) => ControlResponse::Error {
-                ok: false,
-                error: "list_failed".into(),
-                message: err.to_string(),
-            },
-        },
-        ControlRequest::Read { path } => {
+        ControlRequest::List { group, prefix } => {
+            let entry = match manager.resolve(group.as_deref()).await {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "group_not_found".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
+            match entry.workspace.list_live_notes(prefix.as_deref()) {
+                Ok((group_id, notes)) => ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::json!({
+                        "version": 1,
+                        "group_id": group_id,
+                        "notes": notes,
+                    }),
+                },
+                Err(err) => ControlResponse::Error {
+                    ok: false,
+                    error: "list_failed".into(),
+                    message: err.to_string(),
+                },
+            }
+        }
+        ControlRequest::Read { group, path } => {
+            let entry = match manager.resolve(group.as_deref()).await {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "group_not_found".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
             let trimmed = path.trim_start_matches('/');
             if trimmed.eq_ignore_ascii_case(".household.json") {
                 return ControlResponse::Error {
@@ -249,7 +329,7 @@ async fn dispatch(
                     message: format!("invalid note path: {path}"),
                 };
             };
-            match workspace.read_live_note(&parsed) {
+            match entry.workspace.read_live_note(&parsed) {
                 Ok(Some((updated_at_ms, text))) => ControlResponse::Ok {
                     ok: true,
                     body: serde_json::json!({
@@ -278,8 +358,29 @@ async fn dispatch(
                 },
             }
         }
-        ControlRequest::Edit { request, pace_ms } => {
-            match live_edit::apply_edit_request(workspace, peer, path_locks, request, pace_ms).await
+        ControlRequest::Edit {
+            group,
+            request,
+            pace_ms,
+        } => {
+            let entry = match manager.resolve(group.as_deref()).await {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "group_not_found".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
+            match live_edit::apply_edit_request(
+                &entry.workspace,
+                &entry.peer,
+                &entry.path_locks,
+                request,
+                pace_ms,
+            )
+            .await
             {
                 Ok(response) => ControlResponse::Ok {
                     ok: true,

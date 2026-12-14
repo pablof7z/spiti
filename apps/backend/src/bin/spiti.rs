@@ -1,18 +1,22 @@
 use std::{
-    env,
-    fs::{self, File},
+    env, fs,
     io::{Read, Write, stdin, stdout},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use notes_kind2::{
-    control_socket::ControlRequest,
+use notes_peer::{
+    LocalNotes,
+    group::{GroupInvite, label},
+};
+use spiti::{
+    config::{ResolvedConfig, slugify_group_name, sync_group_symlinks},
+    control_socket::{ControlRequest, ControlSocketServer},
+    daemon::{DaemonLock, GroupManager},
     live_edit::{EditAfter, EditBase, EditItem, EditRequest, EditSession, sha256_hex},
 };
-use notes_peer::{LocalNotes, group::label};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
@@ -21,20 +25,22 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const DEFAULT_PEER_SOCKET: &str = "/run/spiti/peer.sock";
 const MAX_STDIN_BYTES: u64 = 4 * 1024 * 1024;
 
 const USAGE: &str = "Usage:
-  spiti group create GROUP --display-name CREATOR
-  spiti group invite GROUP --name RECIPIENT
-  spiti group serve GROUP
-  spiti [--socket PATH] list [PREFIX] [--json]
-  spiti [--socket PATH] read PATH [--json]
-  spiti [--socket PATH] edit --json
-  spiti [--socket PATH] edit PATH (--replace-file FILE [--base-sha256 HEX] | --append TEXT | --create --content-file FILE)
+  spiti [--config PATH] [--state-dir PATH] [--socket PATH] daemon
+  spiti [--config PATH] [--state-dir PATH] [--socket PATH] join [INVITE|-]
+  spiti [--config PATH] [--state-dir PATH] [--socket PATH] groups [--json]
+  spiti [--config PATH] [--state-dir PATH] [--socket PATH] leave GROUP
+  spiti [--config PATH] [--state-dir PATH] group create NAME --display-name CREATOR
+  spiti [--config PATH] [--state-dir PATH] group invite GROUP [--name RECIPIENT]
+  spiti [--socket PATH] [--group GROUP] list [PREFIX] [--json]
+  spiti [--socket PATH] [--group GROUP] read PATH [--json]
+  spiti [--socket PATH] [--group GROUP] edit --json
+  spiti [--socket PATH] [--group GROUP] edit PATH (--replace-file FILE [--base-sha256 HEX] | --append TEXT | --create --content-file FILE)
 
-Set SPITI_STATE_DIR for group storage, SPITI_PEER_SOCKET for the live peer socket,
-and SPITI_SESSION_ID / SPITI_SESSION_TITLE for agent session attribution.";
+Config defaults to ~/.spiti/daemon/config.json (state_dir: ~/spiti, socket_path: ~/.spiti/daemon/spiti.sock).
+Override with SPITI_DAEMON_CONFIG, SPITI_STATE_DIR, SPITI_PEER_SOCKET, or SPITI_GROUP.";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
@@ -50,434 +56,712 @@ async fn run() -> Result<()> {
         .map(|arg| arg.into_string().ok().context("arguments must be UTF-8"))
         .collect::<Result<Vec<_>>>()?;
 
-    // Extract optional global --socket PATH before dispatching subcommands.
+    let mut config_override: Option<PathBuf> = None;
+    let mut state_dir_override: Option<PathBuf> = None;
     let mut socket_override: Option<PathBuf> = None;
+    let mut group_override: Option<String> = env::var("SPITI_GROUP")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+
     let mut args = Vec::with_capacity(raw_args.len());
     let mut i = 0;
     while i < raw_args.len() {
-        if raw_args[i] == "--socket" {
-            let value = raw_args
-                .get(i + 1)
-                .context("--socket requires a path argument")?;
-            socket_override = Some(PathBuf::from(value));
-            i += 2;
-        } else {
-            args.push(raw_args[i].clone());
-            i += 1;
+        match raw_args[i].as_str() {
+            "--config" => {
+                let value = raw_args
+                    .get(i + 1)
+                    .context("--config requires a path argument")?;
+                config_override = Some(PathBuf::from(value));
+                i += 2;
+            }
+            "--state-dir" => {
+                let value = raw_args
+                    .get(i + 1)
+                    .context("--state-dir requires a path argument")?;
+                state_dir_override = Some(PathBuf::from(value));
+                i += 2;
+            }
+            "--socket" => {
+                let value = raw_args
+                    .get(i + 1)
+                    .context("--socket requires a path argument")?;
+                socket_override = Some(PathBuf::from(value));
+                i += 2;
+            }
+            "--group" => {
+                let value = raw_args
+                    .get(i + 1)
+                    .context("--group requires a group id or slug")?;
+                group_override = Some(value.clone());
+                i += 2;
+            }
+            _ => {
+                args.push(raw_args[i].clone());
+                i += 1;
+            }
         }
     }
 
-    let help = |arg: &String| matches!(arg.as_str(), "--help" | "-h");
-    let show_help = match args.as_slice() {
-        [] => true,
-        [arg] => help(arg),
-        [sub, arg] if matches!(sub.as_str(), "group" | "list" | "read" | "edit") => help(arg),
-        [group, action, arg] => {
-            group == "group"
-                && matches!(action.as_str(), "create" | "invite" | "serve")
-                && help(arg)
-        }
-        _ => false,
-    };
-    if show_help {
+    if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    if args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h") {
         println!("{USAGE}");
         return Ok(());
     }
 
-    match args.first().map(String::as_str) {
-        Some("group") => run_group(&args).await,
-        Some("list") => run_list(resolve_socket(socket_override), &args[1..]).await,
-        Some("read") => run_read(resolve_socket(socket_override), &args[1..]).await,
-        Some("edit") => run_edit(resolve_socket(socket_override), &args[1..]).await,
+    let cfg = ResolvedConfig::load(
+        config_override.as_deref(),
+        state_dir_override.as_deref(),
+        socket_override.as_deref(),
+    )?;
+
+    match args[0].as_str() {
+        "daemon" => {
+            ensure!(args.len() == 1, "{USAGE}");
+            run_daemon(&cfg).await
+        }
+        "join" => run_join(&cfg, &args[1..]).await,
+        "groups" => run_groups(&cfg, &args[1..]).await,
+        "leave" => run_leave(&cfg, &args[1..]).await,
+        "list" => run_list(&cfg.socket_path, group_override, &args[1..]).await,
+        "read" => run_read(&cfg.socket_path, group_override, &args[1..]).await,
+        "edit" => run_edit(&cfg.socket_path, group_override, &args[1..]).await,
+        "group" => run_group(&cfg, &args[1..]).await,
         _ => bail!("{USAGE}"),
     }
 }
 
-fn resolve_socket(override_path: Option<PathBuf>) -> PathBuf {
-    override_path
-        .or_else(|| env::var_os("SPITI_PEER_SOCKET").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_PEER_SOCKET))
-}
+async fn run_daemon(cfg: &ResolvedConfig) -> Result<()> {
+    let _lock = DaemonLock::acquire(&cfg.lock_path)?;
+    let manager = Arc::new(GroupManager::new(
+        cfg.groups_dir.clone(),
+        cfg.reconcile_interval,
+    ));
+    manager.load_all().await?;
 
-fn env_session() -> Option<EditSession> {
-    let id = env::var("SPITI_SESSION_ID").ok()?;
-    let trimmed = id.trim().to_owned();
-    if trimmed.is_empty() {
-        return None;
+    let server = ControlSocketServer::bind(&cfg.socket_path, manager.clone())?;
+    let server_task = tokio::spawn(async move {
+        if let Err(err) = server.run().await {
+            eprintln!("spiti daemon socket stopped: {err:#}");
+        }
+    });
+
+    let mut sigterm = signal(SignalKind::terminate()).context("listen for SIGTERM")?;
+    let shutdown = tokio::signal::ctrl_c();
+    tokio::pin!(shutdown);
+
+    tokio::select! {
+        _ = sigterm.recv() => {}
+        result = &mut shutdown => {
+            result.context("listen for shutdown")?;
+        }
     }
-    let title = env::var("SPITI_SESSION_TITLE")
-        .ok()
-        .map(|t| t.trim().to_owned())
-        .filter(|t| !t.is_empty());
-    Some(EditSession { id: trimmed, title })
+
+    server_task.abort();
+    manager.shutdown_all().await;
+    Ok(())
 }
 
-async fn send_rpc(socket: &Path, request: &ControlRequest) -> Result<serde_json::Value> {
-    let mut stream = UnixStream::connect(socket)
+async fn run_join(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
+    let raw_invite = match args {
+        [] => read_stdin_string()?,
+        [arg] if arg == "-" => read_stdin_string()?,
+        [arg] => arg.clone(),
+        _ => bail!("{USAGE}"),
+    };
+    let invite_trimmed = raw_invite.trim();
+    ensure!(!invite_trimmed.is_empty(), "invite token is empty");
+    let token = invite_trimmed
+        .split_once("#peer.")
+        .map_or(invite_trimmed, |(_, t)| t);
+    let parsed = GroupInvite::decode(token).context("invalid Spiti invite")?;
+    let group_id = parsed.group.id;
+    let group_name = parsed.group.name.clone();
+
+    fs::create_dir_all(&cfg.groups_dir)
+        .with_context(|| format!("create groups dir {}", cfg.groups_dir.display()))?;
+    let final_dir = cfg.groups_dir.join(group_id.to_string());
+    ensure!(
+        !final_dir.join("workspace.sqlite").exists(),
+        "already joined group '{}' ({group_id})",
+        group_name
+    );
+
+    // Enroll into a staging directory first so a failed join never leaves a partial group dir.
+    let staging_dir = cfg
+        .groups_dir
+        .join(format!(".join-{group_id}-{}", std::process::id()));
+    if staging_dir.exists() {
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+    fs::create_dir_all(staging_dir.join("markdown"))?;
+
+    let allow_loopback = env::var("SPITI_ALLOW_LOOPBACK").is_ok_and(|v| v == "1");
+    let enroll_result: Result<bool> = async {
+        let db_path = staging_dir.join("workspace.sqlite");
+        let peer = LocalNotes::open(db_path.to_string_lossy().into_owned())?;
+        peer.enroll(token.to_owned(), allow_loopback).await?;
+        let mut auto_hidden = false;
+        if let Some(person_id) = peer.current_person_id()? {
+            peer.set_member_hidden(person_id, true)?;
+            auto_hidden = true;
+        }
+        // If daemon is offline, push the hidden flag immediately on a best-effort sync.
+        if !cfg.socket_path.exists() {
+            let _ = timeout(Duration::from_secs(10), peer.synchronize()).await;
+        }
+        peer.pause().await;
+        Ok(auto_hidden)
+    }
+    .await;
+
+    let auto_hidden = match enroll_result {
+        Ok(v) => v,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(err);
+        }
+    };
+
+    if final_dir.exists() {
+        let _ = fs::remove_dir_all(&staging_dir);
+        bail!("already joined group '{}' ({group_id})", group_name);
+    }
+    fs::rename(&staging_dir, &final_dir).with_context(|| {
+        format!(
+            "move enrolled group into {}",
+            final_dir.display()
+        )
+    })?;
+
+    refresh_disk_symlinks(&cfg.groups_dir)?;
+
+    let mut hot_reloaded = false;
+    if cfg.socket_path.exists() {
+        if rpc_call(
+            &cfg.socket_path,
+            &ControlRequest::ReloadGroup {
+                group_id: group_id.to_string(),
+            },
+        )
         .await
-        .with_context(|| format!("could not connect to Spiti peer socket {}", socket.display()))?;
+        .is_ok()
+        {
+            hot_reloaded = true;
+        }
+    }
+
+    let slug = slugify_group_name(&group_name);
+    let slug_note = if slug.is_empty() {
+        String::new()
+    } else {
+        format!(" (slug: {slug})")
+    };
+    println!(
+        "Joined '{}' [{}]{slug_note}{}{}",
+        group_name,
+        group_id,
+        if auto_hidden { " — marked hidden" } else { "" },
+        if hot_reloaded {
+            " — daemon syncing"
+        } else {
+            " — start `spiti daemon` to sync"
+        }
+    );
+    Ok(())
+}
+
+async fn run_groups(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
+    let as_json = match args {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => bail!("{USAGE}"),
+    };
+
+    if cfg.socket_path.exists()
+        && let Ok(resp) = rpc_call(&cfg.socket_path, &ControlRequest::ListGroups).await
+    {
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+            return Ok(());
+        }
+        let groups = resp
+            .get("groups")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if groups.is_empty() {
+            println!("No groups joined.");
+            return Ok(());
+        }
+        for g in groups {
+            let id = g.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let name = g.get("name").and_then(|v| v.as_str()).unwrap_or("(unnamed)");
+            let slug = g.get("slug").and_then(|v| v.as_str()).unwrap_or("-");
+            let md = g.get("markdown_dir").and_then(|v| v.as_str()).unwrap_or("");
+            println!("{slug}\t{id}\t{name}\t{md}");
+        }
+        return Ok(());
+    }
+
+    let scanned = scan_disk_groups(&cfg.groups_dir)?;
+    if as_json {
+        let items: Vec<serde_json::Value> = scanned
+            .iter()
+            .map(|(id, name)| {
+                let slug = name
+                    .as_deref()
+                    .map(slugify_group_name)
+                    .filter(|s| !s.is_empty());
+                serde_json::json!({
+                    "id": id.to_string(),
+                    "name": name,
+                    "slug": slug,
+                    "markdown_dir": cfg.groups_dir.join(id.to_string()).join("markdown").to_string_lossy(),
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "groups": items }))?
+        );
+        return Ok(());
+    }
+    if scanned.is_empty() {
+        println!("No groups joined.");
+        return Ok(());
+    }
+    for (id, name) in scanned {
+        let display = name.as_deref().unwrap_or("(unnamed)");
+        let slug = name
+            .as_deref()
+            .map(slugify_group_name)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "-".into());
+        println!(
+            "{slug}\t{id}\t{display}\t{}",
+            cfg.groups_dir.join(id.to_string()).join("markdown").display()
+        );
+    }
+    Ok(())
+}
+
+async fn run_leave(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
+    let [selector] = args else {
+        bail!("{USAGE}");
+    };
+    let group_id = resolve_disk_group_id(&cfg.groups_dir, selector)?;
+    if cfg.socket_path.exists() {
+        let _ = rpc_call(
+            &cfg.socket_path,
+            &ControlRequest::RemoveGroup {
+                group_id: group_id.to_string(),
+            },
+        )
+        .await;
+    }
+    let dir = cfg.groups_dir.join(group_id.to_string());
+    if dir.exists() {
+        fs::remove_dir_all(&dir)
+            .with_context(|| format!("remove group directory {}", dir.display()))?;
+    }
+    refresh_disk_symlinks(&cfg.groups_dir)?;
+    println!("Left group {group_id}");
+    Ok(())
+}
+
+async fn run_group(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
+    match args {
+        [action, name, flag, display_name]
+            if action == "create" && flag == "--display-name" =>
+        {
+            let name = label(name)?;
+            let display_name = label(display_name)?;
+            fs::create_dir_all(&cfg.groups_dir)?;
+            let staging = cfg
+                .groups_dir
+                .join(format!(".create-{}", std::process::id()));
+            if staging.exists() {
+                let _ = fs::remove_dir_all(&staging);
+            }
+            fs::create_dir_all(staging.join("markdown"))?;
+            let db_path = staging.join("workspace.sqlite");
+            let peer = LocalNotes::open(db_path.to_string_lossy().into_owned())?;
+            peer.create_group(name.to_owned(), display_name.to_owned(), false)?;
+            let group_id = peer
+                .group_id()?
+                .context("group created without group id")?;
+            let parsed_id = Uuid::parse_str(&group_id)?;
+            peer.pause().await;
+            let final_dir = cfg.groups_dir.join(parsed_id.to_string());
+            fs::rename(&staging, &final_dir)?;
+            refresh_disk_symlinks(&cfg.groups_dir)?;
+            if cfg.socket_path.exists() {
+                let _ = rpc_call(
+                    &cfg.socket_path,
+                    &ControlRequest::ReloadGroup {
+                        group_id: parsed_id.to_string(),
+                    },
+                )
+                .await;
+            }
+            println!("{parsed_id}");
+            Ok(())
+        }
+        [action, group_sel, flag, recipient]
+            if action == "invite" && flag == "--name" =>
+        {
+            let group_id = resolve_disk_group_id(&cfg.groups_dir, group_sel)?;
+            let db_path = cfg
+                .groups_dir
+                .join(group_id.to_string())
+                .join("workspace.sqlite");
+            let peer = LocalNotes::open(db_path.to_string_lossy().into_owned())?;
+            let token = peer.issue_invite(label(recipient)?.to_owned())?;
+            println!("{token}");
+            Ok(())
+        }
+        [action, group_sel] if action == "invite" => {
+            let group_id = resolve_disk_group_id(&cfg.groups_dir, group_sel)?;
+            let db_path = cfg
+                .groups_dir
+                .join(group_id.to_string())
+                .join("workspace.sqlite");
+            let peer = LocalNotes::open(db_path.to_string_lossy().into_owned())?;
+            let token = peer.issue_folder_invite()?;
+            println!("{token}");
+            Ok(())
+        }
+        _ => bail!("{USAGE}"),
+    }
+}
+
+fn scan_disk_groups(groups_dir: &Path) -> Result<Vec<(Uuid, Option<String>)>> {
+    if !groups_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for entry in fs::read_dir(groups_dir)? {
+        let entry = entry?;
+        let meta = fs::symlink_metadata(entry.path())?;
+        if !meta.file_type().is_dir() {
+            continue;
+        }
+        let Ok(id) = Uuid::parse_str(&entry.file_name().to_string_lossy()) else {
+            continue;
+        };
+        let db = entry.path().join("workspace.sqlite");
+        if !db.exists() {
+            continue;
+        }
+        let name = LocalNotes::open(db.to_string_lossy().into_owned())
+            .ok()
+            .and_then(|peer| peer.group_name().ok().flatten());
+        out.push((id, name));
+    }
+    out.sort_by_key(|(id, _)| *id);
+    Ok(out)
+}
+
+fn refresh_disk_symlinks(groups_dir: &Path) -> Result<()> {
+    let groups = scan_disk_groups(groups_dir)?;
+    #[cfg(unix)]
+    {
+        sync_group_symlinks(groups_dir, &groups)?;
+    }
+    Ok(())
+}
+
+fn resolve_disk_group_id(groups_dir: &Path, selector: &str) -> Result<Uuid> {
+    let trimmed = selector.trim();
+    if let Ok(id) = Uuid::parse_str(trimmed) {
+        ensure!(
+            groups_dir.join(id.to_string()).join("workspace.sqlite").exists(),
+            "unknown group '{trimmed}'"
+        );
+        return Ok(id);
+    }
+    // Check direct symlink first.
+    let link = groups_dir.join(trimmed);
+    if let Ok(target) = fs::read_link(&link)
+        && let Ok(id) = Uuid::parse_str(&target.to_string_lossy())
+    {
+        return Ok(id);
+    }
+    let needle = trimmed.to_ascii_lowercase();
+    let groups = scan_disk_groups(groups_dir)?;
+    let matches: Vec<Uuid> = groups
+        .into_iter()
+        .filter(|(_, name)| {
+            name.as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(trimmed) || slugify_group_name(n) == needle)
+        })
+        .map(|(id, _)| id)
+        .collect();
+    match matches.as_slice() {
+        [single] => Ok(*single),
+        [] => bail!("unknown group '{trimmed}'"),
+        _ => bail!("ambiguous group '{trimmed}'; specify the group UUID"),
+    }
+}
+
+async fn rpc_call(socket: &Path, request: &ControlRequest) -> Result<serde_json::Value> {
+    let stream = timeout(Duration::from_secs(5), UnixStream::connect(socket))
+        .await
+        .with_context(|| format!("timed out connecting to Spiti socket {}", socket.display()))?
+        .with_context(|| format!("could not connect to Spiti socket {}", socket.display()))?;
+    let (read_half, mut write_half) = stream.into_split();
     let mut payload = serde_json::to_vec(request)?;
     payload.push(b'\n');
-    stream.write_all(&payload).await?;
-    stream.flush().await?;
-
-    let mut reader = BufReader::new(stream);
+    write_half.write_all(&payload).await?;
+    write_half.flush().await?;
+    let mut reader = BufReader::new(read_half);
     let mut line = String::new();
-    let n = reader.read_line(&mut line).await?;
-    ensure!(n > 0, "empty response from Spiti peer socket");
+    let n = timeout(Duration::from_secs(60), reader.read_line(&mut line))
+        .await
+        .context("timed out waiting for Spiti daemon response")??;
+    ensure!(n > 0, "empty response from Spiti daemon socket");
     let value: serde_json::Value = serde_json::from_str(&line)?;
-    if value.get("ok").and_then(|v| v.as_bool()) == Some(false) {
-        let code = value
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or("rpc_error");
-        let message = value
+    if value.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        Ok(value)
+    } else {
+        let code = value.get("error").and_then(|v| v.as_str()).unwrap_or("error");
+        let msg = value
             .get("message")
             .and_then(|v| v.as_str())
             .unwrap_or("request failed");
-        if code == "invalid_path" {
-            eprintln!("spiti: {code}: {message}");
-            std::process::exit(2);
-        }
-        bail!("{code}: {message}");
+        bail!("{code}: {msg}");
     }
-    Ok(value)
 }
 
-async fn run_list(socket: PathBuf, rest: &[String]) -> Result<()> {
-    let mut json_mode = false;
+async fn run_list(socket: &Path, group: Option<String>, args: &[String]) -> Result<()> {
     let mut prefix: Option<String> = None;
-    for arg in rest {
+    let mut as_json = false;
+    for arg in args {
         if arg == "--json" {
-            json_mode = true;
-        } else if !arg.starts_with('-') && prefix.is_none() {
+            as_json = true;
+        } else if prefix.is_none() && !arg.starts_with("--") {
             prefix = Some(arg.clone());
         } else {
             bail!("{USAGE}");
         }
     }
-    let response = send_rpc(&socket, &ControlRequest::List { prefix }).await?;
-    if json_mode {
-        writeln!(stdout().lock(), "{}", serde_json::to_string_pretty(&response)?)?;
-    } else if let Some(notes) = response.get("notes").and_then(|v| v.as_array()) {
-        let mut out = stdout().lock();
-        for item in notes {
-            if let Some(path) = item.get("path").and_then(|v| v.as_str()) {
-                let locked = item.get("locked").and_then(|v| v.as_bool()).unwrap_or(false);
-                if locked {
-                    writeln!(out, "{path} [locked]")?;
-                } else {
-                    writeln!(out, "{path}")?;
-                }
+    let resp = rpc_call(socket, &ControlRequest::List { group, prefix }).await?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&resp)?);
+    } else if let Some(notes) = resp.get("notes").and_then(|v| v.as_array()) {
+        for note in notes {
+            let path = note.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let locked = note.get("locked").and_then(|v| v.as_bool()).unwrap_or(false);
+            if locked {
+                println!("{path} [locked]");
+            } else {
+                println!("{path}");
             }
         }
     }
     Ok(())
 }
 
-async fn run_read(socket: PathBuf, rest: &[String]) -> Result<()> {
-    let mut json_mode = false;
+async fn run_read(socket: &Path, group: Option<String>, args: &[String]) -> Result<()> {
     let mut path: Option<String> = None;
-    for arg in rest {
+    let mut as_json = false;
+    for arg in args {
         if arg == "--json" {
-            json_mode = true;
-        } else if !arg.starts_with('-') && path.is_none() {
+            as_json = true;
+        } else if path.is_none() && !arg.starts_with("--") {
             path = Some(arg.clone());
         } else {
             bail!("{USAGE}");
         }
     }
-    let path = path.context("spiti read requires a note path")?;
-    let response = send_rpc(&socket, &ControlRequest::Read { path }).await?;
-    if json_mode {
-        writeln!(stdout().lock(), "{}", serde_json::to_string_pretty(&response)?)?;
-    } else if response.get("exists").and_then(|v| v.as_bool()) == Some(true) {
-        let text = response
-            .get("text")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-        write!(stdout().lock(), "{text}")?;
+    let path = path.context("read requires a note PATH")?;
+    let resp = rpc_call(socket, &ControlRequest::Read { group, path }).await?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&resp)?);
+    } else if resp.get("exists").and_then(|v| v.as_bool()) == Some(true) {
+        let text = resp.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        stdout().write_all(text.as_bytes())?;
     } else {
-        bail!("note not found");
+        bail!("note does not exist");
     }
     Ok(())
 }
 
-async fn run_edit(socket: PathBuf, rest: &[String]) -> Result<()> {
-    if rest == ["--json"] {
-        let mut input = String::new();
-        stdin()
-            .take(MAX_STDIN_BYTES + 1)
-            .read_to_string(&mut input)
-            .context("read JSON edit request from stdin")?;
-        ensure!(
-            input.len() as u64 <= MAX_STDIN_BYTES,
-            "edit request exceeds 4 MiB limit"
-        );
-        let mut request: EditRequest =
-            serde_json::from_str(&input).context("invalid edit request JSON")?;
-        if request.session.is_none() {
-            request.session = env_session();
-        }
-        let response = send_rpc(
-            &socket,
+async fn run_edit(socket: &Path, group: Option<String>, args: &[String]) -> Result<()> {
+    if args == ["--json"] {
+        let raw = read_stdin_string()?;
+        let request: EditRequest =
+            serde_json::from_str(&raw).context("parse edit JSON request from stdin")?;
+        let resp = rpc_call(
+            socket,
             &ControlRequest::Edit {
+                group,
                 request,
                 pace_ms: None,
             },
         )
         .await?;
-        writeln!(stdout().lock(), "{}", serde_json::to_string_pretty(&response)?)?;
+        println!("{}", serde_json::to_string_pretty(&resp)?);
         return Ok(());
     }
 
-    // Ergonomic shorthand: spiti edit <path> (--replace-file FILE [--base-sha256 HEX] | --append TEXT | --create --content-file FILE)
-    let path = rest.first().context("spiti edit requires --json or a note path")?.clone();
+    ensure!(args.len() >= 2, "{USAGE}");
+    let path = args[0].clone();
     let mut replace_file: Option<String> = None;
     let mut content_file: Option<String> = None;
     let mut append_text: Option<String> = None;
     let mut base_sha256: Option<String> = None;
-    let mut create = false;
-    let mut session_id: Option<String> = None;
-    let mut session_title: Option<String> = None;
+    let mut create_flag = false;
 
     let mut i = 1;
-    while i < rest.len() {
-        match rest[i].as_str() {
+    while i < args.len() {
+        match args[i].as_str() {
             "--replace-file" => {
-                replace_file = Some(rest.get(i + 1).context("--replace-file requires a path")?.clone());
+                replace_file = Some(args.get(i + 1).context("--replace-file requires a path")?.clone());
                 i += 2;
             }
             "--content-file" => {
-                content_file = Some(rest.get(i + 1).context("--content-file requires a path")?.clone());
+                content_file = Some(args.get(i + 1).context("--content-file requires a path")?.clone());
                 i += 2;
             }
             "--append" => {
-                append_text = Some(rest.get(i + 1).context("--append requires text")?.clone());
+                append_text = Some(args.get(i + 1).context("--append requires text")?.clone());
                 i += 2;
             }
             "--base-sha256" => {
-                base_sha256 = Some(rest.get(i + 1).context("--base-sha256 requires a hex hash")?.clone());
+                base_sha256 = Some(args.get(i + 1).context("--base-sha256 requires a hex hash")?.clone());
                 i += 2;
             }
             "--create" => {
-                create = true;
+                create_flag = true;
                 i += 1;
             }
-            "--session-id" => {
-                session_id = Some(rest.get(i + 1).context("--session-id requires a value")?.clone());
-                i += 2;
-            }
-            "--session-title" => {
-                session_title = Some(rest.get(i + 1).context("--session-title requires a value")?.clone());
-                i += 2;
-            }
-            other => bail!("unknown flag {other:?}\n{USAGE}"),
+            _ => bail!("{USAGE}"),
         }
     }
 
-    let session = match session_id {
-        Some(id) => Some(EditSession {
-            id,
-            title: session_title,
-        }),
-        None => env_session(),
+    let session = EditSession {
+        id: env::var("SPITI_SESSION_ID").unwrap_or_else(|_| Uuid::new_v4().to_string()),
+        title: Some(env::var("SPITI_SESSION_TITLE").unwrap_or_else(|_| "CLI".to_owned())),
     };
 
-    let edit_item = if create {
-        let file = content_file
-            .or(replace_file)
-            .context("--create requires --content-file")?;
-        let text = fs::read_to_string(&file).with_context(|| format!("read {file}"))?;
-        EditItem {
-            id: "e1".into(),
-            path,
-            base: None,
-            after: Some(EditAfter { text }),
-        }
-    } else {
-        let current = send_rpc(&socket, &ControlRequest::Read { path: path.clone() }).await?;
-        ensure!(
-            current.get("exists").and_then(|v| v.as_bool()) == Some(true),
-            "note {path:?} does not exist (use --create to create it)"
-        );
-        let current_text = current
+    let (base, after) = if create_flag {
+        let file = content_file.context("--create requires --content-file FILE")?;
+        let text = read_file_or_stdin(&file)?;
+        (None, Some(EditAfter { text }))
+    } else if let Some(file) = replace_file {
+        let text = read_file_or_stdin(&file)?;
+        let current = rpc_call(
+            socket,
+            &ControlRequest::Read {
+                group: group.clone(),
+                path: path.clone(),
+            },
+        )
+        .await?;
+        let existing_text = current
             .get("text")
             .and_then(|v| v.as_str())
-            .unwrap_or_default()
+            .context("cannot replace a note that does not exist (use --create)")?
             .to_owned();
-        let current_sha = current
+        let sha = base_sha256
+            .or_else(|| {
+                current
+                    .get("sha256")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| sha256_hex(&existing_text));
+        (
+            Some(EditBase {
+                sha256: sha,
+                text: existing_text,
+            }),
+            Some(EditAfter { text }),
+        )
+    } else if let Some(text) = append_text {
+        let current = rpc_call(
+            socket,
+            &ControlRequest::Read {
+                group: group.clone(),
+                path: path.clone(),
+            },
+        )
+        .await?;
+        let existing = current
+            .get("text")
+            .and_then(|v| v.as_str())
+            .context("cannot append to a note that does not exist")?;
+        let sha = current
             .get("sha256")
             .and_then(|v| v.as_str())
             .map(str::to_owned)
-            .unwrap_or_else(|| sha256_hex(&current_text));
-        if let Some(expected) = base_sha256 {
-            ensure!(
-                expected.eq_ignore_ascii_case(&current_sha),
-                "base sha256 mismatch (current is {current_sha})"
-            );
+            .unwrap_or_else(|| sha256_hex(existing));
+        let mut combined = existing.to_owned();
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
         }
-        let after_text = if let Some(file) = replace_file {
-            fs::read_to_string(&file).with_context(|| format!("read {file}"))?
-        } else if let Some(append) = append_text {
-            if current_text.is_empty() || current_text.ends_with('\n') {
-                format!("{current_text}{append}\n")
-            } else {
-                format!("{current_text}\n{append}\n")
-            }
-        } else {
-            bail!("specify --replace-file, --append, or --create --content-file");
-        };
-        EditItem {
-            id: "e1".into(),
-            path,
-            base: Some(EditBase {
-                sha256: current_sha,
-                text: current_text,
+        combined.push_str(&text);
+        if !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        (
+            Some(EditBase {
+                sha256: sha,
+                text: existing.to_owned(),
             }),
-            after: Some(EditAfter { text: after_text }),
-        }
+            Some(EditAfter { text: combined }),
+        )
+    } else {
+        bail!("{USAGE}");
     };
 
     let request = EditRequest {
         version: 1,
         id: Uuid::new_v4().to_string(),
-        session,
-        edits: vec![edit_item],
+        session: Some(session),
+        edits: vec![EditItem {
+            id: "1".to_owned(),
+            path,
+            base,
+            after,
+        }],
     };
-    let response = send_rpc(
-        &socket,
+
+    let resp = rpc_call(
+        socket,
         &ControlRequest::Edit {
+            group,
             request,
             pace_ms: None,
         },
     )
     .await?;
-    writeln!(stdout().lock(), "{}", serde_json::to_string_pretty(&response)?)?;
+    println!("{}", serde_json::to_string_pretty(&resp)?);
     Ok(())
 }
 
-async fn run_group(args: &[String]) -> Result<()> {
-    match args {
-        [group, action, name, flag, creator]
-            if group == "group" && action == "create" && flag == "--display-name" =>
-        {
-            let name = label(name).context("check the group name")?;
-            let creator = label(creator).context("check the creator display name")?;
-            let (peer, _lock) = open_group(name, true)?;
-            if peer.group_id()?.is_none() {
-                peer.create_group(name.to_owned(), creator.to_owned(), false)
-                    .with_context(|| format!("could not create group {name:?}"))?;
-            }
-            let id = peer.group_id()?.context("group ID was not recorded")?;
-            writeln!(stdout().lock(), "{id}")?;
-        }
-        [group, action, name, flag, recipient]
-            if group == "group" && action == "invite" && flag == "--name" =>
-        {
-            let name = label(name).context("check the group name")?;
-            let recipient = label(recipient).context("check the recipient name")?;
-            let (peer, _lock) = open_group(name, false)?;
-            let token = peer
-                .issue_named_invite_once(recipient)
-                .with_context(|| format!("could not invite to group {name:?}"))?;
-            writeln!(stdout().lock(), "https://notes.f7z.io/invite#peer.{token}")?;
-        }
-        [group, action, name] if group == "group" && action == "serve" => {
-            let name = label(name).context("check the group name")?;
-            let (peer, _lock) = open_group(name, false)?;
-            serve(&peer, name).await?;
-        }
-        _ => bail!("{USAGE}"),
-    }
-    Ok(())
-}
-
-fn open_group(name: &str, create: bool) -> Result<(LocalNotes, File)> {
-    let directory = state_dir()?.join(blake3::hash(name.as_bytes()).to_hex().as_str());
-    let database = directory.join("workspace.sqlite");
-    if create {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&directory)
-            .with_context(|| format!("could not create storage for group {name:?}"))?;
-    } else {
-        ensure!(
-            database.is_file(),
-            "group {name:?} does not exist; run spiti group create"
-        );
-    }
-
-    let metadata = fs::symlink_metadata(&directory)?;
+fn read_stdin_string() -> Result<String> {
+    let mut buf = String::new();
+    stdin()
+        .take(MAX_STDIN_BYTES + 1)
+        .read_to_string(&mut buf)
+        .context("read stdin")?;
     ensure!(
-        metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
-        "group storage must be a private directory: {}",
-        directory.display()
+        (buf.len() as u64) <= MAX_STDIN_BYTES,
+        "stdin exceeds {MAX_STDIN_BYTES} bytes"
     );
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(directory.join("workspace.lock"))?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => {
-            bail!(
-                "group {name:?} is in use; stop its host or wait for the other command to finish"
-            );
-        }
-        Err(std::fs::TryLockError::Error(error)) => {
-            return Err(error).context("lock group storage");
-        }
-    }
-
-    let path = database
-        .to_str()
-        .context("the group storage path must be UTF-8")?;
-    let peer = LocalNotes::open(path.to_owned())?;
-    if !create {
-        ensure!(
-            peer.group_id()?.is_some(),
-            "group {name:?} was not created; run spiti group create"
-        );
-    }
-    Ok((peer, lock))
+    Ok(buf)
 }
 
-fn state_dir() -> Result<PathBuf> {
-    if let Some(path) = env::var_os("SPITI_STATE_DIR") {
-        ensure!(!path.is_empty(), "SPITI_STATE_DIR is empty");
-        return Ok(path.into());
-    }
-    let home = PathBuf::from(env::var_os("HOME").context("set HOME or SPITI_STATE_DIR")?);
-    Ok(if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/Spiti CLI")
+fn read_file_or_stdin(path: &str) -> Result<String> {
+    if path == "-" {
+        read_stdin_string()
     } else {
-        home.join(".local/share/spiti")
-    })
-}
-
-async fn serve(peer: &LocalNotes, name: &str) -> Result<()> {
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    let shutdown = async {
-        tokio::select! {
-            _ = interrupt.recv() => {}
-            _ = terminate.recv() => {}
-        }
-    };
-    tokio::pin!(shutdown);
-    tokio::select! {
-        result = timeout(Duration::from_secs(30), peer.wait_for_relay()) => {
-            result.context("relay connection timed out; check the network and retry")??;
-            eprintln!("Relay connected. Serving {name:?}.");
-            shutdown.await;
-        }
-        _ = &mut shutdown => {}
+        fs::read_to_string(path).with_context(|| format!("read {path}"))
     }
-    peer.pause().await;
-    Ok(())
 }
