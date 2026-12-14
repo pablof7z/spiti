@@ -46,19 +46,19 @@ As a non-technical household member, I want Search to start completely simple fo
 
 ---
 
-### User Story 3 - Saving and Pinning Views for Everybody or for Me (Priority: P1)
+### User Story 3 - Saving Personal and Shared Views (Priority: P1)
 
-As a household member, I want to save a filtered search as a named View, choose whether to pin it for everybody in the household or just for myself, and enable a matching-item counter and unread-items indicator in the sidebar so important slices stay one tap away.
+As a household member, I want to save a filtered search as a named View, choose whether to share it with the group or keep it personal, and enable a matching-item counter and unread-items indicator in the sidebar so important slices stay one tap away.
 
 **Why this priority**: Turning ad-hoc searches into reusable sidebar views with live counts and unread indicators is what replaces fixed navigation and unlocks tailored household workflows.
 
-**Independent Test**: Build a filtered search, tap Save View, name it "Move Tasks", enable both the matching-item counter and unread indicator, and choose "Pin for everybody". Verify it appears in the sidebar `Views` section with a live count and unread dot when a collaborator edits a matching item. Confirm a second household member sees the same view in their sidebar with `Assigned: Me` automatically matching the second member instead of the creator. Then save a second view with "Pin for me" only and confirm it appears only for the creator, not for other household members.
+**Independent Test**: Build a filtered search and tap Save. Check the suggested name, edit it to "Move Tasks", and turn on "Share with group". Verify it appears in the sidebar `Views` section. Enable the matching-item counter and unread indicator from the saved view's display menu, then verify both when a collaborator edits a matching item. Confirm a second household member sees the same view in their sidebar and `Assigned: Me` matches that member. Save a second view with "Share with group" off and confirm it appears only for its creator.
 
 **Acceptance Scenarios**:
 
-1. **Given** a member has configured a search and filters, **When** they choose Save View, **Then** they can set a view title, choose whether to "Pin for everybody" (household-shared) and/or "Pin for me" (personal), and toggle "Show matching items count" and "Show unread items indicator".
-2. **Given** a view is saved with "Pin for everybody" and includes an `Assigned: Me` condition, **When** two different household members open that view on their respective devices, **Then** both members see the view in their sidebar `Views` section, and `Me` dynamically resolves to whoever is currently viewing it.
-3. **Given** a view is saved with "Pin for me" only, **When** another household member syncs the household, **Then** the personal view appears only for its creator and does not clutter other members' sidebars.
+1. **Given** a member has configured a search and filters, **When** they choose Save View, **Then** the sheet suggests an editable title based on the search and shows one "Share with group" switch. The switch starts off. Saving with it off creates a personal view. Saving with it on creates a household-shared view.
+2. **Given** a view is saved with "Share with group" on and includes an `Assigned: Me` condition, **When** two different household members open that view on their respective devices, **Then** both members see the view in their sidebar `Views` section, and `Me` dynamically resolves to whoever is currently viewing it.
+3. **Given** a view is saved with "Share with group" off, **When** another household member syncs the household, **Then** the personal view appears only for its creator and does not clutter other members' sidebars.
 4. **Given** a pinned view has "Show matching items count" enabled, **When** matching items are added, completed, or edited, **Then** the trailing number next to the view in the sidebar updates to reflect the current matching count.
 5. **Given** a pinned view has "Show unread items indicator" enabled, **When** a collaborator modifies a note matching that view, **Then** an unread indicator appears on that view row in the sidebar and clears once the member has read the matching changed notes.
 6. **Given** a member wants to adjust or remove a saved view, **When** they open the view's menu or sidebar context menu, **Then** they can edit its filters/settings, rename it, reorder it, unpin it, or delete it (with clear distinction between deleting a personal view vs deleting a shared household view).
@@ -146,7 +146,7 @@ As a household member creating views that filter or sort by recently created ite
   - View presentation (`Notes`, `Todos`, `Calendar`, `Contacts`)
 - **FR-007**: Search MUST provide an opt-in Advanced Rules editor (Tier 3), hidden behind an explicit disclosure so casual users do not encounter it by accident, allowing recursive `All` (AND) and `Any` (OR) nested condition groups across all supported filter fields.
 - **FR-008**: Filter evaluation MUST support list-membership semantics where matching against a list of values succeeds if any listed value matches (OR), and negating a list of values succeeds only if none of the listed values match (NOR).
-- **FR-009**: Users MUST be able to save any configured search as a named Saved View and choose whether to "Pin for everybody" (synced across the household group) and/or "Pin for me" (personal saved view).
+- **FR-009**: Users MUST be able to save any configured search as a named Saved View. The sheet MUST suggest an editable name based on the search and provide a single "Share with group" switch that defaults to off.
 - **FR-010**: Household-shared saved views MUST sync across all household members' devices, evaluate dynamic references like `Me` relative to each viewing member, and preserve human-readable, editable household Markdown notes as the source of truth.
 - **FR-011**: Each Saved View MUST support optional sidebar display toggles for:
   - **Matching items counter**: displays the live count of items currently matching the view on the trailing side of its sidebar row.
@@ -163,7 +163,7 @@ As a household member creating views that filter or sort by recently created ite
 
 ### Key Entities *(include if feature involves data)*
 
-- **Saved View**: A named, reusable query and presentation configuration. Key attributes: unique identifier, title, optional icon, scope (`household` for "Pin for everybody" vs `personal` for "Pin for me"), pin state, sort order/direction, presentation type (`note`, `todo`, `calendar`, `contact`), layout option (e.g., `nested`, `grouped`, `list` for todos; display mode for calendar), sidebar options (`showMatchingCount`, `showUnreadIndicator`), display order, and root filter expression.
+- **Saved View**: A named, reusable query and presentation configuration. Key attributes: unique identifier, title, optional icon, scope (`household` or `personal`), pin state, sort order/direction, presentation type (`note`, `todo`, `calendar`, `contact`), layout option (e.g., `nested`, `grouped`, `list` for todos; display mode for calendar), sidebar options (`showMatchingCount`, `showUnreadIndicator`), display order, and root filter expression.
 - **Filter Expression (Condition Group)**: A recursive logical node representing either an `All` (AND) group, an `Any` (OR) group, or a leaf Filter Rule.
 - **Filter Rule**: A single predicate targeting a field (`type`, `status`, `assigned`, `path`, `tags`, `due`, `date`, `date-range`, `created_at`, `updated_at`, `text`, or custom note property), an operator (`is`, `is not`, `in`, `not in`, `starts with`, `before`, `on or before`, `after`, `on or after`, `exists`, `is empty`), and a static or dynamic value (such as `current_user`, `unassigned`, or `TODAY +/- N days`).
 - **View Evaluation Result**: The live, computed set of matching notes or todo items for a Saved View in the active household, along with its total matching count and whether any matching item currently has unseen collaborator changes for the viewing member.
@@ -182,7 +182,7 @@ As a household member creating views that filter or sort by recently created ite
 
 ## Assumptions
 
-- Household-shared views ("Pin for everybody") belong to the active household group and sync to all members of that group; personal views ("Pin for me") are private to the creating user (stored per-device or per-member according to the plan, never visible to other household members).
+- Household-shared views belong to the active household group and sync to all members of that group; personal views are private to the creating user (stored per-device or per-member according to the plan, never visible to other household members).
 - `created_at` is recorded automatically on newly created notes in standard human-readable metadata and hidden from default collapsed note summaries (alongside existing auto-hidden metadata) so it does not add visual clutter; no automatic migration or backfill of older notes is needed.
 - Pre-seeded default views (`Todos`, `Calendar`, `Contacts`) are regular editable household views, not special hardcoded code paths, so households can rename, reorder, customize, or delete them like any other view.
 - Deep recursive `All`/`Any` rule composition is primarily a Mac/power-user workflow; it must still function cleanly on iPhone when explicitly opened, even if compact screens require vertical scrolling for nested groups.

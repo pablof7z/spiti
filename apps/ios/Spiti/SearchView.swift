@@ -192,55 +192,28 @@ struct WorkspaceSearchView: View {
             onFilterChanged: recordCurrentSearchIfMeaningful
         )
         .sheet(isPresented: $showingSaveViewSheet) {
-            SaveViewNameSheet(
-                initialTitle: "",
-                englishSummary: englishSummary
-            ) { title, pinForEverybody, pinForMe, showCount, showUnread in
-                let finalGroup = composedFilterGroup(includingTextQuery: query)
-                var createdView: SavedView?
-                if pinForEverybody {
-                    let view = SavedView(
-                        title: title,
-                        scope: .household,
-                        isPinned: true,
-                        filter: finalGroup,
-                        sort: sort,
-                        viewAs: viewAs,
-                        notesLayout: notesLayout,
-                        todoLayout: todoLayout,
-                        calendarLayout: calendarLayout,
-                        showMatchingCount: showCount,
-                        showUnreadIndicator: showUnread
-                    )
+            let summary = englishSummary
+            SaveViewNameSheet(initialTitle: summary.isEmpty ? viewAs.label : summary) { title, shareWithGroup in
+                let view = SavedView(
+                    title: title,
+                    scope: shareWithGroup ? .household : .personal,
+                    filter: composedFilterGroup(includingTextQuery: query),
+                    sort: sort,
+                    viewAs: viewAs,
+                    notesLayout: notesLayout,
+                    todoLayout: todoLayout,
+                    calendarLayout: calendarLayout
+                )
+                if shareWithGroup {
                     if let sync {
                         try? sync.upsertHouseholdSavedView(view)
                     } else {
-                        var existing = store.householdSavedViews
-                        existing.append(view)
-                        try? store.saveHouseholdViews(existing)
+                        try? store.saveHouseholdViews(store.householdSavedViews + [view])
                     }
-                    createdView = view
-                }
-                if pinForMe {
-                    let view = SavedView(
-                        title: title,
-                        scope: .personal,
-                        isPinned: true,
-                        filter: finalGroup,
-                        sort: sort,
-                        viewAs: viewAs,
-                        notesLayout: notesLayout,
-                        todoLayout: todoLayout,
-                        calendarLayout: calendarLayout,
-                        showMatchingCount: showCount,
-                        showUnreadIndicator: showUnread
-                    )
+                } else {
                     store.upsertPersonalSavedView(view)
-                    if createdView == nil { createdView = view }
                 }
-                if let createdView {
-                    onSavedViewCreated?(createdView)
-                }
+                onSavedViewCreated?(view)
             }
         }
         .onAppear {
