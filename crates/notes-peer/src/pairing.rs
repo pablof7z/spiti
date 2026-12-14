@@ -497,8 +497,15 @@ impl DevicePairingHost {
             .finish()
             .map_err(|_| PairingAttemptError::Client)?;
 
-        // Persist prepared peer credentials only after the transfer succeeded so dropped
-        // connections never leave orphaned ghost peers in PEOPLE_ROOM.
+        // Wait for the client's clean EOF (sent by `pair_with_device` after reading
+        // `PairResponse`) before committing credentials, so a client that drops before
+        // receiving the bundle never leaves orphaned ghost peers in PEOPLE_ROOM.
+        match timeout(Duration::from_secs(5), reader.next()).await {
+            Ok(None) => {}
+            _ => return Err(PairingAttemptError::Client),
+        }
+
+        // Persist prepared peer credentials only after the client confirmed receipt.
         if let (Some(active), Some(snapshot)) = (&self.active_group, active_snapshot_to_commit) {
             active
                 .commit_paired_people_snapshot(&snapshot)
@@ -529,8 +536,6 @@ impl DevicePairingHost {
             while propagations.next().await.is_some() {}
         }
 
-        // Wait briefly for client to finish reading before closing connection.
-        let _ = timeout(Duration::from_secs(5), reader.next()).await;
         Ok(clean_name)
     }
 }
@@ -618,6 +623,9 @@ pub async fn pair_with_device(
             .await?
             .context("pairing host closed stream without response")??;
         let _ = writer.get_mut().finish();
+        // Wait for the host's stream close (or FIN ACK) before closing the QUIC endpoint
+        // so CONNECTION_CLOSE cannot race our FIN.
+        let _ = timeout(Duration::from_secs(2), writer.get_mut().stopped()).await;
         let response: PairResponse = serde_json::from_slice(&raw)?;
         ensure!(
             response.version == PAIRING_PROTOCOL_VERSION,

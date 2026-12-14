@@ -24,16 +24,17 @@ extension FilterGroup {
     }
 
     mutating func updateChildGroup(id: String, to updated: FilterGroup) {
-        guard let idx = children.firstIndex(where: {
+        if let idx = children.firstIndex(where: {
             if case .group(let sub) = $0 { return sub.id == id }
             return false
-        }) else {
-            return
-        }
-        if updated.visibleEditorNodes.isEmpty {
-            children.remove(at: idx)
-        } else {
-            children[idx] = .group(updated)
+        }) {
+            if updated.visibleEditorNodes.isEmpty {
+                children.remove(at: idx)
+            } else {
+                children[idx] = .group(updated)
+            }
+        } else if !updated.visibleEditorNodes.isEmpty {
+            children.append(.group(updated))
         }
     }
 

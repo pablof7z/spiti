@@ -352,6 +352,12 @@ pub fn remove_member(
         .document
         .get_map(REVOKED_PEOPLE)
         .insert(&person_id.to_string(), LoroValue::from(true))?;
+    let revoked_peers_map = checkpoint.document.get_map(REVOKED_PEERS);
+    for (endpoint, peer) in &roster.peers {
+        if peer.person == Some(person_id) {
+            revoked_peers_map.insert(&endpoint.to_string(), LoroValue::from(true))?;
+        }
+    }
     checkpoint.document.commit();
     store.save(PEOPLE_ROOM, &checkpoint)?;
     Ok(())
@@ -846,6 +852,11 @@ impl People {
             self.revoked_peers.is_subset(&candidate.revoked_peers),
             "people file removed a revoked peer tombstone"
         );
+        for endpoint in self.peers.keys() {
+            if !self.is_active_peer(endpoint) && candidate.is_active_peer(endpoint) {
+                anyhow::bail!("people file resurrected an inactive peer");
+            }
+        }
         Ok(())
     }
 
@@ -912,13 +923,18 @@ impl People {
     ) -> Result<()> {
         let previous = Self::from_file(self.group.clone(), base)?;
         let next = Self::from_file(self.group.clone(), file)?;
+
+        // Validate every precondition before mutating `document` so failures leave LoroDoc untouched.
         for (id, person) in &next.people {
             if previous.people.get(id) != Some(person) {
                 ensure!(
                     !self.revoked_people.contains(id),
                     "cannot modify or re-add a revoked person"
                 );
-                Self::put_person(document, person)?;
+                label(&person.name)?;
+                if let Some(detail) = &person.detail {
+                    label(detail)?;
+                }
             }
         }
         for (endpoint, peer) in &next.peers {
@@ -928,11 +944,42 @@ impl People {
                     "cannot modify or re-add a revoked peer"
                 );
                 ensure!(
+                    !(self.peers.contains_key(endpoint) && !self.is_active_peer(endpoint)),
+                    "cannot resurrect an inactive peer"
+                );
+                ensure!(
                     !peer
                         .person
                         .is_some_and(|id| self.revoked_people.contains(&id)),
                     "cannot bind a peer to a revoked person"
                 );
+                if let Some(id) = peer.person {
+                    ensure!(
+                        next.people.contains_key(&id) || self.people.contains_key(&id),
+                        "unknown person"
+                    );
+                }
+            }
+        }
+        for id in next.people.keys() {
+            let was_hidden = previous.hidden_people.contains(id);
+            let is_hidden = next.hidden_people.contains(id);
+            if was_hidden != is_hidden {
+                ensure!(
+                    !self.revoked_people.contains(id),
+                    "cannot update visibility of a revoked person"
+                );
+            }
+        }
+
+        // All validations passed; apply mutations atomically.
+        for (id, person) in &next.people {
+            if previous.people.get(id) != Some(person) {
+                Self::put_person(document, person)?;
+            }
+        }
+        for (endpoint, peer) in &next.peers {
+            if previous.peers.get(endpoint) != Some(peer) {
                 Self::put_peer(document, peer)?;
             }
         }
@@ -953,15 +1000,17 @@ impl People {
             document
                 .get_map(REVOKED_PEOPLE)
                 .insert(&id.to_string(), LoroValue::from(true))?;
+            let revoked_peers_map = document.get_map(REVOKED_PEERS);
+            for (endpoint, peer) in &self.peers {
+                if peer.person == Some(*id) && !next.peers.contains_key(endpoint) {
+                    revoked_peers_map.insert(&endpoint.to_string(), LoroValue::from(true))?;
+                }
+            }
         }
         for id in next.people.keys() {
             let was_hidden = previous.hidden_people.contains(id);
             let is_hidden = next.hidden_people.contains(id);
             if was_hidden != is_hidden {
-                ensure!(
-                    !self.revoked_people.contains(id),
-                    "cannot update visibility of a revoked person"
-                );
                 document
                     .get_map(HIDDEN_PEOPLE)
                     .insert(&id.to_string(), LoroValue::from(is_hidden))?;

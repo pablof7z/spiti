@@ -607,6 +607,8 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
     private let worker: EventKitMirrorWorker
     private let calendar: Calendar
     private var pendingBackgroundTasks: [Task<Void, Never>] = []
+    private var syncingCountsByViewID: [String: Int] = [:]
+    private var pendingRemovalViewIDs: Set<String> = []
 
     init(
         rootDirectory: URL,
@@ -728,6 +730,7 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
         config.isEnabled = true
         config.calendarTitle = title
         config.lastError = nil
+        pendingRemovalViewIDs.remove(view.id)
         configsByViewID = store.upsert(config)
 
         do {
@@ -739,8 +742,7 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
                 now: now
             )
         } catch {
-            if !wasPreviouslySynced {
-                var rolledBack = configsByViewID[view.id] ?? config
+            if !wasPreviouslySynced, var rolledBack = configsByViewID[view.id] {
                 rolledBack.isEnabled = false
                 rolledBack.lastError = error.localizedDescription
                 configsByViewID = store.upsert(rolledBack)
@@ -751,6 +753,11 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
 
     func disable(viewID: String, removeCalendar: Bool) {
         let identifier = removeCalendar ? configsByViewID[viewID]?.calendarIdentifier : nil
+        if removeCalendar && identifier == nil && (syncingCountsByViewID[viewID] ?? 0) > 0 {
+            pendingRemovalViewIDs.insert(viewID)
+        } else if !removeCalendar {
+            pendingRemovalViewIDs.remove(viewID)
+        }
         configsByViewID = store.remove(viewID: viewID)
         if let identifier {
             let worker = self.worker
@@ -763,6 +770,11 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
 
     func disableAsync(viewID: String, removeCalendar: Bool) async {
         let identifier = removeCalendar ? configsByViewID[viewID]?.calendarIdentifier : nil
+        if removeCalendar && identifier == nil && (syncingCountsByViewID[viewID] ?? 0) > 0 {
+            pendingRemovalViewIDs.insert(viewID)
+        } else if !removeCalendar {
+            pendingRemovalViewIDs.remove(viewID)
+        }
         configsByViewID = store.remove(viewID: viewID)
         if let identifier {
             await worker.removeCalendar(identifier: identifier)
@@ -796,8 +808,17 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
             return AppleCalendarReconcileStats()
         }
 
+        syncingCountsByViewID[view.id, default: 0] += 1
         syncingViewIDs.insert(view.id)
-        defer { syncingViewIDs.remove(view.id) }
+        defer {
+            let remaining = (syncingCountsByViewID[view.id] ?? 1) - 1
+            if remaining <= 0 {
+                syncingCountsByViewID.removeValue(forKey: view.id)
+                syncingViewIDs.remove(view.id)
+            } else {
+                syncingCountsByViewID[view.id] = remaining
+            }
+        }
 
         let auth = client.authorizationState()
         guard auth == .fullAccess else {
@@ -832,6 +853,14 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
 
             // Re-read config in case the view was disabled while EventKit IPC was in flight.
             guard var latest = configsByViewID[view.id], latest.isEnabled else {
+                if pendingRemovalViewIDs.remove(view.id) != nil {
+                    let calID = outcome.calendarIdentifier
+                    let worker = self.worker
+                    let task = Task.detached(priority: .utility) {
+                        await worker.removeCalendar(identifier: calID)
+                    }
+                    pendingBackgroundTasks.append(task)
+                }
                 return outcome.stats
             }
             latest.calendarIdentifier = outcome.calendarIdentifier
