@@ -5,7 +5,6 @@ import UIKit
 
 struct SegmentedToolbarState: Equatable {
     var allowsDocumentEditing: Bool = true
-    var allowsChecklistEditing: Bool = true
     var heading: SegmentedHeadingLevel = .body
     var isInChecklist: Bool = false
     var canFormatProse: Bool = false
@@ -109,7 +108,6 @@ final class SegmentedEditorSession {
     private func refreshToolbarState() {
         let next = SegmentedToolbarState(
             allowsDocumentEditing: interactionMode.allowsDocumentEditing,
-            allowsChecklistEditing: interactionMode.allowsChecklistEditing,
             heading: proseActiveState.heading,
             isInChecklist: focusedItemID != nil,
             canFormatProse: focusedItemID == nil && focusedProseID != nil

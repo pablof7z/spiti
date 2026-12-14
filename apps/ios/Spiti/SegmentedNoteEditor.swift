@@ -246,7 +246,6 @@ struct SegmentedNoteEditor: View {
                                     onPasteImage: { image in
                                         session.pasteImage(image, afterBlockIndex: blockIndex)
                                     },
-                                    onDismissKeyboard: { session.dismissEditing() },
                                     onBackspaceAtStart: {
                                         session.handleProseBackspaceAtStart(blockIndex: blockIndex)
                                     },
@@ -330,7 +329,6 @@ struct SegmentedNoteEditor: View {
                                     onToolbarToggleBullet: { session.breakOutOfChecklistIntoProse(asBullet: true) },
                                     onToolbarCreatePage: { session.createPageFromCurrentContext() },
                                     onToolbarInsertPhoto: onInsertPhoto,
-                                    onToolbarDismiss: { session.dismissEditing() },
                                     onSetDueDate: { session.setDueDate(blockIndex: blockIndex, itemID: $0, date: $1) },
                                     onSelectMention: { session.assignMentionedMember($1, blockIndex: blockIndex, itemID: $0) },
                                     onIndent: { session.indentItem(blockIndex: blockIndex, itemID: $0, delta: $1) },
@@ -531,22 +529,17 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
                     }
                 }
                 #else
-                ToolbarItemGroup(placement: .keyboard) {
-                    if state.allowsDocumentEditing {
-                        editingToolbarControls(state: state)
-                        Spacer()
-                        Button("Done") {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            session.dismissEditing()
+                if state.allowsDocumentEditing {
+                    ToolbarItem(placement: .keyboard) {
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 0) {
+                                editingToolbarControls(state: state)
+                            }
                         }
-                        .fontWeight(.semibold)
-                    } else if state.allowsChecklistEditing {
-                        Spacer()
-                        Button("Done") {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            session.dismissEditing()
-                        }
-                        .fontWeight(.semibold)
+                        .scrollIndicators(.hidden)
+                        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        .frame(height: 44)
+                        .buttonStyle(.plain)
                     }
                 }
                 #endif
@@ -578,7 +571,7 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
                 Label("Body", systemImage: state.heading == .body && !state.isInChecklist ? "checkmark" : "")
             }
         } label: {
-            Text("Aa")
+            toolbarLabel(Text("Aa"))
         }
         .accessibilityLabel("Text Style")
 
@@ -588,7 +581,7 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
                 session.proseAction = .toggleBold
             }
         } label: {
-            Image(systemName: "bold")
+            toolbarLabel(Image(systemName: "bold"))
         }
         .accessibilityLabel("Bold")
         .disabled(!state.canFormatProse)
@@ -597,7 +590,7 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             session.toggleChecklistMode()
         } label: {
-            Image(systemName: state.isInChecklist ? "checklist.checked" : "checklist")
+            toolbarLabel(Image(systemName: state.isInChecklist ? "checklist.checked" : "checklist"))
         }
         .accessibilityLabel(state.isInChecklist ? "Turn off checklist" : "Turn on checklist")
 
@@ -609,22 +602,32 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
                 session.proseAction = .toggleBullet
             }
         } label: {
-            Image(systemName: "list.bullet")
+            toolbarLabel(Image(systemName: "list.bullet"))
         }
         .accessibilityLabel("Bullet List")
 
         Button {
             session.createPageFromCurrentContext()
         } label: {
-            Image(systemName: "doc.badge.plus")
+            toolbarLabel(Image(systemName: "doc.badge.plus"))
         }
         .accessibilityLabel("Create Page from Selection")
 
         Button {
             onInsertPhoto()
         } label: {
-            Image(systemName: "photo")
+            toolbarLabel(Image(systemName: "photo"))
         }
         .accessibilityLabel("Insert Photo")
+    }
+
+    private func toolbarLabel(_ label: some View) -> some View {
+        #if targetEnvironment(macCatalyst)
+        label
+        #else
+        label
+            .frame(minWidth: 60, minHeight: 44)
+            .contentShape(Rectangle())
+        #endif
     }
 }
