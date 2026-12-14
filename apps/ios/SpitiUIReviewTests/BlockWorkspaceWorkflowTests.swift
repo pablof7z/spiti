@@ -236,6 +236,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(heading.waitForExistence(timeout: 5), app.debugDescription)
         heading.tap()
 
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.92)).tap()
         for _ in "Next steps" {
             app.typeKey(.leftArrow, modifierFlags: .shift)
         }
@@ -275,6 +276,35 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(savedSource.label.contains("Check the **keys**."))
         XCTAssertTrue(savedSource.label.contains("[Pantelis](contacts/pantelis.md) confirmed"))
         capture("Saved Markdown in Changes", in: app)
+        #endif
+    }
+
+    @MainActor
+    func testFormattedMarkdownEditSurfaceAtCurrentTextSize() throws {
+        #if targetEnvironment(macCatalyst)
+        throw XCTSkip("Exercises the iOS note editor.")
+        #else
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "wysiwyg-markdown"
+        app.launch()
+
+        let actions = app.buttons["note-actions"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 10), app.debugDescription)
+        actions.tap()
+        app.buttons["Edit"].firstMatch.tap()
+
+        let editor = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Check the")).firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
+        let visible = try XCTUnwrap(editor.value as? String)
+        XCTAssertTrue(visible.contains("Moving day"))
+        XCTAssertTrue(visible.contains("Check the keys."))
+        XCTAssertTrue(visible.contains("Pantelis"))
+        XCTAssertFalse(visible.contains("##"))
+        XCTAssertFalse(visible.contains("**"))
+        XCTAssertFalse(visible.contains("contacts/pantelis.md"))
+        capture("Formatted Markdown at the selected text size", in: app)
         #endif
     }
 
