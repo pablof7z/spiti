@@ -828,6 +828,7 @@ private fun OverrideTargetRow(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FontChoiceDialog(
     title: String,
@@ -839,53 +840,64 @@ private fun FontChoiceDialog(
     var customFamily by remember(current) {
         mutableStateOf((current as? FontSetting.Custom)?.family ?: "")
     }
-    AlertDialog(
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FontSetting.presets.forEach { preset ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onSelectBody(preset) }
-                            .padding(vertical = 8.dp, horizontal = 4.dp)
-                            .testTag("font-option-${preset.rawValue}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        RadioButton(selected = current == preset, onClick = { onSelectBody(preset) })
-                        Text(preset.displayName, style = MaterialTheme.typography.bodyLarge)
-                    }
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            FontSetting.presets.forEach { preset ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onSelectBody(preset) }
+                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                        .testTag("font-option-${preset.rawValue}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    RadioButton(selected = current == preset, onClick = { onSelectBody(preset) })
+                    Text(preset.displayName, style = MaterialTheme.typography.bodyLarge)
                 }
-                HorizontalDivider()
-                OutlinedTextField(
-                    value = customFamily,
-                    onValueChange = { customFamily = it },
-                    label = { Text("Custom font family") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
-        },
-        confirmButton = {
-            val parsed = FontSetting.parse(customFamily)
-            TextButton(
-                enabled = parsed != null,
-                onClick = { parsed?.let(onSelectBody) },
+            HorizontalDivider()
+            OutlinedTextField(
+                value = customFamily,
+                onValueChange = { customFamily = it },
+                label = { Text("Custom font family") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.End,
             ) {
-                Text("Use Custom")
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+                val parsed = FontSetting.parse(customFamily)
+                TextButton(
+                    enabled = parsed != null,
+                    onClick = { parsed?.let(onSelectBody) },
+                ) {
+                    Text("Use Custom")
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
-    )
+        }
+    }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HeadingFontChoiceDialog(
     title: String,
@@ -896,68 +908,78 @@ private fun HeadingFontChoiceDialog(
     var customFamily by remember(current) {
         mutableStateOf(((current as? HeadingFontSetting.Font)?.setting as? FontSetting.Custom)?.family ?: "")
     }
-    AlertDialog(
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onSelectHeading(HeadingFontSetting.SameAsBody) }
+                    .padding(vertical = 8.dp, horizontal = 4.dp)
+                    .testTag("heading-font-option-body"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RadioButton(
+                    selected = current == HeadingFontSetting.SameAsBody,
+                    onClick = { onSelectHeading(HeadingFontSetting.SameAsBody) },
+                )
+                Text("Same as Body", style = MaterialTheme.typography.bodyLarge)
+            }
+            FontSetting.presets.forEach { preset ->
+                val wrapped = HeadingFontSetting.Font(preset)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { onSelectHeading(HeadingFontSetting.SameAsBody) }
+                        .clickable { onSelectHeading(wrapped) }
                         .padding(vertical = 8.dp, horizontal = 4.dp)
-                        .testTag("heading-font-option-body"),
+                        .testTag("heading-font-option-${preset.rawValue}"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    RadioButton(
-                        selected = current == HeadingFontSetting.SameAsBody,
-                        onClick = { onSelectHeading(HeadingFontSetting.SameAsBody) },
-                    )
-                    Text("Same as Body", style = MaterialTheme.typography.bodyLarge)
+                    RadioButton(selected = current == wrapped, onClick = { onSelectHeading(wrapped) })
+                    Text(preset.displayName, style = MaterialTheme.typography.bodyLarge)
                 }
-                FontSetting.presets.forEach { preset ->
-                    val wrapped = HeadingFontSetting.Font(preset)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onSelectHeading(wrapped) }
-                            .padding(vertical = 8.dp, horizontal = 4.dp)
-                            .testTag("heading-font-option-${preset.rawValue}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        RadioButton(selected = current == wrapped, onClick = { onSelectHeading(wrapped) })
-                        Text(preset.displayName, style = MaterialTheme.typography.bodyLarge)
-                    }
-                }
-                HorizontalDivider()
-                OutlinedTextField(
-                    value = customFamily,
-                    onValueChange = { customFamily = it },
-                    label = { Text("Custom heading font family") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
-        },
-        confirmButton = {
-            val parsed = HeadingFontSetting.parse(customFamily)
-            TextButton(
-                enabled = parsed != null && parsed != HeadingFontSetting.SameAsBody,
-                onClick = { parsed?.let(onSelectHeading) },
+            HorizontalDivider()
+            OutlinedTextField(
+                value = customFamily,
+                onValueChange = { customFamily = it },
+                label = { Text("Custom heading font family") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.End,
             ) {
-                Text("Use Custom")
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+                val parsed = HeadingFontSetting.parse(customFamily)
+                TextButton(
+                    enabled = parsed != null && parsed != HeadingFontSetting.SameAsBody,
+                    onClick = { parsed?.let(onSelectHeading) },
+                ) {
+                    Text("Use Custom")
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
-    )
+        }
+    }
 }
 
 private fun collectAppearanceTargets(
