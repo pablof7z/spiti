@@ -266,6 +266,7 @@ private struct SegmentedChecklistRow: View {
     let onOpenItemPage: () -> Void
 
     @State private var showsAssigneePicker = false
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var assignedMember: String? {
         guard let assignedReference else { return nil }
@@ -399,6 +400,9 @@ private struct SegmentedChecklistRow: View {
                                 action: {
                                     UISelectionFeedbackGenerator().selectionChanged()
                                     duePickerDate = dueDate ?? Date()
+                                    if horizontalSizeClass == .regular {
+                                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                                    }
                                     isShowingDuePicker = true
                                 }
                             )
@@ -487,6 +491,7 @@ private struct SegmentedChecklistRow: View {
                 selectedDate: $duePickerDate,
                 hasExistingDue: dueDate != nil,
                 accent: accent,
+                isPopover: horizontalSizeClass == .regular,
                 onSelectDate: { picked in
                     isShowingDuePicker = false
                     onSetDueDate(picked)
@@ -532,7 +537,9 @@ private struct SegmentedChecklistRow: View {
                 Spacer()
                 if isSelected {
                     Image(systemName: "checkmark")
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(accent)
+                        .accessibilityHidden(true)
                 }
             }
             .contentShape(Rectangle())
@@ -594,6 +601,7 @@ struct SegmentedDueDatePicker: View {
     @Binding var selectedDate: Date
     let hasExistingDue: Bool
     let accent: Color
+    let isPopover: Bool
     let onSelectDate: (Date?) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -635,7 +643,7 @@ struct SegmentedDueDatePicker: View {
             }
             .tint(accent)
         }
-        .presentationSizing(.form)
+        .frame(width: isPopover ? 380 : nil, height: isPopover ? 540 : nil)
     }
 
     private func selectDate(daysFromToday: Int) {

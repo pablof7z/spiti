@@ -857,6 +857,9 @@ struct TodosView: View {
                                 action: {
                                     UISelectionFeedbackGenerator().selectionChanged()
                                     duePickerDate = itemDueDate ?? Date()
+                                    if horizontalSizeClass == .regular {
+                                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                                    }
                                     duePickerRowID = row.id
                                 }
                             )
@@ -871,6 +874,7 @@ struct TodosView: View {
                                     selectedDate: $duePickerDate,
                                     hasExistingDue: itemDueDate != nil,
                                     accent: Color.spitiAccent,
+                                    isPopover: horizontalSizeClass == .regular,
                                     onSelectDate: { picked in
                                         setDueDate(for: row, date: picked)
                                         duePickerRowID = nil
