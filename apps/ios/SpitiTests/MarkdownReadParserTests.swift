@@ -493,4 +493,143 @@ final class MarkdownReadParserTests: XCTestCase {
         let listCells = collectionView.visibleCells.compactMap { $0 as? UICollectionViewListCell }
         XCTAssertEqual(listCells.count, 2, "Expected real UICollectionViewListCell instances")
     }
+
+    func testLinkListMixedIconsAlignAllTitlesAndMatchRowHeights() {
+        let iconImage = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28)).image { ctx in
+            UIColor.systemOrange.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 28, height: 28))
+        }
+        let items = [
+            MarkdownReadView.LinkListItem(
+                id: 0, target: "a.md", title: "Household", subtitle: nil,
+                emojiIcon: nil, iconImage: nil, isExternal: false
+            ),
+            MarkdownReadView.LinkListItem(
+                id: 1, target: "b.md", title: "Spiti+", subtitle: nil,
+                emojiIcon: nil, iconImage: iconImage, isExternal: false
+            ),
+            MarkdownReadView.LinkListItem(
+                id: 2, target: "c.md", title: "Pod0", subtitle: nil,
+                emojiIcon: "🎙️", iconImage: nil, isExternal: false
+            ),
+            MarkdownReadView.LinkListItem(
+                id: 3, target: "d.md", title: "Cut Tracker", subtitle: "iPhone and Apple Watch weight tracker",
+                emojiIcon: nil, iconImage: nil, isExternal: false
+            ),
+            MarkdownReadView.LinkListItem(
+                id: 4, target: "e.md", title: "DigDig", subtitle: "Coding-agent session discovery",
+                emojiIcon: nil, iconImage: iconImage, isExternal: false
+            ),
+        ]
+
+        let collectionView = renderLinkListCollectionView(items: items)
+        let cells = (0..<items.count).compactMap {
+            collectionView.cellForItem(at: IndexPath(item: $0, section: 0)) as? UICollectionViewListCell
+        }
+        XCTAssertEqual(cells.count, items.count)
+
+        let titleMinXs = cells.enumerated().compactMap { index, cell in
+            titleLabelMinX(in: cell, matching: items[index].title, relativeTo: collectionView)
+        }
+        XCTAssertEqual(titleMinXs.count, items.count)
+        let referenceX = titleMinXs[0]
+        for (index, x) in titleMinXs.enumerated() {
+            XCTAssertEqual(
+                x, referenceX, accuracy: 0.5,
+                "Row \(index) (\(items[index].title)) should align with icon rows"
+            )
+        }
+
+        // Single-line rows without icons must match single-line rows with icons.
+        XCTAssertGreaterThanOrEqual(cells[0].frame.height, 48)
+        XCTAssertEqual(cells[0].frame.height, cells[1].frame.height, accuracy: 0.5)
+        XCTAssertEqual(cells[0].frame.height, cells[2].frame.height, accuracy: 0.5)
+
+        // Subtitle rows without icons must match subtitle rows with icons.
+        XCTAssertEqual(cells[3].frame.height, cells[4].frame.height, accuracy: 0.5)
+    }
+
+    func testLinkListWithoutAnyIconsMaintainsConsistentHeightWithoutLeadingGutter() {
+        let items = [
+            MarkdownReadView.LinkListItem(
+                id: 0, target: "household.md", title: "Household", subtitle: nil,
+                emojiIcon: nil, iconImage: nil, isExternal: false
+            ),
+            MarkdownReadView.LinkListItem(
+                id: 1, target: "inbox.md", title: "Inbox", subtitle: nil,
+                emojiIcon: nil, iconImage: nil, isExternal: false
+            ),
+            MarkdownReadView.LinkListItem(
+                id: 2, target: "projects.md", title: "Projects", subtitle: nil,
+                emojiIcon: nil, iconImage: nil, isExternal: false
+            ),
+        ]
+
+        let collectionView = renderLinkListCollectionView(items: items)
+        let cells = (0..<items.count).compactMap {
+            collectionView.cellForItem(at: IndexPath(item: $0, section: 0)) as? UICollectionViewListCell
+        }
+        XCTAssertEqual(cells.count, items.count)
+
+        for (index, cell) in cells.enumerated() {
+            XCTAssertGreaterThanOrEqual(
+                cell.frame.height, 48,
+                "Iconless row \(index) should still match the 48pt icon-row minimum height"
+            )
+            XCTAssertEqual(cell.frame.height, cells[0].frame.height, accuracy: 0.5)
+            let titleX = titleLabelMinX(in: cell, matching: items[index].title, relativeTo: collectionView)
+            XCTAssertNotNil(titleX)
+            XCTAssertLessThan(
+                titleX ?? 999, 30,
+                "Iconless list should keep titles flush with the leading margin rather than reserving an empty icon column"
+            )
+        }
+    }
+
+    private func renderLinkListCollectionView(items: [MarkdownReadView.LinkListItem]) -> UICollectionView {
+        let container = MarkdownLinkListContainer(
+            items: items,
+            appearance: .default,
+            onOpenLink: { _ in },
+            onRemove: nil
+        )
+        .padding(.horizontal, 20)
+
+        let host = UIHostingController(rootView: container)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findCollectionView(in root: UIView) -> UICollectionView? {
+            if let cv = root as? UICollectionView { return cv }
+            for subview in root.subviews {
+                if let found = findCollectionView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        let collectionView = findCollectionView(in: host.view)!
+        collectionView.layoutIfNeeded()
+        return collectionView
+    }
+
+    private func titleLabelMinX(
+        in root: UIView,
+        matching text: String,
+        relativeTo coordinateSpace: UIView
+    ) -> CGFloat? {
+        if let label = root as? UILabel, label.text == text {
+            return label.convert(label.bounds, to: coordinateSpace).minX
+        }
+        for subview in root.subviews {
+            if let x = titleLabelMinX(in: subview, matching: text, relativeTo: coordinateSpace) {
+                return x
+            }
+        }
+        return nil
+    }
 }

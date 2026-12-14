@@ -337,6 +337,10 @@ struct MarkdownReadView: View {
         let isExternal: Bool
         var sourceLines: Range<Int>? = nil
 
+        var hasIcon: Bool {
+            iconImage != nil || emojiIcon != nil
+        }
+
         static func == (lhs: LinkListItem, rhs: LinkListItem) -> Bool {
             lhs.id == rhs.id
                 && lhs.target == rhs.target
@@ -663,7 +667,7 @@ struct MarkdownReadView: View {
     }
 }
 
-private struct MarkdownLinkListContainer: View {
+struct MarkdownLinkListContainer: View {
     let items: [MarkdownReadView.LinkListItem]
     let appearance: AppearanceSettings
     let onOpenLink: (String) -> Void
@@ -696,6 +700,21 @@ private final class SelfSizingLinkListCollectionView: UICollectionView {
     override var intrinsicContentSize: CGSize {
         let contentHeight = ceil(collectionViewLayout.collectionViewContentSize.height)
         return CGSize(width: UIView.noIntrinsicMetric, height: max(1, contentHeight))
+    }
+}
+
+private final class MarkdownLinkListCell: UICollectionViewListCell {
+    private var minHeightConstraint: NSLayoutConstraint?
+
+    func setMinimumContentHeight(_ height: CGFloat) {
+        if let minHeightConstraint {
+            minHeightConstraint.constant = height
+        } else {
+            let constraint = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: height)
+            constraint.priority = UILayoutPriority(999)
+            constraint.isActive = true
+            minHeightConstraint = constraint
+        }
     }
 }
 
@@ -815,11 +834,12 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
         }
 
         func configureDataSource(for collectionView: UICollectionView) {
-            let registration = UICollectionView.CellRegistration<UICollectionViewListCell, Int> { [weak self] cell, indexPath, _ in
+            let registration = UICollectionView.CellRegistration<MarkdownLinkListCell, Int> { [weak self] cell, indexPath, _ in
                 guard let self, indexPath.item < self.items.count else { return }
                 let item = self.items[indexPath.item]
                 let appearance = self.appearance
                 let isAccessibilitySize = self.isAccessibilitySize
+                let listHasAnyIcon = self.items.contains(where: \.hasIcon)
 
                 var content = UIListContentConfiguration.subtitleCell()
                 content.text = item.title
@@ -844,26 +864,32 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
                 }
                 content.textToSecondaryTextVerticalPadding = 3
 
-                let iconPointSize: CGFloat = isAccessibilitySize ? 34 : 28
+                let iconPointSize = Self.iconPointSize(isAccessibilitySize: isAccessibilitySize)
+                let iconSize = CGSize(width: iconPointSize, height: iconPointSize)
                 if let iconImage = item.iconImage {
                     content.image = Self.scaledIcon(iconImage, pointSize: iconPointSize, cornerRadius: 6)
-                    content.imageProperties.maximumSize = CGSize(width: iconPointSize, height: iconPointSize)
-                    content.imageProperties.reservedLayoutSize = CGSize(width: iconPointSize, height: iconPointSize)
+                    content.imageProperties.maximumSize = iconSize
+                    content.imageProperties.reservedLayoutSize = iconSize
                 } else if let emojiIcon = item.emojiIcon {
                     content.image = Self.emojiImage(emojiIcon, pointSize: iconPointSize * 0.82)
-                    content.imageProperties.maximumSize = CGSize(width: iconPointSize, height: iconPointSize)
-                    content.imageProperties.reservedLayoutSize = CGSize(width: iconPointSize, height: iconPointSize)
+                    content.imageProperties.maximumSize = iconSize
+                    content.imageProperties.reservedLayoutSize = iconSize
+                } else if listHasAnyIcon {
+                    content.image = Self.placeholderIcon(pointSize: iconPointSize)
+                    content.imageProperties.maximumSize = iconSize
+                    content.imageProperties.reservedLayoutSize = iconSize
                 } else {
                     content.image = nil
                 }
 
                 content.directionalLayoutMargins = NSDirectionalEdgeInsets(
-                    top: 10,
+                    top: Self.verticalRowPadding,
                     leading: 20,
-                    bottom: 10,
+                    bottom: Self.verticalRowPadding,
                     trailing: 20
                 )
                 cell.contentConfiguration = content
+                cell.setMinimumContentHeight(Self.minimumRowHeight(isAccessibilitySize: isAccessibilitySize))
 
                 if item.isExternal {
                     let symbolConfig = UIImage.SymbolConfiguration(textStyle: .footnote, scale: .medium)
@@ -933,6 +959,22 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
             collectionView.deselectItem(at: indexPath, animated: true)
             guard indexPath.item < items.count else { return }
             onOpenLink(items[indexPath.item].target)
+        }
+
+        private static let verticalRowPadding: CGFloat = 10
+
+        static func iconPointSize(isAccessibilitySize: Bool) -> CGFloat {
+            isAccessibilitySize ? 34 : 28
+        }
+
+        static func minimumRowHeight(isAccessibilitySize: Bool) -> CGFloat {
+            iconPointSize(isAccessibilitySize: isAccessibilitySize) + verticalRowPadding * 2
+        }
+
+        private static func placeholderIcon(pointSize: CGFloat) -> UIImage {
+            let size = CGSize(width: pointSize, height: pointSize)
+            return UIGraphicsImageRenderer(size: size).image { _ in }
+                .withRenderingMode(.alwaysOriginal)
         }
 
         private static func emojiImage(_ icon: String, pointSize: CGFloat) -> UIImage {
