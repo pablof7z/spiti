@@ -105,6 +105,12 @@ struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable, Sendable {
         return (startMin, endMin)
     }
 
+    func isEffectivelyAllDay(on day: Date, calendar: Calendar = .current) -> Bool {
+        if isAllDay { return true }
+        guard let segment = timedSegment(on: day, calendar: calendar) else { return false }
+        return segment.startMinute == 0 && segment.endMinute == 1440
+    }
+
     func isOverdue(relativeTo now: Date = Date(), calendar: Calendar = .current) -> Bool {
         kind == .due && calendar.startOfDay(for: startDate) < calendar.startOfDay(for: now)
     }
@@ -198,15 +204,9 @@ struct CalendarAgendaSection: Identifiable {
 }
 
 struct WorkspaceCalendarSnapshot: Equatable {
-    static let empty = WorkspaceCalendarSnapshot(
-        items: [],
-        facets: .empty
-    )
+    static let empty = WorkspaceCalendarSnapshot(items: [])
 
     let items: [WorkspaceCalendarItem]
-    let facets: WorkspaceFilterFacets
-
-    var totalItemCount: Int { items.count }
 
     static func dayBuckets(
         for days: [Date],
@@ -353,7 +353,6 @@ enum WorkspaceCalendarExtractor {
         }
 
         let metadata = pageMetadata ?? WorkspacePageFilterMetadata.extract(summary: summary, document: document)
-        var fallbackNames = metadata.fallbackNames
         var mentionedFallbackNames = metadata.bodyMentionedFallbackNames
         if let assignedName = metadata.assignedToFallbackName, !assignedName.isEmpty {
             mentionedFallbackNames.append(assignedName)
@@ -404,19 +403,14 @@ enum WorkspaceCalendarExtractor {
             ))
         }
 
-        if let assignedID = metadata.assignedToMemberID,
-           let assignedName = metadata.assignedToFallbackName,
-           fallbackNames[assignedID] == nil {
-            fallbackNames[assignedID] = assignedName
-        }
-
-        return (extracted, fallbackNames)
+        return (extracted, [:])
     }
 
     static func buildSnapshot(
         items: [WorkspaceCalendarItem],
-        fallbackNames: [UUID: String]
+        fallbackNames: [UUID: String] = [:]
     ) -> WorkspaceCalendarSnapshot {
+        _ = fallbackNames
         let sortedItems = items.sorted { lhs, rhs in
             if lhs.startDate != rhs.startDate { return lhs.startDate < rhs.startDate }
             if lhs.isAllDay != rhs.isAllDay { return lhs.isAllDay }
@@ -428,46 +422,7 @@ enum WorkspaceCalendarExtractor {
             return lhs.id < rhs.id
         }
 
-        var tagCounts: [String: Int] = [:]
-        var folderSet = Set<String>()
-        var memberIDs = Set<UUID>()
-        var pageCounts: [String: (title: String, count: Int)] = [:]
-
-        for item in sortedItems {
-            let existing = pageCounts[item.pagePath]
-            pageCounts[item.pagePath] = (item.title, (existing?.count ?? 0) + 1)
-            if !item.isContact, let folder = item.topLevelFolder {
-                folderSet.insert(folder)
-            }
-            for tag in item.effectiveTags {
-                tagCounts[tag, default: 0] += 1
-            }
-            memberIDs.formUnion(item.effectiveMemberIDs)
-        }
-
-        let tags = tagCounts
-            .map { WorkspaceTagSummary(tag: $0.key, count: $0.value) }
-            .sorted { ($0.count, $1.tag) > ($1.count, $0.tag) }
-        let folders = folderSet.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-        let pages = pageCounts
-            .map { WorkspaceFilterPageOption(path: $0.key, title: $0.value.title, count: $0.value.count) }
-            .sorted { lhs, rhs in
-                let order = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
-                return order == .orderedSame
-                    ? lhs.path.localizedCaseInsensitiveCompare(rhs.path) == .orderedAscending
-                    : order == .orderedAscending
-            }
-
-        return WorkspaceCalendarSnapshot(
-            items: sortedItems,
-            facets: WorkspaceFilterFacets(
-                tags: tags,
-                folders: folders,
-                pages: pages,
-                mentionedMemberIDs: memberIDs,
-                fallbackNamesByMemberID: fallbackNames
-            )
-        )
+        return WorkspaceCalendarSnapshot(items: sortedItems)
     }
 }
 

@@ -314,4 +314,88 @@ final class CalendarEventCreationTests: XCTestCase {
         let markdown = try draft.buildMarkdown(calendar: fixedCalendar)
         XCTAssertTrue(markdown.contains("date-range: 2026-12-14 14:55 to 2026-12-14 15:55"))
     }
+
+    func testPrunedFramesDropsStaleDaysOutsideVisiblePeriod() {
+        let nov30 = date(2026, 11, 30)
+        let dec14 = date(2026, 12, 14)
+        let dec15 = date(2026, 12, 15)
+        let frames: [Date: CGRect] = [
+            nov30: CGRect(x: 0, y: 0, width: 100, height: 100),
+            dec14: CGRect(x: 100, y: 0, width: 100, height: 100),
+            dec15: CGRect(x: 200, y: 0, width: 100, height: 100),
+        ]
+
+        let pruned = CalendarEventDragMath.prunedFrames(frames, keeping: [dec14, dec15], calendar: fixedCalendar)
+        XCTAssertNil(pruned[nov30])
+        XCTAssertEqual(pruned.count, 2)
+        XCTAssertEqual(pruned[dec14], frames[dec14])
+        XCTAssertEqual(pruned[dec15], frames[dec15])
+    }
+
+    func testIsDayHighlightedCoversForwardAndBackwardDayRanges() {
+        let dec14 = date(2026, 12, 14)
+        let dec15 = date(2026, 12, 15)
+        let dec16 = date(2026, 12, 16)
+        let dec17 = date(2026, 12, 17)
+
+        let backward: CalendarEventDragSelection = .days(anchorDay: dec16, currentDay: dec14)
+        XCTAssertTrue(CalendarEventDragMath.isDayHighlighted(dec14, in: backward, calendar: fixedCalendar))
+        XCTAssertTrue(CalendarEventDragMath.isDayHighlighted(dec15, in: backward, calendar: fixedCalendar))
+        XCTAssertTrue(CalendarEventDragMath.isDayHighlighted(dec16, in: backward, calendar: fixedCalendar))
+        XCTAssertFalse(CalendarEventDragMath.isDayHighlighted(dec17, in: backward, calendar: fixedCalendar))
+        XCTAssertFalse(CalendarEventDragMath.isDayHighlighted(dec14, in: nil, calendar: fixedCalendar))
+    }
+
+    @MainActor
+    func testSaveDraftValidatesAndPersistsToDefaultOrCustomDestination() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-calendar-save-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = try WorkspaceStore(rootDirectory: tempDir)
+        let day = date(2026, 12, 14)
+
+        let emptyTitleDraft = CalendarEventDraft(
+            kind: .event,
+            title: "   ",
+            startDate: day,
+            endDate: day,
+            isAllDay: true
+        )
+        XCTAssertEqual(emptyTitleDraft.save(to: store, calendar: fixedCalendar), .failure("Enter an event title."))
+
+        let invalidDirDraft = CalendarEventDraft(
+            kind: .event,
+            title: "Bad Path Event",
+            startDate: day,
+            endDate: day,
+            isAllDay: true,
+            destinationDirectory: "../outside"
+        )
+        XCTAssertEqual(
+            invalidDirDraft.save(to: store, calendar: fixedCalendar),
+            .failure("Destination folder path is not valid.")
+        )
+
+        let scopedDraft = CalendarEventDraft(
+            kind: .event,
+            title: "Dentist Visit",
+            startDate: day,
+            endDate: day,
+            isAllDay: true,
+            destinationDirectory: "health",
+            notes: "Bring card"
+        )
+        let result = scopedDraft.save(to: store, calendar: fixedCalendar)
+        guard case .saved(let createdPath) = result else {
+            return XCTFail("Expected saved result, got \(result)")
+        }
+        XCTAssertEqual(createdPath, "health/dentist-visit.md")
+        XCTAssertTrue(store.exists(createdPath))
+        let content = store.text(for: createdPath)
+        XCTAssertTrue(content.contains("date: 2026-12-14"))
+        XCTAssertTrue(content.contains("# Dentist Visit"))
+        XCTAssertTrue(content.contains("Bring card"))
+    }
 }

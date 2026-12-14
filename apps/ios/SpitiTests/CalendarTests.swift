@@ -321,7 +321,6 @@ final class CalendarTests: XCTestCase {
         XCTAssertEqual(index.todos.filteredAndSorted(filter: contactsFilter, sort: .mostRecent, now: now, calendar: calendar).map(\.pagePath), ["people/maria.md"])
 
         // Folder facets omit contact-only folders and include non-contact crm/ folder
-        XCTAssertEqual(index.calendar.facets.folders, ["crm", "projects", "trips"])
         XCTAssertEqual(index.todos.facets.folders, ["crm", "projects", "trips"])
     }
 

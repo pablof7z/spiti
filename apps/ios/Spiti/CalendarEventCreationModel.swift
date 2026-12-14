@@ -136,6 +136,30 @@ enum CalendarEventDragMath {
         }
         return "\(startText) – \(endText)"
     }
+
+    static func isDayHighlighted(
+        _ day: Date,
+        in selection: CalendarEventDragSelection?,
+        calendar: Calendar = .current
+    ) -> Bool {
+        guard case let .days(anchorDay, currentDay) = selection else { return false }
+        let normalized = normalizedDayRange(
+            anchorDay: anchorDay,
+            currentDay: currentDay,
+            calendar: calendar
+        )
+        let key = calendar.startOfDay(for: day)
+        return normalized.startDay <= key && key <= normalized.endDay
+    }
+
+    static func prunedFrames(
+        _ frames: [Date: CGRect],
+        keeping days: [Date],
+        calendar: Calendar = .current
+    ) -> [Date: CGRect] {
+        let visibleDays = Set(days.map { calendar.startOfDay(for: $0) })
+        return frames.filter { visibleDays.contains($0.key) }
+    }
 }
 
 struct CalendarEventDraft: Equatable, Identifiable {
@@ -365,6 +389,59 @@ struct CalendarEventDraft: Equatable, Identifiable {
             }
         }
     }
+
+    @MainActor
+    func save(
+        to store: WorkspaceStore,
+        calendar: Calendar = .current
+    ) -> CalendarEventSaveResult {
+        guard !store.folderUnavailable else {
+            return .failure("Workspace folder is unavailable.")
+        }
+        guard !trimmedTitle.isEmpty else {
+            return .failure("Enter an event title.")
+        }
+
+        let existingDirs = CalendarDestinationPickerModel
+            .buildTreeOptions(from: store.sidebarTree)
+            .map(\.directory)
+            .filter { !$0.isEmpty }
+        let rawDir = destinationDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        let destinationDir: String
+        if rawDir.isEmpty {
+            destinationDir = ""
+        } else if let normalized = CalendarDestinationPickerModel.normalizeDestinationDirectory(rawDir, existingDirectories: existingDirs) {
+            destinationDir = normalized
+        } else {
+            return .failure("Destination folder path is not valid.")
+        }
+
+        let markdown: String
+        do {
+            markdown = try buildMarkdown(calendar: calendar)
+        } catch {
+            return .failure("Couldn’t save the event. Try again.")
+        }
+
+        let titleForSlug = WorkspacePath.normalize("\(WorkspacePath.slugify(trimmedTitle)).md") != nil
+            ? trimmedTitle
+            : safeFileSlug()
+        let createdPath = store.createNote(
+            inDirectory: destinationDir,
+            title: titleForSlug,
+            body: markdown
+        )
+        guard store.exists(createdPath), !store.didFailSave(createdPath) else {
+            return .failure("Couldn’t save the event. Try again.")
+        }
+
+        return .saved(path: createdPath)
+    }
+}
+
+enum CalendarEventSaveResult: Equatable {
+    case saved(path: String)
+    case failure(String)
 }
 
 struct CalendarDestinationOption: Equatable, Identifiable, Hashable {
