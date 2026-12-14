@@ -1,7 +1,7 @@
 # Implementation Plan for Spiti CLI note batches and properties
 
-**Branch** `038-spiti-cli-batches`  
-**Date** 2026-12-14  
+**Branch** `038-spiti-cli-batches`
+**Date** 2026-12-14
 [Feature specification](spec.md)
 
 ## Summary

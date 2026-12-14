@@ -1,6 +1,6 @@
 # Spiti CLI note batches and properties
 
-**Branch** `038-spiti-cli-batches`  
+**Branch** `038-spiti-cli-batches`
 **Date** 2026-12-14
 
 An agent can publish a set of Markdown notes to an explicitly chosen Spiti group, inspect the changes before publishing, and recover from an interrupted batch. It can read or change individual properties on a note path without rewriting the body.
