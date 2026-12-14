@@ -1,4 +1,6 @@
 import Foundation
+
+#if canImport(UIKit)
 import SwiftUI
 import UIKit
 
@@ -38,6 +40,7 @@ enum HighContrastTint {
         return UIColor(red: 0.64, green: 0.34, blue: 0.0, alpha: 1)
     })
 }
+#endif
 
 enum NoteSyncIndicator: Equatable {
     case none

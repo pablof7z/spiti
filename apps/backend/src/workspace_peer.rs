@@ -44,6 +44,17 @@ impl FolderWorkspace {
         work(&mut projection)
     }
 
+    pub(crate) fn with_checkpoint<T>(
+        &self,
+        work: impl FnOnce(&mut CheckpointStore, &MarkdownRoot) -> Result<T>,
+    ) -> Result<T> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not open folder checkpoints"))?;
+        work(&mut store, &self.files)
+    }
+
     pub fn reconcile_files(&self) -> Result<()> {
         self.with_projection(|projection| {
             let notes = projection.reconcile_notes().map(|_| ());
@@ -95,7 +106,12 @@ impl FolderWorkspace {
             .lock()
             .map_err(|_| anyhow::anyhow!("could not open folder checkpoints"))?;
         let group_id = if store.contains(PEOPLE_ROOM)? {
-            Some(People::load(&store.load(PEOPLE_ROOM)?.document)?.group.id.to_string())
+            Some(
+                People::load(&store.load(PEOPLE_ROOM)?.document)?
+                    .group
+                    .id
+                    .to_string(),
+            )
         } else {
             None
         };

@@ -14,6 +14,7 @@ use tokio::{
 };
 
 use crate::{
+    guarded_edit::{self, GuardedRequest},
     live_edit::{self, EditRequest, PathLocks, has_frontmatter_lock, sha256_hex},
     workspace_peer::FolderWorkspace,
 };
@@ -24,6 +25,14 @@ const MAX_RPC_LINE_BYTES: usize = 5 * 1024 * 1024;
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ControlRequest {
     Health,
+    ListGroups,
+    Guarded {
+        group_id: uuid::Uuid,
+        request: GuardedRequest,
+    },
+    SearchSnapshot {
+        group_id: uuid::Uuid,
+    },
     VerifyPeer {
         endpoint_id: String,
     },
@@ -182,6 +191,56 @@ async fn dispatch(
     path_locks: &PathLocks,
 ) -> ControlResponse {
     match request {
+        ControlRequest::ListGroups => match (peer.group_id(), peer.group_name()) {
+            (Ok(Some(id)), Ok(Some(name))) => ControlResponse::Ok {
+                ok: true,
+                body: serde_json::json!({"groups":[{"id":id,"name":name}]}),
+            },
+            _ => ControlResponse::Error {
+                ok: false,
+                error: "peer_unavailable".into(),
+                message: "no readable group is available on this socket".into(),
+            },
+        },
+        ControlRequest::Guarded { group_id, request } => {
+            let group_id = group_id.to_string();
+            if let Some(error) = group_mismatch(peer, &group_id) {
+                return error;
+            }
+            match guarded_edit::execute(workspace, peer, &group_id, request) {
+                Ok(body) => ControlResponse::Ok { ok: true, body },
+                Err(error) => ControlResponse::Error {
+                    ok: false,
+                    error: "invalid_request".into(),
+                    message: error.to_string(),
+                },
+            }
+        }
+        ControlRequest::SearchSnapshot { group_id } => {
+            let group_id = group_id.to_string();
+            if let Some(error) = group_mismatch(peer, &group_id) {
+                return error;
+            }
+            match (peer.notes(), peer.roster()) {
+                (Ok(notes), Ok(roster)) => ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::json!({
+                        "group_id": group_id,
+                        "memberId": roster.and_then(|roster| roster.current_member_id),
+                        "notes": notes.into_iter().map(|note| serde_json::json!({
+                            "path": note.path,
+                            "text": note.markdown,
+                            "updatedAtMs": note.updated_at_ms,
+                        })).collect::<Vec<_>>(),
+                    }),
+                },
+                _ => ControlResponse::Error {
+                    ok: false,
+                    error: "read_failed".into(),
+                    message: "could not load the group's search snapshot".into(),
+                },
+            }
+        }
         ControlRequest::Health => match peer.group_id() {
             Ok(group_id) => ControlResponse::Ok {
                 ok: true,
@@ -293,4 +352,15 @@ async fn dispatch(
             }
         }
     }
+}
+
+fn group_mismatch(peer: &LocalNotes, group_id: &str) -> Option<ControlResponse> {
+    if matches!(peer.group_id(), Ok(Some(ref id)) if id == group_id) {
+        return None;
+    }
+    Some(ControlResponse::Error {
+        ok: false,
+        error: "group_mismatch".into(),
+        message: format!("this socket does not serve group {group_id}"),
+    })
 }
