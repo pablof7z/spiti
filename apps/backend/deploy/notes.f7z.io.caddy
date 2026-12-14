@@ -9,6 +9,16 @@ notes.f7z.io {
         rewrite * /index.html
         file_server
     }
+    handle /pair {
+        root * /opt/spiti/current/deploy/invite
+        header {
+            Cache-Control "no-store"
+            Referrer-Policy "no-referrer"
+            Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+        }
+        rewrite * /index.html
+        file_server
+    }
     handle /invite.js {
         root * /opt/spiti/current/deploy/invite
         file_server
@@ -17,6 +27,16 @@ notes.f7z.io {
         root * /opt/spiti/current/deploy/invite
         header Content-Type application/json
         file_server
+    }
+    handle /.well-known/assetlinks.json {
+        root * /opt/spiti/current/deploy/invite
+        header Content-Type application/json
+        file_server
+    }
+    handle_path /agent/* {
+        reverse_proxy 127.0.0.1:3420 {
+            flush_interval -1
+        }
     }
     handle {
         respond 404
