@@ -30,11 +30,7 @@ struct SegmentedChecklistSection: View {
     let onReturnKey: (UUID) -> Void
     let onBackspaceWhenEmpty: (UUID) -> Void
     let onMoveFocus: (UUID, Int) -> Void
-    let onToolbarHeading: (SegmentedHeadingLevel) -> Void
-    let onToolbarToggleChecklist: () -> Void
-    let onToolbarToggleBullet: () -> Void
-    let onToolbarCreatePage: () -> Void
-    let onToolbarInsertPhoto: () -> Void
+    let toolbarActions: SegmentedEditorToolbarActions
     let onSetDueDate: (UUID, Date?) -> Void
     let onSelectMention: (UUID, HouseholdMember) -> Void
     let onSetAssignee: (UUID, HouseholdMember?) -> Void
@@ -81,11 +77,7 @@ struct SegmentedChecklistSection: View {
                     onReturnKey: { onReturnKey(item.id) },
                     onBackspaceWhenEmpty: { onBackspaceWhenEmpty(item.id) },
                     onMoveFocus: { onMoveFocus(item.id, $0) },
-                    onToolbarHeading: onToolbarHeading,
-                    onToolbarToggleChecklist: onToolbarToggleChecklist,
-                    onToolbarToggleBullet: onToolbarToggleBullet,
-                    onToolbarCreatePage: onToolbarCreatePage,
-                    onToolbarInsertPhoto: onToolbarInsertPhoto,
+                    toolbarActions: toolbarActions,
                     onSetDueDate: { onSetDueDate(item.id, $0) },
                     onSelectMention: { onSelectMention(item.id, $0) },
                     onSetAssignee: { onSetAssignee(item.id, $0) },
@@ -253,11 +245,7 @@ private struct SegmentedChecklistRow: View {
     let onReturnKey: () -> Void
     let onBackspaceWhenEmpty: () -> Void
     let onMoveFocus: (Int) -> Void
-    let onToolbarHeading: (SegmentedHeadingLevel) -> Void
-    let onToolbarToggleChecklist: () -> Void
-    let onToolbarToggleBullet: () -> Void
-    let onToolbarCreatePage: () -> Void
-    let onToolbarInsertPhoto: () -> Void
+    let toolbarActions: SegmentedEditorToolbarActions
     let onSetDueDate: (Date?) -> Void
     let onSelectMention: (HouseholdMember) -> Void
     let onSetAssignee: (HouseholdMember?) -> Void
@@ -308,182 +296,119 @@ private struct SegmentedChecklistRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 4) {
-                SegmentedCircularCheckbox(isChecked: item.isChecked, tint: accent, isEnabled: allowsChecklistEditing, action: onToggle)
-                    .padding(.top, 2)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    ChecklistTitleTextField(
-                        text: Binding(
-                            get: { displayTitle },
-                            set: { onTitleChange($0) }
-                        ),
-                        placeholder: "To-do",
-                        isChecked: item.isChecked,
-                        isEditable: allowsChecklistEditing,
-                        allowsDocumentEditing: allowsDocumentEditing,
-                        appearance: appearance,
-                        focusToken: focusToken,
-                        onBeginEditing: onFocus,
-                        onReturn: onReturnKey,
-                        onBackspaceWhenEmpty: onBackspaceWhenEmpty,
-                        onMoveFocus: onMoveFocus,
-                        onToolbarHeading: onToolbarHeading,
-                        onToolbarToggleChecklist: onToolbarToggleChecklist,
-                        onToolbarToggleBullet: onToolbarToggleBullet,
-                        onToolbarCreatePage: onToolbarCreatePage,
-                        onToolbarInsertPhoto: onToolbarInsertPhoto
-                    )
-                    .disabled(!allowsChecklistEditing)
-                    .padding(.top, 10)
-
-                    if let preview, !isFocused {
-                        Text(preview)
-                            .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .subheadline, fontSize: appearance.fontSize))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    if dueDisplayText != nil || assignedMember != nil {
-                        HStack(spacing: 10) {
-                            if let dueText = dueDisplayText {
-                                Label(dueText, systemImage: "calendar")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(isOverdueOrToday ? .red : .secondary)
-                            }
-                            if let assignedMember {
-                                Label(assignedMember, systemImage: "person")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.top, 1)
-                    }
-
-                    if isFocused {
-                        if !matchingMentionMembers.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(matchingMentionMembers) { member in
-                                        Button {
-                                            UISelectionFeedbackGenerator().selectionChanged()
-                                            onSelectMention(member)
-                                        } label: {
-                                            Label(member.name, systemImage: "person.circle.fill")
-                                                .font(.caption.weight(.medium))
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 5)
-                                                .background(accent.opacity(0.14), in: Capsule())
-                                                .foregroundStyle(accent)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                                .padding(.top, 2)
-                            }
-                        }
-
-                        TextField("Add Note", text: $quickNoteDraft)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .focused($activeField, equals: .quickNote(item.id))
-                            .padding(.top, 2)
-
-                        HStack(spacing: 10) {
-                            SegmentedQuickPill(
-                                icon: "calendar",
-                                isActive: dueDate != nil,
-                                activeTint: .red,
-                                accessibility: "Due Date",
-                                action: {
-                                    UISelectionFeedbackGenerator().selectionChanged()
-                                    duePickerDate = dueDate ?? Date()
-                                    if horizontalSizeClass == .regular {
-                                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                                    }
-                                    isShowingDuePicker = true
-                                }
-                            )
-                            .accessibilityValue(dueDisplayText ?? "No due date")
-
-                            SegmentedQuickPill(
-                                icon: "at",
-                                isActive: assignedReference != nil,
-                                activeTint: accent,
-                                accessibility: "Assignee",
-                                action: { showsAssigneePicker = true }
-                            )
-                            .accessibilityValue(assignedMember ?? "Unassigned")
-
-                            SegmentedQuickPill(
-                                icon: item.indentLevel > 0 ? "decrease.indent" : "increase.indent",
-                                isActive: item.indentLevel > 0,
-                                activeTint: accent,
-                                accessibility: item.indentLevel > 0 ? "Outdent" : "Indent",
-                                action: { onIndent(item.indentLevel > 0 ? -1 : 1) }
-                            )
-
-                            Spacer()
-                        }
-                        .padding(.top, 8)
-                        .padding(.bottom, 6)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                    }
-                }
-                .padding(.bottom, 8)
-
-                Spacer(minLength: 4)
-
-                if item.linkTarget != nil && !isFocused {
-                    Button {
-                        UISelectionFeedbackGenerator().selectionChanged()
-                        onOpenItemPage()
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Open \(item.title)")
-                    .padding(.top, 2)
-                    .padding(.trailing, 4)
-                } else if isFocused {
-                    Button {
-                        onOpenItemPage()
-                    } label: {
-                        Image(systemName: "info.circle")
-                            .font(.system(size: 19))
-                            .foregroundStyle(.primary)
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Details")
-                    .padding(.trailing, 4)
-                }
-            }
-            .padding(.leading, CGFloat(min(item.indentLevel, 4)) * 24)
-            .padding(.horizontal, isFocused ? 6 : 10)
-            .background(
-                Group {
-                    if isFocused {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                            .shadow(color: .black.opacity(0.08), radius: 12, x: 0, y: 4)
-                    } else {
-                        Color.clear
-                    }
-                }
+        ChecklistItemRow(
+            isChecked: item.isChecked,
+            indentLevel: item.indentLevel,
+            accent: accent,
+            isEditable: allowsChecklistEditing,
+            isFocused: isFocused,
+            hasLinkedNote: item.linkTarget != nil,
+            openAccessibilityLabel: "Open \(item.title)",
+            onToggle: onToggle,
+            onOpenDetails: onOpenItemPage
+        ) {
+            ChecklistTitleTextField(
+                text: Binding(
+                    get: { displayTitle },
+                    set: { onTitleChange($0) }
+                ),
+                placeholder: "To-do",
+                isChecked: item.isChecked,
+                isEditable: allowsChecklistEditing,
+                allowsDocumentEditing: allowsDocumentEditing,
+                appearance: appearance,
+                focusToken: focusToken,
+                onBeginEditing: onFocus,
+                onReturn: onReturnKey,
+                onBackspaceWhenEmpty: onBackspaceWhenEmpty,
+                onMoveFocus: onMoveFocus,
+                toolbarActions: toolbarActions
             )
-            .padding(.horizontal, isFocused ? 10 : 0)
+            .disabled(!allowsChecklistEditing)
+            .padding(.top, 10)
 
-            if !isFocused {
-                Divider()
-                    .padding(.leading, 58 + CGFloat(min(item.indentLevel, 4)) * 24)
-                    .opacity(0.5)
+            if let preview, !isFocused {
+                Text(preview)
+                    .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .subheadline, fontSize: appearance.fontSize))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
+
+            if dueDisplayText != nil || assignedMember != nil {
+                ChecklistItemMetadataRow(
+                    dueText: dueDisplayText,
+                    isDueEmphasized: isOverdueOrToday,
+                    assigneeLabel: assignedMember
+                )
+            }
+        } focusedContent: {
+            if !matchingMentionMembers.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(matchingMentionMembers) { member in
+                            Button {
+                                UISelectionFeedbackGenerator().selectionChanged()
+                                onSelectMention(member)
+                            } label: {
+                                Label(member.name, systemImage: "person.circle.fill")
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(accent.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(accent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            }
+
+            TextField("Add Note", text: $quickNoteDraft)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .focused($activeField, equals: .quickNote(item.id))
+                .padding(.top, 2)
+
+            HStack(spacing: 10) {
+                SegmentedQuickPill(
+                    icon: "calendar",
+                    isActive: dueDate != nil,
+                    activeTint: .red,
+                    accessibility: "Due Date",
+                    action: {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        duePickerDate = dueDate ?? Date()
+                        if horizontalSizeClass == .regular {
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        }
+                        isShowingDuePicker = true
+                    }
+                )
+                .accessibilityValue(dueDisplayText ?? "No due date")
+
+                SegmentedQuickPill(
+                    icon: "at",
+                    isActive: assignedReference != nil,
+                    activeTint: accent,
+                    accessibility: "Assignee",
+                    action: { showsAssigneePicker = true }
+                )
+                .accessibilityValue(assignedMember ?? "Unassigned")
+
+                SegmentedQuickPill(
+                    icon: item.indentLevel > 0 ? "decrease.indent" : "increase.indent",
+                    isActive: item.indentLevel > 0,
+                    activeTint: accent,
+                    accessibility: item.indentLevel > 0 ? "Outdent" : "Indent",
+                    action: { onIndent(item.indentLevel > 0 ? -1 : 1) }
+                )
+
+                Spacer()
+            }
+            .padding(.top, 8)
+            .padding(.bottom, 6)
+            .transition(.opacity.combined(with: .move(edge: .top)))
         }
         .popover(isPresented: $isShowingDuePicker, arrowEdge: .top) {
             SegmentedDueDatePicker(
@@ -522,7 +447,6 @@ private struct SegmentedChecklistRow: View {
                 .tint(accent)
             }
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.82), value: isFocused)
     }
 
     private func assigneeChoice(_ title: String, isSelected: Bool, member: HouseholdMember?) -> some View {
@@ -544,6 +468,157 @@ private struct SegmentedChecklistRow: View {
             .contentShape(Rectangle())
         }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+struct ChecklistItemMetadataRow: View {
+    let dueText: String?
+    let isDueEmphasized: Bool
+    var assigneeLabel: String? = nil
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let dueText {
+                Label(dueText, systemImage: "calendar")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(isDueEmphasized ? HighContrastTint.overdueText : .secondary)
+            }
+            if let assigneeLabel {
+                Label(assigneeLabel, systemImage: "person")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.top, 1)
+    }
+}
+
+/// Shared checklist row presentation used by both `SegmentedChecklistSection` and `TodosView`.
+struct ChecklistItemRow<Title: View, FocusedContent: View>: View {
+    let isChecked: Bool
+    let indentLevel: Int
+    let accent: Color
+    let isEditable: Bool
+    let isFocused: Bool
+    let hasLinkedNote: Bool
+    let openAccessibilityLabel: String
+    var checkboxAccessibilityLabel: String? = nil
+    var checkboxAccessibilityID: String? = nil
+    var detailsAccessibilityID: String? = nil
+    let onToggle: () -> Void
+    let onOpenDetails: () -> Void
+    @ViewBuilder let title: () -> Title
+    @ViewBuilder let focusedContent: () -> FocusedContent
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var indentPadding: CGFloat {
+        CGFloat(min(indentLevel, 4)) * (typeSize.isAccessibilitySize ? 12 : 24)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 4) {
+                checkboxView
+                    .padding(.top, 2)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    title()
+                    if isFocused {
+                        focusedContent()
+                    }
+                }
+                .padding(.bottom, 8)
+
+                Spacer(minLength: 4)
+
+                if hasLinkedNote && !isFocused {
+                    Button {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        onOpenDetails()
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(openAccessibilityLabel)
+                    .padding(.top, 2)
+                    .padding(.trailing, 4)
+                } else if isFocused {
+                    detailsButton
+                }
+            }
+            .padding(.leading, indentPadding)
+            .padding(.horizontal, isFocused ? 6 : 10)
+            .background(
+                Group {
+                    if isFocused {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                            .shadow(color: .black.opacity(0.08), radius: 12, x: 0, y: 4)
+                    } else {
+                        Color.clear
+                    }
+                }
+            )
+            .padding(.horizontal, isFocused ? 10 : 0)
+
+            if !isFocused {
+                Divider()
+                    .padding(.leading, 58 + indentPadding)
+                    .opacity(0.5)
+            }
+        }
+        .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82), value: isFocused)
+    }
+
+    @ViewBuilder
+    private var checkboxView: some View {
+        let base = SegmentedCircularCheckbox(
+            isChecked: isChecked,
+            tint: accent,
+            isEnabled: isEditable,
+            action: onToggle
+        )
+        if let checkboxAccessibilityLabel, let checkboxAccessibilityID {
+            base
+                .accessibilityLabel(checkboxAccessibilityLabel)
+                .accessibilityIdentifier(checkboxAccessibilityID)
+        } else if let checkboxAccessibilityLabel {
+            base
+                .accessibilityLabel(checkboxAccessibilityLabel)
+        } else if let checkboxAccessibilityID {
+            base
+                .accessibilityIdentifier(checkboxAccessibilityID)
+        } else {
+            base
+        }
+    }
+
+    @ViewBuilder
+    private var detailsButton: some View {
+        let base = Button {
+            onOpenDetails()
+        } label: {
+            Image(systemName: "info.circle")
+                .font(.system(size: 19))
+                .foregroundStyle(.primary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Details")
+        .padding(.trailing, 4)
+
+        if let detailsAccessibilityID {
+            base.accessibilityIdentifier(detailsAccessibilityID)
+        } else {
+            base
+        }
     }
 }
 
@@ -732,11 +807,7 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
     let onReturn: () -> Void
     let onBackspaceWhenEmpty: () -> Void
     let onMoveFocus: (Int) -> Void
-    let onToolbarHeading: (SegmentedHeadingLevel) -> Void
-    let onToolbarToggleChecklist: () -> Void
-    let onToolbarToggleBullet: () -> Void
-    let onToolbarCreatePage: () -> Void
-    let onToolbarInsertPhoto: () -> Void
+    let toolbarActions: SegmentedEditorToolbarActions
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -862,61 +933,34 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
 
         #if !targetEnvironment(macCatalyst)
         func makeNativeKeyboardToolbar() -> ScrollingKeyboardToolbar {
-            let headingMenu = UIMenu(title: "", children: [
-                UIAction(title: "Heading 1") { [weak self] _ in self?.parent.onToolbarHeading(.h1) },
-                UIAction(title: "Heading 2") { [weak self] _ in self?.parent.onToolbarHeading(.h2) },
-                UIAction(title: "Heading 3") { [weak self] _ in self?.parent.onToolbarHeading(.h3) },
-                UIAction(title: "Body") { [weak self] _ in self?.parent.onToolbarHeading(.body) }
-            ])
-            let aaButton = UIBarButtonItem(title: "Aa", menu: headingMenu)
-            aaButton.accessibilityLabel = "Text Style"
-            let checklistButton = UIBarButtonItem(
-                image: UIImage(systemName: "checklist.checked"),
-                style: .plain,
-                target: self,
-                action: #selector(toolbarToggleChecklist)
+            let state = SegmentedToolbarState(
+                allowsDocumentEditing: parent.allowsDocumentEditing,
+                heading: .body,
+                isInChecklist: true,
+                isBullet: false,
+                canFormatProse: false
             )
-            checklistButton.accessibilityLabel = "Checklist"
-            let bulletButton = UIBarButtonItem(
-                image: UIImage(systemName: "list.bullet"),
-                style: .plain,
-                target: self,
-                action: #selector(toolbarToggleBullet)
+            let actions = SegmentedEditorToolbarActions(
+                onHeading: { [weak self] level in
+                    self?.parent.toolbarActions.onHeading(level)
+                },
+                onToggleBold: { [weak self] in
+                    self?.parent.toolbarActions.onToggleBold()
+                },
+                onToggleChecklist: { [weak self] in
+                    self?.parent.toolbarActions.onToggleChecklist()
+                },
+                onToggleBullet: { [weak self] in
+                    self?.parent.toolbarActions.onToggleBullet()
+                },
+                onCreatePage: { [weak self] in
+                    self?.parent.toolbarActions.onCreatePage()
+                },
+                onInsertPhoto: { [weak self] in
+                    self?.parent.toolbarActions.onInsertPhoto()
+                }
             )
-            bulletButton.accessibilityLabel = "Bullet List"
-            let pageButton = UIBarButtonItem(
-                image: UIImage(systemName: "doc.badge.plus"),
-                style: .plain,
-                target: self,
-                action: #selector(toolbarCreatePage)
-            )
-            pageButton.accessibilityLabel = "Create Page"
-            let photoButton = UIBarButtonItem(
-                image: UIImage(systemName: "photo"),
-                style: .plain,
-                target: self,
-                action: #selector(toolbarInsertPhoto)
-            )
-            photoButton.accessibilityLabel = "Insert Photo"
-            return ScrollingKeyboardToolbar(items: [aaButton, checklistButton, bulletButton, pageButton, photoButton])
-        }
-
-        @objc private func toolbarToggleChecklist() {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            parent.onToolbarToggleChecklist()
-        }
-
-        @objc private func toolbarToggleBullet() {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            parent.onToolbarToggleBullet()
-        }
-
-        @objc private func toolbarCreatePage() {
-            parent.onToolbarCreatePage()
-        }
-
-        @objc private func toolbarInsertPhoto() {
-            parent.onToolbarInsertPhoto()
+            return ScrollingKeyboardToolbar.makeEditorToolbar(state: state, actions: actions)
         }
         #endif
 

@@ -12,15 +12,9 @@ struct ContactsTabView: View {
     let customTitle: String?
     let overrideContacts: [WorkspaceEntrySummary]?
     let nonMatchingPaths: Set<String>
-    let embeddedInSavedView: Bool
     let editableTitle: SavedViewInlineTitle?
     let onSelectContact: ((String) -> Void)?
-    let onOpenSearch: (() -> Void)?
-    let onEditView: (() -> Void)?
 
-    @State private var searchQuery = ""
-    @State private var selectedTags: Set<String> = []
-    @State private var showingTagFilter = false
     @State private var showingNewContact = false
     @State private var showingContactPicker = false
     @State private var pendingContactPickerAfterDismiss = false
@@ -54,11 +48,11 @@ struct ContactsTabView: View {
         self.customTitle = customTitle
         self.overrideContacts = overrideContacts
         self.nonMatchingPaths = nonMatchingPaths
-        self.embeddedInSavedView = embeddedInSavedView
+        _ = embeddedInSavedView
         self.editableTitle = editableTitle
         self.onSelectContact = onSelectContact
-        self.onOpenSearch = onOpenSearch
-        self.onEditView = onEditView
+        _ = onOpenSearch
+        _ = onEditView
     }
 
     var body: some View {
@@ -67,198 +61,56 @@ struct ContactsTabView: View {
         #endif
         let _ = store.revisionTick
         let index = store.index
-        let scopedContacts = overrideContacts ?? index.contacts(in: activeScope)
-        let scopedContactTags = index.contactTags(in: activeScope)
-        let contacts: [WorkspaceEntrySummary] = {
-            if let overrideContacts {
-                let allowedPaths = Set(overrideContacts.map { $0.path.lowercased() })
-                if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && selectedTags.isEmpty {
-                    return overrideContacts
-                }
-                return index.search(
-                    query: searchQuery,
-                    selectedTags: selectedTags,
-                    contactsOnly: true,
-                    scope: activeScope
-                ) {
-                    store.text(for: $0)
-                }.filter { allowedPaths.contains($0.path.lowercased()) }
-            }
-            return index.search(
-                query: searchQuery,
-                selectedTags: selectedTags,
-                contactsOnly: true,
-                scope: activeScope
-            ) {
-                store.text(for: $0)
-            }
-        }()
-        let sortedSelectedTags = selectedTags.sorted()
-        let resolvedScopeHeader = scopeHeaderTitle ?? activeScope.headerTitle(
-            in: index,
-            textForPath: { store.text(for: $0) }
-        )
+        let contacts = overrideContacts ?? index.contacts(in: activeScope)
         let newContactDirectory = activeScope.isHome ? "contacts" : activeScope.companionDirectory
 
-        let baseContent = Group {
-                if scopedContacts.isEmpty && editableTitle == nil {
-                    emptyContacts
-                } else {
-                    List {
-                        if let editableTitle {
-                            editableTitle
-                                .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
-                                .listRowSeparator(.hidden)
-                        }
-                        if !sortedSelectedTags.isEmpty {
-                            Section {
-                                EmptyView()
-                            } header: {
-                                TagFlowLayout(spacing: 8) {
-                                    ForEach(sortedSelectedTags, id: \.self) { tag in
-                                        ActiveFilterChip(
-                                            title: "#\(tag)",
-                                            accessibilityID: "crm-active-tag-\(tag)",
-                                            tint: HashtagColor.solidColor(for: tag)
-                                        ) {
-                                            selectedTags.remove(tag)
-                                        }
-                                    }
-
-                                    Button {
-                                        selectedTags.removeAll()
-                                    } label: {
-                                        Text("Clear")
-                                            .font(.footnote.weight(.medium))
-                                            .foregroundStyle(HighContrastTint.accent)
-                                            .frame(minWidth: 44, minHeight: 44)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .accessibilityLabel("Clear tag filters")
-                                    .accessibilityIdentifier("crm-active-clear")
-                                }
-                                .textCase(nil)
-                                .padding(.vertical, 2)
-                            }
-                        }
-
-                        if scopedContacts.isEmpty {
-                            emptyContacts
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-                        } else if contacts.isEmpty {
-                            let tagPrefix = sortedSelectedTags.map { "#\($0)" }.joined(separator: " ")
-                            let searchSummary = [tagPrefix, searchQuery]
-                                .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-                                .joined(separator: " ")
-                            ContentUnavailableView.search(text: searchSummary)
-                                .listRowBackground(Color.clear)
-                        } else {
-                            ForEach(Self.groupedByInitial(contacts), id: \.letter) { section in
-                                Section(section.letter) {
-                                    ForEach(section.contacts) { contact in
-                                        let isNonMatching = nonMatchingPaths.contains(contact.path.lowercased())
-                                        if let onSelectContact {
-                                            Button {
-                                                onSelectContact(contact.path)
-                                            } label: {
-                                                ContactListRow(contact: contact)
-                                                    .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
-                                            }
-                                            .buttonStyle(.plain)
-                                            .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
-                                            .accessibilityIdentifier("contact-row-\(contact.path)")
-                                        } else {
-                                            NavigationLink(value: WorkspaceDestination.file(path: contact.path, autoFocus: false)) {
-                                                ContactListRow(contact: contact)
-                                                    .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
-                                            }
-                                            .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
-                                            .accessibilityIdentifier("contact-row-\(contact.path)")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .id(activeScope.rootPath)
-                    .listStyle(.plain)
-                }
-            }
         let content = Group {
-            if embeddedInSavedView {
-                baseContent
+            if contacts.isEmpty && editableTitle == nil {
+                emptyContacts
             } else {
-                baseContent
-                    .navigationTitle(customTitle ?? (onOpenTreeSheet != nil ? resolvedScopeHeader.title : "Contacts"))
-                    .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .large : .automatic)
-                    .searchable(text: $searchQuery, prompt: "Name, phone, role, or #tag")
-                    .toolbar {
-                        if let onOpenTreeSheet {
-                            ToolbarItem(placement: .topBarLeading) {
-                                WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
-                            }
-                        }
-                        ToolbarItemGroup(placement: .topBarTrailing) {
-                            if let onOpenSearch {
-                                Button(action: onOpenSearch) {
-                                    Label("Search", systemImage: "magnifyingglass")
-                                }
-                                .accessibilityIdentifier("open-search-button")
-                            }
-                            if let onEditView {
-                                Button(action: onEditView) {
-                                    Label("Edit View", systemImage: "slider.horizontal.3")
-                                }
-                                .accessibilityIdentifier("saved-view-edit-button")
-                            }
-                            if !scopedContactTags.isEmpty || !selectedTags.isEmpty {
-                                Button {
-                                    showingTagFilter = true
-                                } label: {
-                                    Label(
-                                        "Filter",
-                                        systemImage: selectedTags.isEmpty
-                                            ? "line.3.horizontal.decrease.circle"
-                                            : "line.3.horizontal.decrease.circle.fill"
-                                    )
-                                }
-                                .tint(selectedTags.isEmpty ? nil : HighContrastTint.accent)
-                                .accessibilityValue(selectedTags.isEmpty ? "None" : "\(selectedTags.count) selected")
-                                .accessibilityIdentifier("contacts-filter-button")
-                            }
+                List {
+                    if let editableTitle {
+                        editableTitle
+                            .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
+                            .listRowSeparator(.hidden)
+                    }
 
-                            Menu {
-                                Button {
-                                    showingContactPicker = true
-                                } label: {
-                                    Label("Import from Contacts", systemImage: "person.crop.circle.badge.plus")
+                    if contacts.isEmpty {
+                        emptyContacts
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    } else {
+                        ForEach(Self.groupedByInitial(contacts), id: \.letter) { section in
+                            Section(section.letter) {
+                                ForEach(section.contacts) { contact in
+                                    let isNonMatching = nonMatchingPaths.contains(contact.path.lowercased())
+                                    if let onSelectContact {
+                                        Button {
+                                            onSelectContact(contact.path)
+                                        } label: {
+                                            ContactListRow(contact: contact)
+                                                .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
+                                        .accessibilityIdentifier("contact-row-\(contact.path)")
+                                    } else {
+                                        NavigationLink(value: WorkspaceDestination.file(path: contact.path, autoFocus: false)) {
+                                            ContactListRow(contact: contact)
+                                                .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                                        }
+                                        .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
+                                        .accessibilityIdentifier("contact-row-\(contact.path)")
+                                    }
                                 }
-                                .accessibilityIdentifier("import-contact-menu-button")
-                            } label: {
-                                Label("Add Contact", systemImage: "plus")
-                            } primaryAction: {
-                                showingNewContact = true
-                            }
-                            .accessibilityIdentifier("add-contact-button")
-                            .accessibilityHint("Double-tap to add a contact, or hold to import from Contacts.")
-                            .accessibilityAction(named: "Import from Contacts") {
-                                showingContactPicker = true
                             }
                         }
                     }
+                }
+                .id(activeScope.rootPath)
+                .listStyle(.plain)
             }
         }
-            .sheet(isPresented: $showingTagFilter) {
-                TagFilterSheet(
-                    title: "Filter Contacts",
-                    tags: scopedContactTags,
-                    selectedTags: $selectedTags,
-                    tagAccessibilityIDPrefix: "crm-tag-",
-                    clearAccessibilityID: "contacts-filter-clear"
-                )
-            }
             .sheet(isPresented: $showingNewContact, onDismiss: {
                 if pendingContactPickerAfterDismiss {
                     pendingContactPickerAfterDismiss = false

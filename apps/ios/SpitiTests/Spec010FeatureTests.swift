@@ -223,11 +223,6 @@ final class Spec010FeatureTests: XCTestCase {
         let multiSearch = index.search(query: "", selectedTags: ["alpha", "gamma"]) { store.text(for: $0) }
         XCTAssertEqual(Set(multiSearch.map(\.path)), Set(["a.md", "c.md"]))
 
-        let todoFilter = TodoFilterState(selectedTags: ["alpha", "beta"])
-        XCTAssertEqual(todoFilter.activeFacetCount, 2)
-        let filteredGroups = index.todos.filteredAndSorted(filter: todoFilter, sort: .pageName)
-        XCTAssertEqual(Set(filteredGroups.map(\.pagePath)), Set(["a.md", "b.md"]))
-
         try store.softDelete(["a.md", "b.md", "a.md"])
         XCTAssertFalse(store.exists("a.md"))
         XCTAssertFalse(store.exists("b.md"))

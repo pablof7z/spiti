@@ -366,6 +366,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private var styledHashtags: [(range: NSRange, tag: String)] = []
         private var lastReportedActiveState: SegmentedProseActiveState?
         private var pendingSelectionTask: Task<Void, Never>?
+        #if !targetEnvironment(macCatalyst)
+        private weak var keyboardToolbar: ScrollingKeyboardToolbar?
+        #endif
 
         private var hasCreatedAutocompletePopover = false
         private lazy var autocompletePopover: SegmentedAutocompletePopover = {
@@ -725,6 +728,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
             )
             guard next != lastReportedActiveState else { return }
             lastReportedActiveState = next
+            #if !targetEnvironment(macCatalyst)
+            keyboardToolbar?.update(state: toolbarState(for: next))
+            #endif
             parent.onActiveStateChanged(next)
         }
 
@@ -1240,74 +1246,44 @@ struct SegmentedProseTextView: UIViewRepresentable {
         // MARK: - Native System UIToolbar Keyboard Accessory
 
         #if !targetEnvironment(macCatalyst)
+        private func toolbarState(for active: SegmentedProseActiveState) -> SegmentedToolbarState {
+            SegmentedToolbarState(
+                allowsDocumentEditing: parent.isEditable,
+                heading: active.heading,
+                isInChecklist: false,
+                isBullet: active.isBullet,
+                canFormatProse: parent.isEditable
+            )
+        }
+
         func makeNativeKeyboardToolbar() -> ScrollingKeyboardToolbar {
-            let headingMenu = UIMenu(title: "", children: [
-                UIAction(title: "Heading 1") { [weak self] _ in self?.perform(action: .setHeading(.h1)) },
-                UIAction(title: "Heading 2") { [weak self] _ in self?.perform(action: .setHeading(.h2)) },
-                UIAction(title: "Heading 3") { [weak self] _ in self?.perform(action: .setHeading(.h3)) },
-                UIAction(title: "Body") { [weak self] _ in self?.perform(action: .setHeading(.body)) }
-            ])
-            let aaButton = UIBarButtonItem(title: "Aa", menu: headingMenu)
-            aaButton.accessibilityLabel = "Heading Style"
-            let boldButton = UIBarButtonItem(
-                image: UIImage(systemName: "bold"),
-                style: .plain,
-                target: self,
-                action: #selector(toolbarToggleBold)
+            let initial = toolbarState(for: lastReportedActiveState ?? SegmentedProseActiveState())
+            let actions = SegmentedEditorToolbarActions(
+                onHeading: { [weak self] level in
+                    self?.perform(action: .setHeading(level))
+                },
+                onToggleBold: { [weak self] in
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    self?.perform(action: .toggleBold)
+                },
+                onToggleChecklist: { [weak self] in
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    self?.perform(action: .convertLineToChecklist)
+                },
+                onToggleBullet: { [weak self] in
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    self?.perform(action: .toggleBullet)
+                },
+                onCreatePage: { [weak self] in
+                    self?.perform(action: .createPageFromSelection)
+                },
+                onInsertPhoto: { [weak self] in
+                    self?.parent.onInsertPhoto()
+                }
             )
-            boldButton.accessibilityLabel = "Bold"
-            let checklistButton = UIBarButtonItem(
-                image: UIImage(systemName: "checklist"),
-                style: .plain,
-                target: self,
-                action: #selector(toolbarToggleChecklist)
-            )
-            checklistButton.accessibilityLabel = "Checklist"
-            let bulletButton = UIBarButtonItem(
-                image: UIImage(systemName: "list.bullet"),
-                style: .plain,
-                target: self,
-                action: #selector(toolbarToggleBullet)
-            )
-            bulletButton.accessibilityLabel = "Bulleted List"
-            let pageButton = UIBarButtonItem(
-                image: UIImage(systemName: "doc.badge.plus"),
-                style: .plain,
-                target: self,
-                action: #selector(toolbarCreatePage)
-            )
-            pageButton.accessibilityLabel = "New Linked Note"
-            let photoButton = UIBarButtonItem(
-                image: UIImage(systemName: "photo"),
-                style: .plain,
-                target: self,
-                action: #selector(toolbarInsertPhoto)
-            )
-            photoButton.accessibilityLabel = "Insert Photo"
-            return ScrollingKeyboardToolbar(items: [aaButton, boldButton, checklistButton, bulletButton, pageButton, photoButton])
-        }
-
-        @objc private func toolbarToggleBold() {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            perform(action: .toggleBold)
-        }
-
-        @objc private func toolbarToggleChecklist() {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            perform(action: .convertLineToChecklist)
-        }
-
-        @objc private func toolbarToggleBullet() {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            perform(action: .toggleBullet)
-        }
-
-        @objc private func toolbarCreatePage() {
-            perform(action: .createPageFromSelection)
-        }
-
-        @objc private func toolbarInsertPhoto() {
-            parent.onInsertPhoto()
+            let bar = ScrollingKeyboardToolbar.makeEditorToolbar(state: initial, actions: actions)
+            keyboardToolbar = bar
+            return bar
         }
         #endif
     }

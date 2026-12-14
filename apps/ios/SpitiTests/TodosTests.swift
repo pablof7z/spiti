@@ -130,140 +130,20 @@ final class TodosTests: XCTestCase {
             modifiedAtForPath: { dates[$0] ?? now }
         )
 
-        let mostRecent = index.todos.filteredAndSorted(filter: TodoFilterState(), sort: .mostRecent, now: now, calendar: calendar)
+        let mostRecent = index.todos.sortGroups(index.todos.groups, by: .mostRecent)
         XCTAssertEqual(mostRecent.map(\.pagePath), ["gamma.md", "beta.md", "alpha.md"])
 
-        let oldest = index.todos.filteredAndSorted(filter: TodoFilterState(), sort: .oldestFirst, now: now, calendar: calendar)
+        let oldest = index.todos.sortGroups(index.todos.groups, by: .oldestFirst)
         XCTAssertEqual(oldest.map(\.pagePath), ["alpha.md", "beta.md", "gamma.md"])
 
-        let dueDate = index.todos.filteredAndSorted(filter: TodoFilterState(), sort: .dueDate, now: now, calendar: calendar)
+        let dueDate = index.todos.sortGroups(index.todos.groups, by: .dueDate)
         XCTAssertEqual(dueDate.map(\.pagePath), ["beta.md", "alpha.md", "gamma.md"])
 
-        let pageName = index.todos.filteredAndSorted(filter: TodoFilterState(), sort: .pageName, now: now, calendar: calendar)
+        let pageName = index.todos.sortGroups(index.todos.groups, by: .pageName)
         XCTAssertEqual(pageName.map(\.pagePath), ["alpha.md", "beta.md", "gamma.md"])
 
-        let mostTodos = index.todos.filteredAndSorted(filter: TodoFilterState(), sort: .mostTodos, now: now, calendar: calendar)
+        let mostTodos = index.todos.sortGroups(index.todos.groups, by: .mostTodos)
         XCTAssertEqual(mostTodos.map(\.pagePath), ["beta.md", "gamma.md", "alpha.md"])
-    }
-
-    func testCombinableFiltersSearchDueTagPersonAndScope() {
-        let now = makeDate(2026, 12, 7)
-        let alexID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
-        let caseyID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
-        let alexRef = "[@Alex](household-member:\(alexID.uuidString.lowercased()))"
-        let caseyRef = "[@Casey](household-member:\(caseyID.uuidString.lowercased()))"
-
-        let files: [String: String] = [
-            "projects/kitchen.md": """
-            ---
-            due: 2026-12-06
-            "Assigned to": "\(alexRef)"
-            ---
-            # Kitchen Remodel
-            #home
-            - [ ] Order ceramic tiles #shopping
-            - [ ] Pick up grout
-            """,
-            "trips/ferry.md": """
-            ---
-            due: 2026-12-10
-            ---
-            # Summer Ferry
-            - [ ] Book cabin for \(caseyRef) #travel
-            - [ ] Pack passports
-            """,
-            "contacts/maria.md": """
-            ---
-            type: contact
-            "role": "Plumber"
-            ---
-            # Maria Garcia
-            - [ ] Send sink photo #home
-            """,
-        ]
-
-        let index = WorkspaceIndex.build(
-            paths: files.keys.sorted(),
-            textForPath: { files[$0] ?? "" },
-            modifiedAtForPath: { _ in now }
-        )
-
-        // 1. Typo-tolerant search ("cermaic" -> "ceramic")
-        var f = TodoFilterState()
-        f.searchQuery = "cermaic"
-        let searchRes = index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar)
-        XCTAssertEqual(searchRes.map(\.pagePath), ["projects/kitchen.md"])
-        XCTAssertEqual(searchRes.first?.items.map(\.displayText), ["Order ceramic tiles #shopping"])
-
-        // 2. Due filters
-        f = TodoFilterState()
-        f.due = .overdue
-        XCTAssertEqual(
-            index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar).map(\.pagePath),
-            ["projects/kitchen.md"]
-        )
-        f.due = .dueThisWeek
-        XCTAssertEqual(
-            index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar).map(\.pagePath),
-            ["projects/kitchen.md", "trips/ferry.md"]
-        )
-        f.due = .hasDueDate
-        XCTAssertEqual(
-            index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar).map(\.pagePath),
-            ["projects/kitchen.md", "trips/ferry.md"]
-        )
-
-        // 3. Tag filter (matches both inherited page tag #home and item tag #home)
-        f = TodoFilterState()
-        f.selectedTag = "home"
-        XCTAssertEqual(
-            index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar).map(\.pagePath),
-            ["projects/kitchen.md", "contacts/maria.md"]
-        )
-
-        // 4. Person filter (Assigned to, inline mention, and Unassigned)
-        f = TodoFilterState()
-        f.person = .member(alexID)
-        XCTAssertEqual(
-            index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar).map(\.pagePath),
-            ["projects/kitchen.md"]
-        )
-        f.person = .member(caseyID)
-        let caseyRes = index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar)
-        XCTAssertEqual(caseyRes.map(\.pagePath), ["trips/ferry.md"])
-        XCTAssertEqual(caseyRes.first?.items.count, 1)
-
-        f.person = .unassigned
-        let unassignedRes = index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar)
-        XCTAssertEqual(unassignedRes.map(\.pagePath), ["contacts/maria.md", "trips/ferry.md"])
-        XCTAssertEqual(unassignedRes.last?.items.map(\.displayText), ["Pack passports"])
-
-        // 5. Scope filters (Notes, Contacts, Folder, Page)
-        f = TodoFilterState()
-        f.scope = .contactsOnly
-        XCTAssertEqual(
-            index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar).map(\.pagePath),
-            ["contacts/maria.md"]
-        )
-        f.scope = .folder("projects")
-        XCTAssertEqual(
-            index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar).map(\.pagePath),
-            ["projects/kitchen.md"]
-        )
-        f.scope = .page("trips/ferry.md")
-        XCTAssertEqual(
-            index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar).map(\.pagePath),
-            ["trips/ferry.md"]
-        )
-
-        // 6. Combined AND filter + reset
-        f = TodoFilterState(searchQuery: "", due: .dueThisWeek, selectedTag: "shopping", person: .member(alexID), scope: .notesOnly)
-        XCTAssertEqual(f.activeFacetCount, 4)
-        let combined = index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar)
-        XCTAssertEqual(combined.flatMap(\.items).map(\.displayText), ["Order ceramic tiles #shopping"])
-        f.reset()
-        XCTAssertFalse(f.hasAnyFilter)
-        XCTAssertEqual(index.todos.filteredAndSorted(filter: f, sort: .pageName, now: now, calendar: calendar).count, 3)
     }
 
     func testHierarchyKeepsCheckedLinkedParentAndCountsOnce() throws {
@@ -277,7 +157,7 @@ final class TodosTests: XCTestCase {
             textForPath: { files[$0] ?? "" },
             modifiedAtForPath: { _ in .distantPast }
         )
-        let outline = index.todoOutline(filter: .init(), sort: .pageName)
+        let outline = index.todoOutline(sort: .pageName)
         XCTAssertEqual(outline.completedCount, 2)
         XCTAssertEqual(outline.sections.map(\.page.pagePath), ["projects.md"])
         XCTAssertEqual(outline.sections.first?.completedCount, 1)
@@ -289,7 +169,8 @@ final class TodosTests: XCTestCase {
         let linked = index.checklistLinkedNote("projects/research.md", from: "projects.md")
         XCTAssertEqual(WorkspaceIndex.checklistPreview(for: linked, itemTitle: "Research"), "Compare options first.")
 
-        let filtered = index.todoOutline(filter: .init(searchQuery: "Thing 1.2"), sort: .pageName)
+        let thingID = try XCTUnwrap(rows.first { $0.item.displayText == "Thing 1.2" }?.item.id)
+        let filtered = index.todoOutline(sort: .pageName, allowedItemIDs: [thingID])
         XCTAssertEqual(filtered.completedCount, 0)
         XCTAssertEqual(filtered.openCount, 1)
         XCTAssertEqual(filtered.sections.first?.rows.map(\.item.displayText), ["Research", "Thing 1.2"])
@@ -453,7 +334,6 @@ final class TodosTests: XCTestCase {
         // - Pick paint moves into projects.md recentlyCompletedRows
         // - Check permit and Old done task are hiddenCompleted (2)
         let homeOutline = index.todoOutline(
-            filter: .init(),
             sort: .pageName,
             scope: .home,
             sessionCompletedIDs: [pickPaintID],
@@ -468,7 +348,6 @@ final class TodosTests: XCTestCase {
 
         // Including hidden completed materializes the 2 older completed rows
         let expandedOutline = index.todoOutline(
-            filter: .init(),
             sort: .pageName,
             scope: .home,
             sessionCompletedIDs: [pickPaintID],
@@ -479,7 +358,6 @@ final class TodosTests: XCTestCase {
 
         // Section with 0 open items stays visible if one of its items is in sessionCompletedIDs
         let recentOnlySectionOutline = index.todoOutline(
-            filter: .init(),
             sort: .pageName,
             scope: .home,
             sessionCompletedIDs: [oldDoneID]
@@ -492,7 +370,6 @@ final class TodosTests: XCTestCase {
         // Scoping directly to the linked child file shows it as its own section
         let childScope = WorkspaceScope(rootPath: "projects/research.md")
         let childOutline = index.todoOutline(
-            filter: .init(),
             sort: .pageName,
             scope: childScope,
             includeHiddenCompleted: true

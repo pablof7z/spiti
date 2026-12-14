@@ -210,17 +210,6 @@ final class SettingsTests: XCTestCase {
         if !hiddenKind2.endpoints.isEmpty {
             XCTAssertTrue(presence.isEmpty, "Hidden members must not appear in live presence")
         }
-        let filterChoices = WorkspaceFilterHelpers.availablePersonChoices(
-            roster: hiddenRoster,
-            facets: WorkspaceFilterFacets(
-                tags: [],
-                folders: [],
-                pages: [],
-                mentionedMemberIDs: [kind2.id],
-                fallbackNamesByMemberID: [:]
-            )
-        )
-        XCTAssertFalse(filterChoices.contains { $0.id == kind2.id }, "Hidden members must not appear in filter choices")
 
         try sync.setMemberHidden(personID: kind2.id.uuidString, hidden: false)
         let restoredRoster = try XCTUnwrap(store.roster)

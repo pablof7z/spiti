@@ -7,6 +7,7 @@ struct SegmentedToolbarState: Equatable {
     var allowsDocumentEditing: Bool = true
     var heading: SegmentedHeadingLevel = .body
     var isInChecklist: Bool = false
+    var isBullet: Bool = false
     var canFormatProse: Bool = false
 }
 
@@ -110,6 +111,7 @@ final class SegmentedEditorSession {
             allowsDocumentEditing: interactionMode.allowsDocumentEditing,
             heading: proseActiveState.heading,
             isInChecklist: focusedItemID != nil,
+            isBullet: focusedItemID == nil && proseActiveState.isBullet,
             canFormatProse: focusedItemID == nil && focusedProseID != nil
         )
         if toolbarState != next {

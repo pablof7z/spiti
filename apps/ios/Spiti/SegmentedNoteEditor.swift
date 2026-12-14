@@ -329,11 +329,7 @@ struct SegmentedNoteEditor: View {
                                     onReturnKey: { session.handleChecklistReturn(blockIndex: blockIndex, itemID: $0) },
                                     onBackspaceWhenEmpty: { session.handleChecklistBackspaceWhenEmpty(blockIndex: blockIndex, itemID: $0, proxy: proxy) },
                                     onMoveFocus: { session.moveChecklistFocus(blockIndex: blockIndex, itemID: $0, delta: $1, proxy: proxy) },
-                                    onToolbarHeading: { session.applyHeading($0) },
-                                    onToolbarToggleChecklist: { session.toggleChecklistMode() },
-                                    onToolbarToggleBullet: { session.breakOutOfChecklistIntoProse(asBullet: true) },
-                                    onToolbarCreatePage: { session.createPageFromCurrentContext() },
-                                    onToolbarInsertPhoto: onInsertPhoto,
+                                    toolbarActions: SegmentedEditorToolbarActions.forSession(session, onInsertPhoto: onInsertPhoto),
                                     onSetDueDate: { session.setDueDate(blockIndex: blockIndex, itemID: $0, date: $1) },
                                     onSelectMention: { session.assignMentionedMember($1, blockIndex: blockIndex, itemID: $0) },
                                     onSetAssignee: { session.setAssignee($1, blockIndex: blockIndex, itemID: $0) },
@@ -552,77 +548,70 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
 
     @ViewBuilder
     private func editingToolbarControls(state: SegmentedToolbarState) -> some View {
+        let actions = SegmentedEditorToolbarActions.forSession(session, onInsertPhoto: onInsertPhoto)
+
         Menu {
-            Button {
-                session.applyHeading(.h1)
-            } label: {
-                Label("Heading 1", systemImage: state.heading == .h1 && !state.isInChecklist ? "checkmark" : "")
-            }
-            Button {
-                session.applyHeading(.h2)
-            } label: {
-                Label("Heading 2", systemImage: state.heading == .h2 && !state.isInChecklist ? "checkmark" : "")
-            }
-            Button {
-                session.applyHeading(.h3)
-            } label: {
-                Label("Heading 3", systemImage: state.heading == .h3 && !state.isInChecklist ? "checkmark" : "")
+            ForEach(SegmentedEditorToolbarSpec.headingLevels) { option in
+                Button {
+                    actions.onHeading(option.level)
+                } label: {
+                    Label(
+                        option.title,
+                        systemImage: SegmentedEditorToolbarSpec.isHeadingActive(option.level, in: state) ? "checkmark" : ""
+                    )
+                }
             }
             Divider()
             Button {
-                session.applyHeading(.body)
+                actions.onHeading(SegmentedEditorToolbarSpec.bodyOption.level)
             } label: {
-                Label("Body", systemImage: state.heading == .body && !state.isInChecklist ? "checkmark" : "")
+                Label(
+                    SegmentedEditorToolbarSpec.bodyOption.title,
+                    systemImage: SegmentedEditorToolbarSpec.isHeadingActive(SegmentedEditorToolbarSpec.bodyOption.level, in: state) ? "checkmark" : ""
+                )
             }
         } label: {
-            toolbarLabel(Text("Aa"))
+            toolbarLabel(Text(SegmentedEditorToolbarSpec.textStyleTitle))
         }
-        .accessibilityLabel("Text Style")
+        .accessibilityLabel(SegmentedEditorToolbarSpec.textStyleAccessibilityLabel)
 
         Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            if session.focusedProseID != nil {
-                session.proseAction = .toggleBold
-            }
+            actions.onToggleBold()
         } label: {
-            toolbarLabel(Image(systemName: "bold"))
+            toolbarLabel(Image(systemName: SegmentedEditorToolbarSpec.boldSymbol))
         }
-        .accessibilityLabel("Bold")
+        .accessibilityLabel(SegmentedEditorToolbarSpec.boldAccessibilityLabel)
         .disabled(!state.canFormatProse)
 
         Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            session.toggleChecklistMode()
+            actions.onToggleChecklist()
         } label: {
-            toolbarLabel(Image(systemName: state.isInChecklist ? "checklist.checked" : "checklist"))
+            toolbarLabel(Image(systemName: SegmentedEditorToolbarSpec.checklistSymbol(for: state)))
         }
-        .accessibilityLabel(state.isInChecklist ? "Turn off checklist" : "Turn on checklist")
+        .tint(state.isInChecklist ? HighContrastTint.accent : nil)
+        .accessibilityLabel(SegmentedEditorToolbarSpec.checklistAccessibilityLabel(for: state))
 
         Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            if session.isInChecklist {
-                session.breakOutOfChecklistIntoProse(asBullet: true)
-            } else if session.focusedProseID != nil {
-                session.proseAction = .toggleBullet
-            }
+            actions.onToggleBullet()
         } label: {
-            toolbarLabel(Image(systemName: "list.bullet"))
+            toolbarLabel(Image(systemName: SegmentedEditorToolbarSpec.bulletSymbol))
         }
-        .accessibilityLabel("Bullet List")
+        .tint(SegmentedEditorToolbarSpec.isBulletActive(in: state) ? HighContrastTint.accent : nil)
+        .accessibilityLabel(SegmentedEditorToolbarSpec.bulletAccessibilityLabel)
 
         Button {
-            session.createPageFromCurrentContext()
+            actions.onCreatePage()
         } label: {
-            toolbarLabel(Image(systemName: "doc.badge.plus"))
+            toolbarLabel(Image(systemName: SegmentedEditorToolbarSpec.createPageSymbol))
         }
-        .accessibilityLabel("Create Page from Selection")
+        .accessibilityLabel(SegmentedEditorToolbarSpec.createPageAccessibilityLabel)
 
         Button {
-            onInsertPhoto()
+            actions.onInsertPhoto()
         } label: {
-            toolbarLabel(Image(systemName: "photo"))
+            toolbarLabel(Image(systemName: SegmentedEditorToolbarSpec.insertPhotoSymbol))
         }
-        .accessibilityLabel("Insert Photo")
+        .accessibilityLabel(SegmentedEditorToolbarSpec.insertPhotoAccessibilityLabel)
     }
 
     private func toolbarLabel(_ label: some View) -> some View {

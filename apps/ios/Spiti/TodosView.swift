@@ -17,16 +17,11 @@ struct TodosView: View {
     let includeMatchedCompletedInSections: Bool
     let externalSortOption: TodoSortOption?
     let todoLayout: TodoViewLayout
-    let embeddedInSavedView: Bool
     let editableTitle: SavedViewInlineTitle?
-    let onOpenSearch: (() -> Void)?
-    let onEditView: (() -> Void)?
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var filter: TodoFilterState
     @State private var sortOption: TodoSortOption
     private struct Undo {
         let edit: WorkspaceStore.TodoBranchEdit
@@ -91,11 +86,10 @@ struct TodosView: View {
         self.includeMatchedCompletedInSections = includeMatchedCompletedInSections
         self.externalSortOption = initialSortOption
         self.todoLayout = todoLayout
-        self.embeddedInSavedView = embeddedInSavedView
+        _ = embeddedInSavedView
         self.editableTitle = editableTitle
-        self.onOpenSearch = onOpenSearch
-        self.onEditView = onEditView
-        _filter = State(initialValue: WorkspaceFilterState())
+        _ = onOpenSearch
+        _ = onEditView
         _sortOption = State(initialValue: initialSortOption ?? Self.loadInitialSortOption())
     }
 
@@ -127,9 +121,7 @@ struct TodosView: View {
 
     var body: some View {
         let _ = store.revisionTick
-        let snapshot = store.index.todos
         let outline = store.index.todoOutline(
-            filter: filter,
             sort: effectiveSortOption,
             scope: activeScope,
             sessionCompletedIDs: sessionCompletedIDs,
@@ -137,16 +129,6 @@ struct TodosView: View {
             allowedItemIDs: allowedItemIDs,
             nonMatchingItemIDs: nonMatchingItemIDs,
             includeMatchedCompletedInSections: includeMatchedCompletedInSections
-        )
-        let currentMember = store.roster?.currentMember
-        let personChoices = WorkspaceFilterHelpers.availablePersonChoices(
-            roster: store.roster,
-            facets: snapshot.facets
-        )
-        let showsPersonFilter = store.roster != nil || !snapshot.facets.mentionedMemberIDs.isEmpty
-        let resolvedScopeHeader = scopeHeaderTitle ?? activeScope.headerTitle(
-            in: store.index,
-            textForPath: { store.text(for: $0) }
         )
 
         List {
@@ -194,43 +176,16 @@ struct TodosView: View {
                 }
             }
 
-            if filter.hasFacetFilters {
-                Section {
-                    EmptyView()
-                } header: {
-                    WorkspaceActiveFilterChips(
-                        filter: $filter,
-                        facets: snapshot.facets,
-                        personChoices: personChoices,
-                        accessibilityIDPrefix: "todos"
-                    )
-                    .textCase(nil)
-                    .padding(.vertical, 2)
-                }
-            }
-
             if outline.sections.isEmpty {
                 Section {
-                    if !filter.hasAnyFilter {
-                        ContentUnavailableView {
-                            Label("All Caught Up", systemImage: "checkmark.circle")
-                        } description: {
-                            Text("Unchecked checkboxes from your notes and contacts will appear here.")
-                        } actions: {
-                            Button("Open Notes", action: onJumpToNotes)
-                                .buttonStyle(.borderedProminent)
-                                .accessibilityIdentifier("todos-empty-open-notes")
-                        }
-                    } else {
-                        ContentUnavailableView {
-                            Label("No Matching Todos", systemImage: "line.3.horizontal.decrease.circle")
-                        } description: {
-                            Text("Try clearing a filter or changing your search.")
-                        } actions: {
-                            Button("Reset Filters") { filter.reset() }
-                                .buttonStyle(.borderedProminent)
-                                .accessibilityIdentifier("todos-reset-filters-button")
-                        }
+                    ContentUnavailableView {
+                        Label("All Caught Up", systemImage: "checkmark.circle")
+                    } description: {
+                        Text("Unchecked checkboxes from your notes and contacts will appear here.")
+                    } actions: {
+                        Button("Open Notes", action: onJumpToNotes)
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("todos-empty-open-notes")
                     }
                 }
             } else if todoLayout == .list {
@@ -368,8 +323,8 @@ struct TodosView: View {
         } message: {
             Text("Review the current checklist and try again.")
         }
-        .navigationTitle(embeddedInSavedView ? "" : (customTitle ?? (onOpenTreeSheet != nil ? resolvedScopeHeader.title : "Todos")))
-        .navigationBarTitleDisplayMode(embeddedInSavedView || horizontalSizeClass == .regular ? .inline : .large)
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
         .onChange(of: activeScope) { _, _ in
             sessionCompletedIDs.removeAll()
             showingHiddenCompleted = false
@@ -388,40 +343,10 @@ struct TodosView: View {
                 commitFocusedRowEdit()
             }
         }
-        .modifier(OptionalTodosSearchModifier(
-            isEnabled: !embeddedInSavedView,
-            query: $filter.searchQuery,
-            isRegular: horizontalSizeClass == .regular
-        ))
         .toolbar {
             if let onOpenTreeSheet {
                 ToolbarItem(placement: .topBarLeading) {
                     WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
-                }
-            }
-            if !embeddedInSavedView {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if let onOpenSearch {
-                        Button(action: onOpenSearch) {
-                            Label("Search", systemImage: "magnifyingglass")
-                        }
-                        .accessibilityIdentifier("open-search-button")
-                    }
-                    if let onEditView {
-                        Button(action: onEditView) {
-                            Label("Edit View", systemImage: "slider.horizontal.3")
-                        }
-                        .accessibilityIdentifier("saved-view-edit-button")
-                    }
-                    WorkspaceFilterMenu(
-                        filter: $filter,
-                        facets: snapshot.facets,
-                        currentMember: currentMember,
-                        personChoices: personChoices,
-                        showsPersonFilter: showsPersonFilter,
-                        accessibilityIDPrefix: "todos"
-                    )
-                    sortMenu
                 }
             }
         }
@@ -440,25 +365,6 @@ struct TodosView: View {
             undoDismissTask?.cancel()
             undoDismissTask = nil
         }
-    }
-
-    // MARK: - Toolbar Controls
-
-    private var sortMenu: some View {
-        Menu {
-            Picker("Sort By", selection: $sortOption) {
-                ForEach(TodoSortOption.allCases) { option in
-                    Label(option.label, systemImage: option.systemImage)
-                        .tag(option)
-                }
-            }
-            .pickerStyle(.inline)
-        } label: {
-            Label("Sort", systemImage: "arrow.up.arrow.down")
-        }
-        .menuIndicator(.hidden)
-        .accessibilityValue(sortOption.label)
-        .accessibilityIdentifier("todos-sort-button")
     }
 
     // MARK: - Page Sections & Todo Rows
@@ -676,7 +582,6 @@ struct TodosView: View {
     ) -> some View {
         let item = row.item
         let effectiveDepth = todoLayout == .grouped ? 0 : row.depth
-        let cappedIndent = CGFloat(min(effectiveDepth, 4)) * (typeSize.isAccessibilitySize ? 12 : 24)
         let source = store.text(for: item.pagePath)
         let editable = !store.folderUnavailable && !NoteDocument(source).isLocked && !store.didFailSave(item.pagePath)
         let siblings = isRecentlyCompleted ? [] : section.rows.map(\.item).filter {
@@ -693,203 +598,141 @@ struct TodosView: View {
         let itemDueDate = row.linkedNote?.dueDate
         let itemDueLabel = row.linkedNote?.dueLabel()
 
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 4) {
-                SegmentedCircularCheckbox(
-                    isChecked: item.isChecked,
-                    tint: Color.spitiAccent,
-                    isEnabled: editable,
-                    action: {
-                        editBranch(item, action: .toggle, source: source)
+        return ChecklistItemRow(
+            isChecked: item.isChecked,
+            indentLevel: effectiveDepth,
+            accent: Color.spitiAccent,
+            isEditable: editable,
+            isFocused: isFocused,
+            hasLinkedNote: row.linkedNote != nil,
+            openAccessibilityLabel: "Open \(row.linkedNote?.title ?? sourceTitle)",
+            checkboxAccessibilityLabel: item.isChecked ? "Reopen \(item.displayText)" : "Complete \(item.displayText)",
+            checkboxAccessibilityID: "todo-checkbox-\(item.pagePath)-\(rowID)",
+            detailsAccessibilityID: "todo-details-\(item.pagePath)-\(rowID)",
+            onToggle: {
+                editBranch(item, action: .toggle, source: source)
+            },
+            onOpenDetails: {
+                openTodoRow(row)
+            }
+        ) {
+            if isFocused && editable {
+                TextField("To-do", text: $editingRowText)
+                    .font(.body)
+                    .foregroundStyle(item.isChecked ? .secondary : .primary)
+                    .strikethrough(item.isChecked)
+                    .textFieldStyle(.plain)
+                    .focused($focusedTodoFieldID, equals: row.id)
+                    .submitLabel(.done)
+                    .onSubmit {
+                        commitFocusedRowEdit()
+                        focusedTodoFieldID = nil
+                        focusedRowID = nil
                     }
-                )
-                .padding(.top, 2)
-                .accessibilityLabel(item.isChecked ? "Reopen \(item.displayText)" : "Complete \(item.displayText)")
-                .accessibilityIdentifier("todo-checkbox-\(item.pagePath)-\(rowID)")
+                    .padding(.top, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("todo-edit-field-\(item.pagePath)-\(rowID)")
 
-                VStack(alignment: .leading, spacing: 4) {
-                    if isFocused && editable {
-                        TextField("To-do", text: $editingRowText)
+                if let itemDueLabel {
+                    ChecklistItemMetadataRow(
+                        dueText: itemDueLabel.text,
+                        isDueEmphasized: itemDueLabel.isOverdue || itemDueLabel.isToday
+                    )
+                }
+            } else {
+                Button {
+                    if editable && !isRecentlyCompleted {
+                        commitFocusedRowEdit()
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82)) {
+                            focusedRowID = row.id
+                            focusedSectionPath = section.page.pagePath
+                            editingRowText = item.displayText
+                            editingRowItem = item
+                        }
+                        DispatchQueue.main.async {
+                            focusedTodoFieldID = row.id
+                        }
+                    } else {
+                        openTodoRow(row)
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        todoItemText(for: item)
                             .font(.body)
                             .foregroundStyle(item.isChecked ? .secondary : .primary)
                             .strikethrough(item.isChecked)
-                            .textFieldStyle(.plain)
-                            .focused($focusedTodoFieldID, equals: row.id)
-                            .submitLabel(.done)
-                            .onSubmit {
-                                commitFocusedRowEdit()
-                                focusedTodoFieldID = nil
-                                focusedRowID = nil
-                            }
                             .padding(.top, 10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityIdentifier("todo-edit-field-\(item.pagePath)-\(rowID)")
-
+                        if let preview {
+                            Text(preview)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                         if let itemDueLabel {
-                            Label(itemDueLabel.text, systemImage: "calendar")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(
-                                    itemDueLabel.isOverdue || itemDueLabel.isToday
-                                        ? HighContrastTint.overdueText
-                                        : .secondary
-                                )
-                                .padding(.top, 1)
-                        }
-                    } else {
-                        Button {
-                            if editable && !isRecentlyCompleted {
-                                commitFocusedRowEdit()
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82)) {
-                                    focusedRowID = row.id
-                                    focusedSectionPath = section.page.pagePath
-                                    editingRowText = item.displayText
-                                    editingRowItem = item
-                                }
-                                DispatchQueue.main.async {
-                                    focusedTodoFieldID = row.id
-                                }
-                            } else {
-                                openTodoRow(row)
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                todoItemText(for: item)
-                                    .font(.body)
-                                    .foregroundStyle(item.isChecked ? .secondary : .primary)
-                                    .strikethrough(item.isChecked)
-                                    .padding(.top, 10)
-                                if let preview {
-                                    Text(preview)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                if let itemDueLabel {
-                                    Label(itemDueLabel.text, systemImage: "calendar")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(
-                                            itemDueLabel.isOverdue || itemDueLabel.isToday
-                                                ? HighContrastTint.overdueText
-                                                : .secondary
-                                        )
-                                        .padding(.top, 1)
-                                }
-                            }
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityValue([
-                            row.parentTitle.map { "Child of \($0)" },
-                            isNonMatching ? "No longer matches filter" : nil
-                        ].compactMap { $0 }.joined(separator: ", "))
-                        .accessibilityHint("Tap to edit or add to \(section.page.title)")
-                        .accessibilityIdentifier("todo-row-\(item.pagePath)-\(rowID)")
-                    }
-
-                    if isFocused && editable {
-                        HStack(spacing: 10) {
-                            SegmentedQuickPill(
-                                icon: "calendar",
-                                isActive: itemDueDate != nil,
-                                activeTint: .red,
-                                accessibility: "Due Date",
-                                action: {
-                                    UISelectionFeedbackGenerator().selectionChanged()
-                                    duePickerDate = itemDueDate ?? Date()
-                                    if horizontalSizeClass == .regular {
-                                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                                    }
-                                    duePickerRowID = row.id
-                                }
+                            ChecklistItemMetadataRow(
+                                dueText: itemDueLabel.text,
+                                isDueEmphasized: itemDueLabel.isOverdue || itemDueLabel.isToday
                             )
-                            .popover(
-                                isPresented: Binding(
-                                    get: { duePickerRowID == row.id },
-                                    set: { showing in duePickerRowID = showing ? row.id : nil }
-                                ),
-                                arrowEdge: .top
-                            ) {
-                                SegmentedDueDatePicker(
-                                    selectedDate: $duePickerDate,
-                                    hasExistingDue: itemDueDate != nil,
-                                    accent: Color.spitiAccent,
-                                    isPopover: horizontalSizeClass == .regular,
-                                    onSelectDate: { picked in
-                                        setDueDate(for: row, date: picked)
-                                        duePickerRowID = nil
-                                    }
-                                )
-                                .presentationCompactAdaptation(.sheet)
-                            }
-
-                            Spacer()
                         }
-                        .padding(.top, 8)
-                        .padding(.bottom, 6)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
                     }
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .padding(.bottom, 8)
-
-                Spacer(minLength: 4)
-
-                if row.linkedNote != nil && !isFocused {
-                    Button {
-                        UISelectionFeedbackGenerator().selectionChanged()
-                        openTodoRow(row)
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Open \(row.linkedNote?.title ?? sourceTitle)")
-                    .padding(.top, 2)
-                    .padding(.trailing, 4)
-                } else if isFocused {
-                    Button {
-                        openTodoRow(row)
-                    } label: {
-                        Image(systemName: "info.circle")
-                            .font(.system(size: 19))
-                            .foregroundStyle(.primary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Details")
-                    .accessibilityIdentifier("todo-details-\(item.pagePath)-\(rowID)")
-                    .padding(.trailing, 4)
-                }
+                .buttonStyle(.plain)
+                .accessibilityValue([
+                    row.parentTitle.map { "Child of \($0)" },
+                    isNonMatching ? "No longer matches filter" : nil
+                ].compactMap { $0 }.joined(separator: ", "))
+                .accessibilityHint("Tap to edit or add to \(section.page.title)")
+                .accessibilityIdentifier("todo-row-\(item.pagePath)-\(rowID)")
             }
-            .padding(.leading, cappedIndent)
-            .padding(.horizontal, isFocused ? 6 : 10)
-            .background(
-                Group {
-                    if isFocused {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                            .shadow(color: .black.opacity(0.08), radius: 12, x: 0, y: 4)
-                    } else {
-                        Color.clear
+        } focusedContent: {
+            if editable {
+                HStack(spacing: 10) {
+                    SegmentedQuickPill(
+                        icon: "calendar",
+                        isActive: itemDueDate != nil,
+                        activeTint: .red,
+                        accessibility: "Due Date",
+                        action: {
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            duePickerDate = itemDueDate ?? Date()
+                            if horizontalSizeClass == .regular {
+                                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            }
+                            duePickerRowID = row.id
+                        }
+                    )
+                    .popover(
+                        isPresented: Binding(
+                            get: { duePickerRowID == row.id },
+                            set: { showing in duePickerRowID = showing ? row.id : nil }
+                        ),
+                        arrowEdge: .top
+                    ) {
+                        SegmentedDueDatePicker(
+                            selectedDate: $duePickerDate,
+                            hasExistingDue: itemDueDate != nil,
+                            accent: Color.spitiAccent,
+                            isPopover: horizontalSizeClass == .regular,
+                            onSelectDate: { picked in
+                                setDueDate(for: row, date: picked)
+                                duePickerRowID = nil
+                            }
+                        )
+                        .presentationCompactAdaptation(.sheet)
                     }
-                }
-            )
-            .padding(.horizontal, isFocused ? 10 : 0)
 
-            if !isFocused {
-                Divider()
-                    .padding(.leading, 58 + cappedIndent)
-                    .opacity(0.5)
+                    Spacer()
+                }
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isNonMatching)
-        .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82), value: isFocused)
         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
@@ -1060,23 +903,5 @@ struct TodosView: View {
         )
         .shadow(color: Color.black.opacity(0.12), radius: 8, y: 4)
         .accessibilityElement(children: .contain)
-    }
-}
-
-private struct OptionalTodosSearchModifier: ViewModifier {
-    let isEnabled: Bool
-    @Binding var query: String
-    let isRegular: Bool
-
-    func body(content: Content) -> some View {
-        if isEnabled {
-            content.searchable(
-                text: $query,
-                placement: isRegular ? .toolbar : .automatic,
-                prompt: "Search todos"
-            )
-        } else {
-            content
-        }
     }
 }

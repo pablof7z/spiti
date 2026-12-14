@@ -863,13 +863,63 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertTrue(session.toolbarState.canFormatProse)
         XCTAssertFalse(session.toolbarState.isInChecklist)
 
-        session.updateProseActiveState(SegmentedProseActiveState(heading: .h2, isBullet: false, hasSelection: false))
+        session.updateProseActiveState(SegmentedProseActiveState(heading: .h2, isBullet: true, hasSelection: false))
         XCTAssertEqual(session.toolbarState.heading, .h2)
+        XCTAssertTrue(session.toolbarState.isBullet)
 
         session.focusedItemID = itemID
         XCTAssertTrue(session.toolbarState.isInChecklist)
+        XCTAssertFalse(session.toolbarState.isBullet)
         XCTAssertFalse(session.toolbarState.canFormatProse)
     }
+
+    #if !targetEnvironment(macCatalyst)
+    @MainActor
+    func testSharedKeyboardToolbarReflectsStateAndConsistentLabels() {
+        let noop = SegmentedEditorToolbarActions(
+            onHeading: { _ in },
+            onToggleBold: {},
+            onToggleChecklist: {},
+            onToggleBullet: {},
+            onCreatePage: {},
+            onInsertPhoto: {}
+        )
+        let proseState = SegmentedToolbarState(
+            allowsDocumentEditing: true,
+            heading: .h2,
+            isInChecklist: false,
+            isBullet: true,
+            canFormatProse: true
+        )
+        let bar = ScrollingKeyboardToolbar.makeEditorToolbar(state: proseState, actions: noop)
+        let buttons = bar.toolbarItems.prefix(6)
+        XCTAssertEqual(buttons.count, 6)
+        XCTAssertEqual(buttons[0].accessibilityLabel, SegmentedEditorToolbarSpec.textStyleAccessibilityLabel)
+        XCTAssertTrue(buttons[0].isSelected)
+        XCTAssertEqual(buttons[1].accessibilityLabel, SegmentedEditorToolbarSpec.boldAccessibilityLabel)
+        XCTAssertTrue(buttons[1].isEnabled)
+        XCTAssertEqual(buttons[2].accessibilityLabel, "Turn on checklist")
+        XCTAssertFalse(buttons[2].isSelected)
+        XCTAssertEqual(buttons[3].accessibilityLabel, SegmentedEditorToolbarSpec.bulletAccessibilityLabel)
+        XCTAssertTrue(buttons[3].isSelected)
+        XCTAssertEqual(buttons[4].accessibilityLabel, SegmentedEditorToolbarSpec.createPageAccessibilityLabel)
+        XCTAssertEqual(buttons[5].accessibilityLabel, SegmentedEditorToolbarSpec.insertPhotoAccessibilityLabel)
+
+        let checklistState = SegmentedToolbarState(
+            allowsDocumentEditing: true,
+            heading: .body,
+            isInChecklist: true,
+            isBullet: false,
+            canFormatProse: false
+        )
+        bar.update(state: checklistState)
+        XCTAssertFalse(buttons[0].isSelected)
+        XCTAssertFalse(buttons[1].isEnabled)
+        XCTAssertEqual(buttons[2].accessibilityLabel, "Turn off checklist")
+        XCTAssertTrue(buttons[2].isSelected)
+        XCTAssertFalse(buttons[3].isSelected)
+    }
+    #endif
 
     @MainActor
     func testSidebarRevisionTickSkipsPlainBodyEditsAndBumpsOnStructuralChanges() throws {

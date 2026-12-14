@@ -315,7 +315,6 @@ final class SavedViewsTests: XCTestCase {
 
         let allowedIDs = Set(eval.todoGroups.flatMap(\.allItems).map(\.id))
         let outline = store.index.todoOutline(
-            filter: .init(),
             sort: .mostRecent,
             allowedItemIDs: allowedIDs,
             includeMatchedCompletedInSections: true
@@ -489,7 +488,6 @@ final class SavedViewsTests: XCTestCase {
 
         // Verify TodoOutline keeps the checked item inline in section.rows with openCount == 1
         let outline = store.index.todoOutline(
-            filter: .init(),
             sort: .mostRecent,
             allowedItemIDs: resolvedAfterToggle.allowedTodoItemIDs,
             nonMatchingItemIDs: resolvedAfterToggle.nonMatchingTodoItemIDs
@@ -513,7 +511,6 @@ final class SavedViewsTests: XCTestCase {
         )
         XCTAssertEqual(resolvedAllDone.nonMatchingTodoItemIDs, [milkItem.id, eggsItem.id])
         let allDoneOutline = store.index.todoOutline(
-            filter: .init(),
             sort: .mostRecent,
             allowedItemIDs: resolvedAllDone.allowedTodoItemIDs,
             nonMatchingItemIDs: resolvedAllDone.nonMatchingTodoItemIDs
@@ -762,7 +759,6 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertTrue(resolvedPartial.nonMatchingTodoGroupPaths.isEmpty)
 
         let partialOutline = store.index.todoOutline(
-            filter: .init(),
             sort: .mostRecent,
             allowedItemIDs: resolvedPartial.allowedTodoItemIDs,
             nonMatchingItemIDs: resolvedPartial.nonMatchingTodoItemIDs
@@ -873,7 +869,6 @@ final class SavedViewsTests: XCTestCase {
 
         let completedIDs = Set(store.index.todos.sourceGroups.flatMap(\.allItems).filter(\.isChecked).map(\.id))
         let outline = store.index.todoOutline(
-            filter: .init(),
             sort: .mostRecent,
             scope: .home,
             allowedItemIDs: completedIDs,
