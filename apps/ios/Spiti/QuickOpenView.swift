@@ -12,35 +12,24 @@ struct QuickOpenView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var query = ""
-    @State private var selectedIndex = 0
+    @State private var rankedItems: [QuickOpenItem] = []
+    @State private var selectedItemID: String? = nil
     @State private var historySnapshot: [String: QuickOpenHistoryEntry] = [:]
 
-    private var items: [QuickOpenItem] {
-        QuickOpenRanker.rank(
-            query: query,
-            entries: store.index.entries,
-            history: historySnapshot,
-            activeFolder: activeFolder,
-            limit: 50
-        )
-    }
-
     private var selectedItem: QuickOpenItem? {
-        guard !items.isEmpty else { return nil }
-        let clamped = min(max(0, selectedIndex), items.count - 1)
-        return items[clamped]
+        if let selectedItemID, let match = rankedItems.first(where: { $0.id == selectedItemID }) {
+            return match
+        }
+        return rankedItems.first
     }
 
     var body: some View {
-        let _ = store.revisionTick
-        let currentItems = items
-        let activeIndex = currentItems.isEmpty ? 0 : min(max(0, selectedIndex), currentItems.count - 1)
-        let activeItem = currentItems.isEmpty ? nil : currentItems[activeIndex]
+        let activeItem = selectedItem
 
         VStack(spacing: 0) {
             searchHeader
             Divider()
-            resultsList(items: currentItems, activeIndex: activeIndex)
+            resultsList(items: rankedItems, activeItemID: activeItem?.id)
             Divider()
             targetFooter(activeItem: activeItem)
         }
@@ -50,13 +39,32 @@ struct QuickOpenView: View {
         #endif
         .onAppear {
             historySnapshot = historyStore.allEntries()
-            selectedIndex = 0
+            refreshRankedItems(resetSelection: true)
         }
         .onChange(of: query) { _, _ in
-            selectedIndex = 0
+            refreshRankedItems(resetSelection: true)
+        }
+        .onChange(of: store.revisionTick) { _, _ in
+            refreshRankedItems(resetSelection: false)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("quick-open-modal")
+    }
+
+    private func refreshRankedItems(resetSelection: Bool) {
+        let updated = QuickOpenRanker.rank(
+            query: query,
+            entries: store.index.entries,
+            history: historySnapshot,
+            activeFolder: activeFolder,
+            limit: 50
+        )
+        rankedItems = updated
+        if resetSelection {
+            selectedItemID = updated.first?.id
+        } else {
+            selectedItemID = QuickOpenSelection.resolve(currentID: selectedItemID, in: updated)
+        }
     }
 
     private var searchHeader: some View {
@@ -100,7 +108,7 @@ struct QuickOpenView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func resultsList(items: [QuickOpenItem], activeIndex: Int) -> some View {
+    private func resultsList(items: [QuickOpenItem], activeItemID: String?) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 2) {
@@ -112,12 +120,12 @@ struct QuickOpenView: View {
                         )
                         .padding(.vertical, 32)
                     } else {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        ForEach(items) { item in
                             QuickOpenRowView(
                                 item: item,
-                                isSelected: index == activeIndex,
+                                isSelected: item.id == activeItemID,
                                 onSelect: {
-                                    selectedIndex = index
+                                    selectedItemID = item.id
                                     activate(item)
                                 },
                                 onTogglePin: {
@@ -134,10 +142,10 @@ struct QuickOpenView: View {
                 .padding(.vertical, 6)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onChange(of: activeIndex) { _, newIndex in
-                guard newIndex >= 0, newIndex < items.count else { return }
+            .onChange(of: activeItemID) { _, newID in
+                guard let newID else { return }
                 withAnimation(.easeOut(duration: 0.1)) {
-                    proxy.scrollTo(items[newIndex].id, anchor: .center)
+                    proxy.scrollTo(newID, anchor: .center)
                 }
             }
         }
@@ -191,9 +199,7 @@ struct QuickOpenView: View {
     }
 
     private func moveSelection(by delta: Int) {
-        let count = items.count
-        guard count > 0 else { return }
-        selectedIndex = (selectedIndex + delta + count) % count
+        selectedItemID = QuickOpenSelection.moved(from: selectedItemID, by: delta, in: rankedItems)
     }
 
     private func completeSelectedItem() {
@@ -406,10 +412,6 @@ private struct QuickOpenTextField: UIViewRepresentable {
         field.accessibilityLabel = "Search or enter a note path"
         field.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
         field.handlers = context.coordinator
-
-        DispatchQueue.main.async {
-            field.becomeFirstResponder()
-        }
         return field
     }
 
@@ -458,6 +460,15 @@ private struct QuickOpenTextField: UIViewRepresentable {
 
     final class KeyCommandTextField: UITextField {
         weak var handlers: Coordinator?
+        private var didRequestInitialFocus = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil && !didRequestInitialFocus {
+                didRequestInitialFocus = true
+                becomeFirstResponder()
+            }
+        }
 
         override var keyCommands: [UIKeyCommand]? {
             let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(handleMoveUp))

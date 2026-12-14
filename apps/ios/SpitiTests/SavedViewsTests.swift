@@ -881,4 +881,93 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(outline.openCount, 0)
         XCTAssertEqual(outline.completedCount, 2)
     }
+
+    func testNestedFilterGroupVisibilityAndMutation() {
+        let tagA = FilterRule(id: "tag-a", field: .tags, op: .inList, value: .stringList(["alpha"]))
+        let tagB = FilterRule(id: "tag-b", field: .tags, op: .inList, value: .stringList(["beta"]))
+        let nestedAny = FilterGroup(id: "nested-any", match: .any, children: [.rule(tagA), .rule(tagB)])
+        let textRule = FilterRule(id: "text-1", field: .text, op: .contains, value: .string("kitchen"))
+
+        var composed = FilterGroup(
+            id: "__wrapped_search__",
+            match: .all,
+            children: [.group(nestedAny), .rule(textRule)]
+        )
+
+        XCTAssertEqual(composed.visibleEditorNodes.count, 2)
+        XCTAssertEqual(composed.childGroup(id: "nested-any"), nestedAny)
+
+        var narrowed = nestedAny
+        narrowed.removeNode(id: "tag-a")
+        composed.updateChildGroup(id: "nested-any", to: narrowed)
+        XCTAssertEqual(composed.childGroup(id: "nested-any")?.children.count, 1)
+
+        // Emptying a nested group prunes it from the parent.
+        composed.updateChildGroup(id: "nested-any", to: FilterGroup(id: "nested-any", match: .any, children: []))
+        XCTAssertNil(composed.childGroup(id: "nested-any"))
+        XCTAssertEqual(composed.visibleEditorNodes.count, 1)
+    }
+
+    func testFilterCriterionEditorStatePreservesAbsoluteDate() {
+        let rule = FilterRule(
+            id: "abs-due",
+            field: .due,
+            op: .greaterThanOrEqual,
+            value: .date(.absolute("2026-12-25"))
+        )
+        let state = FilterCriterionEditorState(existingRuleID: rule.id, field: .due, initialRule: rule)
+
+        XCTAssertTrue(state.useAbsoluteDate)
+        XCTAssertNil(state.selectedDatePreset)
+        XCTAssertFalse(state.useRelativeDays)
+        XCTAssertFalse(state.showsExcludeSwitch)
+        XCTAssertEqual(state.dateComparisonOp, .greaterThanOrEqual)
+        XCTAssertEqual(state.builtRule, rule)
+    }
+
+    func testFilterCriterionEditorStatePreservesIsEmptyAndExistsRules() {
+        let cases: [FilterRule] = [
+            FilterRule(id: "r1", field: .tags, op: .isEmpty, value: .none),
+            FilterRule(id: "r2", field: .tags, op: .exists, value: .none),
+            FilterRule(id: "r3", field: .assigned, op: .isEmpty, value: .none),
+            FilterRule(id: "r4", field: .due, op: .exists, value: .none),
+            FilterRule(id: "r5", field: .due, op: .isEmpty, value: .none),
+            FilterRule(id: "r6", field: .property("priority"), op: .exists, value: .none),
+            FilterRule(id: "r7", field: .property("priority"), op: .isEmpty, value: .none)
+        ]
+
+        for rule in cases {
+            var state = FilterCriterionEditorState(existingRuleID: rule.id, field: rule.field, initialRule: rule)
+            XCTAssertEqual(state.presenceOp, rule.op)
+            XCTAssertFalse(state.showsExcludeSwitch)
+            XCTAssertEqual(state.builtRule, rule)
+
+            // Switching between .isEmpty and .exists updates cleanly without deleting the rule.
+            let flipped: FilterOperator = (rule.op == .isEmpty) ? .exists : .isEmpty
+            state.presenceOp = flipped
+            XCTAssertEqual(state.builtRule, FilterRule(id: rule.id, field: rule.field, op: flipped, value: .none))
+        }
+    }
+
+    func testRecentSearchEntryFormatsDynamicallyAfterMemberRename() {
+        let aliceID = UUID()
+        let initialRoster = HouseholdRoster(
+            currentMemberID: aliceID,
+            members: [HouseholdMember(id: aliceID, name: "Alice", detail: nil, active: true, avatarData: nil)]
+        )
+        let renamedRoster = HouseholdRoster(
+            currentMemberID: aliceID,
+            members: [HouseholdMember(id: aliceID, name: "Alicia", detail: nil, active: true, avatarData: nil)]
+        )
+        let filter = FilterGroup(children: [
+            .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([aliceID.uuidString])))
+        ])
+
+        let beforeRename = RecentSearchEntry(summary: "Assigned to Alice", query: "", filter: filter)
+        let afterRename = RecentSearchEntry(summary: "Assigned to Alicia", query: "", filter: filter)
+
+        XCTAssertEqual(beforeRename.displaySummary(roster: initialRoster), "Assigned to Alice")
+        XCTAssertEqual(beforeRename.displaySummary(roster: renamedRoster), "Assigned to Alicia")
+        XCTAssertEqual(beforeRename.semanticKey, afterRename.semanticKey)
+    }
 }

@@ -603,8 +603,7 @@ struct WorkspaceSplitView: View {
                         onSelectHistoryTarget(.home)
                     },
                     onOpenTagSearch: { tag in onShowSearch(tag, false) },
-                    onOpenTreeSheet: nil,
-                    onOpenSearch: nil
+                    onOpenTreeSheet: nil
                 )
                 .id(id)
                 .modifier(detailHistoryToolbarModifier)
@@ -621,7 +620,6 @@ struct WorkspaceSplitView: View {
                     query: $searchQuery,
                     selectedTags: $searchSelectedTags,
                     pendingFocus: $pendingSearchFocus,
-                    usesBottomSearchTabPlacement: false,
                     onSelectPath: onOpenEntry,
                     onSavedViewCreated: { created in
                         onSelectHistoryTarget(.savedView(id: created.id))

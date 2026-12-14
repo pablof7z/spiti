@@ -362,11 +362,23 @@ struct QuickOpenItem: Identifiable, Equatable {
     var footerVerb: String {
         isCreate ? "create" : "open"
     }
+}
 
-    /// Path string used for computing `matchedPathIndices` offsets:
-    /// `parentPrefix + leafFolder + filename` (note: for root notes `parentPrefix` is `"/"` and is not part of the note path).
-    var matchablePathOffset: Int {
-        splitPath.leafFolder.isEmpty && splitPath.parentPrefix == "/" ? 1 : 0
+enum QuickOpenSelection {
+    static func resolve(currentID: String?, in items: [QuickOpenItem]) -> String? {
+        if let currentID, items.contains(where: { $0.id == currentID }) {
+            return currentID
+        }
+        return items.first?.id
+    }
+
+    static func moved(from currentID: String?, by delta: Int, in items: [QuickOpenItem]) -> String? {
+        guard !items.isEmpty else { return nil }
+        let currentIndex = currentID.flatMap { id in
+            items.firstIndex(where: { $0.id == id })
+        } ?? 0
+        let nextIndex = (currentIndex + delta + items.count) % items.count
+        return items[nextIndex].id
     }
 }
 

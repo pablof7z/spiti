@@ -387,8 +387,7 @@ struct WorkspaceRootView: View {
                     navigateSidebar(to: .home)
                 },
                 onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
-                onOpenTreeSheet: { showingTreeSheet = true },
-                onOpenSearch: { openSearch(tag: nil, focusField: true) }
+                onOpenTreeSheet: { showingTreeSheet = true }
             )
             .id("compact-view-\(id)")
 
@@ -399,7 +398,6 @@ struct WorkspaceRootView: View {
                 query: $searchQuery,
                 selectedTags: $searchSelectedTags,
                 pendingFocus: $pendingSearchFocus,
-                usesBottomSearchTabPlacement: false,
                 activeScope: .home,
                 onSelectPath: { selectedPath in
                     compactNavPath.append(.file(path: selectedPath, autoFocus: false))
@@ -642,7 +640,6 @@ struct WorkspaceDestinationRouter: View {
                 query: searchQuery,
                 selectedTags: searchSelectedTags,
                 pendingFocus: pendingSearchFocus,
-                usesBottomSearchTabPlacement: false,
                 activeScope: .home,
                 onSelectPath: { selectedPath in
                     onNavigate(.file(path: selectedPath, autoFocus: false))

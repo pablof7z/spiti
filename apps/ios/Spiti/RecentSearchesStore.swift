@@ -36,9 +36,23 @@ struct RecentSearchEntry: Codable, Equatable, Hashable, Identifiable {
         self.usedAt = usedAt
     }
 
+    /// Formats the display text dynamically from the saved filter and query using the current roster,
+    /// falling back to the persisted summary if formatting yields empty text.
+    func displaySummary(roster: HouseholdRoster?) -> String {
+        let formatted = SavedViewRuleFormatter.englishSummary(
+            for: filter,
+            query: query,
+            roster: roster
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        return formatted.isEmpty ? summary : formatted
+    }
+
     /// Dedup key so repeating the same query + filter moves it to the top instead of duplicating.
+    /// Formats without a roster so member renames keep the same dedup key.
     var semanticKey: String {
-        let normalizedSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedSummary = displaySummary(roster: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return "\(normalizedSummary)|\(trimmedQuery)|\(viewAs.rawValue)"
     }

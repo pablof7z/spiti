@@ -6,7 +6,6 @@ struct WorkspaceSearchView: View {
     @Binding var query: String
     @Binding var selectedTags: Set<String>
     @Binding var pendingFocus: Bool
-    var usesBottomSearchTabPlacement: Bool = false
     let activeScope: WorkspaceScope
     let onSelectPath: (String) -> Void
     let onOpenTreeSheet: (() -> Void)?
@@ -23,8 +22,6 @@ struct WorkspaceSearchView: View {
     @State private var notesLayout = NotesViewLayout.list
     @State private var todoLayout = TodoViewLayout.nested
     @State private var calendarLayout = CalendarViewLayout.month
-    @State private var dummyShowCount = true
-    @State private var dummyShowUnread = false
     @State private var stickyRetention = SavedViewStickyRetention()
     @State private var saveErrorMessage: String?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -35,7 +32,6 @@ struct WorkspaceSearchView: View {
         query: Binding<String>,
         selectedTags: Binding<Set<String>>,
         pendingFocus: Binding<Bool> = .constant(false),
-        usesBottomSearchTabPlacement: Bool = false,
         activeScope: WorkspaceScope = .home,
         onSelectPath: @escaping (String) -> Void,
         onOpenTreeSheet: (() -> Void)? = nil,
@@ -47,7 +43,6 @@ struct WorkspaceSearchView: View {
         self._query = query
         self._selectedTags = selectedTags
         self._pendingFocus = pendingFocus
-        self.usesBottomSearchTabPlacement = usesBottomSearchTabPlacement
         self.activeScope = activeScope
         self.onSelectPath = onSelectPath
         self.onOpenTreeSheet = onOpenTreeSheet
@@ -125,8 +120,7 @@ struct WorkspaceSearchView: View {
         .navigationBarTitleDisplayMode(onOpenTreeSheet != nil ? .large : .inline)
         .modifier(SearchTitleAndFieldModifier(
             query: $query,
-            isSearchFieldPresented: $isSearchFieldPresented,
-            usesBottomSearchTabPlacement: usesBottomSearchTabPlacement
+            isSearchFieldPresented: $isSearchFieldPresented
         ))
         .onSubmit(of: .search) {
             recordCurrentSearchIfMeaningful()
@@ -168,9 +162,7 @@ struct WorkspaceSearchView: View {
                     notesLayout: $notesLayout,
                     todoLayout: $todoLayout,
                     calendarLayout: $calendarLayout,
-                    showSidebarToggles: false,
-                    showMatchingCount: $dummyShowCount,
-                    showUnreadIndicator: $dummyShowUnread
+                    showSidebarToggles: false
                 )
             }
             if hasActiveSearch {
@@ -324,7 +316,7 @@ struct WorkspaceSearchView: View {
                                 Image(systemName: "clock.arrow.circlepath")
                                     .foregroundStyle(.secondary)
                                     .accessibilityHidden(true)
-                                Text(item.summary)
+                                Text(item.displaySummary(roster: store.roster))
                                     .font(.body)
                                     .foregroundStyle(.primary)
                                     .lineLimit(2)
@@ -362,42 +354,30 @@ struct WorkspaceSearchView: View {
 
     @ViewBuilder
     private func activeResultsBody(resolved: SavedViewStickyRetention.Resolved) -> some View {
-        if resolved.isEmpty(for: viewAs) {
-            List {
-                if !filterGroup.isEmpty {
-                    Section {
-                        ActiveFilterPillsBar(
-                            store: store,
-                            filter: $filterGroup,
-                            openCompactCriterion: { compactFilterEditor = .criterion($0) },
-                            onFilterChanged: { recordCurrentSearchIfMeaningful() }
-                        )
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                        .listRowSeparator(.hidden)
-                    }
-                }
-                ContentUnavailableView.search(text: englishSummary.isEmpty ? query : englishSummary)
-                    .listRowSeparator(.hidden)
-            }
-            .listStyle(.plain)
-        } else if viewAs == .notes && notesLayout == .cards {
+        if viewAs == .notes && notesLayout == .cards {
             ScrollView {
                 if !filterGroup.isEmpty {
                     ActiveFilterPillsBar(
                         store: store,
                         filter: $filterGroup,
                         openCompactCriterion: { compactFilterEditor = .criterion($0) },
+                        openCompactGroup: { compactFilterEditor = .group($0) },
                         onFilterChanged: { recordCurrentSearchIfMeaningful() }
                     )
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                 }
-                NotesCardGridView(
-                    entries: resolved.entries,
-                    nonMatchingPaths: resolved.nonMatchingEntryPaths
-                ) { path in
-                    recordCurrentSearchIfMeaningful()
-                    onSelectPath(path)
+                if resolved.isEmpty(for: viewAs) {
+                    ContentUnavailableView.search(text: englishSummary.isEmpty ? query : englishSummary)
+                        .padding(.top, 40)
+                } else {
+                    NotesCardGridView(
+                        entries: resolved.entries,
+                        nonMatchingPaths: resolved.nonMatchingEntryPaths
+                    ) { path in
+                        recordCurrentSearchIfMeaningful()
+                        onSelectPath(path)
+                    }
                 }
             }
         } else {
@@ -408,82 +388,88 @@ struct WorkspaceSearchView: View {
                             store: store,
                             filter: $filterGroup,
                             openCompactCriterion: { compactFilterEditor = .criterion($0) },
+                            openCompactGroup: { compactFilterEditor = .group($0) },
                             onFilterChanged: { recordCurrentSearchIfMeaningful() }
                         )
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                         .listRowSeparator(.hidden)
                     }
                 }
-                switch viewAs {
-                case .todos:
-                    ForEach(resolved.todoGroups) { group in
-                        let isNonMatching = resolved.nonMatchingTodoGroupPaths.contains(group.pagePath.lowercased())
-                        Button {
-                            recordCurrentSearchIfMeaningful()
-                            onSelectPath(group.pagePath)
-                        } label: {
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(group.title)
-                                        .font(.body)
-                                        .foregroundStyle(.primary)
-                                    if let first = group.items.first {
-                                        Text(first.displayText)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                if resolved.isEmpty(for: viewAs) {
+                    ContentUnavailableView.search(text: englishSummary.isEmpty ? query : englishSummary)
+                        .listRowSeparator(.hidden)
+                } else {
+                    switch viewAs {
+                    case .todos:
+                        ForEach(resolved.todoGroups) { group in
+                            let isNonMatching = resolved.nonMatchingTodoGroupPaths.contains(group.pagePath.lowercased())
+                            Button {
+                                recordCurrentSearchIfMeaningful()
+                                onSelectPath(group.pagePath)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(group.title)
+                                            .font(.body)
+                                            .foregroundStyle(.primary)
+                                        if let first = group.items.first {
+                                            Text(first.displayText)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
                                     }
-                                }
-                                Spacer(minLength: 8)
-                                Text("\(isNonMatching ? 0 : group.items.count)")
-                                    .font(.subheadline.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(minHeight: 44)
-                            .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
-                        .accessibilityIdentifier("search-result-\(group.pagePath)")
-                    }
-                case .calendar:
-                    ForEach(resolved.calendarItems) { item in
-                        let isNonMatching = resolved.nonMatchingCalendarItemIDs.contains(item.id)
-                        Button {
-                            recordCurrentSearchIfMeaningful()
-                            onSelectPath(item.pagePath)
-                        } label: {
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.title)
-                                        .font(.body)
-                                        .foregroundStyle(.primary)
-                                    Text(item.kind.badgeLabel)
-                                        .font(.caption)
+                                    Spacer(minLength: 8)
+                                    Text("\(isNonMatching ? 0 : group.items.count)")
+                                        .font(.subheadline.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                 }
-                                Spacer()
-                            }
-                            .frame(minHeight: 44)
-                            .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
-                        .accessibilityIdentifier("search-result-\(item.pagePath)")
-                    }
-                case .notes, .contacts:
-                    ForEach(resolved.entries) { entry in
-                        let isNonMatching = resolved.nonMatchingEntryPaths.contains(entry.path.lowercased())
-                        Button {
-                            recordCurrentSearchIfMeaningful()
-                            onSelectPath(entry.path)
-                        } label: {
-                            WorkspaceEntryRow(entry: entry)
+                                .frame(minHeight: 44)
                                 .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
+                            .accessibilityIdentifier("search-result-\(group.pagePath)")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
-                        .accessibilityIdentifier("search-result-\(entry.path)")
+                    case .calendar:
+                        ForEach(resolved.calendarItems) { item in
+                            let isNonMatching = resolved.nonMatchingCalendarItemIDs.contains(item.id)
+                            Button {
+                                recordCurrentSearchIfMeaningful()
+                                onSelectPath(item.pagePath)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.title)
+                                            .font(.body)
+                                            .foregroundStyle(.primary)
+                                        Text(item.kind.badgeLabel)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                }
+                                .frame(minHeight: 44)
+                                .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
+                            .accessibilityIdentifier("search-result-\(item.pagePath)")
+                        }
+                    case .notes, .contacts:
+                        ForEach(resolved.entries) { entry in
+                            let isNonMatching = resolved.nonMatchingEntryPaths.contains(entry.path.lowercased())
+                            Button {
+                                recordCurrentSearchIfMeaningful()
+                                onSelectPath(entry.path)
+                            } label: {
+                                WorkspaceEntryRow(entry: entry)
+                                    .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
+                            .accessibilityIdentifier("search-result-\(entry.path)")
+                        }
                     }
                 }
             }
@@ -620,39 +606,28 @@ struct ActiveFilterChip: View {
 private struct SearchTitleAndFieldModifier: ViewModifier {
     @Binding var query: String
     @Binding var isSearchFieldPresented: Bool
-    let usesBottomSearchTabPlacement: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if usesBottomSearchTabPlacement {
-            content
-                .searchable(
-                    text: $query,
-                    isPresented: $isSearchFieldPresented,
-                    placement: .automatic,
-                    prompt: "Notes, contacts, or #tags"
-                )
-        } else {
-            #if targetEnvironment(macCatalyst)
-            content
-                .navigationBarTitleDisplayMode(.inline)
-                .searchable(
-                    text: $query,
-                    isPresented: $isSearchFieldPresented,
-                    placement: .toolbar,
-                    prompt: "Notes, contacts, or #tags"
-                )
-            #else
-            content
-                .navigationBarTitleDisplayMode(.inline)
-                .searchable(
-                    text: $query,
-                    isPresented: $isSearchFieldPresented,
-                    placement: .automatic,
-                    prompt: "Notes, contacts, or #tags"
-                )
-            #endif
-        }
+        #if targetEnvironment(macCatalyst)
+        content
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(
+                text: $query,
+                isPresented: $isSearchFieldPresented,
+                placement: .toolbar,
+                prompt: "Notes, contacts, or #tags"
+            )
+        #else
+        content
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(
+                text: $query,
+                isPresented: $isSearchFieldPresented,
+                placement: .automatic,
+                prompt: "Notes, contacts, or #tags"
+            )
+        #endif
     }
 }
 

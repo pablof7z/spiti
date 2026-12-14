@@ -1,46 +1,220 @@
 import SwiftUI
 
-/// Identifies a single criterion being added or edited.
-struct FilterCriterionDraft: Identifiable, Equatable {
-    let id: String
-    let existingIndex: Int?
-    var rule: FilterRule
-
-    init(existingIndex: Int? = nil, rule: FilterRule) {
-        self.id = rule.id
-        self.existingIndex = existingIndex
-        self.rule = rule
+/// Helper extensions for editing top-level rules and nested groups in `FilterBuilderPopover`
+/// and `ActiveFilterPillsBar`.
+extension FilterGroup {
+    var visibleEditorNodes: [FilterNode] {
+        children.filter { node in
+            switch node {
+            case .rule:
+                return true
+            case .group(let sub):
+                return !sub.visibleEditorNodes.isEmpty
+            }
+        }
     }
 
-    static func new(for field: FilterField) -> FilterCriterionDraft {
-        let rule: FilterRule
+    func childGroup(id: String) -> FilterGroup? {
+        for node in children {
+            if case .group(let sub) = node, sub.id == id {
+                return sub
+            }
+        }
+        return nil
+    }
+
+    mutating func updateChildGroup(id: String, to updated: FilterGroup) {
+        guard let idx = children.firstIndex(where: {
+            if case .group(let sub) = $0 { return sub.id == id }
+            return false
+        }) else {
+            return
+        }
+        if updated.visibleEditorNodes.isEmpty {
+            children.remove(at: idx)
+        } else {
+            children[idx] = .group(updated)
+        }
+    }
+
+    mutating func removeNode(id: String) {
+        children.removeAll { $0.id == id }
+    }
+}
+
+/// Pure form state for `FilterCriterionEditorView`, extracted so date/presence round-tripping
+/// can be verified directly in unit tests.
+struct FilterCriterionEditorState: Equatable {
+    let ruleID: String
+    let field: FilterField
+    var isNegated: Bool
+    var selectedValues: Set<String>
+    var singleText: String
+    var selectedDatePreset: DateFilterPreset?
+    var dateWindowDirection: RelativeDateWindow.Direction?
+    var dateWindowDays: String
+    var useRelativeDays: Bool
+    var relativeDays: Int
+    var useAbsoluteDate: Bool
+    var absoluteDate: Date
+    var dateComparisonOp: FilterOperator
+    var presenceOp: FilterOperator?
+
+    init(existingRuleID: String?, field: FilterField, initialRule: FilterRule?) {
+        self.field = field
+        let resolvedRule = initialRule ?? Self.defaultRule(for: field)
+        self.ruleID = existingRuleID ?? resolvedRule.id
+        self.isNegated = resolvedRule.op == .notEquals || resolvedRule.op == .notInList
+        self.selectedValues = Set(resolvedRule.value.listValue)
+        self.singleText = resolvedRule.value.stringValue
+        self.presenceOp = (resolvedRule.op == .exists || resolvedRule.op == .isEmpty) ? resolvedRule.op : nil
+        self.dateWindowDirection = nil
+        self.dateWindowDays = "1"
+        self.selectedDatePreset = nil
+        self.useRelativeDays = false
+        self.relativeDays = 0
+        self.useAbsoluteDate = false
+        self.absoluteDate = Date()
+        self.dateComparisonOp = .lessThanOrEqual
+
+        if case .date(let d) = resolvedRule.value {
+            switch d {
+            case .preset(let preset):
+                self.selectedDatePreset = preset.legacyWindow == nil ? preset : nil
+                if let window = preset.legacyWindow {
+                    self.dateWindowDirection = window.direction
+                    self.dateWindowDays = window.days.formatted(.number.grouping(.never))
+                }
+            case .window(let window):
+                self.dateWindowDirection = window.direction
+                self.dateWindowDays = window.days.formatted(.number.grouping(.never))
+            case .relativeDays(let days):
+                self.useRelativeDays = true
+                self.relativeDays = days
+                self.dateComparisonOp = resolvedRule.op.requiresValue ? resolvedRule.op : .lessThanOrEqual
+            case .absolute(let iso):
+                self.useAbsoluteDate = true
+                self.absoluteDate = NoteDocument.parseISODate(iso) ?? Date()
+                self.dateComparisonOp = resolvedRule.op.requiresValue ? resolvedRule.op : .equals
+            }
+        }
+    }
+
+    static func defaultRule(for field: FilterField) -> FilterRule {
         switch field {
         case .tags:
-            rule = FilterRule(field: .tags, op: .inList, value: .stringList([]))
+            return FilterRule(field: .tags, op: .inList, value: .stringList([]))
         case .assigned:
-            rule = FilterRule(field: .assigned, op: .inList, value: .stringList([]))
+            return FilterRule(field: .assigned, op: .inList, value: .stringList([]))
         case .type:
-            rule = FilterRule(field: .type, op: .inList, value: .stringList([]))
+            return FilterRule(field: .type, op: .inList, value: .stringList([]))
         case .status:
-            rule = FilterRule(field: .status, op: .inList, value: .stringList([]))
+            return FilterRule(field: .status, op: .inList, value: .stringList([]))
         case .path:
-            rule = FilterRule(field: .path, op: .inList, value: .stringList([]))
+            return FilterRule(field: .path, op: .inList, value: .stringList([]))
         case .text:
-            rule = FilterRule(field: .text, op: .contains, value: .string(""))
+            return FilterRule(field: .text, op: .contains, value: .string(""))
         case .due:
-            rule = FilterRule(field: .due, op: .equals, value: .none)
+            return FilterRule(field: .due, op: .equals, value: .none)
         case .createdAt:
-            rule = FilterRule(field: .createdAt, op: .equals, value: .none)
+            return FilterRule(field: .createdAt, op: .equals, value: .none)
         case .updatedAt:
-            rule = FilterRule(field: .updatedAt, op: .equals, value: .none)
+            return FilterRule(field: .updatedAt, op: .equals, value: .none)
         case .date:
-            rule = FilterRule(field: .date, op: .equals, value: .none)
+            return FilterRule(field: .date, op: .equals, value: .none)
         case .dateRange:
-            rule = FilterRule(field: .dateRange, op: .equals, value: .none)
+            return FilterRule(field: .dateRange, op: .equals, value: .none)
         case .property(let key):
-            rule = FilterRule(field: .property(key), op: .equals, value: .string(""))
+            return FilterRule(field: .property(key), op: .equals, value: .string(""))
         }
-        return FilterCriterionDraft(existingIndex: nil, rule: rule)
+    }
+
+    var dateWindowIsActive: Bool {
+        dateWindowDirection != nil && !useRelativeDays && !useAbsoluteDate && presenceOp == nil
+    }
+
+    var enteredWindowDays: Int? {
+        let text = dateWindowDays.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.allSatisfy(\.isWholeNumber),
+              let days = try? Int(text, format: .number.grouping(.never)),
+              days > 0 else { return nil }
+        return days
+    }
+
+    var showsExcludeSwitch: Bool {
+        if presenceOp != nil {
+            return false
+        }
+        if field.isDateField && (useRelativeDays || useAbsoluteDate) {
+            return false
+        }
+        return true
+    }
+
+    var builtRule: FilterRule? {
+        if let presenceOp {
+            return FilterRule(id: ruleID, field: field, op: presenceOp, value: .none)
+        }
+        switch field {
+        case .tags, .assigned, .type, .status, .path:
+            guard !selectedValues.isEmpty else { return nil }
+            return FilterRule(
+                id: ruleID,
+                field: field,
+                op: isNegated ? .notInList : .inList,
+                value: .stringList(selectedValues.sorted())
+            )
+        case .text:
+            let trimmed = singleText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return FilterRule(
+                id: ruleID,
+                field: .text,
+                op: isNegated ? .notEquals : .contains,
+                value: .string(trimmed)
+            )
+        case .due, .date, .dateRange, .createdAt, .updatedAt:
+            if useAbsoluteDate {
+                return FilterRule(
+                    id: ruleID,
+                    field: field,
+                    op: dateComparisonOp,
+                    value: .date(.absolute(NoteDocument.formatISODate(absoluteDate)))
+                )
+            } else if useRelativeDays {
+                return FilterRule(
+                    id: ruleID,
+                    field: field,
+                    op: dateComparisonOp,
+                    value: .date(.relativeDays(relativeDays))
+                )
+            } else if let direction = dateWindowDirection {
+                guard let days = enteredWindowDays else { return nil }
+                return FilterRule(
+                    id: ruleID,
+                    field: field,
+                    op: isNegated ? .notEquals : .equals,
+                    value: .date(.window(RelativeDateWindow(direction: direction, days: days)))
+                )
+            } else if let preset = selectedDatePreset {
+                return FilterRule(
+                    id: ruleID,
+                    field: field,
+                    op: isNegated ? .notEquals : .equals,
+                    value: .date(.preset(preset))
+                )
+            }
+            return nil
+        case .property:
+            let trimmed = singleText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return FilterRule(
+                id: ruleID,
+                field: field,
+                op: isNegated ? .notEquals : .equals,
+                value: .string(trimmed)
+            )
+        }
     }
 }
 
@@ -107,19 +281,17 @@ struct ActiveFilterPillsBar: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
     let openCompactCriterion: (FilterRule) -> Void
+    var openCompactGroup: ((String) -> Void)? = nil
     var onFilterChanged: (() -> Void)? = nil
 
-    private var topLevelRules: [(index: Int, rule: FilterRule)] {
-        filter.children.enumerated().compactMap { idx, node in
-            if case .rule(let r) = node { return (idx, r) }
-            return nil
-        }
+    private var visibleNodes: [FilterNode] {
+        filter.visibleEditorNodes
     }
 
     var body: some View {
-        if !topLevelRules.isEmpty {
+        if !visibleNodes.isEmpty {
             TagFlowLayout(spacing: 6) {
-                ForEach(Array(topLevelRules.enumerated()), id: \.element.rule.id) { position, entry in
+                ForEach(Array(visibleNodes.enumerated()), id: \.element.id) { position, node in
                     if position > 0 {
                         Button {
                             filter.match = (filter.match == .all) ? .any : .all
@@ -136,15 +308,94 @@ struct ActiveFilterPillsBar: View {
                         .accessibilityIdentifier("filter-connector-\(position)")
                     }
 
-                    FilterCriterionPill(
-                        store: store,
-                        filter: $filter,
-                        rule: entry.rule,
-                        openCompactCriterion: openCompactCriterion,
-                        onFilterChanged: onFilterChanged
-                    )
+                    switch node {
+                    case .rule(let rule):
+                        FilterCriterionPill(
+                            store: store,
+                            filter: $filter,
+                            rule: rule,
+                            openCompactCriterion: openCompactCriterion,
+                            onFilterChanged: onFilterChanged
+                        )
+                    case .group(let subGroup):
+                        FilterGroupPill(
+                            store: store,
+                            parentFilter: $filter,
+                            group: subGroup,
+                            openCompactGroup: openCompactGroup,
+                            onFilterChanged: onFilterChanged
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+private struct FilterGroupPill: View {
+    @ObservedObject var store: WorkspaceStore
+    @Binding var parentFilter: FilterGroup
+    let group: FilterGroup
+    var openCompactGroup: ((String) -> Void)? = nil
+    var onFilterChanged: (() -> Void)? = nil
+
+    @State private var isEditingPopover = false
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var phrase: String {
+        let summary = SavedViewRuleFormatter.englishSummary(for: group, roster: store.roster)
+        return summary.isEmpty ? "Group" : summary
+    }
+
+    private var groupBinding: Binding<FilterGroup> {
+        Binding(
+            get: { parentFilter.childGroup(id: group.id) ?? group },
+            set: { updated in
+                parentFilter.updateChildGroup(id: group.id, to: updated)
+                onFilterChanged?()
+            }
+        )
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                if horizontalSizeClass == .compact, let openCompactGroup {
+                    openCompactGroup(group.id)
+                } else {
+                    isEditingPopover = true
+                }
+            } label: {
+                Text(phrase)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                parentFilter.removeNode(id: group.id)
+                onFilterChanged?()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(2)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove \(phrase)")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 7)
+        .padding(.vertical, 5)
+        .background(Color(.secondarySystemFill), in: Capsule())
+        .accessibilityElement(children: .contain)
+        .popover(isPresented: $isEditingPopover) {
+            FilterBuilderPopover(
+                store: store,
+                filter: groupBinding,
+                onFilterChanged: onFilterChanged
+            )
         }
     }
 }
@@ -430,11 +681,13 @@ struct ViewDisplayToolbarControls: View {
 enum CompactFilterEditor: Identifiable {
     case builder
     case criterion(FilterRule)
+    case group(String)
 
     var id: String {
         switch self {
         case .builder: "builder"
         case .criterion(let rule): "criterion-\(rule.id)"
+        case .group(let groupID): "group-\(groupID)"
         }
     }
 }
@@ -458,6 +711,15 @@ extension View {
                     rule: rule,
                     onFilterChanged: onFilterChanged
                 )
+            case .group(let groupID):
+                let groupBinding = Binding<FilterGroup>(
+                    get: { filter.wrappedValue.childGroup(id: groupID) ?? FilterGroup(id: groupID) },
+                    set: { updated in
+                        filter.wrappedValue.updateChildGroup(id: groupID, to: updated)
+                        onFilterChanged?()
+                    }
+                )
+                FilterBuilderPopover(store: store, filter: groupBinding, onFilterChanged: onFilterChanged)
             }
         }
     }
@@ -495,26 +757,48 @@ struct FilterBuilderPopover: View {
     @Binding var filter: FilterGroup
     var onFilterChanged: (() -> Void)? = nil
 
+    var body: some View {
+        NavigationStack {
+            FilterGroupBuilderList(
+                store: store,
+                filter: $filter,
+                title: "Filters",
+                isRoot: true,
+                onFilterChanged: onFilterChanged
+            )
+        }
+        .frame(minWidth: 320, idealWidth: 360, minHeight: 380, idealHeight: 500)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+private struct FilterGroupBuilderList: View {
+    @ObservedObject var store: WorkspaceStore
+    @Binding var filter: FilterGroup
+    let title: String
+    let isRoot: Bool
+    var onFilterChanged: (() -> Void)? = nil
+
     @Environment(\.dismiss) private var dismiss
 
     private enum Criterion: Hashable {
         case new(FilterField)
         case existing(FilterRule)
+        case group(String)
     }
 
-    private var topLevelRules: [FilterRule] {
-        filter.children.compactMap { node in
-            if case .rule(let r) = node { return r }
-            return nil
-        }
+    private var visibleNodes: [FilterNode] {
+        filter.visibleEditorNodes
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if !topLevelRules.isEmpty {
-                    Section("Active") {
-                        ForEach(topLevelRules) { rule in
+        List {
+            if !visibleNodes.isEmpty {
+                Section("Active") {
+                    ForEach(visibleNodes) { node in
+                        switch node {
+                        case .rule(let rule):
                             NavigationLink(value: Criterion.existing(rule)) {
                                 let isNegated = (rule.op == .notEquals || rule.op == .notInList)
                                 Text(SavedViewRuleFormatter.englishPhrase(for: rule, roster: store.roster))
@@ -523,77 +807,112 @@ struct FilterBuilderPopover: View {
                             }
                             .swipeActions(edge: .trailing) {
                                 Button(role: .destructive) {
-                                    removeRule(id: rule.id)
+                                    removeNode(id: rule.id)
+                                } label: {
+                                    Label("Remove", systemImage: "trash")
+                                }
+                            }
+                        case .group(let subGroup):
+                            NavigationLink(value: Criterion.group(subGroup.id)) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(SavedViewRuleFormatter.englishSummary(for: subGroup, roster: store.roster))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                    Text(subGroup.match == .any ? "Match any" : "Match all")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    removeNode(id: subGroup.id)
                                 } label: {
                                     Label("Remove", systemImage: "trash")
                                 }
                             }
                         }
+                    }
 
-                        if topLevelRules.count > 1 {
-                            Toggle(
-                                "Match any filter",
-                                isOn: Binding(
-                                    get: { filter.match == .any },
-                                    set: { isAny in
-                                        filter.match = isAny ? .any : .all
-                                        onFilterChanged?()
-                                    }
-                                )
+                    if visibleNodes.count > 1 {
+                        Toggle(
+                            "Match any filter",
+                            isOn: Binding(
+                                get: { filter.match == .any },
+                                set: { isAny in
+                                    filter.match = isAny ? .any : .all
+                                    onFilterChanged?()
+                                }
                             )
-                            .toggleStyle(.switch)
-                            .tint(Color.spitiAccent)
-                            .accessibilityIdentifier("filter-match-any-toggle")
-                        }
+                        )
+                        .toggleStyle(.switch)
+                        .tint(Color.spitiAccent)
+                        .accessibilityIdentifier("filter-match-any-toggle")
                     }
                 }
+            }
 
-                Section(topLevelRules.isEmpty ? "Filter By" : "Add Filter") {
-                    ForEach(FilterBuilderCategory.allCases) { category in
-                        NavigationLink(value: Criterion.new(category.field)) {
-                            Label(category.title, systemImage: category.systemImage)
-                                .foregroundStyle(.primary)
-                        }
-                        .accessibilityIdentifier("filter-category-\(category.rawValue)")
+            Section(visibleNodes.isEmpty ? "Filter By" : "Add Filter") {
+                ForEach(FilterBuilderCategory.allCases) { category in
+                    NavigationLink(value: Criterion.new(category.field)) {
+                        Label(category.title, systemImage: category.systemImage)
+                            .foregroundStyle(.primary)
                     }
+                    .accessibilityIdentifier("filter-category-\(category.rawValue)")
                 }
             }
-            .listStyle(.insetGrouped)
-            .accessibilityIdentifier("filter-builder-list")
-            .navigationDestination(for: Criterion.self) { criterion in
-                switch criterion {
-                case .new(let field):
-                    FilterCriterionEditorView(
-                        store: store,
-                        filter: $filter,
-                        existingRuleID: nil,
-                        field: field,
-                        initialRule: nil,
-                        onFilterChanged: onFilterChanged
-                    )
-                case .existing(let rule):
-                    FilterCriterionEditorView(
-                        store: store,
-                        filter: $filter,
-                        existingRuleID: rule.id,
-                        field: rule.field,
-                        initialRule: rule,
-                        onFilterChanged: onFilterChanged
-                    )
+        }
+        .listStyle(.insetGrouped)
+        .accessibilityIdentifier("filter-builder-list")
+        .navigationDestination(for: Criterion.self) { criterion in
+            switch criterion {
+            case .new(let field):
+                FilterCriterionEditorView(
+                    store: store,
+                    filter: $filter,
+                    existingRuleID: nil,
+                    field: field,
+                    initialRule: nil,
+                    onFilterChanged: onFilterChanged
+                )
+            case .existing(let rule):
+                FilterCriterionEditorView(
+                    store: store,
+                    filter: $filter,
+                    existingRuleID: rule.id,
+                    field: rule.field,
+                    initialRule: rule,
+                    onFilterChanged: onFilterChanged
+                )
+            case .group(let groupID):
+                let childBinding = Binding<FilterGroup>(
+                    get: { filter.childGroup(id: groupID) ?? FilterGroup(id: groupID) },
+                    set: { updated in
+                        filter.updateChildGroup(id: groupID, to: updated)
+                        onFilterChanged?()
+                    }
+                )
+                FilterGroupBuilderList(
+                    store: store,
+                    filter: childBinding,
+                    title: "Filter Group",
+                    isRoot: false,
+                    onFilterChanged: onFilterChanged
+                )
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !visibleNodes.isEmpty {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Clear") {
+                        filter.children.removeAll()
+                        onFilterChanged?()
+                    }
+                    .accessibilityIdentifier("filter-builder-clear")
                 }
             }
-            .navigationTitle("Filters")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if !topLevelRules.isEmpty {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Clear") {
-                            filter.children.removeAll()
-                            onFilterChanged?()
-                        }
-                        .accessibilityIdentifier("filter-builder-clear")
-                    }
-                }
+            if isRoot {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
                         dismiss()
@@ -603,16 +922,10 @@ struct FilterBuilderPopover: View {
                 }
             }
         }
-        .frame(minWidth: 320, idealWidth: 360, minHeight: 380, idealHeight: 500)
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
     }
 
-    private func removeRule(id: String) {
-        filter.children.removeAll { node in
-            if case .rule(let r) = node { return r.id == id }
-            return false
-        }
+    private func removeNode(id: String) {
+        filter.removeNode(id: id)
         onFilterChanged?()
     }
 }
@@ -629,18 +942,9 @@ struct FilterCriterionEditorView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var ruleID: String
-    @State private var isNegated: Bool
+    @State private var state: FilterCriterionEditorState
     @State private var searchText = ""
-    @State private var selectedValues: Set<String>
-    @State private var singleText: String
-    @State private var selectedDatePreset: DateFilterPreset?
-    @State private var dateWindowDirection: RelativeDateWindow.Direction? = nil
-    @State private var dateWindowDays = "1"
     @FocusState private var dateWindowDaysFocused: Bool
-    @State private var useRelativeDays: Bool
-    @State private var relativeDays: Int
-    @State private var dateComparisonOp: FilterOperator
     @State private var expandedTreeNodeIDs: Set<String> = []
     @State private var dummySelection: WorkspaceSidebarSelection? = nil
 
@@ -658,134 +962,22 @@ struct FilterCriterionEditorView: View {
         self.field = field
         self.isStandalone = isStandalone
         self.onFilterChanged = onFilterChanged
-
-        let resolvedRule = initialRule ?? FilterCriterionDraft.new(for: field).rule
-        _ruleID = State(initialValue: existingRuleID ?? resolvedRule.id)
-        _isNegated = State(initialValue: resolvedRule.op == .notEquals || resolvedRule.op == .notInList)
-        _selectedValues = State(initialValue: Set(resolvedRule.value.listValue))
-        _singleText = State(initialValue: resolvedRule.value.stringValue)
-
-        if case .date(let d) = resolvedRule.value {
-            switch d {
-            case .preset(let preset):
-                _selectedDatePreset = State(initialValue: preset.legacyWindow == nil ? preset : nil)
-                if let window = preset.legacyWindow {
-                    _dateWindowDirection = State(initialValue: window.direction)
-                    _dateWindowDays = State(initialValue: window.days.formatted(.number.grouping(.never)))
-                }
-                _useRelativeDays = State(initialValue: false)
-                _relativeDays = State(initialValue: 0)
-                _dateComparisonOp = State(initialValue: .lessThanOrEqual)
-            case .window(let window):
-                _selectedDatePreset = State(initialValue: nil)
-                _dateWindowDirection = State(initialValue: window.direction)
-                _dateWindowDays = State(initialValue: window.days.formatted(.number.grouping(.never)))
-                _useRelativeDays = State(initialValue: false)
-                _relativeDays = State(initialValue: 0)
-                _dateComparisonOp = State(initialValue: .lessThanOrEqual)
-            case .relativeDays(let days):
-                _selectedDatePreset = State(initialValue: nil)
-                _useRelativeDays = State(initialValue: true)
-                _relativeDays = State(initialValue: days)
-                _dateComparisonOp = State(initialValue: resolvedRule.op.requiresValue ? resolvedRule.op : .lessThanOrEqual)
-            case .absolute:
-                _selectedDatePreset = State(initialValue: .today)
-                _useRelativeDays = State(initialValue: false)
-                _relativeDays = State(initialValue: 0)
-                _dateComparisonOp = State(initialValue: .lessThanOrEqual)
-            }
-        } else {
-            _selectedDatePreset = State(initialValue: nil)
-            _useRelativeDays = State(initialValue: false)
-            _relativeDays = State(initialValue: 0)
-            _dateComparisonOp = State(initialValue: .lessThanOrEqual)
-        }
-    }
-
-    private var dateWindowIsActive: Bool {
-        dateWindowDirection != nil && !useRelativeDays
-    }
-
-    private var enteredWindowDays: Int? {
-        let text = dateWindowDays.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.allSatisfy(\.isWholeNumber),
-              let days = try? Int(text, format: .number.grouping(.never)),
-              days > 0 else { return nil }
-        return days
-    }
-
-    private var builtRule: FilterRule? {
-        switch field {
-        case .tags, .assigned, .type, .status, .path:
-            guard !selectedValues.isEmpty else { return nil }
-            return FilterRule(
-                id: ruleID,
-                field: field,
-                op: isNegated ? .notInList : .inList,
-                value: .stringList(selectedValues.sorted())
-            )
-        case .text:
-            let trimmed = singleText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-            return FilterRule(
-                id: ruleID,
-                field: .text,
-                op: isNegated ? .notEquals : .contains,
-                value: .string(trimmed)
-            )
-        case .due, .date, .dateRange, .createdAt, .updatedAt:
-            if useRelativeDays {
-                return FilterRule(
-                    id: ruleID,
-                    field: field,
-                    op: dateComparisonOp,
-                    value: .date(.relativeDays(relativeDays))
-                )
-            } else if let direction = dateWindowDirection {
-                guard let days = enteredWindowDays else { return nil }
-                return FilterRule(
-                    id: ruleID,
-                    field: field,
-                    op: isNegated ? .notEquals : .equals,
-                    value: .date(.window(RelativeDateWindow(direction: direction, days: days)))
-                )
-            } else if let preset = selectedDatePreset {
-                return FilterRule(
-                    id: ruleID,
-                    field: field,
-                    op: isNegated ? .notEquals : .equals,
-                    value: .date(.preset(preset))
-                )
-            }
-            return nil
-        case .property:
-            let trimmed = singleText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-            return FilterRule(
-                id: ruleID,
-                field: field,
-                op: isNegated ? .notEquals : .equals,
-                value: .string(trimmed)
-            )
-        }
+        _state = State(initialValue: FilterCriterionEditorState(
+            existingRuleID: existingRuleID,
+            field: field,
+            initialRule: initialRule
+        ))
     }
 
     private var hasRuleInFilter: Bool {
         filter.children.contains { node in
-            if case .rule(let r) = node { return r.id == ruleID }
+            if case .rule(let r) = node { return r.id == state.ruleID }
             return false
         }
-    }
-
-    private var showsExcludeSwitch: Bool {
-        if field.isDateField && useRelativeDays {
-            return false
-        }
-        return true
     }
 
     private var englishPreview: String? {
-        builtRule.map { SavedViewRuleFormatter.englishPhrase(for: $0, roster: store.roster) }
+        state.builtRule.map { SavedViewRuleFormatter.englishPhrase(for: $0, roster: store.roster) }
     }
 
     var body: some View {
@@ -814,24 +1006,14 @@ struct FilterCriterionEditorView: View {
                 }
             }
         }
-        .onChange(of: isNegated) { _, _ in syncToFilter() }
-        .onChange(of: selectedValues) { _, _ in syncToFilter() }
-        .onChange(of: singleText) { _, _ in syncToFilter() }
-        .onChange(of: selectedDatePreset) { _, _ in syncToFilter() }
-        .onChange(of: dateWindowDirection) { _, _ in syncToFilter() }
-        .onChange(of: dateWindowDays) { _, _ in
-            if dateWindowIsActive { syncToFilter() }
-        }
-        .onChange(of: useRelativeDays) { _, _ in syncToFilter() }
-        .onChange(of: relativeDays) { _, _ in syncToFilter() }
-        .onChange(of: dateComparisonOp) { _, _ in syncToFilter() }
+        .onChange(of: state) { _, _ in syncToFilter() }
     }
 
     private func syncToFilter() {
-        if dateWindowIsActive, enteredWindowDays == nil { return }
-        if let updated = builtRule {
+        if state.dateWindowIsActive, state.enteredWindowDays == nil { return }
+        if let updated = state.builtRule {
             if let idx = filter.children.firstIndex(where: {
-                if case .rule(let r) = $0 { return r.id == ruleID }
+                if case .rule(let r) = $0 { return r.id == state.ruleID }
                 return false
             }) {
                 filter.children[idx] = .rule(updated)
@@ -840,7 +1022,7 @@ struct FilterCriterionEditorView: View {
             }
         } else {
             filter.children.removeAll { node in
-                if case .rule(let r) = node { return r.id == ruleID }
+                if case .rule(let r) = node { return r.id == state.ruleID }
                 return false
             }
         }
@@ -849,7 +1031,7 @@ struct FilterCriterionEditorView: View {
 
     private func removeThisRule() {
         filter.children.removeAll { node in
-            if case .rule(let r) = node { return r.id == ruleID }
+            if case .rule(let r) = node { return r.id == state.ruleID }
             return false
         }
         onFilterChanged?()
@@ -870,7 +1052,7 @@ struct FilterCriterionEditorView: View {
             VStack(spacing: 8) {
                 inlineSearchBar(prompt: "Search folders & notes")
 
-                Toggle("Exclude", isOn: $isNegated)
+                Toggle("Exclude", isOn: $state.isNegated)
                     .toggleStyle(.switch)
                     .tint(Color.spitiAccent)
                     .accessibilityIdentifier("criterion-negate-toggle")
@@ -879,12 +1061,13 @@ struct FilterCriterionEditorView: View {
                     HStack(spacing: 8) {
                         Text(preview)
                             .font(.footnote)
-                            .foregroundStyle(isNegated ? Color.red : Color.secondary)
+                            .foregroundStyle(state.isNegated ? Color.red : Color.secondary)
                             .lineLimit(2)
                             .accessibilityIdentifier("criterion-english-preview")
                         Spacer(minLength: 4)
                         Button("Clear") {
-                            selectedValues.removeAll()
+                            state.presenceOp = nil
+                            state.selectedValues.removeAll()
                         }
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Color.spitiAccent)
@@ -922,7 +1105,7 @@ struct FilterCriterionEditorView: View {
                         get: { effectiveExpanded },
                         set: { expandedTreeNodeIDs = $0 }
                     ),
-                    selectedFilterPaths: selectedValues,
+                    selectedFilterPaths: state.selectedValues,
                     onToggleFilterPath: { canonicalPath in
                         togglePathSelection(canonicalPath)
                     },
@@ -938,9 +1121,9 @@ struct FilterCriterionEditorView: View {
             }
         }
         .onAppear {
-            if expandedTreeNodeIDs.isEmpty && !selectedValues.isEmpty {
+            if expandedTreeNodeIDs.isEmpty && !state.selectedValues.isEmpty {
                 expandedTreeNodeIDs = WorkspaceSidebarTree.ancestorIDs(
-                    forFilterPaths: selectedValues,
+                    forFilterPaths: state.selectedValues,
                     in: store.sidebarTree
                 )
             }
@@ -948,13 +1131,14 @@ struct FilterCriterionEditorView: View {
     }
 
     private func togglePathSelection(_ canonicalPath: String) {
+        state.presenceOp = nil
         let normalizedTarget = WorkspaceSidebarTree.normalizeFilterPath(canonicalPath)
-        if let existing = selectedValues.first(where: {
+        if let existing = state.selectedValues.first(where: {
             WorkspaceSidebarTree.normalizeFilterPath($0) == normalizedTarget
         }) {
-            selectedValues.remove(existing)
+            state.selectedValues.remove(existing)
         } else {
-            selectedValues.insert(canonicalPath)
+            state.selectedValues.insert(canonicalPath)
         }
     }
 
@@ -970,16 +1154,36 @@ struct FilterCriterionEditorView: View {
                 }
             }
 
-            if showsExcludeSwitch {
+            if let currentPresence = state.presenceOp {
                 Section {
-                    Toggle("Exclude", isOn: $isNegated)
+                    Picker(
+                        "Match",
+                        selection: Binding(
+                            get: { currentPresence },
+                            set: { state.presenceOp = $0 }
+                        )
+                    ) {
+                        Text("Is set").tag(FilterOperator.exists)
+                        Text("Is empty").tag(FilterOperator.isEmpty)
+                    }
+                    .accessibilityIdentifier("criterion-presence-picker")
+                } footer: {
+                    if let preview = englishPreview {
+                        Text(preview)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("criterion-english-preview")
+                    }
+                }
+            } else if state.showsExcludeSwitch {
+                Section {
+                    Toggle("Exclude", isOn: $state.isNegated)
                         .toggleStyle(.switch)
                         .tint(Color.spitiAccent)
                         .accessibilityIdentifier("criterion-negate-toggle")
                 } footer: {
                     if let preview = englishPreview {
                         Text(preview)
-                            .foregroundStyle(isNegated ? Color.red : Color.secondary)
+                            .foregroundStyle(state.isNegated ? Color.red : Color.secondary)
                             .accessibilityIdentifier("criterion-english-preview")
                     }
                 }
@@ -1151,9 +1355,20 @@ struct FilterCriterionEditorView: View {
 
     private var textPickerSection: some View {
         Section {
-            TextField("Text to match", text: $singleText)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("criterion-text-textfield")
+            TextField(
+                "Text to match",
+                text: Binding(
+                    get: { state.singleText },
+                    set: { newValue in
+                        if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            state.presenceOp = nil
+                        }
+                        state.singleText = newValue
+                    }
+                )
+            )
+            .autocorrectionDisabled()
+            .accessibilityIdentifier("criterion-text-textfield")
         }
     }
 
@@ -1163,26 +1378,33 @@ struct FilterCriterionEditorView: View {
         Group {
             Section {
                 ForEach(DateFilterPreset.allCases.filter { $0.legacyWindow == nil }) { preset in
-                    dateChoice(preset.label, selected: !useRelativeDays && selectedDatePreset == preset) {
-                        useRelativeDays = false
-                        dateWindowDirection = nil
-                        selectedDatePreset = selectedDatePreset == preset ? nil : preset
+                    dateChoice(
+                        preset.label,
+                        selected: state.presenceOp == nil && !state.useRelativeDays && !state.useAbsoluteDate && state.selectedDatePreset == preset
+                    ) {
+                        state.presenceOp = nil
+                        state.useRelativeDays = false
+                        state.useAbsoluteDate = false
+                        state.dateWindowDirection = nil
+                        state.selectedDatePreset = state.selectedDatePreset == preset ? nil : preset
                     }
                 }
                 ForEach(RelativeDateWindow.Direction.allCases) { direction in
-                    dateChoice(direction.label, selected: dateWindowIsActive && dateWindowDirection == direction) {
-                        let deselect = dateWindowIsActive && dateWindowDirection == direction
-                        useRelativeDays = false
-                        selectedDatePreset = nil
-                        dateWindowDirection = deselect ? nil : direction
+                    dateChoice(direction.label, selected: state.dateWindowIsActive && state.dateWindowDirection == direction) {
+                        let deselect = state.dateWindowIsActive && state.dateWindowDirection == direction
+                        state.presenceOp = nil
+                        state.useRelativeDays = false
+                        state.useAbsoluteDate = false
+                        state.selectedDatePreset = nil
+                        state.dateWindowDirection = deselect ? nil : direction
                     }
                     .accessibilityIdentifier("criterion-date-window-\(direction.rawValue)")
                 }
-                if dateWindowIsActive {
+                if state.dateWindowIsActive {
                     HStack {
                         Text("Days")
                             .accessibilityHidden(true)
-                        TextField("Days", text: $dateWindowDays)
+                        TextField("Days", text: $state.dateWindowDays)
                             .keyboardType(.numberPad)
                             .multilineTextAlignment(.trailing)
                             .focused($dateWindowDaysFocused)
@@ -1190,27 +1412,75 @@ struct FilterCriterionEditorView: View {
                     }
                 }
             } footer: {
-                if dateWindowIsActive, enteredWindowDays == nil {
+                if state.dateWindowIsActive, state.enteredWindowDays == nil {
                     Text("Enter 1 or more days.")
                 }
             }
 
             Section("Custom") {
-                Toggle("Days from today", isOn: $useRelativeDays)
-                    .toggleStyle(.switch)
-                    .tint(Color.spitiAccent)
-                if useRelativeDays {
-                    Picker("When", selection: $dateComparisonOp) {
+                Toggle(
+                    "Days from today",
+                    isOn: Binding(
+                        get: { state.useRelativeDays },
+                        set: { enabled in
+                            if enabled {
+                                state.presenceOp = nil
+                                state.useAbsoluteDate = false
+                                state.selectedDatePreset = nil
+                                state.dateWindowDirection = nil
+                            }
+                            state.useRelativeDays = enabled
+                        }
+                    )
+                )
+                .toggleStyle(.switch)
+                .tint(Color.spitiAccent)
+                if state.useRelativeDays {
+                    Picker("When", selection: $state.dateComparisonOp) {
                         Text("On or before").tag(FilterOperator.lessThanOrEqual)
                         Text("Before").tag(FilterOperator.lessThan)
                         Text("On or after").tag(FilterOperator.greaterThanOrEqual)
                         Text("After").tag(FilterOperator.greaterThan)
                         Text("On").tag(FilterOperator.equals)
                     }
-                    Stepper(value: $relativeDays, in: -365...365) {
-                        Text(FilterDateValue.relativeDays(relativeDays).displayLabel)
+                    Stepper(value: $state.relativeDays, in: -365...365) {
+                        Text(FilterDateValue.relativeDays(state.relativeDays).displayLabel)
                             .monospacedDigit()
                     }
+                }
+
+                Toggle(
+                    "Specific date",
+                    isOn: Binding(
+                        get: { state.useAbsoluteDate },
+                        set: { enabled in
+                            if enabled {
+                                state.presenceOp = nil
+                                state.useRelativeDays = false
+                                state.selectedDatePreset = nil
+                                state.dateWindowDirection = nil
+                            }
+                            state.useAbsoluteDate = enabled
+                        }
+                    )
+                )
+                .toggleStyle(.switch)
+                .tint(Color.spitiAccent)
+                .accessibilityIdentifier("criterion-absolute-date-toggle")
+                if state.useAbsoluteDate {
+                    Picker("When", selection: $state.dateComparisonOp) {
+                        Text("On or before").tag(FilterOperator.lessThanOrEqual)
+                        Text("Before").tag(FilterOperator.lessThan)
+                        Text("On or after").tag(FilterOperator.greaterThanOrEqual)
+                        Text("After").tag(FilterOperator.greaterThan)
+                        Text("On").tag(FilterOperator.equals)
+                    }
+                    DatePicker(
+                        "Date",
+                        selection: $state.absoluteDate,
+                        displayedComponents: .date
+                    )
+                    .accessibilityIdentifier("criterion-absolute-date-picker")
                 }
             }
         }
@@ -1237,12 +1507,13 @@ struct FilterCriterionEditorView: View {
 
     private func selection(for token: String) -> Binding<Bool> {
         Binding(
-            get: { selectedValues.contains(token) },
+            get: { state.selectedValues.contains(token) },
             set: { isSelected in
+                state.presenceOp = nil
                 if isSelected {
-                    selectedValues.insert(token)
+                    state.selectedValues.insert(token)
                 } else {
-                    selectedValues.remove(token)
+                    state.selectedValues.remove(token)
                 }
             }
         )

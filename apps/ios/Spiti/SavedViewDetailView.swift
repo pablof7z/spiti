@@ -11,7 +11,6 @@ struct SavedViewDetailView: View {
     let onJumpToHome: () -> Void
     let onOpenTagSearch: (String) -> Void
     let onOpenTreeSheet: (() -> Void)?
-    let onOpenSearch: (() -> Void)?
 
     @State private var draftTitle = ""
     @State private var showsIconEditor = false
@@ -99,7 +98,8 @@ struct SavedViewDetailView: View {
                         ActiveFilterPillsBar(
                             store: store,
                             filter: $draftFilter,
-                            openCompactCriterion: { compactFilterEditor = .criterion($0) }
+                            openCompactCriterion: { compactFilterEditor = .criterion($0) },
+                            openCompactGroup: { compactFilterEditor = .group($0) }
                         )
                         Spacer(minLength: 4)
                         Button("Done") {
@@ -429,27 +429,7 @@ struct SavedViewDetailView: View {
                 onSelectContact: onOpenPage
             )
         case .notes:
-            if resolved.entries.isEmpty {
-                List {
-                    editableTitle
-                        .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
-                        .listRowSeparator(.hidden)
-                    if isShowingFilterPills && !draftFilter.isEmpty {
-                        ActiveFilterPillsBar(
-                            store: store,
-                            filter: $draftFilter,
-                            openCompactCriterion: { compactFilterEditor = .criterion($0) }
-                        )
-                        .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 20))
-                        .listRowSeparator(.hidden)
-                    }
-                    ContentUnavailableView {
-                        Label("No Matching Notes", systemImage: activeView.systemIcon)
-                    }
-                    .listRowSeparator(.hidden)
-                }
-                .listStyle(.plain)
-            } else if activeView.notesLayout == .cards {
+            if activeView.notesLayout == .cards {
                 ScrollView {
                     editableTitle
                         .padding(.horizontal, 20)
@@ -458,16 +438,24 @@ struct SavedViewDetailView: View {
                         ActiveFilterPillsBar(
                             store: store,
                             filter: $draftFilter,
-                            openCompactCriterion: { compactFilterEditor = .criterion($0) }
+                            openCompactCriterion: { compactFilterEditor = .criterion($0) },
+                            openCompactGroup: { compactFilterEditor = .group($0) }
                         )
                         .padding(.horizontal, 20)
                         .padding(.top, 4)
                     }
-                    NotesCardGridView(
-                        entries: resolved.entries,
-                        nonMatchingPaths: resolved.nonMatchingEntryPaths,
-                        onSelectPath: onOpenPage
-                    )
+                    if resolved.entries.isEmpty {
+                        ContentUnavailableView {
+                            Label("No Matching Notes", systemImage: activeView.systemIcon)
+                        }
+                        .padding(.top, 40)
+                    } else {
+                        NotesCardGridView(
+                            entries: resolved.entries,
+                            nonMatchingPaths: resolved.nonMatchingEntryPaths,
+                            onSelectPath: onOpenPage
+                        )
+                    }
                 }
             } else {
                 List {
@@ -478,22 +466,30 @@ struct SavedViewDetailView: View {
                         ActiveFilterPillsBar(
                             store: store,
                             filter: $draftFilter,
-                            openCompactCriterion: { compactFilterEditor = .criterion($0) }
+                            openCompactCriterion: { compactFilterEditor = .criterion($0) },
+                            openCompactGroup: { compactFilterEditor = .group($0) }
                         )
                         .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 20))
                         .listRowSeparator(.hidden)
                     }
-                    ForEach(resolved.entries) { entry in
-                        let isNonMatching = resolved.nonMatchingEntryPaths.contains(entry.path.lowercased())
-                        Button {
-                            onOpenPage(entry.path)
-                        } label: {
-                            WorkspaceEntryRow(entry: entry)
-                                .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                    if resolved.entries.isEmpty {
+                        ContentUnavailableView {
+                            Label("No Matching Notes", systemImage: activeView.systemIcon)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
-                        .accessibilityIdentifier("saved-view-note-\(entry.path)")
+                        .listRowSeparator(.hidden)
+                    } else {
+                        ForEach(resolved.entries) { entry in
+                            let isNonMatching = resolved.nonMatchingEntryPaths.contains(entry.path.lowercased())
+                            Button {
+                                onOpenPage(entry.path)
+                            } label: {
+                                WorkspaceEntryRow(entry: entry)
+                                    .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
+                            .accessibilityIdentifier("saved-view-note-\(entry.path)")
+                        }
                     }
                 }
                 .listStyle(.plain)
