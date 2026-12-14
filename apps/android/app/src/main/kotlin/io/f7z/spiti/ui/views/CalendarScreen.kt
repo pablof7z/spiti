@@ -60,16 +60,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -105,37 +104,50 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.time.temporal.WeekFields
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val WEEK_HOUR_HEIGHT = 56.dp
 private val TIME_GUTTER_WIDTH = 52.dp
 
-fun exportCalendarIcs(
+suspend fun exportCalendarIcs(
     context: Context,
     items: List<WorkspaceCalendarItem>,
     viewTitle: String,
     groupId: String?,
-): Result<File> = runCatching {
-    val bytes = IcsExporter.export(items = items, viewTitle = viewTitle, groupId = groupId)
-        ?: error("No calendar items to export.")
-    val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-    val filename = IcsExporter.suggestedFilename(viewTitle)
-    val file = File(exportDir, filename)
-    file.writeBytes(bytes)
+): Result<File> = try {
+    val (file, filename) = withContext(Dispatchers.IO) {
+        val bytes = IcsExporter.export(items = items, viewTitle = viewTitle, groupId = groupId)
+            ?: error("No calendar items to export.")
+        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val suggestedName = IcsExporter.suggestedFilename(viewTitle)
+        val outFile = File(exportDir, suggestedName)
+        outFile.writeBytes(bytes)
+        outFile to suggestedName
+    }
 
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/calendar"
-        putExtra(Intent.EXTRA_STREAM, uri)
-        putExtra(Intent.EXTRA_SUBJECT, filename)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-    val chooser = Intent.createChooser(sendIntent, "Export Calendar (.ics)").apply {
-        if (context !is android.app.Activity) {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    withContext(Dispatchers.Main.immediate) {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/calendar"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, filename)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        val chooser = Intent.createChooser(sendIntent, "Export Calendar (.ics)").apply {
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        context.startActivity(chooser)
     }
-    context.startActivity(chooser)
-    file
+    Result.success(file)
+} catch (c: CancellationException) {
+    throw c
+} catch (t: Throwable) {
+    Result.failure(t)
 }
 
 @Composable
@@ -159,6 +171,7 @@ fun CalendarScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val zoneId = remember { ZoneId.systemDefault() }
     val today = LocalDate.now(zoneId)
     val firstDayOfWeek = remember { WeekFields.of(Locale.getDefault()).firstDayOfWeek }
@@ -235,10 +248,12 @@ fun CalendarScreen(
                     )
                 },
                 onExportIcs = {
-                    exportCalendarIcs(context, items, viewTitle, groupId)
-                        .onFailure { err ->
-                            onShowMessage?.invoke(err.message ?: "Couldn't export .ics file.")
-                        }
+                    scope.launch {
+                        exportCalendarIcs(context, items, viewTitle, groupId)
+                            .onFailure { err ->
+                                onShowMessage?.invoke(err.message ?: "Couldn't export .ics file.")
+                            }
+                    }
                 },
             )
 
@@ -635,19 +650,40 @@ private fun MonthCalendarPane(
     }
     val weeks = remember(days) { days.chunked(7) }
 
-    val dayCellRects = remember { mutableStateMapOf<LocalDate, DayCellRect>() }
-    var dragRange by remember { mutableStateOf<Pair<LocalDate, LocalDate>?>(null) }
+    var gridCoordinates by remember(days, isExpandedLayout) { mutableStateOf<LayoutCoordinates?>(null) }
+    val dayCellCoordinates = remember(days, isExpandedLayout) { mutableStateMapOf<LocalDate, LayoutCoordinates>() }
+    var dragRange by remember(days) { mutableStateOf<Pair<LocalDate, LocalDate>?>(null) }
+
+    fun currentDayCellRects(): Map<LocalDate, DayCellRect> {
+        val grid = gridCoordinates?.takeIf { it.isAttached } ?: return emptyMap()
+        val resolved = HashMap<LocalDate, DayCellRect>(dayCellCoordinates.size)
+        for ((day, cellCoords) in dayCellCoordinates) {
+            if (cellCoords.isAttached) {
+                val box = grid.localBoundingBoxOf(cellCoords, clipBounds = false)
+                resolved[day] = DayCellRect(
+                    left = box.left.toDouble(),
+                    top = box.top.toDouble(),
+                    width = box.width.toDouble(),
+                    height = box.height.toDouble(),
+                )
+            }
+        }
+        return resolved
+    }
 
     val monthGridModifier = Modifier
         .fillMaxWidth()
-        .pointerInput(days, isReadOnly) {
+        .onGloballyPositioned { coords ->
+            gridCoordinates = coords
+        }
+        .pointerInput(days, isExpandedLayout, isReadOnly) {
             if (isReadOnly) return@pointerInput
             var anchorDay: LocalDate? = null
             detectDragGesturesAfterLongPress(
                 onDragStart = { offset ->
                     val hit = CalendarEventDragMath.dayContaining(
                         DragPoint(offset.x.toDouble(), offset.y.toDouble()),
-                        dayCellRects,
+                        currentDayCellRects(),
                     )
                     if (hit != null) {
                         anchorDay = hit
@@ -658,7 +694,7 @@ private fun MonthCalendarPane(
                     val anchor = anchorDay ?: return@detectDragGesturesAfterLongPress
                     val current = CalendarEventDragMath.dayContaining(
                         DragPoint(change.position.x.toDouble(), change.position.y.toDouble()),
-                        dayCellRects,
+                        currentDayCellRects(),
                     ) ?: return@detectDragGesturesAfterLongPress
                     dragRange = CalendarEventDragMath.normalizedDayRange(anchor, current)
                 },
@@ -726,7 +762,7 @@ private fun MonthCalendarPane(
                                 today = today,
                                 zoneId = zoneId,
                                 onPositioned = { coords ->
-                                    dayCellRects[day] = coords.toDayCellRect()
+                                    dayCellCoordinates[day] = coords
                                 },
                                 onClick = { onSelectDay(day) },
                                 onOpenPage = onOpenPage,
@@ -771,7 +807,7 @@ private fun MonthCalendarPane(
                                     today = today,
                                     zoneId = zoneId,
                                     onPositioned = { coords ->
-                                        dayCellRects[day] = coords.toDayCellRect()
+                                        dayCellCoordinates[day] = coords
                                     },
                                     onClick = { onSelectDay(day) },
                                     modifier = Modifier.weight(1f),
@@ -1600,16 +1636,6 @@ private fun CalendarItemCard(
 }
 
 private fun minuteOffsetDp(minutes: Int): Dp = (WEEK_HOUR_HEIGHT * (minutes / 60f))
-
-private fun LayoutCoordinates.toDayCellRect(): DayCellRect {
-    val pos: Offset = positionInParent()
-    return DayCellRect(
-        left = pos.x.toDouble(),
-        top = pos.y.toDouble(),
-        width = size.width.toDouble(),
-        height = size.height.toDouble(),
-    )
-}
 
 private fun uniqueNotePathForDraft(
     draft: CalendarEventDraft,

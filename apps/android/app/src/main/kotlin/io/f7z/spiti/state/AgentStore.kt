@@ -43,6 +43,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -554,6 +555,17 @@ class OkHttpAgentClient(
     }
 }
 
+data class AgentSendPromptOutcome(
+    val sessionId: String?,
+    val succeeded: Boolean,
+)
+
+@Serializable
+private data class AgentSeqCachePayload(
+    val groupID: String,
+    val lastEventSeqBySession: Map<String, Int> = emptyMap(),
+)
+
 data class AgentUiState(
     val groupId: String? = null,
     val isEnabled: Boolean = false,
@@ -916,11 +928,14 @@ class AgentStore(
         }
     }
 
-    suspend fun sendPrompt(rawText: String, sessionId: String?): String? {
+    suspend fun sendPrompt(rawText: String, sessionId: String?): String? =
+        sendPromptWithOutcome(rawText, sessionId).sessionId
+
+    suspend fun sendPromptWithOutcome(rawText: String, sessionId: String?): AgentSendPromptOutcome {
         val text = rawText.trim()
-        val groupId = _uiState.value.groupId ?: return sessionId
-        val backend = backendIfEnabled ?: return sessionId
-        if (text.isEmpty()) return sessionId
+        val groupId = _uiState.value.groupId ?: return AgentSendPromptOutcome(sessionId, succeeded = false)
+        val backend = backendIfEnabled ?: return AgentSendPromptOutcome(sessionId, succeeded = false)
+        if (text.isEmpty()) return AgentSendPromptOutcome(sessionId, succeeded = false)
 
         _uiState.update { it.copy(sendErrorMessage = null) }
         val connId = synchronized(stateLock) { connectionId }
@@ -929,12 +944,40 @@ class AgentStore(
         try {
             if (targetId == null) {
                 val created = backend.createSession(groupId, title = text.take(80))
-                if (!isCurrentConnection(connId)) return sessionId
+                if (!isCurrentConnection(connId)) return AgentSendPromptOutcome(sessionId, succeeded = false)
                 upsertSession(created)
                 targetId = created.id
             }
 
-            val activeId = targetId ?: return null
+            val activeId = targetId ?: return AgentSendPromptOutcome(null, succeeded = false)
+
+            // If this is a cached session whose lastEventSeq hasn't been observed yet,
+            // refresh its detail before sending so SSE resumes after prior turns instead of seq = 0.
+            val needsSeqSeed = synchronized(stateLock) { lastEventSeqBySession[activeId] == null } &&
+                _uiState.value.transcripts[activeId].orEmpty().isNotEmpty()
+            if (needsSeqSeed) {
+                try {
+                    val detail = backend.fetchSessionDetail(groupId, activeId)
+                    if (isCurrentConnection(connId)) {
+                        upsertSession(detail.session)
+                        val existingCount = _uiState.value.transcripts[activeId]?.size ?: 0
+                        if (detail.transcript.size >= existingCount) {
+                            _uiState.update { current ->
+                                current.copy(transcripts = current.transcripts + (activeId to detail.transcript))
+                            }
+                        }
+                        synchronized(stateLock) {
+                            val prev = lastEventSeqBySession[activeId] ?: 0
+                            lastEventSeqBySession[activeId] = maxOf(prev, detail.lastEventSeq)
+                        }
+                    }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                    // Best-effort pre-seed; turnId-aware filtering still protects the stream.
+                }
+            }
+
             val clientMsgId = synchronized(stateLock) {
                 val existing = pendingClientMessageBySession[activeId]
                 if (existing != null && existing.text == text) {
@@ -952,7 +995,7 @@ class AgentStore(
                 clientMessageId = clientMsgId,
                 text = text,
             )
-            if (!isCurrentConnection(connId)) return sessionId
+            if (!isCurrentConnection(connId)) return AgentSendPromptOutcome(sessionId, succeeded = false)
 
             synchronized(stateLock) {
                 pendingClientMessageBySession.remove(activeId)
@@ -981,29 +1024,29 @@ class AgentStore(
             }
 
             markSessionStatus(activeId, AgentSessionStatus.RUNNING)
-            startStream(activeId)
+            startStream(activeId, expectedTurnId = result.turnId)
             saveCacheImmediate()
-            return activeId
+            return AgentSendPromptOutcome(activeId, succeeded = true)
         } catch (c: CancellationException) {
             throw c
         } catch (err: AgentClientError) {
-            if (!isCurrentConnection(connId)) return sessionId
+            if (!isCurrentConnection(connId)) return AgentSendPromptOutcome(sessionId, succeeded = false)
             handleClientError(err)
             _uiState.update { it.copy(sendErrorMessage = err.userMessage) }
-            return targetId
+            return AgentSendPromptOutcome(targetId, succeeded = false)
         } catch (_: IOException) {
-            if (!isCurrentConnection(connId)) return sessionId
+            if (!isCurrentConnection(connId)) return AgentSendPromptOutcome(sessionId, succeeded = false)
             _uiState.update {
                 it.copy(
                     isOffline = true,
                     sendErrorMessage = "Couldn\u2019t reach the household agent. Your message is kept below.",
                 )
             }
-            return targetId
+            return AgentSendPromptOutcome(targetId, succeeded = false)
         } catch (_: Throwable) {
-            if (!isCurrentConnection(connId)) return sessionId
+            if (!isCurrentConnection(connId)) return AgentSendPromptOutcome(sessionId, succeeded = false)
             _uiState.update { it.copy(sendErrorMessage = "Couldn\u2019t send your message. Try again.") }
-            return targetId
+            return AgentSendPromptOutcome(targetId, succeeded = false)
         }
     }
 
@@ -1073,7 +1116,7 @@ class AgentStore(
         }
     }
 
-    fun startStream(sessionId: String) {
+    fun startStream(sessionId: String, expectedTurnId: String? = null) {
         val groupId = _uiState.value.groupId ?: return
         val backend = backendIfEnabled ?: return
         stopStream(sessionId)
@@ -1102,13 +1145,9 @@ class AgentStore(
                     backend.streamEvents(groupId, sessionId, afterSeq).collect { event ->
                         if (!isCurrentConnection(connId)) return@collect
                         _uiState.update { it.copy(isOffline = false) }
-                        applyStreamEvent(event, sessionId)
-                        when (event) {
-                            is AgentStreamEvent.TurnCompleted,
-                            is AgentStreamEvent.TurnStopped,
-                            is AgentStreamEvent.TurnFailed,
-                            -> streamEndedWithTerminalEvent = true
-                            else -> Unit
+                        val terminated = applyStreamEvent(event, sessionId, expectedTurnId)
+                        if (terminated) {
+                            streamEndedWithTerminalEvent = true
                         }
                     }
                 } catch (c: CancellationException) {
@@ -1226,10 +1265,24 @@ class AgentStore(
         _uiState.update { it.copy(streamingSessionIds = emptySet()) }
     }
 
-    private fun applyStreamEvent(event: AgentStreamEvent, sessionId: String) {
+    private fun applyStreamEvent(
+        event: AgentStreamEvent,
+        sessionId: String,
+        expectedTurnId: String? = null,
+    ): Boolean {
         synchronized(stateLock) {
             val prev = lastEventSeqBySession[sessionId] ?: 0
             lastEventSeqBySession[sessionId] = maxOf(prev, event.seq)
+        }
+
+        // Ignore replayed events belonging to already-terminal cached turns or prior turns
+        // when we are explicitly streaming a newer expectedTurnId.
+        val existingForTurn = _uiState.value.transcripts[sessionId].orEmpty().lastOrNull {
+            it.role == AgentTranscriptItem.Role.ASSISTANT && it.turnId == event.turnId
+        }
+        val isAlreadyTerminalTurn = existingForTurn != null && existingForTurn.status != AgentTurnStatus.STREAMING
+        if (isAlreadyTerminalTurn || (expectedTurnId != null && event.turnId != expectedTurnId)) {
+            return false
         }
 
         _uiState.update { current ->
@@ -1323,16 +1376,23 @@ class AgentStore(
             )
         }
 
-        when (event) {
-            is AgentStreamEvent.TextDelta -> scheduleDebouncedCacheSave()
+        return when (event) {
+            is AgentStreamEvent.TextDelta -> {
+                scheduleDebouncedCacheSave()
+                false
+            }
             is AgentStreamEvent.TurnCompleted,
             is AgentStreamEvent.TurnStopped,
             is AgentStreamEvent.TurnFailed,
             -> {
                 stopStream(sessionId)
                 saveCacheImmediate()
+                true
             }
-            else -> saveCacheImmediate()
+            else -> {
+                saveCacheImmediate()
+                false
+            }
         }
     }
 
@@ -1474,15 +1534,38 @@ class AgentStore(
         return File(baseDir, "agent-cache.json")
     }
 
+    private fun resolveSeqCacheFile(cacheFile: File): File =
+        File(cacheFile.parentFile, "agent-cache-seq.json")
+
     private suspend fun loadCache(expectedGroupId: String) {
         val file = synchronized(stateLock) { activeCacheFile } ?: return
-        val payload = withContext(Dispatchers.IO) {
-            if (!file.exists()) return@withContext null
-            runCatching {
-                cacheJson.decodeFromString(AgentCachePayload.serializer(), file.readText(StandardCharsets.UTF_8))
-            }.getOrNull()
-        } ?: return
-        if (!payload.groupID.equals(expectedGroupId, ignoreCase = true)) return
+        val seqFile = resolveSeqCacheFile(file)
+        val (payload, seqPayload) = withContext(Dispatchers.IO) {
+            val main = if (file.exists()) {
+                runCatching {
+                    cacheJson.decodeFromString(AgentCachePayload.serializer(), file.readText(StandardCharsets.UTF_8))
+                }.getOrNull()
+            } else {
+                null
+            }
+            val seqs = if (seqFile.exists()) {
+                runCatching {
+                    cacheJson.decodeFromString(AgentSeqCachePayload.serializer(), seqFile.readText(StandardCharsets.UTF_8))
+                }.getOrNull()
+            } else {
+                null
+            }
+            main to seqs
+        }
+        if (seqPayload != null && seqPayload.groupID.equals(expectedGroupId, ignoreCase = true)) {
+            synchronized(stateLock) {
+                for ((sid, seq) in seqPayload.lastEventSeqBySession) {
+                    val prev = lastEventSeqBySession[sid] ?: 0
+                    lastEventSeqBySession[sid] = maxOf(prev, seq)
+                }
+            }
+        }
+        if (payload == null || !payload.groupID.equals(expectedGroupId, ignoreCase = true)) return
         _uiState.update { current ->
             if (current.groupId != expectedGroupId) return@update current
             current.copy(
@@ -1507,10 +1590,12 @@ class AgentStore(
 
     private fun saveCacheImmediate() {
         val file: File
+        val seqSnapshot: Map<String, Int>
         synchronized(stateLock) {
             pendingCacheSaveJob?.cancel()
             pendingCacheSaveJob = null
             file = activeCacheFile ?: return
+            seqSnapshot = lastEventSeqBySession.toMap()
         }
         val state = _uiState.value
         val groupId = state.groupId ?: return
@@ -1518,6 +1603,11 @@ class AgentStore(
             groupID = groupId,
             sessions = state.sessions,
             transcripts = state.transcripts,
+        )
+        val seqFile = resolveSeqCacheFile(file)
+        val seqPayload = AgentSeqCachePayload(
+            groupID = groupId,
+            lastEventSeqBySession = seqSnapshot,
         )
         scope.launch(Dispatchers.IO) {
             runCatching {
@@ -1528,6 +1618,13 @@ class AgentStore(
                 if (!tmp.renameTo(file)) {
                     file.writeText(encoded, StandardCharsets.UTF_8)
                     tmp.delete()
+                }
+                val encodedSeq = cacheJson.encodeToString(AgentSeqCachePayload.serializer(), seqPayload)
+                val seqTmp = File(seqFile.parentFile, "${seqFile.name}.tmp")
+                seqTmp.writeText(encodedSeq, StandardCharsets.UTF_8)
+                if (!seqTmp.renameTo(seqFile)) {
+                    seqFile.writeText(encodedSeq, StandardCharsets.UTF_8)
+                    seqTmp.delete()
                 }
             }
         }

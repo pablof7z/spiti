@@ -91,6 +91,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -144,6 +145,7 @@ import java.time.ZoneOffset
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
+import kotlinx.coroutines.launch
 
 /**
  * Deterministic 18-slot hashtag palette matching iOS `HashtagColor.swift` and Opensidian.
@@ -279,6 +281,15 @@ fun upsertSavedViewToStores(
         onWriteSharedRootSettings(rootKey, rootNode)
         return normalized
     }
+    val currentShared = LayeredSettingsResolver.resolvedHouseholdSavedViews(currentSharedSettings)
+    if (currentShared.any { it.id == view.id }) {
+        val remainingShared = currentShared.filterNot { it.id == view.id }
+        val (rootKey, rootNode) = LayeredSettingsResolver.updatedRootNodeForSavedViews(
+            views = remainingShared,
+            shared = currentSharedSettings,
+        )
+        onWriteSharedRootSettings(rootKey, rootNode)
+    }
     val personal = view.copy(scope = SavedViewScope.PERSONAL)
     personalViewsStore.upsert(personal)
     return personal
@@ -307,6 +318,7 @@ fun SavedViewScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var draftTitle by remember(view.id) { mutableStateOf(view.title) }
     var draftIcon by remember(view.id) { mutableStateOf(view.icon) }
@@ -568,12 +580,14 @@ fun SavedViewScreen(
                         onEditIcon = { showIconPicker = true },
                         onExportIcs = if (draftViewAs == SavedViewPresentation.CALENDAR && resolved.calendarItems.isNotEmpty()) {
                             {
-                                exportCalendarIcs(
-                                    context = context,
-                                    items = resolved.calendarItems,
-                                    viewTitle = liveDraftView.title,
-                                    groupId = groupId,
-                                )
+                                scope.launch {
+                                    exportCalendarIcs(
+                                        context = context,
+                                        items = resolved.calendarItems,
+                                        viewTitle = liveDraftView.title,
+                                        groupId = groupId,
+                                    )
+                                }
                             }
                         } else {
                             null

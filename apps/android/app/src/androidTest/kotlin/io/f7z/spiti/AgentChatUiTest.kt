@@ -100,7 +100,7 @@ class AgentChatUiTest {
     }
 
     @Test
-    fun dataStorePreferencesUseLowercasePerGroupKeysAndRetiredUrlFallback() = runBlocking {
+    fun dataStorePreferencesUseLowercasePerGroupKeysAndRetiredUrlFallback(): Unit = runBlocking {
         val (prefs, ds) = newTestDataStore()
         val upperGroup = "11111111-2222-3333-4444-555555555555".uppercase()
         val lowerGroup = upperGroup.lowercase()
@@ -130,7 +130,7 @@ class AgentChatUiTest {
     }
 
     @Test
-    fun okHttpClientSignsCanonicalV1PathRedactsLogsReplaysLastEventIdAndHandles423Paused() = runBlocking {
+    fun okHttpClientSignsCanonicalV1PathRedactsLogsReplaysLastEventIdAndHandles423Paused(): Unit = runBlocking {
         val groupId = "550e8400-e293-41d4-a716-446655440000"
         val sessionId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         val secretPrompt = "SECRET_PROMPT_DO_NOT_LOG_123"
@@ -322,7 +322,7 @@ class AgentChatUiTest {
     }
 
     @Test
-    fun sessionsListDisplaysBadgesStatusAndSupportsRenameAndDelete() = runBlocking {
+    fun sessionsListDisplaysBadgesStatusAndSupportsRenameAndDelete(): Unit = runBlocking {
         val groupId = "22222222-3333-4444-5555-666666666666"
         val (prefs, _) = newTestDataStore()
         val fakeBackend = FakeAgentBackend(
@@ -395,7 +395,7 @@ class AgentChatUiTest {
     }
 
     @Test
-    fun streamingChatRendersActivityDeltasNoteLinkChipAndHandlesPausedBanner() = runBlocking {
+    fun streamingChatRendersActivityDeltasNoteLinkChipAndHandlesPausedBanner(): Unit = runBlocking {
         val groupId = "33333333-4444-5555-6666-777777777777"
         val (prefs, _) = newTestDataStore()
         val fakeBackend = FakeAgentBackend()
@@ -486,7 +486,7 @@ class AgentChatUiTest {
     }
 
     @Test
-    fun groupSettingsToggleAndCustomEndpointPersistInDataStore() = runBlocking {
+    fun groupSettingsToggleAndCustomEndpointPersistInDataStore(): Unit = runBlocking {
         val groupId = "44444444-5555-6666-7777-888888888888"
         val (prefs, _) = newTestDataStore()
         val fakeBackend = FakeAgentBackend()

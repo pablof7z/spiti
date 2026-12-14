@@ -59,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -749,20 +750,28 @@ private fun EditingModeContent(
     var hasDirtyEdit by remember(notePath) { mutableStateOf(false) }
     var activeTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
 
+    val latestDoc by rememberUpdatedState(doc)
+    val latestFieldValue by rememberUpdatedState(fieldValue)
+    val latestHasDirtyEdit by rememberUpdatedState(hasDirtyEdit)
+    val latestOnSaveNote by rememberUpdatedState(onSaveNote)
+    val latestOnPresenceSelectionChange by rememberUpdatedState(onPresenceSelectionChange)
+
     val photoPicker = rememberPhotoAttachmentPicker(
         notePath = notePath,
         onPhotoReady = { assetPath, jpegBytes, markdownSnippet ->
             scope.launch {
+                if (latestDoc.isLocked) return@launch
                 val saved = onSaveAsset(assetPath, jpegBytes)
                 if (!saved) {
                     onMediaError("Couldn't save photo attachment.")
                     return@launch
                 }
+                if (latestDoc.isLocked) return@launch
                 val prefix = if (fieldValue.text.isNotEmpty() && !fieldValue.text.endsWith("\n")) "\n\n" else ""
                 val updated = MarkdownFormattingActions.insertSnippet(fieldValue, "$prefix$markdownSnippet\n")
                 fieldValue = updated
                 hasDirtyEdit = false
-                onSaveNote(doc.replacingBody(updated.text))
+                latestOnSaveNote(latestDoc.replacingBody(updated.text))
             }
         },
         onError = onMediaError,
@@ -780,9 +789,11 @@ private fun EditingModeContent(
 
     // Debounced save during typing.
     LaunchedEffect(fieldValue.text, notePath) {
-        if (hasDirtyEdit && fieldValue.text != doc.body) {
+        if (hasDirtyEdit && !latestDoc.isLocked && fieldValue.text != latestDoc.body) {
             delay(400)
-            onSaveNote(doc.replacingBody(fieldValue.text))
+            if (!latestDoc.isLocked && fieldValue.text != latestDoc.body) {
+                latestOnSaveNote(latestDoc.replacingBody(fieldValue.text))
+            }
             hasDirtyEdit = false
         }
     }
@@ -796,10 +807,10 @@ private fun EditingModeContent(
 
     DisposableEffect(notePath) {
         onDispose {
-            if (hasDirtyEdit && fieldValue.text != doc.body) {
-                onSaveNote(doc.replacingBody(fieldValue.text))
+            if (latestHasDirtyEdit && !latestDoc.isLocked && latestFieldValue.text != latestDoc.body) {
+                latestOnSaveNote(latestDoc.replacingBody(latestFieldValue.text))
             }
-            onPresenceSelectionChange(null, null)
+            latestOnPresenceSelectionChange(null, null)
         }
     }
 
@@ -1058,26 +1069,40 @@ fun PendingSubNoteEditorScreen(
         mutableStateOf(TextFieldValue(text = pending.initialBody, selection = TextRange(pending.initialBody.length)))
     }
     var promotedPath by remember(pending) { mutableStateOf<String?>(null) }
+    var promotedChildMarkdown by remember(pending) { mutableStateOf<String?>(null) }
+    var lastPersistedBody by remember(pending) { mutableStateOf(pending.initialBody) }
+
+    val latestNotesMap by rememberUpdatedState(notesMap)
+    val latestExistingPaths by rememberUpdatedState(existingPaths)
+    val latestParentMarkdown by rememberUpdatedState(parentMarkdown)
+    val latestRoster by rememberUpdatedState(roster)
+    val latestOnPromoteAndSave by rememberUpdatedState(onPromoteAndSave)
+    val latestOnSaveChildNote by rememberUpdatedState(onSaveChildNote)
 
     fun persistIfNonTrivial(nextText: String) {
         val trimmed = nextText.trim()
         val initialTrimmed = pending.initialBody.trim()
         if (trimmed.isEmpty() || trimmed == initialTrimmed) return
+        if (nextText == lastPersistedBody) return
         val existingPath = promotedPath
         if (existingPath != null) {
-            val existingChild = notesMap[existingPath].orEmpty()
-            val updatedChild = if (existingChild.isNotEmpty()) {
-                NoteDocument(existingChild).replacingBody(nextText)
+            val baseChild = latestNotesMap[existingPath]?.takeIf { it.isNotBlank() }
+                ?: promotedChildMarkdown
+            val updatedChild = if (!baseChild.isNullOrBlank()) {
+                NoteDocument(baseChild).replacingBody(nextText)
             } else {
                 nextText
             }
-            if (onSaveChildNote != null) {
-                onSaveChildNote(existingPath, updatedChild)
+            promotedChildMarkdown = updatedChild
+            lastPersistedBody = nextText
+            val saveChild = latestOnSaveChildNote
+            if (saveChild != null) {
+                saveChild(existingPath, updatedChild)
             } else {
-                onPromoteAndSave(
+                latestOnPromoteAndSave(
                     PromotedSubNoteResult(
                         parentPath = pending.parentPath,
-                        parentMarkdown = parentMarkdown,
+                        parentMarkdown = latestParentMarkdown,
                         childPath = existingPath,
                         childMarkdown = updatedChild,
                     )
@@ -1085,16 +1110,33 @@ fun PendingSubNoteEditorScreen(
             }
             return
         }
-        val targetPath = ChecklistSubNotePromoter.proposedChildPath(pending, existingPaths)
+        val targetPath = ChecklistSubNotePromoter.proposedChildPath(pending, latestExistingPaths)
         val promoted = ChecklistSubNotePromoter.promote(
-            parentSource = parentMarkdown,
+            parentSource = latestParentMarkdown,
             pending = pending,
             childPath = targetPath,
             initialBody = nextText,
-            roster = roster,
+            roster = latestRoster,
         ) ?: return
         promotedPath = targetPath
-        onPromoteAndSave(promoted)
+        promotedChildMarkdown = promoted.childMarkdown
+        lastPersistedBody = nextText
+        latestOnPromoteAndSave(promoted)
+    }
+
+    LaunchedEffect(bodyDraft.text, pending) {
+        val text = bodyDraft.text
+        val trimmed = text.trim()
+        if (trimmed.isNotEmpty() && trimmed != pending.initialBody.trim() && text != lastPersistedBody) {
+            delay(350)
+            persistIfNonTrivial(text)
+        }
+    }
+
+    DisposableEffect(pending) {
+        onDispose {
+            persistIfNonTrivial(bodyDraft.text)
+        }
     }
 
     Column(
@@ -1129,7 +1171,6 @@ fun PendingSubNoteEditorScreen(
             value = bodyDraft,
             onValueChange = { next ->
                 bodyDraft = next
-                persistIfNonTrivial(next.text)
             },
             placeholder = { Text("Add details to create this sub-note\u2026") },
             modifier = Modifier

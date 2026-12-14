@@ -150,13 +150,11 @@ fun AgentChatScreen(
         if (pending.isEmpty() || !canSend) return
         draftText = ""
         scope.launch {
-            val previousError = agentStore.uiState.value.sendErrorMessage
-            val resolvedId = agentStore.sendPrompt(pending, sessionId)
-            if (resolvedId != null) {
-                sessionId = resolvedId
+            val outcome = agentStore.sendPromptWithOutcome(pending, sessionId)
+            if (outcome.sessionId != null) {
+                sessionId = outcome.sessionId
             }
-            val nextError = agentStore.uiState.value.sendErrorMessage
-            if (nextError != null && nextError != previousError) {
+            if (!outcome.succeeded) {
                 draftText = pending
             }
         }

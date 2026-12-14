@@ -234,6 +234,8 @@ fun AppearanceSettingsScreen(
                         isGroupRoot = true,
                         hasOverride = rootResolved.bodyFont.explicitShared != null ||
                             rootResolved.bodyFont.explicitPersonal != null ||
+                            rootResolved.headingFont.explicitShared != null ||
+                            rootResolved.headingFont.explicitPersonal != null ||
                             rootResolved.fontSize.explicitShared != null ||
                             rootResolved.fontSize.explicitPersonal != null,
                         onClick = { selectedPathTarget = groupRootTarget },
@@ -562,7 +564,15 @@ private fun PathAppearanceBody(
                         val (k1, n1) = LayeredSettingsResolver.updatedSharedDirectoryNodeForFont(
                             resolved.bodyFont.inheritedForShared, target, sharedPathSettings,
                         )
-                        onUpdateSharedPathSettings(k1, n1)
+                        val afterFont = if (n1 == null) sharedPathSettings - k1 else sharedPathSettings + (k1 to n1)
+                        val (k2, n2) = LayeredSettingsResolver.updatedSharedDirectoryNodeForHeadingFont(
+                            resolved.headingFont.inheritedForShared, target, afterFont,
+                        )
+                        val afterHeading = if (n2 == null) afterFont - k2 else afterFont + (k2 to n2)
+                        val (_, n3) = LayeredSettingsResolver.updatedSharedDirectoryNodeForFontSize(
+                            resolved.fontSize.inheritedForShared, target, afterHeading,
+                        )
+                        onUpdateSharedPathSettings(k1, n3)
                     }
                 },
                 modifier = Modifier.testTag("path-appearance-reset"),

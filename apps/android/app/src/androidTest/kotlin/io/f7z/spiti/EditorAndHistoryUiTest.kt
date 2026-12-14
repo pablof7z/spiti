@@ -24,6 +24,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
@@ -563,17 +564,17 @@ class EditorAndHistoryUiTest {
         // Open revision row 1 (Agent edit), verify Diff & Full Note toggle, then restore.
         composeRule.onNodeWithTag("change-row-1").performClick()
         composeRule.onNodeWithTag("change-detail-screen").assertIsDisplayed()
-        composeRule.onNodeWithTag("change-diff-card").assertIsDisplayed()
+        composeRule.onNodeWithTag("change-diff-card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("change-mode-full").performClick()
-        composeRule.onNodeWithTag("change-full-note-card").assertIsDisplayed()
+        composeRule.onNodeWithTag("change-full-note-card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("change-mode-diff").performClick()
 
-        composeRule.onNodeWithTag("restore-version-button").assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("restore-version-button").performScrollTo().assertIsEnabled().performClick()
         composeRule.onNodeWithTag("confirm-restore-button").performClick()
         assertEquals(v2, restoredMarkdown)
 
         // After restore callback flipped locked = true, detail view disables Restore with lock notice.
-        composeRule.onNodeWithTag("changes-locked-notice").assertIsDisplayed()
-        composeRule.onNodeWithTag("restore-version-button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("changes-locked-notice").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("restore-version-button").performScrollTo().assertIsNotEnabled()
     }
 }

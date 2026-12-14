@@ -135,7 +135,8 @@ class OnboardingAndShellUiTest {
         composeRule.onNodeWithTag("settings-profile-save").performClick()
 
         composeRule.waitUntil(10_000) {
-            composeRule.onAllNodesWithText("Pablo F.").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("settings-groups-row").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Pablo F.").fetchSemanticsNodes().isNotEmpty()
         }
 
         // Open Groups -> Active Group -> Members -> Generate Invite QR

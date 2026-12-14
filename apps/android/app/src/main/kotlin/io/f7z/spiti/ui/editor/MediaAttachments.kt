@@ -50,13 +50,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -203,7 +206,7 @@ fun rememberPhotoAttachmentPicker(
 ): PhotoAttachmentPickerState {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
 
     val hasCamera = remember(context) {
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
@@ -235,10 +238,10 @@ fun rememberPhotoAttachmentPicker(
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture(),
     ) { success ->
-        val uri = pendingCameraUri
-        pendingCameraUri = null
-        if (success && uri != null) {
-            processCapturedUri(uri)
+        val uriString = pendingCameraUriString
+        pendingCameraUriString = null
+        if (success && uriString != null) {
+            processCapturedUri(Uri.parse(uriString))
         }
     }
 
@@ -251,7 +254,7 @@ fun rememberPhotoAttachmentPicker(
                 "${context.packageName}.fileprovider",
                 photoFile,
             )
-            pendingCameraUri = uri
+            pendingCameraUriString = uri.toString()
             takePictureLauncher.launch(uri)
         }.onFailure {
             onError("Couldn't open the camera.")
@@ -340,13 +343,18 @@ fun InlinePhotoCard(
     val resolvedPath = remember(relativePath, sourcePath) {
         WorkspacePath.resolveAssetLink(relativePath, sourcePath)
     }
-    val bitmap = remember(resolvedPath, assetRevision) {
-        resolvedPath?.let { path ->
-            readAssetBytes(path)?.let { bytes ->
+    val rawBytes = remember(resolvedPath, assetRevision) {
+        resolvedPath?.let { readAssetBytes(it) }
+    }
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = resolvedPath, key2 = rawBytes) {
+        value = if (rawBytes != null) {
+            withContext(Dispatchers.Default) {
                 runCatching {
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)?.asImageBitmap()
                 }.getOrNull()
             }
+        } else {
+            null
         }
     }
 
@@ -364,11 +372,12 @@ fun InlinePhotoCard(
             )
             .testTag("inline-photo-card"),
     ) {
-        if (bitmap != null) {
+        val decodedBitmap = bitmap
+        if (decodedBitmap != null) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // Uncropped inline photo preserving aspect ratio
                 Image(
-                    bitmap = bitmap,
+                    bitmap = decodedBitmap,
                     contentDescription = altText.ifBlank { "Photo" },
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
@@ -425,11 +434,15 @@ fun FullScreenPhotoViewerDialog(
     val rawBytes = remember(payload.assetPath, assetRevision) {
         readAssetBytes(payload.assetPath)
     }
-    val bitmap = remember(rawBytes) {
-        rawBytes?.let { bytes ->
-            runCatching {
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-            }.getOrNull()
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = payload.assetPath, key2 = rawBytes) {
+        value = if (rawBytes != null) {
+            withContext(Dispatchers.Default) {
+                runCatching {
+                    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)?.asImageBitmap()
+                }.getOrNull()
+            }
+        } else {
+            null
         }
     }
     var scale by remember(payload.assetPath) { mutableFloatStateOf(1f) }
@@ -508,9 +521,10 @@ fun FullScreenPhotoViewerDialog(
                     .background(MaterialTheme.colorScheme.background),
                 contentAlignment = Alignment.Center,
             ) {
-                if (bitmap != null) {
+                val decodedBitmap = bitmap
+                if (decodedBitmap != null) {
                     Image(
-                        bitmap = bitmap,
+                        bitmap = decodedBitmap,
                         contentDescription = payload.alt.ifBlank { "Photo" },
                         contentScale = ContentScale.Fit,
                         modifier = Modifier

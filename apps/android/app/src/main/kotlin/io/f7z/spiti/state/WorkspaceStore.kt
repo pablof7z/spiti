@@ -84,6 +84,7 @@ import java.io.File
 import java.time.Instant
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 enum class SyncStatus(val label: String) {
     LOCAL_ONLY("Offline"),
@@ -202,7 +203,7 @@ data class WorkspaceUiState(
         get() = LayeredSettingsResolver.resolvedHouseholdSavedViews(sharedPathSettings)
 
     val allSavedViews: List<SavedView>
-        get() = householdSavedViews + personalViews
+        get() = (householdSavedViews + personalViews).distinctBy { it.id }
 
     fun resolvedAppearance(forNotePath: String? = destination.activeNotePath): AppearanceSettings {
         val scope = forNotePath?.let { LayeredSettingsResolver.scopePath(it) } ?: "/"
@@ -295,7 +296,8 @@ class WorkspaceStore(
     private var recentSearchesStore: RecentSearchesStore? = null
     private var localSettingsStore: LocalSettingsStore = LocalSettingsStore(storageLayout.rootDir)
     private var latestFingerprints: Map<String, SeenNoteFingerprint> = emptyMap()
-    private val cachedAssets = mutableMapOf<String, ByteArray>()
+    private val cachedAssets = ConcurrentHashMap<String, ByteArray>()
+    private val inFlightAssetFetches = ConcurrentHashMap.newKeySet<String>()
     private var isForeground: Boolean = false
     private var openPathForPresence: String? = WorkspacePath.ROOT_README
     private var editingForPresence: Boolean = false
@@ -332,6 +334,7 @@ class WorkspaceStore(
             this.localFixture = localFixture
             closeActiveSessionLocked()
             cachedAssets.clear()
+            inFlightAssetFetches.clear()
             latestFingerprints = emptyMap()
             _uiState.value = WorkspaceUiState(isInitialized = false)
         }
@@ -408,6 +411,7 @@ class WorkspaceStore(
         personalViewsStore = PersonalViewsStore(groupDirFile)
         recentSearchesStore = RecentSearchesStore(groupDirFile)
         cachedAssets.clear()
+        inFlightAssetFetches.clear()
         latestFingerprints = emptyMap()
 
         reconcileProfileWithGroupRosterLocked(notes)
@@ -691,9 +695,11 @@ class WorkspaceStore(
             it.isContact && it.path.lowercase(Locale.ROOT) in nextUnseen
         }
 
-        val personalViews = personalViewsStore?.views ?: emptyList()
+        val personalViews = (personalViewsStore?.views ?: emptyList()).distinctBy { it.id }
         val householdViews = LayeredSettingsResolver.resolvedHouseholdSavedViews(decodedPathSettings)
-        val pinnedViews = householdViews.filter { it.isPinned } + personalViews.filter { it.isPinned }
+            .distinctBy { it.id }
+        val pinnedViews = (householdViews.filter { it.isPinned } + personalViews.filter { it.isPinned })
+            .distinctBy { it.id }
         val evalCtx = SavedViewEvaluator.Context(
             index = builtIndex,
             textForPath = { notesMap[it] ?: "" },
@@ -845,6 +851,7 @@ class WorkspaceStore(
                     personalViewsStore = PersonalViewsStore(groupDirFile)
                     recentSearchesStore = RecentSearchesStore(groupDirFile)
                     cachedAssets.clear()
+                    inFlightAssetFetches.clear()
                     latestFingerprints = emptyMap()
 
                     _uiState.update {
@@ -1037,6 +1044,7 @@ class WorkspaceStore(
                     personalViewsStore = PersonalViewsStore(groupDirFile)
                     recentSearchesStore = RecentSearchesStore(groupDirFile)
                     cachedAssets.clear()
+                    inFlightAssetFetches.clear()
                     latestFingerprints = emptyMap()
 
                     reconcileProfileWithGroupRosterLocked(enrolledNotes)
@@ -1242,6 +1250,7 @@ class WorkspaceStore(
                             openGroupLocked(nextActive, identity)
                         } else {
                             cachedAssets.clear()
+                            inFlightAssetFetches.clear()
                             latestFingerprints = emptyMap()
                             _uiState.update {
                                 it.copy(
@@ -1677,15 +1686,18 @@ class WorkspaceStore(
         val existing = _uiState.value.notesMap[path]
         if (existing == markdown) return
         if (existing != null && NoteDocument(existing).isLocked) {
-            val nextDoc = NoteDocument(markdown)
-            if (nextDoc.isLocked) {
-                setError("This note is locked. Unlock it before editing.")
-                return
-            }
+            setError("This note is locked. Unlock it before editing.")
+            return
         }
         scope.launch {
             try {
                 storeMutex.withLock {
+                    val latestExisting = _uiState.value.notesMap[path]
+                    if (latestExisting == markdown) return@withLock
+                    if (latestExisting != null && NoteDocument(latestExisting).isLocked) {
+                        setError("This note is locked. Unlock it before editing.")
+                        return@withLock
+                    }
                     val notes = activeNotes ?: return@withLock
                     val gid = _uiState.value.activeGroupId ?: return@withLock
                     withContext(Dispatchers.IO) {
@@ -1809,22 +1821,31 @@ class WorkspaceStore(
     }
 
     fun deleteNotes(rawPaths: List<String>) {
-        val existing = rawPaths.mapNotNull { normalizeNotePath(it) ?: WorkspacePath.normalize(it) }
-            .filter { it in _uiState.value.notesMap }
+        val normalizedPaths = rawPaths.mapNotNull { normalizeNotePath(it) ?: WorkspacePath.normalize(it) }
             .distinct()
-        if (existing.isEmpty()) return
+        val initialDeletable = normalizedPaths.filter { path ->
+            !path.equals(WorkspacePath.ROOT_README, ignoreCase = true) &&
+                _uiState.value.notesMap[path]?.let { !NoteDocument(it).isLocked } == true
+        }
+        if (initialDeletable.isEmpty()) return
 
         scope.launch {
             try {
                 storeMutex.withLock {
+                    val currentNotesMap = _uiState.value.notesMap
+                    val deletable = initialDeletable.filter { path ->
+                        !path.equals(WorkspacePath.ROOT_README, ignoreCase = true) &&
+                            currentNotesMap[path]?.let { !NoteDocument(it).isLocked } == true
+                    }
+                    if (deletable.isEmpty()) return@withLock
                     val notes = activeNotes ?: return@withLock
                     val gid = _uiState.value.activeGroupId ?: return@withLock
                     withContext(Dispatchers.IO) {
-                        notes.applyWorkspaceChanges(writes = emptyList(), deletes = existing)
+                        notes.applyWorkspaceChanges(writes = emptyList(), deletes = deletable)
                         notes.nudgeSync()
                     }
                     val activePath = _uiState.value.destination.activeNotePath
-                    if (activePath != null && existing.any { it.equals(activePath, ignoreCase = true) }) {
+                    if (activePath != null && deletable.any { it.equals(activePath, ignoreCase = true) }) {
                         _uiState.update {
                             it.copy(destination = WorkspaceDestination.Home, isEditingNote = false)
                         }
@@ -1967,12 +1988,26 @@ class WorkspaceStore(
     }
 
     fun readAssetBytes(rawPath: String): ByteArray? {
-        val normalized = normalizeAssetPath(rawPath) ?: WorkspacePath.normalizeAsset(rawPath) ?: return null
+        val normalized = WorkspacePath.normalizeAsset(rawPath) ?: return null
         cachedAssets[normalized]?.let { return it }
-        val notes = activeNotes ?: return null
-        val loaded = runCatching { notes.readAsset(normalized) }.getOrNull() ?: return null
-        cachedAssets[normalized] = loaded
-        return loaded
+        if (activeNotes != null && inFlightAssetFetches.add(normalized)) {
+            scope.launch {
+                try {
+                    val notes = activeNotes ?: return@launch
+                    val loaded = withContext(Dispatchers.IO) {
+                        val key = normalizeAssetPath(rawPath) ?: normalized
+                        runCatching { notes.readAsset(key) }.getOrNull()
+                    }
+                    if (loaded != null) {
+                        cachedAssets[normalized] = loaded
+                        _uiState.update { it.copy(assetRevision = it.assetRevision + 1) }
+                    }
+                } finally {
+                    inFlightAssetFetches.remove(normalized)
+                }
+            }
+        }
+        return null
     }
 
     fun activeLocalNotesOrNull(): LocalNotes? = activeNotes
@@ -1982,9 +2017,25 @@ class WorkspaceStore(
     fun saveLinkedNote(result: PromotedSubNoteResult) {
         val parentPath = normalizeNotePath(result.parentPath) ?: WorkspacePath.normalize(result.parentPath) ?: return
         val childPath = normalizeNotePath(result.childPath) ?: WorkspacePath.normalize(result.childPath) ?: return
+        val existingParent = _uiState.value.notesMap[parentPath]
+        val existingChild = _uiState.value.notesMap[childPath]
+        if ((existingParent != null && NoteDocument(existingParent).isLocked) ||
+            (existingChild != null && NoteDocument(existingChild).isLocked)
+        ) {
+            setError("This note is locked. Unlock it before editing.")
+            return
+        }
         scope.launch {
             try {
                 storeMutex.withLock {
+                    val latestParent = _uiState.value.notesMap[parentPath]
+                    val latestChild = _uiState.value.notesMap[childPath]
+                    if ((latestParent != null && NoteDocument(latestParent).isLocked) ||
+                        (latestChild != null && NoteDocument(latestChild).isLocked)
+                    ) {
+                        setError("This note is locked. Unlock it before editing.")
+                        return@withLock
+                    }
                     val notes = activeNotes ?: return@withLock
                     val gid = _uiState.value.activeGroupId ?: return@withLock
                     withContext(Dispatchers.IO) {
@@ -2053,9 +2104,19 @@ class WorkspaceStore(
 
     fun restoreNoteVersion(rawPath: String, markdown: String) {
         val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return
+        val existing = _uiState.value.notesMap[path]
+        if (existing != null && NoteDocument(existing).isLocked) {
+            setError("This note is locked. Unlock it before restoring.")
+            return
+        }
         scope.launch {
             try {
                 storeMutex.withLock {
+                    val latestExisting = _uiState.value.notesMap[path]
+                    if (latestExisting != null && NoteDocument(latestExisting).isLocked) {
+                        setError("This note is locked. Unlock it before restoring.")
+                        return@withLock
+                    }
                     val notes = activeNotes ?: return@withLock
                     val gid = _uiState.value.activeGroupId ?: return@withLock
                     withContext(Dispatchers.IO) {

@@ -38,10 +38,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -322,6 +324,7 @@ fun ChecklistSection(
             ?.takeIf { it in notesMap }
         if (childPath != null) {
             val childText = notesMap[childPath].orEmpty()
+            if (NoteDocument(childText).isLocked) return
             val updatedChild = SegmentedDocumentCodec.updatingLeadingTitle(childText, sanitized)
             if (updatedChild != childText) {
                 onSaveNote(childPath, updatedChild)
@@ -338,6 +341,48 @@ fun ChecklistSection(
         }
     }
 
+    fun applyMention(item: ChecklistItem, member: HouseholdMember, strippedTitle: String) {
+        if (isLocked) return
+        val sanitized = strippedTitle.replace("\r\n", " ").replace('\n', ' ')
+        val ref = roster?.let { member.reference(it) }
+        val existingPath = item.linkTarget?.let { WorkspacePath.resolveLink(it, parentPath) }
+            ?.takeIf { it in notesMap }
+        if (existingPath != null) {
+            val childText = notesMap[existingPath].orEmpty()
+            val childDoc = NoteDocument(childText)
+            if (childDoc.isLocked) return
+            var updatedChild = SegmentedDocumentCodec.updatingLeadingTitle(childText, sanitized)
+            if (sanitized.isNotBlank() && ref != null) {
+                updatedChild = runCatching {
+                    NoteDocument(updatedChild).settingPerson(NoteDocument.PersonField.ASSIGNED_TO, ref)
+                }.getOrDefault(updatedChild)
+            }
+            val updatedParentBody = SegmentedDocumentCodec.updateChecklistItemTitle(
+                inBody = persistedBody,
+                persistedDocument = persistedDocument,
+                itemId = item.id,
+                newTitle = sanitized,
+            )
+            if (updatedChild != childText) {
+                onSaveNote(existingPath, updatedChild)
+            }
+            if (updatedParentBody != null && updatedParentBody != persistedBody) {
+                onBodyChanged(updatedParentBody)
+            }
+        } else if (sanitized.isNotBlank() && ref != null) {
+            val promotedPath = ensureChildNote(
+                item = item,
+                titleOverride = sanitized,
+                assignedReference = ref,
+            )
+            if (promotedPath == null) {
+                commitTitle(item, sanitized)
+            }
+        } else {
+            commitTitle(item, sanitized)
+        }
+    }
+
     fun commitQuickNote(item: ChecklistItem, baseline: String, draft: String) {
         if (isLocked) return
         val trimmed = draft.trim()
@@ -346,6 +391,7 @@ fun ChecklistSection(
             ?.takeIf { it in notesMap }
         if (existingPath != null) {
             val childText = notesMap[existingPath].orEmpty()
+            if (NoteDocument(childText).isLocked) return
             val edit = SegmentedDocumentCodec.leadNoteEdit(
                 inSource = childText,
                 baseline = baseline,
@@ -463,12 +509,7 @@ fun ChecklistSection(
                     }
                 },
                 onSelectMention = { member, strippedTitle ->
-                    if (!isLocked) {
-                        commitTitle(item, strippedTitle)
-                        if (strippedTitle.isNotBlank()) {
-                            updateAssignee(item, member, titleOverride = strippedTitle)
-                        }
-                    }
+                    applyMention(item, member, strippedTitle)
                 },
                 onSetAssignee = { member, currentTitle -> updateAssignee(item, member, titleOverride = currentTitle) },
                 onPickDueDate = { currentTitle ->
@@ -599,10 +640,32 @@ private fun ChecklistItemRow(
 ) {
     var draftTitle by remember(item.id, displayTitle) { mutableStateOf(displayTitle) }
     var draftQuickNote by remember(item.id, childLeadNote) { mutableStateOf(childLeadNote) }
+    var isDeleted by remember(item.id) { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var assigneeMenuExpanded by remember { mutableStateOf(false) }
     var dueMenuExpanded by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+
+    val latestIsLocked by rememberUpdatedState(isLocked)
+    val latestDisplayTitle by rememberUpdatedState(displayTitle)
+    val latestChildLeadNote by rememberUpdatedState(childLeadNote)
+    val latestDraftTitle by rememberUpdatedState(draftTitle)
+    val latestDraftQuickNote by rememberUpdatedState(draftQuickNote)
+    val latestOnCommitTitle by rememberUpdatedState(onCommitTitle)
+    val latestOnCommitQuickNote by rememberUpdatedState(onCommitQuickNote)
+
+    DisposableEffect(item.id) {
+        onDispose {
+            if (!latestIsLocked && !isDeleted) {
+                if (latestDraftTitle != latestDisplayTitle) {
+                    latestOnCommitTitle(latestDraftTitle)
+                }
+                if (latestDraftQuickNote.trim() != latestChildLeadNote) {
+                    latestOnCommitQuickNote(latestChildLeadNote, latestDraftQuickNote)
+                }
+            }
+        }
+    }
 
     LaunchedEffect(isFocused) {
         if (isFocused && !isLocked) {
@@ -1101,6 +1164,7 @@ private fun ChecklistItemRow(
                             },
                             onClick = {
                                 menuExpanded = false
+                                isDeleted = true
                                 onDelete()
                             },
                         )
