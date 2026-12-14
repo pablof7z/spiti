@@ -75,7 +75,10 @@ struct SegmentedChecklistSection: View {
                     duePickerDate: $duePickerDate,
                     onToggle: { onToggle(item.id) },
                     onTitleChange: { onTitleChange(item.id, $0) },
-                    onFocus: { onFocusItem(item.id) },
+                    onFocus: {
+                        revealedSwipeRow = nil
+                        onFocusItem(item.id)
+                    },
                     onReturnKey: { onReturnKey(item.id) },
                     onBackspaceWhenEmpty: { onBackspaceWhenEmpty(item.id) },
                     onMoveFocus: { onMoveFocus(item.id, $0) },
