@@ -23,6 +23,8 @@ CARGO_TARGET_DIR="$target_dir" cargo run --locked -p notes-peer --features bindg
 ln -sf "$archive" "$native/libnotes_peer.a"
 
 cp apps/backend/search-engine/Package.swift "$output/Package.swift"
+mkdir -p "$output/Tests/SavedQueryTests"
+ln -sf "$root/apps/backend/search-engine/Tests/SavedQueryTests.swift" "$output/Tests/SavedQueryTests/SavedQueryTests.swift"
 ln -sf "$root/apps/backend/search-engine/main.swift" "$sources/spiti-search-engine/main.swift"
 ln -sf "$native/notes_peer.swift" "$sources/NotesPeer/notes_peer.swift"
 ln -sf "$native/notes_peerFFI.h" "$sources/notes_peerFFI/notes_peerFFI.h"

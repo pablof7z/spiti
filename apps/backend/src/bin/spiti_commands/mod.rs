@@ -1,5 +1,5 @@
 mod search;
-pub(crate) use search::search;
+pub(crate) use search::{USAGE as SEARCH_USAGE, search};
 
 use std::{
     fs::File,

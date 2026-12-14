@@ -113,11 +113,12 @@ async fn run() -> Result<()> {
         return Ok(());
     }
     if args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h") {
-        if args[0] == "properties" {
-            println!("{}", spiti_commands::PROPERTY_USAGE);
-        } else {
-            println!("{USAGE}");
-        }
+        let usage = match args[0].as_str() {
+            "properties" => spiti_commands::PROPERTY_USAGE,
+            "search" => spiti_commands::SEARCH_USAGE,
+            _ => USAGE,
+        };
+        println!("{usage}");
         return Ok(());
     }
 

@@ -152,12 +152,25 @@ private func evaluate(_ request: Request) throws -> Response {
 }
 
 do {
-    let request = try JSONDecoder().decode(Request.self, from: FileHandle.standardInput.readDataToEndOfFile())
+    let decoder = JSONDecoder()
+    decoder.userInfo[.requireCanonicalSavedQuery] = true
+    let request = try decoder.decode(Request.self, from: FileHandle.standardInput.readDataToEndOfFile())
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     try FileHandle.standardOutput.write(contentsOf: encoder.encode(evaluate(request)))
     try FileHandle.standardOutput.write(contentsOf: Data([0x0A]))
 } catch {
-    FileHandle.standardError.write(Data("spiti search: \(error.localizedDescription)\n".utf8))
+    let detail: String
+    switch error {
+    case DecodingError.dataCorrupted(let context),
+         DecodingError.keyNotFound(_, let context),
+         DecodingError.typeMismatch(_, let context),
+         DecodingError.valueNotFound(_, let context):
+        let path = context.codingPath.map(\.stringValue).joined(separator: ".")
+        detail = path.isEmpty ? context.debugDescription : "\(path): \(context.debugDescription)"
+    default:
+        detail = error.localizedDescription
+    }
+    FileHandle.standardError.write(Data("spiti search: \(detail)\n".utf8))
     exit(1)
 }

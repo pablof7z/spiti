@@ -139,6 +139,36 @@ struct SavedViewSort: Codable, Equatable, Hashable, Sendable {
     static let defaultRecent = SavedViewSort(field: .updatedAt, direction: .descending)
     static let defaultDueAscending = SavedViewSort(field: .due, direction: .ascending)
     static let defaultTitle = SavedViewSort(field: .title, direction: .ascending)
+
+    private enum LegacyKeys: String, CodingKey { case field, direction }
+
+    init(field: SavedViewSortField, direction: SavedViewSortDirection) {
+        self.field = field
+        self.direction = direction
+    }
+
+    init(from decoder: Decoder) throws {
+        if let value = try? decoder.singleValueContainer().decode(String.self) {
+            let descending = value.hasPrefix("-")
+            let name = descending ? String(value.dropFirst()) : value
+            guard let field = SavedViewSortField(rawValue: name) else {
+                throw SavedQueryError.invalid("Unknown sort '\(value)'. Use updatedAt, createdAt, due, title, or matchingCount.")
+            }
+            self.init(field: field, direction: descending ? .descending : .ascending)
+            return
+        }
+        guard !decoder.requiresCanonicalSavedQuery else {
+            throw SavedQueryError.invalid("Expected a sort name such as due or -updatedAt.")
+        }
+        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+        try self.init(field: legacy.decode(SavedViewSortField.self, forKey: .field),
+                      direction: legacy.decode(SavedViewSortDirection.self, forKey: .direction))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        try value.encode((direction == .descending ? "-" : "") + field.rawValue)
+    }
 }
 
 enum FilterMatchMode: String, Codable, CaseIterable, Hashable, Sendable {
@@ -257,7 +287,7 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
         }
     }
 
-    private var rawKindString: String {
+    fileprivate var rawKindString: String {
         switch self {
         case .type: return "type"
         case .status: return "status"
@@ -431,6 +461,30 @@ struct FilterGroup: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.children = children
     }
 
+    private enum LegacyKeys: String, CodingKey { case id, match, children }
+
+    init(from decoder: Decoder) throws {
+        if !decoder.requiresCanonicalSavedQuery,
+           let legacy = try? decoder.container(keyedBy: LegacyKeys.self),
+           legacy.contains(.match) {
+            try self.init(id: legacy.decode(String.self, forKey: .id),
+                          match: legacy.decode(FilterMatchMode.self, forKey: .match),
+                          children: legacy.decode([FilterNode].self, forKey: .children))
+            return
+        }
+        let value = try decoder.singleValueContainer().decode([String: [FilterNode]].self)
+        guard value.count == 1, let (name, children) = value.first,
+              let match = FilterMatchMode(rawValue: name) else {
+            throw SavedQueryError.invalid("Expected one all or any group.")
+        }
+        self.init(id: decoder.queryNodeID, match: match, children: children)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        try value.encode([match.rawValue: children])
+    }
+
     var isEmpty: Bool {
         children.isEmpty
     }
@@ -456,6 +510,111 @@ struct FilterGroup: Codable, Equatable, Hashable, Identifiable, Sendable {
 indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
     case rule(FilterRule)
     case group(FilterGroup)
+
+    // Read the synthesized format used by already saved app records.
+    private enum LegacyNode: Decodable {
+        case rule(FilterRule)
+        case group(FilterGroup)
+    }
+
+    init(from decoder: Decoder) throws {
+        if var values = try? decoder.unkeyedContainer() {
+            self = .rule(try Self.decodeRule(&values, decoder: decoder))
+        } else if !decoder.requiresCanonicalSavedQuery, let legacy = try? LegacyNode(from: decoder) {
+            switch legacy {
+            case .rule(let rule): self = .rule(rule)
+            case .group(let group): self = .group(group)
+            }
+        } else {
+            self = .group(try FilterGroup(from: decoder))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        switch self {
+        case .group(let group):
+            try group.encode(to: encoder)
+        case .rule(let rule):
+            var values = encoder.unkeyedContainer()
+            try values.encode(rule.field.rawKindString)
+            try values.encode(Self.operators.first { $0.value == rule.op }?.key ?? rule.op.rawValue)
+            switch rule.value {
+            case .none: break
+            case .string(let value): try values.encode(value)
+            case .stringList(let list): try values.encode(list)
+            case .date(.absolute(let date)): try values.encode(date)
+            case .date(.preset(let preset)): try values.encode(preset.rawValue)
+            case .date(.relativeDays(let days)):
+                try values.encode("today\(days >= 0 ? "+" : "")\(days)")
+            }
+        }
+    }
+
+    private static let operators: [String: FilterOperator] = [
+        "=": .equals, "!=": .notEquals, "in": .inList, "not in": .notInList,
+        "under": .startsWith, "empty": .isEmpty,
+        "<": .lessThan, "<=": .lessThanOrEqual, ">": .greaterThan, ">=": .greaterThanOrEqual
+    ]
+
+    private static func decodeRule(_ values: inout UnkeyedDecodingContainer, decoder: Decoder) throws -> FilterRule {
+        let fieldDecoder = try values.superDecoder()
+        let fieldName = try fieldDecoder.singleValueContainer().decode(String.self)
+        let field = try FilterField(from: fieldDecoder)
+        if case .property(let name) = field, !fieldName.lowercased().hasPrefix("property:") || name.isEmpty {
+            throw SavedQueryError.invalid("Unknown field '\(fieldName)'. Use property:Name for a frontmatter property.")
+        }
+        let symbol = try values.decode(String.self)
+        guard let op = operators[symbol] ?? FilterOperator(rawValue: symbol) else {
+            throw SavedQueryError.invalid("Unknown operator '\(symbol)'.")
+        }
+        let strict = decoder.requiresCanonicalSavedQuery
+        let membership = op == .inList || op == .notInList
+        let isMultiChoice = field == .type || field == .status
+        let isNegatedDate = field.isDateField && op == .notEquals
+        if strict, !field.allowedOperators.contains(op), !(isMultiChoice && membership), !isNegatedDate {
+            throw SavedQueryError.invalid("Operator \(symbol) does not apply to \(fieldName).")
+        }
+
+        let value: FilterValue
+        if values.isAtEnd {
+            if strict, op.requiresValue {
+                throw SavedQueryError.invalid("Expected a value for \(fieldName).")
+            }
+            value = .none
+        } else if let list = try? values.decode([String].self) {
+            if strict, !membership || list.isEmpty || list.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                throw SavedQueryError.invalid("Expected a non-empty list with in or not in for \(fieldName).")
+            }
+            value = .stringList(list)
+        } else {
+            let text = try values.decode(String.self)
+            if strict, membership || !op.requiresValue || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw SavedQueryError.invalid("Invalid value for \(fieldName) \(symbol).")
+            }
+            value = field.isDateField ? try dateValue(text, op: op, strict: strict) : .string(text)
+        }
+        guard values.isAtEnd else {
+            throw SavedQueryError.invalid("Unexpected extra value in the \(fieldName) rule.")
+        }
+        return FilterRule(id: decoder.queryNodeID, field: field, op: op, value: value)
+    }
+
+    private static func dateValue(_ text: String, op: FilterOperator, strict: Bool) throws -> FilterValue {
+        if text == "today" {
+            return .date(op == .equals || op == .notEquals ? .preset(.today) : .relativeDays(0))
+        }
+        if text.hasPrefix("today+") || text.hasPrefix("today-"), let days = Int(text.dropFirst("today".count)) {
+            return .date(.relativeDays(days))
+        }
+        if let preset = DateFilterPreset(rawValue: text) {
+            if strict, op != .equals, op != .notEquals {
+                throw SavedQueryError.invalid("Use = or != with the \(text) date preset.")
+            }
+            return .date(.preset(preset))
+        }
+        if !strict || NoteDocument.parseCreatedAt(text) != nil { return .date(.absolute(text)) }
+        throw SavedQueryError.invalid("Expected a date such as 2026-12-14, today-7, or next7Days.")
+    }
 
     var id: String {
         switch self {
@@ -519,19 +678,45 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, icon, scope, isPinned, filter, sort, viewAs
+        case id, title, icon, scope, isPinned, sort, viewAs
+        case query = "where"
         case notesLayout, todoLayout, calendarLayout
         case showMatchingCount, showUnreadIndicator, order
     }
 
+    private enum LegacyKeys: String, CodingKey { case filter }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        title = try c.decode(String.self, forKey: .title)
+        if decoder.requiresCanonicalSavedQuery {
+            let fields = try decoder.container(keyedBy: SavedQueryKey.self).allKeys
+            let unknown = fields.filter { CodingKeys(rawValue: $0.stringValue) == nil }
+            if let key = unknown.sorted(by: { $0.stringValue < $1.stringValue }).first {
+                throw SavedQueryError.invalid("Unknown query field '\(key.stringValue)'. Use viewAs, sort, or where.")
+            }
+            guard !fields.isEmpty else {
+                throw SavedQueryError.invalid("Expected viewAs, sort, or where in the query.")
+            }
+            id = try c.decodeIfPresent(String.self, forKey: .id) ?? "__cli_search__"
+            title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Search"
+        } else {
+            id = try c.decode(String.self, forKey: .id)
+            title = try c.decode(String.self, forKey: .title)
+        }
         icon = try c.decodeIfPresent(String.self, forKey: .icon)
         scope = try c.decodeIfPresent(SavedViewScope.self, forKey: .scope) ?? .household
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? true
-        filter = try c.decodeIfPresent(FilterGroup.self, forKey: .filter) ?? FilterGroup()
+        if c.contains(.query) {
+            switch try c.decode(FilterNode.self, forKey: .query) {
+            case .group(let group): filter = group
+            case .rule(let rule): filter = FilterGroup(id: "where", children: [.rule(rule)])
+            }
+        } else if !decoder.requiresCanonicalSavedQuery {
+            let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+            filter = try legacy.decodeIfPresent(FilterGroup.self, forKey: .filter) ?? FilterGroup(id: "where")
+        } else {
+            filter = FilterGroup(id: "where")
+        }
         sort = try c.decodeIfPresent(SavedViewSort.self, forKey: .sort) ?? .defaultRecent
         viewAs = try c.decodeIfPresent(SavedViewPresentation.self, forKey: .viewAs) ?? .notes
         notesLayout = try c.decodeIfPresent(NotesViewLayout.self, forKey: .notesLayout) ?? .list
@@ -540,6 +725,24 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         showMatchingCount = try c.decodeIfPresent(Bool.self, forKey: .showMatchingCount) ?? true
         showUnreadIndicator = try c.decodeIfPresent(Bool.self, forKey: .showUnreadIndicator) ?? false
         order = try c.decodeIfPresent(Int.self, forKey: .order) ?? 0
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(icon, forKey: .icon)
+        try c.encode(scope, forKey: .scope)
+        try c.encode(isPinned, forKey: .isPinned)
+        try c.encode(filter, forKey: .query)
+        try c.encode(sort, forKey: .sort)
+        try c.encode(viewAs, forKey: .viewAs)
+        try c.encode(notesLayout, forKey: .notesLayout)
+        try c.encode(todoLayout, forKey: .todoLayout)
+        try c.encode(calendarLayout, forKey: .calendarLayout)
+        try c.encode(showMatchingCount, forKey: .showMatchingCount)
+        try c.encode(showUnreadIndicator, forKey: .showUnreadIndicator)
+        try c.encode(order, forKey: .order)
     }
 
     var emojiIcon: String? {
@@ -829,6 +1032,35 @@ enum SavedViewRuleFormatter {
         case "open": return "open"
         case "done", "completed": return "completed"
         default: return token.lowercased()
+        }
+    }
+}
+
+extension CodingUserInfoKey {
+    static let requireCanonicalSavedQuery = CodingUserInfoKey(rawValue: "requireCanonicalSavedQuery")!
+}
+
+private extension Decoder {
+    var requiresCanonicalSavedQuery: Bool { userInfo[.requireCanonicalSavedQuery] as? Bool == true }
+
+    // Rule IDs drive the editor, not query evaluation. Positions keep those IDs
+    // stable when a synced view is decoded again without storing them in the query.
+    var queryNodeID: String { codingPath.map(\.stringValue).joined(separator: "/") }
+}
+
+private struct SavedQueryKey: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+    init(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
+}
+
+private enum SavedQueryError: LocalizedError {
+    case invalid(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalid(let message): return message
         }
     }
 }

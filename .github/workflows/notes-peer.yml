@@ -36,12 +36,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: swift --version
-      - run: cargo build --locked --release -p notes-kind2 --bins
+      - run: cargo build --locked --release -p spiti --bin spiti
       - run: apps/backend/scripts/build-search-engine.sh
+      - run: swift test --package-path build/spiti-search -c release --jobs 4
       - run: |
           engine_dir=$(swift build --package-path build/spiti-search -c release --show-bin-path)
           python3 apps/backend/tests/search_cli.py \
-            target/release/spiti target/release/notes-kind2 "$engine_dir/spiti-search-engine"
+            target/release/spiti "$engine_dir/spiti-search-engine"
 
   ios-guardrails:
     runs-on: ubuntu-latest
