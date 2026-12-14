@@ -24,7 +24,9 @@ use crate::{
     presence::{self, Presence},
     session::{RoomDeclined, accept_join, accept_next_join, exchange, receive_document},
     transport::{ALPN, PeerNetwork},
-    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog},
+    workspace::{
+        ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
+    },
 };
 
 const ENDPOINT_KEY: &str = "endpoint_key";
@@ -140,12 +142,7 @@ impl SyncHub {
         self.recompute(store, false);
     }
 
-    fn set_peer_state(
-        &self,
-        id: EndpointId,
-        next: PeerLinkState,
-        store: &Mutex<CheckpointStore>,
-    ) {
+    fn set_peer_state(&self, id: EndpointId, next: PeerLinkState, store: &Mutex<CheckpointStore>) {
         if let Ok(mut peers) = self.peers.lock() {
             peers.insert(id, next);
         }
@@ -204,9 +201,11 @@ impl SyncHub {
                 }
                 Err(_) => (0, 0, false, false),
             };
-        let missing_notes = download.as_ref().map(|d| d.received < d.total).unwrap_or(true);
-        let is_downloading_missing =
-            missing_notes && (any_catching_up || connected_peers > 0);
+        let missing_notes = download
+            .as_ref()
+            .map(|d| d.received < d.total)
+            .unwrap_or(true);
+        let is_downloading_missing = missing_notes && (any_catching_up || connected_peers > 0);
         let phase = if any_approval_required && connected_peers == 0 {
             PeerSyncPhase::ApprovalRequired
         } else if any_catching_up {
@@ -368,11 +367,7 @@ impl GroupMobile {
         invite.encode()
     }
 
-    pub fn set_display_name(
-        &self,
-        store: &mut CheckpointStore,
-        display_name: &str,
-    ) -> Result<()> {
+    pub fn set_display_name(&self, store: &mut CheckpointStore, display_name: &str) -> Result<()> {
         group::rename_person(store, self.endpoint_id(), display_name)
     }
 
@@ -380,11 +375,7 @@ impl GroupMobile {
         group::set_person_avatar(store, self.endpoint_id(), avatar)
     }
 
-    pub fn rename_group(
-        &self,
-        store: &mut CheckpointStore,
-        name: &str,
-    ) -> Result<Group> {
+    pub fn rename_group(&self, store: &mut CheckpointStore, name: &str) -> Result<Group> {
         group::rename_group(store, self.endpoint_id(), name)
     }
 
@@ -539,7 +530,15 @@ impl GroupMobile {
                 .await?;
             let mut rounds = addresses
                 .into_iter()
-                .map(|address| synchronize_with(&endpoint, address, &store, group_id, Some(self.sync.clone())))
+                .map(|address| {
+                    synchronize_with(
+                        &endpoint,
+                        address,
+                        &store,
+                        group_id,
+                        Some(self.sync.clone()),
+                    )
+                })
                 .collect::<FuturesUnordered<_>>();
             let mut last_error = None;
             let mut connected = false;
@@ -593,7 +592,10 @@ impl GroupMobile {
     pub async fn wait_for_relay(&self, store: Arc<Mutex<CheckpointStore>>) -> Result<()> {
         let generation = self.active.lock().await.generation;
         let (group, network, _) = self.routes(&store)?;
-        ensure!(matches!(network, PeerNetwork::Public), "group uses a local fixture");
+        ensure!(
+            matches!(network, PeerNetwork::Public),
+            "group uses a local fixture"
+        );
         let endpoint = self
             .endpoint(&network, store, group.id, generation, false, false)
             .await?;
@@ -973,7 +975,11 @@ async fn sync_with_peer(
         if let Err(err) = catch_up(&conn, own, &store, group_id, Some(sync.clone())).await {
             let msg = format!("{err:#}");
             if last_err.as_deref() != Some(msg.as_str()) {
-                eprintln!("[notes-peer] catch_up {} failed: {}", remote.fmt_short(), msg);
+                eprintln!(
+                    "[notes-peer] catch_up {} failed: {}",
+                    remote.fmt_short(),
+                    msg
+                );
                 last_err = Some(msg);
             }
             if is_approval_required(&err) {
@@ -1321,11 +1327,7 @@ fn room_permission(
     {
         return Ok(None);
     }
-    if room == PEOPLE_ROOM
-        || room == CATALOG_ROOM
-        || room == ASSETS_ROOM
-        || room == SETTINGS_ROOM
-    {
+    if room == PEOPLE_ROOM || room == CATALOG_ROOM || room == ASSETS_ROOM || room == SETTINGS_ROOM {
         return Ok(Some(Permission::Write));
     }
     if let Some(id) = room
@@ -1537,7 +1539,9 @@ mod tests {
         founder.start_presence().await?;
         {
             let guest = LocalNotes::open(guest_path.to_str().unwrap().into())?;
-            guest.enroll(founder.issue_invite("Casey".into())?, true).await?;
+            guest
+                .enroll(founder.issue_invite("Casey".into())?, true)
+                .await?;
             assert!(guest.note_download()?.is_none());
         }
         // Leave the guest with the checkpoints a partially completed pass
@@ -1548,13 +1552,22 @@ mod tests {
             let catalog = source.load(CATALOG_ROOM)?;
             let rooms = Catalog::load(&catalog.document)?
                 .entries()
-                .map(|entry| (entry.path.as_str().to_owned(), format!("note/{}", entry.document)))
+                .map(|entry| {
+                    (
+                        entry.path.as_str().to_owned(),
+                        format!("note/{}", entry.document),
+                    )
+                })
                 .collect::<BTreeMap<_, _>>();
             let saved = rooms["Saved.md"].clone();
             target.save_all(&[(CATALOG_ROOM, &catalog), (&saved, &source.load(&saved)?)])?;
             let empty = target.load(&rooms["Missing.md"])?;
             target.save(&rooms["Missing.md"], &empty)?;
-            (rooms["README.md"].clone(), rooms["Missing.md"].clone(), saved)
+            (
+                rooms["README.md"].clone(),
+                rooms["Missing.md"].clone(),
+                saved,
+            )
         };
         founder.save_note("Saved.md".into(), "Edited while Casey was offline".into())?;
 
@@ -1565,7 +1578,10 @@ mod tests {
         {
             let target = CheckpointStore::open(&guest_path)?;
             let catalog = Catalog::load(&target.load(CATALOG_ROOM)?.document)?;
-            assert_eq!(catalog.note_rooms(&target)?, [(false, home), (false, missing), (true, saved)]);
+            assert_eq!(
+                catalog.note_rooms(&target)?,
+                [(false, home), (false, missing), (true, saved)]
+            );
         }
         reopened.synchronize().await?;
         let progress = reopened.note_download()?.context("missing catalog")?;
@@ -1726,7 +1742,11 @@ mod tests {
         let avatar = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4];
         founder.set_avatar(Some(avatar.clone()))?;
         assert!(founder.set_avatar(Some(Vec::new())).is_err());
-        assert!(founder.set_avatar(Some(vec![0u8; group::MAX_AVATAR_BYTES + 1])).is_err());
+        assert!(
+            founder
+                .set_avatar(Some(vec![0u8; group::MAX_AVATAR_BYTES + 1]))
+                .is_err()
+        );
 
         guest.synchronize().await?;
         let guest_roster = guest.roster()?.unwrap();
@@ -1769,9 +1789,24 @@ mod tests {
         assert_eq!(guest.group_id()?.as_deref(), Some(original_id.as_str()));
         assert_eq!(guest.group_name()?.as_deref(), Some("Household"));
 
-        founder.set_open_note(Some("README.md".into()), "Alex".into(), false, Some(0), Some(0));
-        guest.set_open_note(Some("README.md".into()), "Casey".into(), false, Some(0), Some(0));
-        wait_for_peer(&founder, |peers| peers.len() == 1 && peers[0].name == "Casey").await?;
+        founder.set_open_note(
+            Some("README.md".into()),
+            "Alex".into(),
+            false,
+            Some(0),
+            Some(0),
+        );
+        guest.set_open_note(
+            Some("README.md".into()),
+            "Casey".into(),
+            false,
+            Some(0),
+            Some(0),
+        );
+        wait_for_peer(&founder, |peers| {
+            peers.len() == 1 && peers[0].name == "Casey"
+        })
+        .await?;
 
         founder.rename_group("  Athens Home  ".into())?;
         assert_eq!(founder.group_name()?.as_deref(), Some("Athens Home"));
@@ -1786,7 +1821,13 @@ mod tests {
         guest.synchronize().await?;
         assert_eq!(founder.notes()?[0].markdown, "Edited after rename");
 
-        guest.set_open_note(Some("README.md".into()), "Casey".into(), true, Some(4), Some(9));
+        guest.set_open_note(
+            Some("README.md".into()),
+            "Casey".into(),
+            true,
+            Some(4),
+            Some(9),
+        );
         wait_for_peer(&founder, |peers| {
             peers
                 .first()
@@ -2069,12 +2110,28 @@ mod tests {
     #[tokio::test]
     async fn persistent_sync_pushes_edits_without_polling_and_stays_idle() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let founder = LocalNotes::open(directory.path().join("founder.sqlite").to_str().unwrap().into())?;
-        let guest = LocalNotes::open(directory.path().join("guest.sqlite").to_str().unwrap().into())?;
+        let founder = LocalNotes::open(
+            directory
+                .path()
+                .join("founder.sqlite")
+                .to_str()
+                .unwrap()
+                .into(),
+        )?;
+        let guest = LocalNotes::open(
+            directory
+                .path()
+                .join("guest.sqlite")
+                .to_str()
+                .unwrap()
+                .into(),
+        )?;
         founder.create_group("Persistent sync".into(), "Alex".into(), true)?;
         founder.save_note("README.md".into(), "Initial home".into())?;
         founder.start_sync().await?;
-        guest.enroll(founder.issue_invite("Casey".into())?, true).await?;
+        guest
+            .enroll(founder.issue_invite("Casey".into())?, true)
+            .await?;
         guest.start_sync().await?;
 
         // Guest catches up automatically on connect without calling synchronize().
@@ -2082,7 +2139,11 @@ mod tests {
             s.phase == PeerSyncPhase::Synced
                 && s.connected_peers == 1
                 && !s.is_downloading_missing
-                && s.download == Some(PeerNoteDownload { received: 1, total: 1 })
+                && s.download
+                    == Some(PeerNoteDownload {
+                        received: 1,
+                        total: 1,
+                    })
         })
         .await?;
         assert_eq!(guest.notes()?[0].markdown, "Initial home");
@@ -2095,7 +2156,10 @@ mod tests {
 
         // Guest edits a note -> pushed immediately over the warm connection without polling.
         let founder_before = founder.sync_snapshot();
-        guest.save_note("README.md".into(), "Edited by Casey over persistent link".into())?;
+        guest.save_note(
+            "README.md".into(),
+            "Edited by Casey over persistent link".into(),
+        )?;
         guest.save_note("NewNote.md".into(), "Brand new note".into())?;
 
         let founder_after = wait_until_sync(&founder, |s| {
@@ -2135,12 +2199,28 @@ mod tests {
     #[tokio::test]
     async fn persistent_sync_catches_up_after_pause_and_resume() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let founder = LocalNotes::open(directory.path().join("founder.sqlite").to_str().unwrap().into())?;
-        let guest = LocalNotes::open(directory.path().join("guest.sqlite").to_str().unwrap().into())?;
+        let founder = LocalNotes::open(
+            directory
+                .path()
+                .join("founder.sqlite")
+                .to_str()
+                .unwrap()
+                .into(),
+        )?;
+        let guest = LocalNotes::open(
+            directory
+                .path()
+                .join("guest.sqlite")
+                .to_str()
+                .unwrap()
+                .into(),
+        )?;
         founder.create_group("Reconnect sync".into(), "Alex".into(), true)?;
         founder.save_note("README.md".into(), "Before pause".into())?;
         founder.start_sync().await?;
-        guest.enroll(founder.issue_invite("Casey".into())?, true).await?;
+        guest
+            .enroll(founder.issue_invite("Casey".into())?, true)
+            .await?;
         guest.start_sync().await?;
 
         wait_until_sync(&guest, |s| {
@@ -2155,12 +2235,11 @@ mod tests {
         guest.start_sync().await?;
         wait_until_sync(&guest, |s| {
             s.phase == PeerSyncPhase::Synced
-                && guest
-                    .notes()
-                    .ok()
-                    .is_some_and(|notes| {
-                        notes.iter().any(|n| n.markdown == "Updated while Casey paused")
-                    })
+                && guest.notes().ok().is_some_and(|notes| {
+                    notes
+                        .iter()
+                        .any(|n| n.markdown == "Updated while Casey paused")
+                })
         })
         .await?;
 

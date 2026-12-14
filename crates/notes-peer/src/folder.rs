@@ -12,8 +12,8 @@ use crate::{
     group::{PEOPLE_ROOM, People, PeopleFile},
     markdown::{MarkdownRoot, ProjectionOutcome},
     workspace::{
-        ASSETS_ROOM, AssetEntry, AssetsCatalog, CATALOG_ROOM, Catalog, CatalogEntry,
-        SETTINGS_ROOM, SettingsCatalog, SettingsEntry, apply_settings_json, merge_settings_json,
+        ASSETS_ROOM, AssetEntry, AssetsCatalog, CATALOG_ROOM, Catalog, CatalogEntry, SETTINGS_ROOM,
+        SettingsCatalog, SettingsEntry, apply_settings_json, merge_settings_json,
         read_settings_json,
     },
     workspace_path::{AssetPath, SettingsPath, WorkspacePath},
@@ -484,10 +484,7 @@ impl<'a> FolderProjection<'a> {
                         if expected_hash == Some(remote_hash) {
                             // Previously projected to disk, now deleted on disk -> tombstone ALL
                             // active asset entries claiming this path so none resurrect it.
-                            let matching: Vec<_> = claims
-                                .get(&key)
-                                .cloned()
-                                .unwrap_or_default();
+                            let matching: Vec<_> = claims.get(&key).cloned().unwrap_or_default();
                             for item in matching {
                                 catalog.tombstone(&catalog_doc.document, item.document)?;
                                 let item_room = format!("asset/{}", item.document);
@@ -515,7 +512,12 @@ impl<'a> FolderProjection<'a> {
                             // Remote asset not yet on disk -> project to disk
                             let job_id = existing_job.map(|j| j.job).unwrap_or_else(Uuid::new_v4);
                             if matches!(
-                                self.files.project_bytes(job_id, &entry.path, None, &remote_bytes)?,
+                                self.files.project_bytes(
+                                    job_id,
+                                    &entry.path,
+                                    None,
+                                    &remote_bytes
+                                )?,
                                 ProjectionOutcome::Complete
                             ) {
                                 let job = FileProjection {
@@ -541,12 +543,7 @@ impl<'a> FolderProjection<'a> {
     }
 
     /// Projects an in-app asset write immediately to disk and updates its projection.
-    pub fn project_asset_room(
-        &mut self,
-        room: &str,
-        path: &AssetPath,
-        bytes: &[u8],
-    ) -> Result<()> {
+    pub fn project_asset_room(&mut self, room: &str, path: &AssetPath, bytes: &[u8]) -> Result<()> {
         let previous = self.store.projection(room)?;
         let expected_hash = previous
             .as_ref()
@@ -628,7 +625,10 @@ impl<'a> FolderProjection<'a> {
                 continue;
             }
             let expected = blake3::Hash::from_hex(expected_hex)?;
-            match self.files.remove_settings_if_unmodified(&entry.path, expected) {
+            match self
+                .files
+                .remove_settings_if_unmodified(&entry.path, expected)
+            {
                 Ok(true) => {
                     job.expected = None;
                     job.pending = false;
@@ -810,7 +810,8 @@ impl<'a> FolderProjection<'a> {
                         if map.is_empty() {
                             continue;
                         }
-                        let formatted = serde_json::to_string_pretty(&serde_json::Value::Object(map))?;
+                        let formatted =
+                            serde_json::to_string_pretty(&serde_json::Value::Object(map))?;
                         self.project_settings_room(&room, &entry.path, &formatted)?;
                         changed = true;
                     }
@@ -855,25 +856,27 @@ impl<'a> FolderProjection<'a> {
                                 expected_version: checkpoint.document.oplog_vv().encode(),
                                 pending: false,
                             };
-                            self.store
-                                .save_with_projection(&[(room.as_str(), &checkpoint)], Some(&job))?;
+                            self.store.save_with_projection(
+                                &[(room.as_str(), &checkpoint)],
+                                Some(&job),
+                            )?;
                             changed = true;
                         }
                     } else if self.store.contains(&room)? {
                         // Disk unchanged since last projection -> project only if CRDT content changed.
                         let checkpoint = self.store.load(&room)?;
                         let current_version = checkpoint.document.oplog_vv().encode();
-                        if projection
-                            .as_ref()
-                            .is_some_and(|j| !j.expected_version.is_empty() && j.expected_version == current_version)
-                        {
+                        if projection.as_ref().is_some_and(|j| {
+                            !j.expected_version.is_empty() && j.expected_version == current_version
+                        }) {
                             continue;
                         }
                         let map = read_settings_json(&checkpoint.document)?;
                         if map.is_empty() {
                             continue;
                         }
-                        let formatted = serde_json::to_string_pretty(&serde_json::Value::Object(map))?;
+                        let formatted =
+                            serde_json::to_string_pretty(&serde_json::Value::Object(map))?;
                         let crdt_hex = blake3::hash(formatted.as_bytes()).to_hex().to_string();
                         if crdt_hex != disk_hex {
                             self.project_settings_room(&room, &entry.path, &formatted)?;
@@ -901,7 +904,9 @@ impl<'a> FolderProjection<'a> {
             .and_then(|j| j.expected.as_deref())
             .and_then(|hex| blake3::Hash::from_hex(hex).ok());
         let job_id = previous.map(|j| j.job).unwrap_or_else(Uuid::new_v4);
-        let outcome = self.files.project_settings(job_id, path, expected_hash, text)?;
+        let outcome = self
+            .files
+            .project_settings(job_id, path, expected_hash, text)?;
         let final_job_id = match outcome {
             ProjectionOutcome::Complete => job_id,
             ProjectionOutcome::ExternalEdit | ProjectionOutcome::DisplacedExternalEdit { .. } => {
@@ -1057,32 +1062,31 @@ impl<'a> FolderProjection<'a> {
                 // Preserve `Catalog::validate_successor` by tombstoning the old UUID
                 // and creating a new entry with the observed casing.
                 let observed = blake3::hash(disk_text.as_bytes()).to_hex().to_string();
-                let merged_text = if projection
-                    .as_ref()
-                    .and_then(|p| p.expected.as_ref())
-                    == Some(&observed)
-                {
-                    checkpoint.document.get_text("content").to_string()
-                } else {
-                    let base = projection
-                        .as_ref()
-                        .map(|job| VersionVector::decode(&job.expected_version))
-                        .transpose()?
-                        .unwrap_or_default();
-                    if checkpoint.document.oplog_vv().includes_vv(&base) {
-                        let branch = checkpoint
-                            .document
-                            .fork_at(&checkpoint.document.vv_to_frontiers(&base))?;
-                        branch.get_text("content").update(&disk_text, Default::default())?;
-                        branch.commit();
-                        checkpoint
-                            .document
-                            .import(&branch.export(ExportMode::updates(&base))?)?;
+                let merged_text =
+                    if projection.as_ref().and_then(|p| p.expected.as_ref()) == Some(&observed) {
                         checkpoint.document.get_text("content").to_string()
                     } else {
-                        disk_text.clone()
-                    }
-                };
+                        let base = projection
+                            .as_ref()
+                            .map(|job| VersionVector::decode(&job.expected_version))
+                            .transpose()?
+                            .unwrap_or_default();
+                        if checkpoint.document.oplog_vv().includes_vv(&base) {
+                            let branch = checkpoint
+                                .document
+                                .fork_at(&checkpoint.document.vv_to_frontiers(&base))?;
+                            branch
+                                .get_text("content")
+                                .update(&disk_text, Default::default())?;
+                            branch.commit();
+                            checkpoint
+                                .document
+                                .import(&branch.export(ExportMode::updates(&base))?)?;
+                            checkpoint.document.get_text("content").to_string()
+                        } else {
+                            disk_text.clone()
+                        }
+                    };
 
                 let new_id = Uuid::new_v4();
                 let new_room = format!("note/{new_id}");

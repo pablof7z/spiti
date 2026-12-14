@@ -12,7 +12,9 @@ use uuid::Uuid;
 use crate::{
     checkpoint::RoomStore,
     transport::PeerStream,
-    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog},
+    workspace::{
+        ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
+    },
 };
 
 const FRAGMENT_SIZE: usize = 240 * 1024;

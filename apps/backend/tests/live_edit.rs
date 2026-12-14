@@ -19,7 +19,9 @@ use tokio::{
 #[test]
 fn detects_yaml_frontmatter_lock() {
     assert!(has_frontmatter_lock("---\nlock: true\n---\n# Secret\n"));
-    assert!(has_frontmatter_lock("---\ntitle: Foo\nlock: \"true\"\n---\nBody"));
+    assert!(has_frontmatter_lock(
+        "---\ntitle: Foo\nlock: \"true\"\n---\nBody"
+    ));
     assert!(!has_frontmatter_lock("---\nlock: false\n---\n# Open\n"));
     assert!(!has_frontmatter_lock("# No frontmatter\nlock: true\n"));
 }
@@ -91,7 +93,9 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
                 id: "e4".into(),
                 path: "../escape.md".into(),
                 base: None,
-                after: Some(EditAfter { text: "nope".into() }),
+                after: Some(EditAfter {
+                    text: "nope".into(),
+                }),
             },
         ],
     };
@@ -154,7 +158,8 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
                 text: base_text.into(),
             }),
             after: Some(EditAfter {
-                text: "# Kitchen\n- Measure counter\n- Pick sink\n- Compare porcelain tiles\n".into(),
+                text: "# Kitchen\n- Measure counter\n- Pick sink\n- Compare porcelain tiles\n"
+                    .into(),
             }),
         }],
     };
@@ -184,7 +189,8 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
             }),
         }],
     };
-    let conflict_resp = apply_edit_request(&workspace, &peer, &locks, conflict_req, Some(0)).await?;
+    let conflict_resp =
+        apply_edit_request(&workspace, &peer, &locks, conflict_req, Some(0)).await?;
     assert_eq!(conflict_resp.results[0].status, "conflict");
     assert!(
         conflict_resp.results[0]
@@ -196,10 +202,18 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
 
     // Verify Changes history records distinct agent sessions cleanly.
     let changes = peer.note_changes("projects/kitchen.md".into())?;
-    assert!(changes.iter().any(|c| c.agent_session_id.as_deref() == Some("sess-a")
-        && c.agent_session_title.as_deref() == Some("Kitchen research")));
-    assert!(changes.iter().any(|c| c.agent_session_id.as_deref() == Some("sess-b")
-        && c.agent_session_title.as_deref() == Some("Tile options")));
+    assert!(
+        changes
+            .iter()
+            .any(|c| c.agent_session_id.as_deref() == Some("sess-a")
+                && c.agent_session_title.as_deref() == Some("Kitchen research"))
+    );
+    assert!(
+        changes
+            .iter()
+            .any(|c| c.agent_session_id.as_deref() == Some("sess-b")
+                && c.agent_session_title.as_deref() == Some("Tile options"))
+    );
 
     // 4. Verify control Unix socket RPC end-to-end (`health`, `verify_peer`, `list`, `read`).
     let sock = dir.path().join("peer.sock");

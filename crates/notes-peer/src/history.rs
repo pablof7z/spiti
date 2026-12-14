@@ -279,10 +279,8 @@ pub fn extract_note_changes_with_limit(
         } else {
             None
         };
-        let (added_lines, removed_lines) = line_diff_counts(
-            previous_markdown.as_deref(),
-            &current.markdown,
-        );
+        let (added_lines, removed_lines) =
+            line_diff_counts(previous_markdown.as_deref(), &current.markdown);
         let (author_id, author_name, is_folder_sync) =
             resolve_author(current.peer_id, local_author, local_endpoint, people);
 

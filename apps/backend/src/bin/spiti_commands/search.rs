@@ -6,8 +6,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use spiti::control_socket::ControlRequest;
 use serde_json::Value;
+use spiti::control_socket::ControlRequest;
 use uuid::Uuid;
 
 use super::{MAX_STDIN_BYTES, print_json, read_text, resolve_group, rpc};

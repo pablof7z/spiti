@@ -127,17 +127,19 @@ fn ffi_path_settings_project_prune_and_stay_invisible_to_notes_and_assets() {
     std::fs::write(folder.path().join("Trips/packing.md"), "# Packing\n").unwrap();
 
     let local = LocalNotes::open_with_folder(
-        storage.path().join("workspace.sqlite").to_str().unwrap().to_owned(),
+        storage
+            .path()
+            .join("workspace.sqlite")
+            .to_str()
+            .unwrap()
+            .to_owned(),
         folder.path().to_str().unwrap().to_owned(),
     )
     .unwrap();
 
     // Set root and mixed-case Trips settings.
     local
-        .set_path_settings(
-            "/".into(),
-            Some(r#"{"appearance":{"font":"mono"}}"#.into()),
-        )
+        .set_path_settings("/".into(), Some(r#"{"appearance":{"font":"mono"}}"#.into()))
         .unwrap();
     local
         .set_path_settings(
@@ -152,7 +154,12 @@ fn ffi_path_settings_project_prune_and_stay_invisible_to_notes_and_assets() {
     // `.settings.json` MUST NOT appear in notes() or assets().
     let note_paths: Vec<String> = local.notes().unwrap().into_iter().map(|n| n.path).collect();
     assert!(!note_paths.iter().any(|p| p.contains(".settings.json")));
-    let asset_paths: Vec<String> = local.assets().unwrap().into_iter().map(|a| a.path).collect();
+    let asset_paths: Vec<String> = local
+        .assets()
+        .unwrap()
+        .into_iter()
+        .map(|a| a.path)
+        .collect();
     assert!(!asset_paths.iter().any(|p| p.contains(".settings.json")));
 
     // Reconciling folder on APFS preserves Trips casing without churning.
@@ -177,7 +184,12 @@ fn peer_sync_converges_settings_and_handles_create_then_tombstone_without_approv
         let dir_b = tempdir().unwrap();
 
         let local_a = LocalNotes::open(
-            dir_a.path().join("workspace.sqlite").to_str().unwrap().to_owned(),
+            dir_a
+                .path()
+                .join("workspace.sqlite")
+                .to_str()
+                .unwrap()
+                .to_owned(),
         )
         .unwrap();
         local_a
@@ -185,15 +197,17 @@ fn peer_sync_converges_settings_and_handles_create_then_tombstone_without_approv
             .unwrap();
         local_a.start_sync().await.unwrap();
         local_a
-            .set_path_settings(
-                "/".into(),
-                Some(r#"{"appearance":{"font":"mono"}}"#.into()),
-            )
+            .set_path_settings("/".into(), Some(r#"{"appearance":{"font":"mono"}}"#.into()))
             .unwrap();
         let invite = local_a.issue_invite("Casey".into()).unwrap();
 
         let local_b = LocalNotes::open(
-            dir_b.path().join("workspace.sqlite").to_str().unwrap().to_owned(),
+            dir_b
+                .path()
+                .join("workspace.sqlite")
+                .to_str()
+                .unwrap()
+                .to_owned(),
         )
         .unwrap();
         local_b.enroll(invite, true).await.unwrap();
@@ -259,7 +273,9 @@ fn compact_external_settings_json_does_not_rewrite_on_second_reconcile() {
     local
         .set_path_settings("/".into(), Some(r#"{"appearanceFont":"mono"}"#.into()))
         .unwrap();
-    assert!(std::fs::read_to_string(&settings_file)
-        .unwrap()
-        .contains("\"mono\""));
+    assert!(
+        std::fs::read_to_string(&settings_file)
+            .unwrap()
+            .contains("\"mono\"")
+    );
 }

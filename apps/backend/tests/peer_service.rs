@@ -70,7 +70,10 @@ async fn exercise_daemon() -> Result<()> {
     .await?;
 
     // Verify Kind2 auto-marked itself hidden in the CRDT.
-    let joined_db = state.join("groups").join(&group_id).join("workspace.sqlite");
+    let joined_db = state
+        .join("groups")
+        .join(&group_id)
+        .join("workspace.sqlite");
     let joined_peer = LocalNotes::open(joined_db.to_string_lossy().into_owned())?;
     let roster = joined_peer.roster()?.context("missing roster")?;
     let kind2 = roster
@@ -78,7 +81,10 @@ async fn exercise_daemon() -> Result<()> {
         .iter()
         .find(|m| m.name == "Kind2")
         .context("missing Kind2 member")?;
-    assert!(kind2.hidden, "daemon should auto-mark itself hidden on join");
+    assert!(
+        kind2.hidden,
+        "daemon should auto-mark itself hidden on join"
+    );
 
     creator.pause().await;
     daemon.kill().await?;

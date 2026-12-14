@@ -129,10 +129,12 @@ pub struct LocalNotes {
 
 #[uniffi::export]
 pub fn inspect_invite(token: String) -> Option<PeerInviteInfo> {
-    GroupInvite::decode(&token).ok().map(|invite| PeerInviteInfo {
-        group_id: invite.group.id.to_string(),
-        group_name: invite.group.name,
-    })
+    GroupInvite::decode(&token)
+        .ok()
+        .map(|invite| PeerInviteInfo {
+            group_id: invite.group.id.to_string(),
+            group_name: invite.group.name,
+        })
 }
 
 #[uniffi::export]
@@ -160,7 +162,10 @@ impl LocalNotes {
     }
 
     #[uniffi::constructor]
-    pub fn open_with_folder(state_path: String, folder_path: String) -> Result<Self, WorkspaceError> {
+    pub fn open_with_folder(
+        state_path: String,
+        folder_path: String,
+    ) -> Result<Self, WorkspaceError> {
         std::fs::create_dir_all(&folder_path).map_err(|_| WorkspaceError::Open)?;
         let mut store =
             CheckpointStore::open(Path::new(&state_path)).map_err(|_| WorkspaceError::Open)?;
@@ -281,13 +286,21 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)
     }
 
-    pub fn path_settings(&self) -> Result<std::collections::HashMap<String, String>, WorkspaceError> {
+    pub fn path_settings(
+        &self,
+    ) -> Result<std::collections::HashMap<String, String>, WorkspaceError> {
         let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
-        if !store.contains(SETTINGS_ROOM).map_err(|_| WorkspaceError::Read)? {
+        if !store
+            .contains(SETTINGS_ROOM)
+            .map_err(|_| WorkspaceError::Read)?
+        {
             return Ok(std::collections::HashMap::new());
         }
-        let catalog_doc = store.load(SETTINGS_ROOM).map_err(|_| WorkspaceError::Read)?;
-        let catalog = SettingsCatalog::load(&catalog_doc.document).map_err(|_| WorkspaceError::Read)?;
+        let catalog_doc = store
+            .load(SETTINGS_ROOM)
+            .map_err(|_| WorkspaceError::Read)?;
+        let catalog =
+            SettingsCatalog::load(&catalog_doc.document).map_err(|_| WorkspaceError::Read)?;
         let mut by_key: std::collections::BTreeMap<String, Vec<(Uuid, SettingsPath)>> =
             std::collections::BTreeMap::new();
         for entry in catalog.entries() {
@@ -353,7 +366,9 @@ impl LocalNotes {
         }
 
         let key = requested_path.comparison_key();
-        let catalog_doc = store.load(SETTINGS_ROOM).map_err(|_| WorkspaceError::Save)?;
+        let catalog_doc = store
+            .load(SETTINGS_ROOM)
+            .map_err(|_| WorkspaceError::Save)?;
         let catalog =
             SettingsCatalog::load(&catalog_doc.document).map_err(|_| WorkspaceError::Save)?;
         let matching: Vec<_> = catalog
@@ -967,7 +982,10 @@ impl LocalNotes {
     }
 
     fn save_binary_asset(&self, raw_path: &str, bytes: &[u8]) -> Result<()> {
-        ensure!(bytes.len() <= MAX_ASSET_BYTES, "asset size is out of bounds");
+        ensure!(
+            bytes.len() <= MAX_ASSET_BYTES,
+            "asset size is out of bounds"
+        );
         let path = AssetPath::parse(raw_path)?;
         if let Some(folder) = &self.folder {
             folder.validate_writable_asset(&path, bytes)?;
@@ -994,7 +1012,11 @@ impl LocalNotes {
             } else {
                 catalog.tombstone(&catalog_doc.document, entry.document)?;
                 let id = Uuid::new_v4();
-                AssetsCatalog::load(&catalog_doc.document)?.insert(&catalog_doc.document, id, &path)?;
+                AssetsCatalog::load(&catalog_doc.document)?.insert(
+                    &catalog_doc.document,
+                    id,
+                    &path,
+                )?;
                 id
             }
         } else {
@@ -1069,11 +1091,7 @@ impl LocalNotes {
         self.save_and_delete_notes(notes, &[])
     }
 
-    fn save_and_delete_notes(
-        &self,
-        notes: &[(String, String)],
-        deletes: &[String],
-    ) -> Result<()> {
+    fn save_and_delete_notes(&self, notes: &[(String, String)], deletes: &[String]) -> Result<()> {
         self.save_notes_with_message(notes, deletes, None)
     }
 
@@ -1131,7 +1149,11 @@ impl LocalNotes {
                 } else {
                     catalog.delete(&catalog_doc.document, entry.document)?;
                     let id = Uuid::new_v4();
-                    Catalog::load(&catalog_doc.document)?.insert(&catalog_doc.document, id, &path)?;
+                    Catalog::load(&catalog_doc.document)?.insert(
+                        &catalog_doc.document,
+                        id,
+                        &path,
+                    )?;
                     id
                 }
             } else {
@@ -1225,19 +1247,13 @@ fn collect_linked_devices(
     let Some(roster) = GroupMobile::people(store)? else {
         return Ok(Vec::new());
     };
-    let Some(current_person) = roster
-        .peers
-        .get(&own_endpoint)
-        .and_then(|peer| peer.person)
-    else {
+    let Some(current_person) = roster.peers.get(&own_endpoint).and_then(|peer| peer.person) else {
         return Ok(Vec::new());
     };
     let devices = roster
         .peers
         .values()
-        .filter(|peer| {
-            peer.person == Some(current_person) && roster.is_active_peer(&peer.endpoint)
-        })
+        .filter(|peer| peer.person == Some(current_person) && roster.is_active_peer(&peer.endpoint))
         .map(|peer| PeerDevice {
             endpoint: peer.endpoint.to_string(),
             device_id: peer.device_id.map(|id| id.to_string()),

@@ -78,11 +78,11 @@ fn never_follows_a_symlink_in_the_markdown_tree() -> Result<()> {
 
 #[test]
 fn kind2_handoff_is_on_disk_and_survives_reopen() -> Result<()> {
-    use spiti::workspace_peer::FolderWorkspace;
     use notes_peer::{
         checkpoint::RoomStore,
         workspace::{CATALOG_ROOM, Catalog},
     };
+    use spiti::workspace_peer::FolderWorkspace;
 
     let directory = tempdir()?;
     let markdown = directory.path().join("notes");
@@ -129,11 +129,11 @@ fn kind2_handoff_is_on_disk_and_survives_reopen() -> Result<()> {
 
 #[test]
 fn external_delete_and_recreation_never_reuse_the_old_note() -> Result<()> {
-    use spiti::workspace_peer::FolderWorkspace;
     use notes_peer::{
         checkpoint::RoomStore,
         workspace::{CATALOG_ROOM, Catalog},
     };
+    use spiti::workspace_peer::FolderWorkspace;
 
     let directory = tempdir()?;
     let state = directory.path().join("checkpoint.sqlite");
@@ -173,11 +173,11 @@ fn external_delete_and_recreation_never_reuse_the_old_note() -> Result<()> {
 
 #[test]
 fn recovers_an_external_save_displaced_by_projection() -> Result<()> {
-    use spiti::workspace_peer::FolderWorkspace;
     use notes_peer::{
         checkpoint::{CheckpointStore, RoomStore},
         workspace::{CATALOG_ROOM, Catalog},
     };
+    use spiti::workspace_peer::FolderWorkspace;
 
     let directory = tempdir()?;
     let markdown = directory.path().join("notes");
@@ -231,8 +231,8 @@ fn recovers_an_external_save_displaced_by_projection() -> Result<()> {
 
 #[test]
 fn projects_the_shared_people_file_and_merges_external_changes() -> Result<()> {
-    use spiti::workspace_peer::FolderWorkspace;
     use notes_peer::group::PeopleFile;
+    use spiti::workspace_peer::FolderWorkspace;
 
     let fixture = tempdir()?;
     let folder_path = fixture.path().join("notes");
@@ -265,8 +265,8 @@ fn projects_the_shared_people_file_and_merges_external_changes() -> Result<()> {
 
 #[test]
 fn tombstoned_notes_are_removed_from_disk_when_unmodified() -> Result<()> {
-    use spiti::workspace_peer::FolderWorkspace;
     use notes_peer::PeerNoteWrite;
+    use spiti::workspace_peer::FolderWorkspace;
 
     let fixture = tempdir()?;
     let folder_path = fixture.path().join("notes");

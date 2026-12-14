@@ -89,8 +89,20 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
     );
 
     // Verify canonical directories and lowercased slug symlinks.
-    assert!(state.join("groups").join(&id_a).join("workspace.sqlite").exists());
-    assert!(state.join("groups").join(&id_b).join("workspace.sqlite").exists());
+    assert!(
+        state
+            .join("groups")
+            .join(&id_a)
+            .join("workspace.sqlite")
+            .exists()
+    );
+    assert!(
+        state
+            .join("groups")
+            .join(&id_b)
+            .join("workspace.sqlite")
+            .exists()
+    );
     assert_eq!(
         fs::read_link(state.join("groups").join("household")).unwrap(),
         Path::new(&id_a)

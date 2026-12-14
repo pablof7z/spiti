@@ -251,7 +251,10 @@ impl DevicePairingHost {
     /// Returns the paired device's human-readable name.
     pub async fn wait_for_pairing(&self) -> Result<String, WorkspaceError> {
         let endpoint = {
-            let mut guard = self.endpoint.lock().map_err(|_| WorkspaceError::Unavailable)?;
+            let mut guard = self
+                .endpoint
+                .lock()
+                .map_err(|_| WorkspaceError::Unavailable)?;
             guard.take().ok_or(WorkspaceError::Unavailable)?
         };
         let mut cancel_rx = self.cancel_tx.subscribe();
@@ -480,8 +483,11 @@ pub async fn pair_with_device(
         .map_err(|_| WorkspaceError::Unavailable)?;
 
     let result: Result<PairingTransferResult> = async {
-        let conn = timeout(PAIRING_IO_TIMEOUT, endpoint.connect(invite.addr(), PAIRING_ALPN))
-            .await??;
+        let conn = timeout(
+            PAIRING_IO_TIMEOUT,
+            endpoint.connect(invite.addr(), PAIRING_ALPN),
+        )
+        .await??;
         let (send, recv) = timeout(PAIRING_IO_TIMEOUT, conn.open_bi()).await??;
         let codec = LengthDelimitedCodec::builder()
             .max_frame_length(MAX_PAIRING_FRAME)
