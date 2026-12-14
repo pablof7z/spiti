@@ -14,7 +14,7 @@ struct CalendarView: View {
     let nonMatchingItemIDs: Set<String>
     let initialCalendarLayout: CalendarViewLayout?
     let embeddedInSavedView: Bool
-    let editableTitle: Binding<String>?
+    let editableTitle: SavedViewInlineTitle?
     let onOpenSearch: (() -> Void)?
     let onEditView: (() -> Void)?
     let newEventTrigger: Int
@@ -57,7 +57,7 @@ struct CalendarView: View {
         nonMatchingItemIDs: Set<String> = [],
         initialCalendarLayout: CalendarViewLayout? = nil,
         embeddedInSavedView: Bool = false,
-        editableTitle: Binding<String>? = nil,
+        editableTitle: SavedViewInlineTitle? = nil,
         onOpenSearch: (() -> Void)? = nil,
         onEditView: (() -> Void)? = nil,
         newEventTrigger: Int = 0,
@@ -153,7 +153,7 @@ struct CalendarView: View {
 
         let baseContent = VStack(spacing: 0) {
             if let editableTitle {
-                SavedViewInlineTitleField(title: editableTitle)
+                editableTitle
                     .padding(.horizontal, 20)
                     .padding(.top, 4)
                     .padding(.bottom, 6)

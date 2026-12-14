@@ -113,44 +113,16 @@ struct SegmentedNoteEditor: View {
                         // Document Title (+ inline page icon button)
                         if showsDocumentTitle {
                             HStack(alignment: .center, spacing: 10) {
-                                if let pageIconImage {
-                                    Button {
-                                        if interactionMode.allowsMetadataEditing { onTapIcon() }
-                                    } label: {
-                                        Image(uiImage: pageIconImage)
-                                            .resizable()
-                                            .scaledToFit()
-                                            .frame(width: 34, height: 34)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(!interactionMode.allowsMetadataEditing)
-                                    .accessibilityLabel("Change page icon")
-                                } else if let pageIcon, !pageIcon.isEmpty, !WorkspacePath.isSupportedImagePath(pageIcon) {
-                                    Button {
-                                        if interactionMode.allowsMetadataEditing { onTapIcon() }
-                                    } label: {
-                                        Text(pageIcon)
-                                            .font(.system(size: 30))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(!interactionMode.allowsMetadataEditing)
-                                    .accessibilityLabel("Change page icon")
-                                } else if showsProperties && interactionMode.allowsMetadataEditing {
-                                    Button {
-                                        onTapIcon()
-                                    } label: {
-                                        Image(systemName: "face.smiling")
-                                            .font(.system(size: 20))
-                                            .foregroundStyle(.tertiary)
-                                            .frame(width: 34, height: 34)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                    .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                                                    .foregroundStyle(.tertiary)
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("Add page icon")
+                                let iconText = pageIcon.flatMap {
+                                    $0.isEmpty || WorkspacePath.isSupportedImagePath($0) ? nil : $0
+                                }
+                                if pageIconImage != nil || iconText != nil || (showsProperties && interactionMode.allowsMetadataEditing) {
+                                    PageIconButton(
+                                        text: iconText,
+                                        image: pageIconImage,
+                                        allowsEditing: interactionMode.allowsMetadataEditing,
+                                        action: onTapIcon
+                                    )
                                 }
 
                                 TextField("Title", text: Binding(

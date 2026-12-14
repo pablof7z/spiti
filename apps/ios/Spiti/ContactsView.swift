@@ -13,7 +13,7 @@ struct ContactsTabView: View {
     let overrideContacts: [WorkspaceEntrySummary]?
     let nonMatchingPaths: Set<String>
     let embeddedInSavedView: Bool
-    let editableTitle: Binding<String>?
+    let editableTitle: SavedViewInlineTitle?
     let onSelectContact: ((String) -> Void)?
     let onOpenSearch: (() -> Void)?
     let onEditView: (() -> Void)?
@@ -38,7 +38,7 @@ struct ContactsTabView: View {
         overrideContacts: [WorkspaceEntrySummary]? = nil,
         nonMatchingPaths: Set<String> = [],
         embeddedInSavedView: Bool = false,
-        editableTitle: Binding<String>? = nil,
+        editableTitle: SavedViewInlineTitle? = nil,
         onSelectContact: ((String) -> Void)? = nil,
         onOpenSearch: (() -> Void)? = nil,
         onEditView: (() -> Void)? = nil
@@ -101,30 +101,12 @@ struct ContactsTabView: View {
         let newContactDirectory = activeScope.isHome ? "contacts" : activeScope.companionDirectory
 
         let baseContent = Group {
-                if scopedContacts.isEmpty {
-                    ContentUnavailableView {
-                        Label("No Contacts", systemImage: "person.crop.circle")
-                    } description: {
-                        Text("Keep household contractors, doctors, teachers, and family in Markdown files with frontmatter type: contact.")
-                    } actions: {
-                        Button("Add Contact") {
-                            showingNewContact = true
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("empty-add-contact")
-
-                        Button {
-                            showingContactPicker = true
-                        } label: {
-                            Label("Import from Contacts", systemImage: "person.crop.circle.badge.plus")
-                        }
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("empty-import-contact")
-                    }
+                if scopedContacts.isEmpty && editableTitle == nil {
+                    emptyContacts
                 } else {
                     List {
                         if let editableTitle {
-                            SavedViewInlineTitleField(title: editableTitle)
+                            editableTitle
                                 .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
                                 .listRowSeparator(.hidden)
                         }
@@ -161,7 +143,11 @@ struct ContactsTabView: View {
                             }
                         }
 
-                        if contacts.isEmpty {
+                        if scopedContacts.isEmpty {
+                            emptyContacts
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                        } else if contacts.isEmpty {
                             let tagPrefix = sortedSelectedTags.map { "#\($0)" }.joined(separator: " ")
                             let searchSummary = [tagPrefix, searchQuery]
                                 .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -357,6 +343,28 @@ struct ContactsTabView: View {
             }
         } else {
             content
+        }
+    }
+
+    private var emptyContacts: some View {
+        ContentUnavailableView {
+            Label("No Contacts", systemImage: "person.crop.circle")
+        } description: {
+            Text("Keep household contractors, doctors, teachers, and family in Markdown files with frontmatter type: contact.")
+        } actions: {
+            Button("Add Contact") {
+                showingNewContact = true
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("empty-add-contact")
+
+            Button {
+                showingContactPicker = true
+            } label: {
+                Label("Import from Contacts", systemImage: "person.crop.circle.badge.plus")
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("empty-import-contact")
         }
     }
 
