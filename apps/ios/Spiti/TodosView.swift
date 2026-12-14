@@ -41,7 +41,6 @@ struct TodosView: View {
 
     @State private var failedSaves: [String: FailedSave] = [:]
     @State private var staleAction = false
-    @State private var editMode: EditMode = .inactive
     @State private var undoDismissTask: Task<Void, Never>?
     @State private var sessionCompletedIDs: Set<String> = []
     @State private var showingHiddenCompleted = false
@@ -570,63 +569,37 @@ struct TodosView: View {
         }
     }
 
-    @ViewBuilder
     private func quickAddRow(for section: WorkspaceTodoOutline.Section) -> some View {
         let pagePath = section.page.pagePath
-        if quickAddPagePath == pagePath {
-            HStack(alignment: .center, spacing: 6) {
-                Image(systemName: "circle")
-                    .font(.title3)
-                    .foregroundStyle(Color(.tertiaryLabel))
-                    .frame(minWidth: 44, minHeight: 44)
-                    .accessibilityHidden(true)
+        return HStack(alignment: .center, spacing: 6) {
+            Image(systemName: "circle")
+                .font(.title3)
+                .foregroundStyle(Color(.tertiaryLabel))
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityHidden(true)
 
-                TextField("", text: $quickAddText)
-                    .font(.body)
-                    .focused($quickAddFocusedPath, equals: pagePath)
-                    .submitLabel(.done)
-                    .onSubmit {
-                        let trimmed = quickAddText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if trimmed.isEmpty {
-                            quickAddPagePath = nil
-                            quickAddText = ""
-                            quickAddFocusedPath = nil
-                        } else if store.appendChecklistItem(toPage: pagePath, text: trimmed) {
-                            quickAddText = ""
-                            quickAddFocusedPath = pagePath
-                        }
+            TextField("", text: $quickAddText)
+                .font(.body)
+                .focused($quickAddFocusedPath, equals: pagePath)
+                .submitLabel(.done)
+                .onSubmit {
+                    let trimmed = quickAddText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        quickAddPagePath = nil
+                        quickAddText = ""
+                        quickAddFocusedPath = nil
+                    } else if store.appendChecklistItem(toPage: pagePath, text: trimmed) {
+                        quickAddText = ""
+                        quickAddFocusedPath = pagePath
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .accessibilityLabel("New todo for \(section.page.title)")
-                    .accessibilityIdentifier("todos-quick-add-field-\(pagePath)")
-            }
-            .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 10))
-            .deleteDisabled(true)
-            .moveDisabled(true)
-        } else {
-            Button {
-                quickAddText = ""
-                quickAddPagePath = pagePath
-                quickAddFocusedPath = pagePath
-            } label: {
-                HStack(spacing: 0) {
-                    Image(systemName: "plus")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(Color.spitiAccent)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                    Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 10))
-            .deleteDisabled(true)
-            .moveDisabled(true)
-            .accessibilityLabel("Add todo")
-            .accessibilityIdentifier("todos-quick-add-\(pagePath)")
+                .accessibilityLabel("New todo for \(section.page.title)")
+                .accessibilityIdentifier("todos-quick-add-field-\(pagePath)")
         }
+        .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 10))
+        .deleteDisabled(true)
+        .moveDisabled(true)
     }
 
     private func hiddenCompletedRow(_ row: WorkspaceTodoOutline.Row) -> some View {

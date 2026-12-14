@@ -744,6 +744,76 @@ final class MarkdownReadParserTests: XCTestCase {
         )
     }
 
+    func testLinkListItemEqualityComparesIconImageByValueAndKey() {
+        func makeSolidImage(_ color: UIColor) -> UIImage {
+            UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { ctx in
+                color.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+            }
+        }
+
+        let red1 = makeSolidImage(.red)
+        let red2 = makeSolidImage(.red)
+        let blue = makeSolidImage(.blue)
+        XCTAssertFalse(red1 === red2)
+
+        let itemA = MarkdownReadView.LinkListItem(
+            id: 0, target: "a.md", title: "A", subtitle: nil,
+            emojiIcon: nil, iconImage: red1, isExternal: false
+        )
+        let itemB = MarkdownReadView.LinkListItem(
+            id: 0, target: "a.md", title: "A", subtitle: nil,
+            emojiIcon: nil, iconImage: red2, isExternal: false
+        )
+        let itemC = MarkdownReadView.LinkListItem(
+            id: 0, target: "a.md", title: "A", subtitle: nil,
+            emojiIcon: nil, iconImage: blue, isExternal: false
+        )
+        XCTAssertEqual(itemA, itemB)
+        XCTAssertNotEqual(itemA, itemC)
+
+        let keyedA = MarkdownReadView.LinkListItem(
+            id: 0, target: "a.md", title: "A", subtitle: nil,
+            emojiIcon: nil, iconImage: red1, isExternal: false, iconImageKey: "assets/icon.png"
+        )
+        let keyedB = MarkdownReadView.LinkListItem(
+            id: 0, target: "a.md", title: "A", subtitle: nil,
+            emojiIcon: nil, iconImage: red2, isExternal: false, iconImageKey: "assets/icon.png"
+        )
+        let keyedOther = MarkdownReadView.LinkListItem(
+            id: 0, target: "a.md", title: "A", subtitle: nil,
+            emojiIcon: nil, iconImage: red2, isExternal: false, iconImageKey: "assets/other.png"
+        )
+        XCTAssertEqual(keyedA, keyedB)
+        XCTAssertNotEqual(keyedA, keyedOther)
+    }
+
+    func testPrepareHandlesWikilinksAndSpacedLinksOutsideAndInsideCode() {
+        let md = "See [[notes/home|Home]] and `[[literal]] [raw](a b.md)` then [This week](this week.md)."
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        guard case .paragraph(_, let inlines) = blocks.first else {
+            return XCTFail("Expected single paragraph, got \(blocks)")
+        }
+
+        let links = inlines.compactMap { inline -> (target: String, label: String)? in
+            if case .link(let target, let label, _, _, _) = inline {
+                return (target, label)
+            }
+            return nil
+        }
+        XCTAssertEqual(links.count, 2)
+        XCTAssertEqual(links.first?.target, "notes/home")
+        XCTAssertEqual(links.first?.label, "Home")
+        XCTAssertEqual(links.last?.target, "this week.md")
+        XCTAssertEqual(links.last?.label, "This week")
+
+        let codeSpans = inlines.compactMap { inline -> String? in
+            if case .code(let text) = inline { return text }
+            return nil
+        }
+        XCTAssertEqual(codeSpans, ["[[literal]] [raw](a b.md)"])
+    }
+
     private func measureReadViewHeight(markdown: String) -> CGFloat {
         let view = MarkdownReadView(
             markdown: markdown,

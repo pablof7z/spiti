@@ -159,6 +159,21 @@ private struct ParserInput {
         }
     }
 
+    var hasReplacements: Bool { !replacements.isEmpty }
+
+    func forward(_ range: NSRange) -> NSRange {
+        guard !replacements.isEmpty else { return range }
+        var delta = 0
+        for edit in replacements {
+            if NSMaxRange(edit.range) <= range.location {
+                delta += edit.text.utf16.count - edit.range.length
+            } else {
+                break
+            }
+        }
+        return NSRange(location: range.location + delta, length: range.length)
+    }
+
     func restore(_ range: NSRange) -> NSRange? {
         func offset(_ parsedOffset: Int) -> Int? {
             var delta = 0
@@ -184,13 +199,23 @@ fileprivate struct PreparedMarkdown {
     private let wikiInput: ParserInput
     private let normalizedInput: ParserInput
 
-    fileprivate init(wikiInput: ParserInput, normalizedInput: ParserInput, linksByToken: [String: MaskedWikilink]) {
+    fileprivate init(
+        wikiInput: ParserInput,
+        normalizedInput: ParserInput,
+        linksByToken: [String: MaskedWikilink],
+        reusedParse: (document: Document, mapper: UTF8ToUTF16SourceMapper)? = nil
+    ) {
         self.wikiInput = wikiInput
         self.normalizedInput = normalizedInput
         self.linksByToken = linksByToken
         self.parsedSource = normalizedInput.text
-        self.mapper = UTF8ToUTF16SourceMapper(source: normalizedInput.text)
-        self.document = Document(parsing: normalizedInput.text, options: [.disableSmartOpts])
+        if let reusedParse, !wikiInput.hasReplacements, !normalizedInput.hasReplacements {
+            self.mapper = reusedParse.mapper
+            self.document = reusedParse.document
+        } else {
+            self.mapper = UTF8ToUTF16SourceMapper(source: normalizedInput.text)
+            self.document = Document(parsing: normalizedInput.text, options: [.disableSmartOpts])
+        }
     }
 
     func originalRange(_ range: NSRange) -> NSRange? {
@@ -619,28 +644,70 @@ enum MarkdownProseParser {
     // MARK: - Wikilink Masking Outside Code Spans & Fences
 
     fileprivate static func prepare(_ source: String) -> PreparedMarkdown {
-        let (wikiInput, wikilinks) = maskWikilinksOutsideCode(in: source)
+        let sourceNS = source as NSString
+        let sourceRange = NSRange(location: 0, length: sourceNS.length)
+        let wikiMatches: [NSTextCheckingResult] = source.contains("[[")
+            ? wikiRegex.matches(in: source, range: sourceRange)
+            : []
+
+        var cachedCodeScan: (ranges: [NSRange], document: Document, mapper: UTF8ToUTF16SourceMapper)?
+        func literalCodeRangesInSource() -> [NSRange] {
+            if let cachedCodeScan { return cachedCodeScan.ranges }
+            let scan = scanLiteralCodeRanges(in: source)
+            cachedCodeScan = scan
+            return scan.ranges
+        }
+
+        let (wikiInput, wikilinks): (ParserInput, [String: MaskedWikilink])
+        if wikiMatches.isEmpty {
+            wikiInput = ParserInput(source)
+            wikilinks = [:]
+        } else {
+            (wikiInput, wikilinks) = maskWikilinksOutsideCode(
+                in: source,
+                matches: wikiMatches,
+                codeRanges: literalCodeRangesInSource()
+            )
+        }
+
+        let normalizedInput: ParserInput
+        let wikiText = wikiInput.text
+        if wikiText.contains("](") {
+            let wikiNS = wikiText as NSString
+            let spacedMatches = spacedMarkdownLinkRegex.matches(
+                in: wikiText,
+                range: NSRange(location: 0, length: wikiNS.length)
+            )
+            if spacedMatches.isEmpty {
+                normalizedInput = ParserInput(wikiText)
+            } else {
+                let codeRangesInWikiText = literalCodeRangesInSource().map(wikiInput.forward)
+                normalizedInput = normalizeSpacedLinkDestinationsOutsideCode(
+                    in: wikiText,
+                    matches: spacedMatches,
+                    codeRanges: codeRangesInWikiText
+                )
+            }
+        } else {
+            normalizedInput = ParserInput(wikiText)
+        }
+
         return PreparedMarkdown(
             wikiInput: wikiInput,
-            normalizedInput: normalizeSpacedLinkDestinationsOutsideCode(in: wikiInput.text),
-            linksByToken: wikilinks
+            normalizedInput: normalizedInput,
+            linksByToken: wikilinks,
+            reusedParse: cachedCodeScan.map { ($0.document, $0.mapper) }
         )
     }
 
     private static let wikiRegex = try! NSRegularExpression(pattern: #"\[\[([^\]|\r\n]+)(?:\|([^\]\r\n]+))?\]\]"#)
 
-    private static func maskWikilinksOutsideCode(in source: String) -> (ParserInput, [String: MaskedWikilink]) {
-        guard source.contains("[[") else {
-            return (ParserInput(source), [:])
-        }
-
+    private static func maskWikilinksOutsideCode(
+        in source: String,
+        matches: [NSTextCheckingResult],
+        codeRanges: [NSRange]
+    ) -> (ParserInput, [String: MaskedWikilink]) {
         let ns = source as NSString
-        let matches = wikiRegex.matches(in: source, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else {
-            return (ParserInput(source), [:])
-        }
-
-        let codeRanges = collectLiteralCodeRanges(in: source)
         var linksByToken: [String: MaskedWikilink] = [:]
         var replacements: [ParserInput.Replacement] = []
         var counter = 0
@@ -681,13 +748,12 @@ enum MarkdownProseParser {
 
     /// Wraps relative Markdown link destinations containing unencoded spaces (e.g. `[This week](this week.md)`)
     /// in CommonMark angle brackets (`<this week.md>`) outside code blocks/spans so `cmark-gfm` parses them as links.
-    private static func normalizeSpacedLinkDestinationsOutsideCode(in source: String) -> ParserInput {
-        guard source.contains("](") else { return ParserInput(source) }
+    private static func normalizeSpacedLinkDestinationsOutsideCode(
+        in source: String,
+        matches: [NSTextCheckingResult],
+        codeRanges: [NSRange]
+    ) -> ParserInput {
         let ns = source as NSString
-        let matches = spacedMarkdownLinkRegex.matches(in: source, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else { return ParserInput(source) }
-
-        let codeRanges = collectLiteralCodeRanges(in: source)
         var replacements: [ParserInput.Replacement] = []
         for match in matches {
             if isEscaped(at: match.range.location, in: ns)
@@ -715,7 +781,9 @@ enum MarkdownProseParser {
         return (location - offset).isMultiple(of: 2) == false
     }
 
-    private static func collectLiteralCodeRanges(in source: String) -> [NSRange] {
+    private static func scanLiteralCodeRanges(
+        in source: String
+    ) -> (ranges: [NSRange], document: Document, mapper: UTF8ToUTF16SourceMapper) {
         struct Walker: MarkupWalker {
             let mapper: UTF8ToUTF16SourceMapper
             var ranges: [NSRange] = []
@@ -736,9 +804,11 @@ enum MarkdownProseParser {
                 if let range = html.range { ranges.append(mapper.nsRange(for: range)) }
             }
         }
-        var walker = Walker(mapper: UTF8ToUTF16SourceMapper(source: source))
-        walker.visit(Document(parsing: source, options: [.disableSmartOpts]))
-        return walker.ranges
+        let mapper = UTF8ToUTF16SourceMapper(source: source)
+        let document = Document(parsing: source, options: [.disableSmartOpts])
+        var walker = Walker(mapper: mapper)
+        walker.visit(document)
+        return (walker.ranges, document, mapper)
     }
 
     fileprivate static func restoreWikilinksPlain(in text: String, linksByToken: [String: MaskedWikilink]) -> String {

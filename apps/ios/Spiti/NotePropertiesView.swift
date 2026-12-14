@@ -160,22 +160,13 @@ private enum PropertyPanelMetrics {
     static let fieldHeight: CGFloat = 26
     static let iconButtonSize: CGFloat = 24
     static let rowSpacing: CGFloat = 2
-    static let dropdownRowHeight: CGFloat = 28
     #else
     static let isMac = false
     static let rowMinHeight: CGFloat = 38
     static let fieldHeight: CGFloat = 36
     static let iconButtonSize: CGFloat = 44
     static let rowSpacing: CGFloat = 2
-    static let dropdownRowHeight: CGFloat = 40
     #endif
-}
-
-struct PropertyDropdownPresentation {
-    let suggestions: [String]
-    let highlightedIndex: Int
-    let anchorRectInPanel: CGRect
-    let onSelect: (String) -> Void
 }
 
 private enum PropertyValueKind: Equatable {
@@ -220,29 +211,12 @@ private enum PropertyValueKind: Equatable {
     }
 }
 
-private struct InlinePropertiesHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        let next = nextValue()
-        if next > 0 { value = next }
-    }
-}
-
-private struct KeyFieldRectKey: PreferenceKey {
-    static var defaultValue: CGRect = .zero
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
-        let next = nextValue()
-        if !next.isEmpty { value = next }
-    }
-}
-
 struct InlinePropertiesSummaryBar: View {
     let source: String
     let roster: HouseholdRoster?
     var autoHiddenKeys: [String] = WorkspaceStore.defaultAutoHidePropertyKeys
     let isReadOnly: Bool
     let onTap: () -> Void
-    var onHeightChange: ((CGFloat) -> Void)? = nil
 
     var body: some View {
         let document = NoteDocument(source)
@@ -271,16 +245,6 @@ struct InlinePropertiesSummaryBar: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(key: InlinePropertiesHeightKey.self, value: proxy.size.height)
-            }
-        )
-        .onPreferenceChange(InlinePropertiesHeightKey.self) { height in
-            if height > 0 {
-                onHeightChange?(height)
-            }
-        }
     }
 
     private func summaryLabel(_ text: String) -> some View {
@@ -295,68 +259,6 @@ struct InlinePropertiesSummaryBar: View {
     }
 }
 
-struct PropertySuggestionsDropdownView: View {
-    let suggestions: [String]
-    let highlightedIndex: Int
-    let onSelect: (String) -> Void
-
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var hoveredSuggestion: String?
-
-    var body: some View {
-        let rowHeight: CGFloat = typeSize.isAccessibilitySize ? 48 : PropertyPanelMetrics.dropdownRowHeight
-        let maxVisibleRows: CGFloat = PropertyPanelMetrics.isMac ? 8 : 5
-        let listHeight = min(CGFloat(suggestions.count) * rowHeight, maxVisibleRows * rowHeight)
-
-        ScrollView {
-            VStack(alignment: .leading, spacing: 1) {
-                ForEach(Array(suggestions.enumerated()), id: \.element) { index, suggestion in
-                    let isHighlighted = hoveredSuggestion == suggestion
-                        || (hoveredSuggestion == nil && index == highlightedIndex)
-                    Button {
-                        onSelect(suggestion)
-                    } label: {
-                        Text(suggestion)
-                            .font(PropertyPanelMetrics.isMac ? .subheadline : .subheadline)
-                            .foregroundStyle(Color(.label))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
-                            .padding(.horizontal, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(isHighlighted ? Color(.tertiarySystemFill) : Color.clear)
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { hovering in
-                        if hovering {
-                            hoveredSuggestion = suggestion
-                        } else if hoveredSuggestion == suggestion {
-                            hoveredSuggestion = nil
-                        }
-                    }
-                    .accessibilityIdentifier("property-suggestion-\(suggestion.lowercased().replacingOccurrences(of: " ", with: "-"))")
-                }
-            }
-            .padding(4)
-        }
-        .frame(height: listHeight + 8)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(.secondarySystemBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color(.separator).opacity(0.6), lineWidth: 0.75)
-        )
-        .shadow(color: Color.black.opacity(0.22), radius: 10, x: 0, y: 4)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("property-suggestions-dropdown")
-    }
-}
-
 struct InlinePropertiesPanel: View {
     let source: String
     let roster: HouseholdRoster?
@@ -365,8 +267,6 @@ struct InlinePropertiesPanel: View {
     var workspacePropertyKeys: [String] = []
     let onChange: (NotePropertiesView.Change) throws -> Void
     let onHide: () -> Void
-    var onHeightChange: ((CGFloat) -> Void)? = nil
-    var onDropdownChange: ((PropertyDropdownPresentation?) -> Void)? = nil
 
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -380,8 +280,6 @@ struct InlinePropertiesPanel: View {
     @State private var draftRangeHasTime = false
     @State private var issue: String?
     @State private var focusedDraftField: DraftFocus?
-    @State private var highlightedSuggestionIndex = 0
-    @State private var keyFieldRect: CGRect = .zero
 
     private enum DraftFocus: Hashable {
         case key
@@ -416,7 +314,6 @@ struct InlinePropertiesPanel: View {
         let document = NoteDocument(source)
         let rows = orderedRows(for: document)
         let matchingSuggestions = filteredSuggestions(for: document)
-        let showsDropdown = !isReadOnly && focusedDraftField == .key && !matchingSuggestions.isEmpty
 
         VStack(alignment: .leading, spacing: PropertyPanelMetrics.rowSpacing) {
             if !document.canEditProperties {
@@ -441,62 +338,7 @@ struct InlinePropertiesPanel: View {
                 }
             }
         }
-        .coordinateSpace(name: "inline-properties-panel")
         .fixedSize(horizontal: false, vertical: true)
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(key: InlinePropertiesHeightKey.self, value: proxy.size.height)
-            }
-        )
-        .onPreferenceChange(InlinePropertiesHeightKey.self) { height in
-            if height > 0 {
-                onHeightChange?(height)
-            }
-        }
-        .onPreferenceChange(KeyFieldRectKey.self) { rect in
-            if rect != keyFieldRect {
-                keyFieldRect = rect
-                publishDropdownState(
-                    showsDropdown: showsDropdown,
-                    suggestions: matchingSuggestions,
-                    rect: rect
-                )
-            }
-        }
-        .onChange(of: showsDropdown) { _, isVisible in
-            publishDropdownState(
-                showsDropdown: isVisible,
-                suggestions: matchingSuggestions,
-                rect: keyFieldRect
-            )
-        }
-        .onChange(of: draftKey) { _, _ in
-            highlightedSuggestionIndex = 0
-            publishDropdownState(
-                showsDropdown: !isReadOnly && focusedDraftField == .key && !filteredSuggestions(for: NoteDocument(source)).isEmpty,
-                suggestions: filteredSuggestions(for: NoteDocument(source)),
-                rect: keyFieldRect
-            )
-        }
-        .onChange(of: highlightedSuggestionIndex) { _, _ in
-            publishDropdownState(
-                showsDropdown: showsDropdown,
-                suggestions: matchingSuggestions,
-                rect: keyFieldRect
-            )
-        }
-        .onChange(of: source) { _, newSource in
-            let nextSuggestions = filteredSuggestions(for: NoteDocument(newSource))
-            let nextVisible = !isReadOnly && focusedDraftField == .key && !nextSuggestions.isEmpty
-            publishDropdownState(
-                showsDropdown: nextVisible,
-                suggestions: nextSuggestions,
-                rect: keyFieldRect
-            )
-        }
-        .onDisappear {
-            onDropdownChange?(nil)
-        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("inline-properties-panel")
         .alert("Couldn’t change property", isPresented: Binding(
@@ -507,28 +349,6 @@ struct InlinePropertiesPanel: View {
         } message: {
             Text(issue ?? "")
         }
-    }
-
-    private func publishDropdownState(
-        showsDropdown: Bool,
-        suggestions: [String],
-        rect: CGRect
-    ) {
-        guard showsDropdown, !suggestions.isEmpty, !rect.isEmpty else {
-            onDropdownChange?(nil)
-            return
-        }
-        let clampedIndex = max(0, min(highlightedSuggestionIndex, suggestions.count - 1))
-        onDropdownChange?(
-            PropertyDropdownPresentation(
-                suggestions: suggestions,
-                highlightedIndex: clampedIndex,
-                anchorRectInPanel: rect,
-                onSelect: { suggestion in
-                    selectSuggestion(suggestion)
-                }
-            )
-        )
     }
 
     private func orderedRows(for document: NoteDocument) -> [DisplayRow] {
@@ -985,7 +805,6 @@ struct InlinePropertiesPanel: View {
         let kind = PropertyValueKind.classify(key: draftKey, value: draftValue)
         let trimmedKey = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasDraft = !trimmedKey.isEmpty || !draftValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let showsSuggestions = focusedDraftField == .key && !matchingSuggestions.isEmpty
 
         let keyControl = HStack(spacing: 4) {
             InlinePropertyTextField(
@@ -1270,7 +1089,6 @@ struct InlinePropertiesPanel: View {
         draftRangeStart = Calendar.current.startOfDay(for: Date())
         draftRangeEnd = draftRangeStart
         draftRangeHasTime = false
-        highlightedSuggestionIndex = 0
         focusedDraftField = refocusKey ? .key : nil
     }
 

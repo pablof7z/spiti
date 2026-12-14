@@ -42,7 +42,6 @@ struct SegmentedChecklistSection: View {
     let onReorder: (UUID, UUID) -> Void
     let onDelete: (UUID) -> Void
     let onOpenItemPage: (UUID) -> Void
-    let onAddNew: () -> Void
 
     var body: some View {
         VStack(spacing: 4) {
@@ -823,7 +822,8 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
         return CGSize(width: width, height: height)
     }
 
-    private func applyStyle(to tf: UITextField) {
+    fileprivate func applyStyle(to tf: UITextField, text overrideText: String? = nil) {
+        let value = overrideText ?? text
         let font = AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize)
         var attrs: [NSAttributedString.Key: Any] = [
             .font: font,
@@ -834,9 +834,9 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
             attrs[.strikethroughColor] = UIColor.secondaryLabel
         }
         let sel = tf.selectedTextRange
-        let styled = NSMutableAttributedString(string: text, attributes: attrs)
+        let styled = NSMutableAttributedString(string: value, attributes: attrs)
         if !isChecked {
-            for span in WorkspaceHashtags.spans(in: text) {
+            for span in WorkspaceHashtags.spans(in: value) {
                 styled.addAttribute(.foregroundColor, value: HashtagColor.foreground(for: span.tag), range: span.range)
             }
         }
@@ -928,26 +928,7 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
             let current = textField.text ?? ""
             parent.text = current
             guard textField.markedTextRange == nil else { return }
-            let sel = textField.selectedTextRange
-            let font = AppearanceTypography.uiFont(for: parent.appearance.bodyFont, textStyle: .body, fontSize: parent.appearance.fontSize)
-            var attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: parent.isChecked ? UIColor.secondaryLabel : UIColor.label
-            ]
-            if parent.isChecked {
-                attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-                attrs[.strikethroughColor] = UIColor.secondaryLabel
-            }
-            let styled = NSMutableAttributedString(string: current, attributes: attrs)
-            if !parent.isChecked {
-                for span in WorkspaceHashtags.spans(in: current) {
-                    styled.addAttribute(.foregroundColor, value: HashtagColor.foreground(for: span.tag), range: span.range)
-                }
-            }
-            textField.attributedText = styled
-            if let sel {
-                textField.selectedTextRange = sel
-            }
+            parent.applyStyle(to: textField, text: current)
         }
 
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {

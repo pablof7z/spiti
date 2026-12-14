@@ -340,8 +340,7 @@ struct SegmentedNoteEditor: View {
                                     onIndent: { session.indentItem(blockIndex: blockIndex, itemID: $0, delta: $1) },
                                     onReorder: { session.reorderItem(blockIndex: blockIndex, draggedID: $0, targetID: $1) },
                                     onDelete: { session.deleteItem(blockIndex: blockIndex, itemID: $0) },
-                                    onOpenItemPage: { session.openOrCreateItemPage(blockIndex: blockIndex, itemID: $0) },
-                                    onAddNew: { session.appendNewItem(blockIndex: blockIndex) }
+                                    onOpenItemPage: { session.openOrCreateItemPage(blockIndex: blockIndex, itemID: $0) }
                                 )
                                 .id(blockID)
 

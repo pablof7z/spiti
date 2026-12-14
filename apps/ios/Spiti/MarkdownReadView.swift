@@ -18,13 +18,35 @@ struct MarkdownReadView: View {
     var onRemoveBullet: ((Range<Int>) -> Void)? = nil
     var onDoubleTap: (() -> Void)? = nil
 
+    private final class BlockCache {
+        var markdown: String?
+        var blocks: [MarkdownReadBlock] = []
+    }
+
+    private struct NestedBlockList: View {
+        let parent: MarkdownReadView
+        let blocks: [MarkdownReadBlock]
+        let spacing: CGFloat
+
+        var body: some View {
+            parent.renderBlockList(blocks, spacing: spacing)
+        }
+    }
+
     @State private var confirmsBulletRemoval: Range<Int>?
+    @State private var blockCache = BlockCache()
 
     private static let linkScheme = "spiti-md-link"
     private static let tagScheme = "spiti-md-tag"
 
     private var blocks: [MarkdownReadBlock] {
-        MarkdownProseParser.parseReadBlocks(markdown)
+        if blockCache.markdown == markdown {
+            return blockCache.blocks
+        }
+        let parsed = MarkdownProseParser.parseReadBlocks(markdown)
+        blockCache.markdown = markdown
+        blockCache.blocks = parsed
+        return parsed
     }
 
     private var liveParticipants: [(name: String, editing: Bool)] {
@@ -126,62 +148,53 @@ struct MarkdownReadView: View {
         return defaultSpacing
     }
 
-    private func renderBlock(_ block: MarkdownReadBlock) -> AnyView {
+    @ViewBuilder
+    private func renderBlock(_ block: MarkdownReadBlock) -> some View {
         switch block {
         case .heading(_, let level, let inlines):
             #if targetEnvironment(macCatalyst)
-            return AnyView(
-                MacSelectableLinkTextView(
-                    attributedText: buildNSAttributedString(inlines, baseFont: headingFont(for: level), baseColor: .label, lineSpacing: 0),
-                    onURL: handleMarkdownURL,
-                    onDoubleTap: onDoubleTap
-                )
-                .padding(.top, level <= 2 ? 6 : 3)
+            MacSelectableLinkTextView(
+                attributedText: buildNSAttributedString(inlines, baseFont: headingFont(for: level), baseColor: .label, lineSpacing: 0),
+                onURL: handleMarkdownURL,
+                onDoubleTap: onDoubleTap
             )
+            .padding(.top, level <= 2 ? 6 : 3)
             #else
-            return AnyView(
-                Text(buildAttributedString(inlines, baseFont: headingFont(for: level), baseColor: .label))
-                    .textSelection(.enabled)
-                    .padding(.top, level <= 2 ? 6 : 3)
-                    .fixedSize(horizontal: false, vertical: true)
-            )
+            Text(buildAttributedString(inlines, baseFont: headingFont(for: level), baseColor: .label))
+                .textSelection(.enabled)
+                .padding(.top, level <= 2 ? 6 : 3)
+                .fixedSize(horizontal: false, vertical: true)
             #endif
 
         case .paragraph(_, let inlines):
             #if targetEnvironment(macCatalyst)
-            return AnyView(
-                MacSelectableLinkTextView(
-                    attributedText: buildNSAttributedString(
-                        inlines,
-                        baseFont: AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize),
-                        baseColor: .label,
-                        lineSpacing: 4
-                    ),
-                    onURL: handleMarkdownURL,
-                    onDoubleTap: onDoubleTap
-                )
+            MacSelectableLinkTextView(
+                attributedText: buildNSAttributedString(
+                    inlines,
+                    baseFont: AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize),
+                    baseColor: .label,
+                    lineSpacing: 4
+                ),
+                onURL: handleMarkdownURL,
+                onDoubleTap: onDoubleTap
             )
             #else
-            return AnyView(
-                Text(buildAttributedString(inlines, baseFont: AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize), baseColor: .label))
-                    .textSelection(.enabled)
-                    .lineSpacing(4)
-                    .fixedSize(horizontal: false, vertical: true)
-            )
+            Text(buildAttributedString(inlines, baseFont: AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize), baseColor: .label))
+                .textSelection(.enabled)
+                .lineSpacing(4)
+                .fixedSize(horizontal: false, vertical: true)
             #endif
 
         case .blockquote(_, let children):
-            return AnyView(
-                HStack(alignment: .top, spacing: 10) {
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(Color(uiColor: .separator))
-                        .frame(width: 3)
-                    renderBlockList(children, spacing: 6)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.vertical, 2)
-            )
+            HStack(alignment: .top, spacing: 10) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(Color(uiColor: .separator))
+                    .frame(width: 3)
+                NestedBlockList(parent: self, blocks: children, spacing: 6)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, 2)
 
         case .unorderedList(_, let items):
             let runs = Self.partitionUnorderedList(
@@ -189,80 +202,66 @@ struct MarkdownReadView: View {
                 resolveLinkedEntry: resolveLinkedEntry,
                 resolveEntryIconImage: resolveEntryIconImage
             )
-            return AnyView(
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(runs.enumerated()), id: \.offset) { index, run in
-                        switch run {
-                        case .linkList(let linkItems):
-                            MarkdownLinkListContainer(
-                                items: linkItems,
-                                appearance: appearance,
-                                onOpenLink: onOpenLink,
-                                onRemove: onRemoveBullet == nil ? nil : { confirmsBulletRemoval = $0 }
-                            )
-                            .padding(.top, index > 0 ? 6 : 0)
-                        case .bullets(let bulletItems):
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(bulletItems) { item in
-                                    bulletRow(item)
-                                }
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(runs.enumerated()), id: \.offset) { index, run in
+                    switch run {
+                    case .linkList(let linkItems):
+                        MarkdownLinkListContainer(
+                            items: linkItems,
+                            appearance: appearance,
+                            onOpenLink: onOpenLink,
+                            onRemove: onRemoveBullet == nil ? nil : { confirmsBulletRemoval = $0 }
+                        )
+                        .padding(.top, index > 0 ? 6 : 0)
+                    case .bullets(let bulletItems):
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(bulletItems) { item in
+                                bulletRow(item)
                             }
-                            .padding(.top, index > 0 ? 6 : 0)
-                        case .blankLines(let count):
-                            Color.clear
-                                .frame(height: CGFloat(count) * blankLineHeight)
-                                .accessibilityHidden(true)
                         }
+                        .padding(.top, index > 0 ? 6 : 0)
+                    case .blankLines(let count):
+                        Color.clear
+                            .frame(height: CGFloat(count) * blankLineHeight)
+                            .accessibilityHidden(true)
                     }
                 }
-            )
+            }
 
         case .orderedList(_, let startIndex, let items):
-            return AnyView(
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("\(startIndex + idx).")
-                                .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                            renderBlockList(item.blocks, spacing: 4)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(.top, idx > 0 && item.extraLeadingBlankLines > 0 ? CGFloat(item.extraLeadingBlankLines) * blankLineHeight : 0)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("\(startIndex + idx).")
+                            .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        NestedBlockList(parent: self, blocks: item.blocks, spacing: 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .padding(.top, idx > 0 && item.extraLeadingBlankLines > 0 ? CGFloat(item.extraLeadingBlankLines) * blankLineHeight : 0)
                 }
-            )
+            }
 
         case .table(_, let alignments, let header, let rows):
-            return AnyView(
-                renderTable(alignments: alignments, header: header, rows: rows)
-            )
+            renderTable(alignments: alignments, header: header, rows: rows)
 
         case .codeBlock(_, let language, let code):
-            return AnyView(
-                MarkdownCodeBlockCard(language: language, code: code, fontSize: appearance.fontSize)
-            )
+            MarkdownCodeBlockCard(language: language, code: code, fontSize: appearance.fontSize)
 
         case .thematicBreak:
-            return AnyView(
-                Divider()
-                    .padding(.vertical, 6)
-            )
+            Divider()
+                .padding(.vertical, 6)
 
         case .rawHTML(_, let text):
-            return AnyView(
-                Text(text)
-                    .font(AppearanceTypography.monospacedSwiftUIFont(textStyle: .callout, fontSize: appearance.fontSize))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            )
+            Text(text)
+                .font(AppearanceTypography.monospacedSwiftUIFont(textStyle: .callout, fontSize: appearance.fontSize))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
 
         case .blankLines(_, let count):
-            return AnyView(
-                Color.clear
-                    .frame(height: CGFloat(count) * blankLineHeight)
-                    .accessibilityHidden(true)
-            )
+            Color.clear
+                .frame(height: CGFloat(count) * blankLineHeight)
+                .accessibilityHidden(true)
         }
     }
 
@@ -335,7 +334,7 @@ struct MarkdownReadView: View {
                 .foregroundStyle(.primary)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                renderBlockList(item.blocks, spacing: 4)
+                NestedBlockList(parent: self, blocks: item.blocks, spacing: 4)
                 if let preview = standaloneBulletPreview(for: item) {
                     Text(preview)
                         .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .subheadline, fontSize: appearance.fontSize))
@@ -363,6 +362,7 @@ struct MarkdownReadView: View {
         let iconImage: UIImage?
         let isExternal: Bool
         var sourceLines: Range<Int>? = nil
+        var iconImageKey: String? = nil
 
         var hasIcon: Bool {
             iconImage != nil || emojiIcon != nil
@@ -374,9 +374,24 @@ struct MarkdownReadView: View {
                 && lhs.title == rhs.title
                 && lhs.subtitle == rhs.subtitle
                 && lhs.emojiIcon == rhs.emojiIcon
-                && (lhs.iconImage === rhs.iconImage)
+                && Self.iconImagesEqual(lhs, rhs)
                 && lhs.isExternal == rhs.isExternal
                 && lhs.sourceLines == rhs.sourceLines
+        }
+
+        private static func iconImagesEqual(_ lhs: LinkListItem, _ rhs: LinkListItem) -> Bool {
+            if lhs.iconImage === rhs.iconImage {
+                return true
+            }
+            guard let lhsImage = lhs.iconImage, let rhsImage = rhs.iconImage else {
+                return false
+            }
+            if let lhsKey = lhs.iconImageKey, let rhsKey = rhs.iconImageKey {
+                return lhsKey == rhsKey
+            }
+            return lhsImage.size == rhsImage.size
+                && lhsImage.scale == rhsImage.scale
+                && lhsImage.pngData() == rhsImage.pngData()
         }
     }
 
@@ -550,7 +565,8 @@ struct MarkdownReadView: View {
             emojiIcon: emojiIcon,
             iconImage: iconImage,
             isExternal: WorkspacePath.isExternalURL(target),
-            sourceLines: item.sourceLines
+            sourceLines: item.sourceLines,
+            iconImageKey: iconImage != nil ? resolved?.icon : nil
         )
     }
 
