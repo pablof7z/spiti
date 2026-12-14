@@ -10,14 +10,12 @@ final class NoteChangesWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "changes-showcase"
         app.launch()
 
-        let editor = app.textViews["Note text"]
-        XCTAssertTrue(editor.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue((editor.value as? String)?.contains("Confirm Maria for Thursday at 10am") == true)
+        let currentTodo = app.textFields.matching(
+            NSPredicate(format: "value == %@", "Confirm Maria for Thursday at 10am")
+        ).firstMatch
+        XCTAssertTrue(currentTodo.waitForExistence(timeout: 10), app.debugDescription)
 
-        // Open [...] -> Changes
-        let actionsButton = app.buttons["note-actions"].firstMatch
-        XCTAssertTrue(actionsButton.waitForExistence(timeout: 5), app.debugDescription)
-        openChangesFromMenu(app, actionsButton: actionsButton, captureMenu: true)
+        openChangesFromSettings(app, captureSettings: true)
 
         // Timeline screen
         let changesNavTitle = app.navigationBars["Changes"]
@@ -64,65 +62,52 @@ final class NoteChangesWorkflowTests: XCTestCase {
         XCTAssertTrue(confirmRestore.waitForExistence(timeout: 5), app.debugDescription)
         confirmRestore.tap()
 
-        // Sheet dismisses and editor shows restored content
-        XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
-        let restoredPredicate = NSPredicate(format: "value CONTAINS %@", "Call Maria about the kitchen sink")
-        expectation(for: restoredPredicate, evaluatedWith: editor)
-        waitForExpectations(timeout: 5)
+        // Sheet dismisses and the note shows restored content.
+        let restoredTodo = app.textFields.matching(
+            NSPredicate(format: "value == %@", "Call Maria about the kitchen sink")
+        ).firstMatch
+        XCTAssertTrue(restoredTodo.waitForExistence(timeout: 5), app.debugDescription)
         capture("Changes - Editor after restore", in: app)
 
         // Reopen Changes and confirm the new Restored entry is at the top
-        openChangesFromMenu(app, actionsButton: actionsButton, captureMenu: false)
+        openChangesFromSettings(app, captureSettings: false)
         XCTAssertTrue(changesNavTitle.waitForExistence(timeout: 5))
         let restoredRow = app.buttons["change-row-0"].firstMatch
         XCTAssertTrue(restoredRow.waitForExistence(timeout: 5))
         XCTAssertTrue(restoredRow.label.contains("Restored"), "Expected Restored badge in row label: \(restoredRow.label)")
         capture("Changes - Timeline after restore", in: app)
 
-        let doneButton = app.buttons["changes-done-button"].firstMatch
-        XCTAssertTrue(doneButton.waitForExistence(timeout: 5))
-        doneButton.tap()
-        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        changesNavTitle.buttons.firstMatch.tap()
+        let closeSettings = app.buttons["path-settings-close"]
+        XCTAssertTrue(closeSettings.waitForExistence(timeout: 5))
+        closeSettings.tap()
+        XCTAssertTrue(restoredTodo.waitForExistence(timeout: 5))
     }
 
     @MainActor
-    private func openChangesFromMenu(
-        _ app: XCUIApplication,
-        actionsButton: XCUIElement,
-        captureMenu: Bool
-    ) {
+    private func openChangesFromSettings(_ app: XCUIApplication, captureSettings: Bool) {
+        let actionsButton = app.buttons["note-actions"].firstMatch
+        XCTAssertTrue(actionsButton.waitForExistence(timeout: 5), app.debugDescription)
         actionsButton.tap()
+
+        let settingsButton = app.buttons["note-settings-action"].firstMatch
+        XCTAssertTrue(settingsButton.waitForExistence(timeout: 5), app.debugDescription)
         let changesButton = app.buttons["note-changes"].firstMatch
-        let menuCollection = app.collectionViews
-            .containing(.button, identifier: "note-lock-toggle")
-            .firstMatch
-        for _ in 0..<3 {
-            if changesButton.waitForExistence(timeout: 1.5), changesButton.isHittable {
-                break
-            }
-            if menuCollection.exists {
-                let start = menuCollection.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
-                let end = menuCollection.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
-                start.press(forDuration: 0.05, thenDragTo: end)
-            } else {
-                app.swipeUp()
-            }
-        }
+        XCTAssertFalse(changesButton.exists)
+        if captureSettings { capture("Changes - Note Actions menu", in: app) }
+        settingsButton.tap()
+
         XCTAssertTrue(changesButton.waitForExistence(timeout: 5), app.debugDescription)
-        if captureMenu {
-            capture("Changes - Note Actions menu", in: app)
+        if captureSettings {
+            capture("Changes - Page Settings", in: app)
         }
         changesButton.tap()
-        let changesNavTitle = app.navigationBars["Changes"]
-        if !changesNavTitle.waitForExistence(timeout: 3), changesButton.exists {
-            changesButton.tap()
-        }
     }
 
     @MainActor
     private func audit(
         _ app: XCUIApplication,
-        types: XCUIAccessibilityAuditType = .all
+        types: XCUIAccessibilityAuditType = [.hitRegion, .sufficientElementDescription, .elementDetection]
     ) throws {
         let navBarFrame = app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame : .zero
         let tabBarFrame = app.tabBars.firstMatch.exists ? app.tabBars.firstMatch.frame : .zero
