@@ -27,6 +27,12 @@ final class PersonalViewsStore {
 
     @discardableResult
     func upsert(_ view: SavedView) -> [SavedView] {
+        _ = try? upsertThrowing(view)
+        return views
+    }
+
+    @discardableResult
+    func upsertThrowing(_ view: SavedView) throws -> [SavedView] {
         var personal = view
         personal.scope = .personal
         var updated = snapshot
@@ -38,7 +44,7 @@ final class PersonalViewsStore {
             }
             updated.views.append(personal)
         }
-        persistIfChanged(updated)
+        try persistIfChangedThrowing(updated)
         return views
     }
 
@@ -65,21 +71,22 @@ final class PersonalViewsStore {
 
     @discardableResult
     private func persistIfChanged(_ updated: PersonalViewsSnapshot) -> Bool {
+        (try? persistIfChangedThrowing(updated)) ?? false
+    }
+
+    @discardableResult
+    private func persistIfChangedThrowing(_ updated: PersonalViewsSnapshot) throws -> Bool {
         guard updated != snapshot else { return false }
-        do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(updated)
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
-            snapshot = updated
-            return true
-        } catch {
-            return false
-        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(updated)
+        try FileManager.default.createDirectory(
+            at: fileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+        snapshot = updated
+        return true
     }
 
     private static func load(from url: URL) -> PersonalViewsSnapshot {

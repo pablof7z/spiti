@@ -1290,12 +1290,18 @@ struct FilterCriterionEditorView: View {
     ) -> [WorkspaceTagSummary] {
         let trimmed = rawQuery.trimmingCharacters(in: CharacterSet(charactersIn: "# \t\n"))
         guard !trimmed.isEmpty else { return tags }
+        let foldedQuery = trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        let typoQuery = TypoQuery(trimmed)
         return tags
             .compactMap { summary -> (summary: WorkspaceTagSummary, score: Int)? in
-                guard let match = QuickOpenFuzzyMatcher.match(query: trimmed, candidate: summary.tag) else {
-                    return nil
+                let foldedTag = summary.tag.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+                if let match = QuickOpenFuzzyMatcher.match(query: foldedQuery, candidate: foldedTag) {
+                    return (summary, match.score)
                 }
-                return (summary, match.score)
+                if typoQuery?.matches(summary.tag) == true {
+                    return (summary, Int.min / 2)
+                }
+                return nil
             }
             .sorted { lhs, rhs in
                 if lhs.score != rhs.score { return lhs.score > rhs.score }

@@ -490,14 +490,20 @@ enum WorkspaceSidebarTree {
         guard !trimmed.isEmpty else { return (nodes, []) }
         let normalizedQuery = QuickOpenPathFormatting.normalizedMatchPath(trimmed)
         let effectiveQuery = normalizedQuery.isEmpty ? trimmed : normalizedQuery
+        let foldedQuery = effectiveQuery.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        let typoQuery = TypoQuery(trimmed)
         var expanded: Set<String> = []
 
         func prune(_ list: [WorkspaceSidebarNode]) -> [WorkspaceSidebarNode] {
             var out: [WorkspaceSidebarNode] = []
             for node in list {
                 let normalizedPath = QuickOpenPathFormatting.normalizedMatchPath(node.canonicalFilterPath)
-                let directMatch = QuickOpenFuzzyMatcher.match(query: effectiveQuery, candidate: node.title) != nil
-                    || QuickOpenFuzzyMatcher.match(query: effectiveQuery, candidate: normalizedPath) != nil
+                let foldedTitle = node.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+                let foldedPath = normalizedPath.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+                let directMatch = QuickOpenFuzzyMatcher.match(query: foldedQuery, candidate: foldedTitle) != nil
+                    || QuickOpenFuzzyMatcher.match(query: foldedQuery, candidate: foldedPath) != nil
+                    || typoQuery?.matches(node.title) == true
+                    || typoQuery?.matches(normalizedPath) == true
                 let prunedChildren = node.children.map { prune($0) } ?? []
                 if directMatch {
                     // Keep matching node and its filtered children (or full children if user matched the parent)

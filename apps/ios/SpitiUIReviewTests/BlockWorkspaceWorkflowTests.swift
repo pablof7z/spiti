@@ -135,7 +135,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let menu = app.buttons["note-actions"]
         menu.tap()
         app.buttons["Edit"].tap()
-        let proseHeading = app.buttons["Heading Style"]
+        let proseHeading = app.buttons["Text Style"]
         XCTAssertTrue(proseHeading.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(proseHeading.isHittable)
         XCTAssertTrue(app.buttons["Bold"].isHittable)
@@ -186,7 +186,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         todo.tap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         XCTAssertTrue(textStyle.isHittable)
-        XCTAssertTrue(app.buttons["Checklist"].isHittable)
+        XCTAssertTrue(app.buttons["Turn off checklist"].isHittable)
         XCTAssertEqual(keyboardDone.count, 0)
         capture("Editing mode checklist keyboard", in: app)
         #endif
@@ -229,7 +229,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.typeText(" confirmed\n\n")
         XCTAssertTrue((editor.value as? String ?? "").contains("Pantelis confirmed"), app.debugDescription)
 
-        let headingStyle = app.buttons["Heading Style"].firstMatch
+        let headingStyle = app.buttons["Text Style"].firstMatch
         XCTAssertTrue(headingStyle.waitForExistence(timeout: 5), app.debugDescription)
         headingStyle.tap()
         let heading = app.buttons["Heading 3"].firstMatch
@@ -322,7 +322,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         editor.typeText("\n\nPassport renewal")
-        let create = app.buttons["New Linked Note"].firstMatch
+        let create = app.buttons["Create Page from Selection"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 5))
         create.tap()
 
@@ -2680,7 +2680,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         indentButton.tap()
         outlineEditor.typeText("child 1\n")
         // Toggle bullet off and indent continuation prose under child 1
-        let bulletToggle = app.buttons["Bulleted List"]
+        let bulletToggle = app.buttons["Bullet List"]
         XCTAssertTrue(bulletToggle.waitForExistence(timeout: 3))
         bulletToggle.tap()
         indentButton.tap()

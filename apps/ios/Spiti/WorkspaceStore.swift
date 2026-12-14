@@ -267,7 +267,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func setAgentEnabled(_ enabled: Bool, for groupID: UUID) throws {
-        var next = localSettings
+        var next = localSettingsStore.load()
         AgentPreferences.setEnabled(enabled, for: groupID, in: &next)
         try localSettingsStore.save(next)
         localSettings = next
@@ -275,7 +275,7 @@ final class WorkspaceStore: ObservableObject {
 
     @discardableResult
     func setAgentURLString(_ raw: String, for groupID: UUID) throws -> AgentEndpointValidationResult {
-        var next = localSettings
+        var next = localSettingsStore.load()
         let result = AgentPreferences.setURLString(raw, for: groupID, in: &next)
         if case .invalid = result {
             return result
@@ -286,7 +286,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func prunePersonalSettings(forGroupID removedGroupID: UUID) {
-        var next = localSettings
+        var next = localSettingsStore.load()
         guard next.pruneGroup(removedGroupID) else { return }
         try? localSettingsStore.save(next)
         localSettings = next
@@ -1591,6 +1591,11 @@ final class WorkspaceStore: ObservableObject {
 
     func upsertPersonalSavedView(_ view: SavedView) {
         personalSavedViews = personalViewsStore.upsert(view)
+        reconcileAppleCalendarMirrorsIfNeeded()
+    }
+
+    func upsertPersonalSavedViewThrowing(_ view: SavedView) throws {
+        personalSavedViews = try personalViewsStore.upsertThrowing(view)
         reconcileAppleCalendarMirrorsIfNeeded()
     }
 

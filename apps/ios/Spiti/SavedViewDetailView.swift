@@ -473,8 +473,18 @@ struct SavedViewDetailView: View {
             store.deletePersonalSavedView(id: converted.id)
             store.reconcileAppleCalendarMirrorsIfNeeded()
         case .personal:
-            try sync.deleteHouseholdSavedView(id: converted.id)
-            store.upsertPersonalSavedView(converted)
+            let hadPersonalBefore = store.personalSavedViews.first(where: { $0.id == converted.id })
+            try store.upsertPersonalSavedViewThrowing(converted)
+            do {
+                try sync.deleteHouseholdSavedView(id: converted.id)
+            } catch {
+                if let previous = hadPersonalBefore {
+                    store.upsertPersonalSavedView(previous)
+                } else {
+                    store.deletePersonalSavedView(id: converted.id)
+                }
+                throw error
+            }
         }
         return converted
     }
@@ -762,11 +772,13 @@ struct SavedViewResultsView<FilterBar: View>: View {
             return rule
         }
         guard positivePathRules.count == 1 else { return "" }
-        let candidates = positivePathRules[0].value.listValue
-            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " /\n\t")) }
+        let nonWhitespace = positivePathRules[0].value.listValue
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        guard candidates.count == 1 else { return "" }
-        return CalendarDestinationPickerModel.normalizeDestinationDirectory(candidates[0]) ?? ""
+        guard nonWhitespace.count == 1 else { return "" }
+        let trimmed = nonWhitespace[0].trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty else { return "" }
+        return CalendarDestinationPickerModel.normalizeDestinationDirectory(trimmed) ?? ""
     }
 }
 
