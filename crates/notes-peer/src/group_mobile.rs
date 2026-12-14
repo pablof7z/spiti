@@ -751,7 +751,14 @@ async fn catch_up(
         Catalog::load(&store.load(CATALOG_ROOM)?.document)?.note_rooms(&store)?
     };
     for (_, room) in note_rooms {
-        exchange(conn, &room, auth, true, &mut rooms).await?;
+        if let Err(err) = exchange(conn, &room, auth, true, &mut rooms).await {
+            if is_approval_required(&err) {
+                // Note may have been newly inserted locally or tombstoned remotely after CATALOG_ROOM sync;
+                // PEOPLE_ROOM and CATALOG_ROOM already verified group membership.
+                continue;
+            }
+            return Err(err);
+        }
     }
     exchange(conn, ASSETS_ROOM, auth, true, &mut rooms).await?;
     let assets = AssetsCatalog::load(&rooms.load_room(ASSETS_ROOM)?.document)?;

@@ -12,8 +12,9 @@ use crate::{
     group::{PEOPLE_ROOM, People, PeopleFile},
     markdown::{MarkdownRoot, ProjectionOutcome},
     workspace::{
-        ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, CatalogEntry, SETTINGS_ROOM,
-        SettingsCatalog, apply_settings_json, merge_settings_json, read_settings_json,
+        ASSETS_ROOM, AssetEntry, AssetsCatalog, CATALOG_ROOM, Catalog, CatalogEntry,
+        SETTINGS_ROOM, SettingsCatalog, SettingsEntry, apply_settings_json, merge_settings_json,
+        read_settings_json,
     },
     workspace_path::{AssetPath, SettingsPath, WorkspacePath},
 };
@@ -84,30 +85,15 @@ impl<'a> FolderProjection<'a> {
     /// Reconciles all Markdown notes between disk and CRDT storage.
     /// Returns `true` if any CRDT room or disk file changed, `false` if already in sync.
     pub fn reconcile_notes(&mut self) -> Result<bool> {
-        let (mut changed, paths) = self.prepare_reconcile_notes()?;
-        changed |= self.reconcile_note_batch(&paths)?;
+        let (mut changed, paths, mut catalog_vv) = self.prepare_reconcile_notes()?;
+        changed |= self.reconcile_note_batch(&paths, &mut catalog_vv)?;
         changed |= self.reconcile_assets()?;
         changed |= self.reconcile_settings()?;
         Ok(changed)
     }
 
-    pub(crate) fn prepare_reconcile_notes(&mut self) -> Result<(bool, Vec<String>)> {
+    fn cleanup_tombstoned_notes(&mut self) -> Result<bool> {
         let mut changed = false;
-        let current_folder = self.files.folder_identity()?;
-        match self.store.setting("projected-folder-id")? {
-            Some(stored) if stored != current_folder.as_bytes() => {
-                self.store
-                    .reset_folder_projections(current_folder.as_bytes())?;
-            }
-            None => {
-                self.store
-                    .set_setting("projected-folder-id", current_folder.as_bytes())?;
-            }
-            Some(_) => {}
-        }
-
-        changed |= self.resolve_catalog_conflicts()?;
-
         let catalog = Catalog::load(&self.store.load(CATALOG_ROOM)?.document)?;
         let active_claims = catalog.claims();
         for entry in catalog.tombstoned_entries() {
@@ -155,8 +141,30 @@ impl<'a> FolderProjection<'a> {
                 }
             }
         }
+        Ok(changed)
+    }
 
-        let catalog = Catalog::load(&self.store.load(CATALOG_ROOM)?.document)?;
+    pub(crate) fn prepare_reconcile_notes(&mut self) -> Result<(bool, Vec<String>, Vec<u8>)> {
+        let mut changed = false;
+        let current_folder = self.files.folder_identity()?;
+        match self.store.setting("projected-folder-id")? {
+            Some(stored) if stored != current_folder.as_bytes() => {
+                self.store
+                    .reset_folder_projections(current_folder.as_bytes())?;
+            }
+            None => {
+                self.store
+                    .set_setting("projected-folder-id", current_folder.as_bytes())?;
+            }
+            Some(_) => {}
+        }
+
+        changed |= self.resolve_catalog_conflicts()?;
+        changed |= self.cleanup_tombstoned_notes()?;
+
+        let catalog_doc = self.store.load(CATALOG_ROOM)?;
+        let catalog_vv = catalog_doc.document.oplog_vv().encode();
+        let catalog = Catalog::load(&catalog_doc.document)?;
         let disk_paths = self.files.list()?;
         let mut disk_keys = BTreeSet::new();
         for path in &disk_paths {
@@ -170,11 +178,20 @@ impl<'a> FolderProjection<'a> {
                 paths.insert(entry.path.as_str().to_owned());
             }
         }
-        Ok((changed, paths.into_iter().collect()))
+        Ok((changed, paths.into_iter().collect(), catalog_vv))
     }
 
-    pub(crate) fn reconcile_note_batch(&mut self, paths: &[String]) -> Result<bool> {
+    pub(crate) fn reconcile_note_batch(
+        &mut self,
+        paths: &[String],
+        catalog_vv: &mut Vec<u8>,
+    ) -> Result<bool> {
         let mut changed = false;
+        let current_vv = self.store.load(CATALOG_ROOM)?.document.oplog_vv().encode();
+        if current_vv != *catalog_vv {
+            changed |= self.resolve_catalog_conflicts()?;
+            changed |= self.cleanup_tombstoned_notes()?;
+        }
         let mut cache: Option<CatalogCache> = None;
         for path in paths {
             let parsed = WorkspacePath::parse(path)?;
@@ -186,6 +203,10 @@ impl<'a> FolderProjection<'a> {
                 }
             }
         }
+        *catalog_vv = match cache {
+            Some(cache) => cache.doc.document.oplog_vv().encode(),
+            None => self.store.load(CATALOG_ROOM)?.document.oplog_vv().encode(),
+        };
         Ok(changed)
     }
 
@@ -199,8 +220,14 @@ impl<'a> FolderProjection<'a> {
 
     /// Reconciles all non-Markdown workspace files between disk and `ASSETS_ROOM`.
     pub fn reconcile_assets(&mut self) -> Result<bool> {
+        let (mut changed, paths, mut assets_vv) = self.prepare_reconcile_assets()?;
+        changed |= self.reconcile_asset_batch(&paths, &mut assets_vv)?;
+        Ok(changed)
+    }
+
+    fn cleanup_and_dedup_assets(&mut self) -> Result<bool> {
         let mut changed = false;
-        let mut catalog_doc = self.store.load(ASSETS_ROOM)?;
+        let catalog_doc = self.store.load(ASSETS_ROOM)?;
         let catalog = AssetsCatalog::load(&catalog_doc.document)?;
         let active_claims = catalog.claims();
 
@@ -280,10 +307,14 @@ impl<'a> FolderProjection<'a> {
                 changed = true;
             }
         }
+        Ok(changed)
+    }
 
-        catalog_doc = self.store.load(ASSETS_ROOM)?;
-        let mut catalog = AssetsCatalog::load(&catalog_doc.document)?;
-        let mut claims = catalog.claims();
+    pub(crate) fn prepare_reconcile_assets(&mut self) -> Result<(bool, Vec<String>, Vec<u8>)> {
+        let changed = self.cleanup_and_dedup_assets()?;
+        let catalog_doc = self.store.load(ASSETS_ROOM)?;
+        let assets_vv = catalog_doc.document.oplog_vv().encode();
+        let catalog = AssetsCatalog::load(&catalog_doc.document)?;
         let disk_paths = self.files.list_assets()?;
         let mut disk_keys = BTreeSet::new();
         for path in &disk_paths {
@@ -297,9 +328,25 @@ impl<'a> FolderProjection<'a> {
                 paths.insert(entry.path.as_str().to_owned());
             }
         }
+        Ok((changed, paths.into_iter().collect(), assets_vv))
+    }
+
+    pub(crate) fn reconcile_asset_batch(
+        &mut self,
+        paths: &[String],
+        assets_vv: &mut Vec<u8>,
+    ) -> Result<bool> {
+        let mut changed = false;
+        let current_vv = self.store.load(ASSETS_ROOM)?.document.oplog_vv().encode();
+        if current_vv != *assets_vv {
+            changed |= self.cleanup_and_dedup_assets()?;
+        }
+        let catalog_doc = self.store.load(ASSETS_ROOM)?;
+        let mut catalog = AssetsCatalog::load(&catalog_doc.document)?;
+        let mut claims = catalog.claims();
 
         for raw_path in paths {
-            let Ok(path) = AssetPath::parse(&raw_path) else {
+            let Ok(path) = AssetPath::parse(raw_path) else {
                 continue;
             };
             let disk = match self.files.read_bytes(&path) {
@@ -308,7 +355,6 @@ impl<'a> FolderProjection<'a> {
             };
             let key = path.comparison_key();
             let existing = claims.get(&key).and_then(|group| group.first()).cloned();
-            let mut catalog_mutated = false;
 
             match (disk, existing) {
                 (Some(disk_bytes), None) => {
@@ -334,7 +380,11 @@ impl<'a> FolderProjection<'a> {
                         &[(room.as_str(), &checkpoint), (ASSETS_ROOM, &catalog_doc)],
                         Some(&job),
                     )?;
-                    catalog_mutated = true;
+                    catalog.record_insert(id, path.clone());
+                    claims
+                        .entry(key)
+                        .or_default()
+                        .push(AssetEntry { document: id, path });
                     changed = true;
                 }
                 (Some(disk_bytes), Some(entry)) => {
@@ -457,8 +507,9 @@ impl<'a> FolderProjection<'a> {
                                     &[(ASSETS_ROOM, &catalog_doc)],
                                     Some(&item_job),
                                 )?;
+                                catalog.record_tombstone(item.document);
                             }
-                            catalog_mutated = true;
+                            claims.remove(&key);
                             changed = true;
                         } else {
                             // Remote asset not yet on disk -> project to disk
@@ -483,12 +534,8 @@ impl<'a> FolderProjection<'a> {
                 }
                 (None, None) => {}
             }
-            if catalog_mutated {
-                catalog_doc = self.store.load(ASSETS_ROOM)?;
-                catalog = AssetsCatalog::load(&catalog_doc.document)?;
-                claims = catalog.claims();
-            }
         }
+        *assets_vv = catalog_doc.document.oplog_vv().encode();
 
         Ok(changed)
     }
@@ -543,8 +590,14 @@ impl<'a> FolderProjection<'a> {
 
     /// Reconciles per-directory `.settings.json` files between disk and `SETTINGS_ROOM`.
     pub fn reconcile_settings(&mut self) -> Result<bool> {
+        let (mut changed, paths, mut settings_vv) = self.prepare_reconcile_settings()?;
+        changed |= self.reconcile_settings_batch(&paths, &mut settings_vv)?;
+        Ok(changed)
+    }
+
+    fn cleanup_and_dedup_settings(&mut self) -> Result<bool> {
         let mut changed = false;
-        let mut catalog_doc = self.store.load(SETTINGS_ROOM)?;
+        let catalog_doc = self.store.load(SETTINGS_ROOM)?;
         let catalog = SettingsCatalog::load(&catalog_doc.document)?;
         let active_claims = catalog.claims();
 
@@ -642,10 +695,14 @@ impl<'a> FolderProjection<'a> {
             }
         }
 
-        // 3. Reconcile disk `.settings.json` files with live `SETTINGS_ROOM` entries.
-        catalog_doc = self.store.load(SETTINGS_ROOM)?;
-        let mut catalog = SettingsCatalog::load(&catalog_doc.document)?;
-        let mut settings_claims = catalog.claims();
+        Ok(changed)
+    }
+
+    pub(crate) fn prepare_reconcile_settings(&mut self) -> Result<(bool, Vec<String>, Vec<u8>)> {
+        let changed = self.cleanup_and_dedup_settings()?;
+        let catalog_doc = self.store.load(SETTINGS_ROOM)?;
+        let settings_vv = catalog_doc.document.oplog_vv().encode();
+        let catalog = SettingsCatalog::load(&catalog_doc.document)?;
         let disk_paths = self.files.list_settings()?;
         let mut disk_keys = BTreeSet::new();
         for path in &disk_paths {
@@ -659,9 +716,25 @@ impl<'a> FolderProjection<'a> {
                 paths.insert(entry.path.as_str().to_owned());
             }
         }
+        Ok((changed, paths.into_iter().collect(), settings_vv))
+    }
+
+    pub(crate) fn reconcile_settings_batch(
+        &mut self,
+        paths: &[String],
+        settings_vv: &mut Vec<u8>,
+    ) -> Result<bool> {
+        let mut changed = false;
+        let current_vv = self.store.load(SETTINGS_ROOM)?.document.oplog_vv().encode();
+        if current_vv != *settings_vv {
+            changed |= self.cleanup_and_dedup_settings()?;
+        }
+        let catalog_doc = self.store.load(SETTINGS_ROOM)?;
+        let mut catalog = SettingsCatalog::load(&catalog_doc.document)?;
+        let mut settings_claims = catalog.claims();
 
         for raw_path in paths {
-            let Ok(path) = SettingsPath::parse(&raw_path) else {
+            let Ok(path) = SettingsPath::parse(raw_path) else {
                 continue;
             };
             let key = path.comparison_key();
@@ -670,7 +743,6 @@ impl<'a> FolderProjection<'a> {
                 .and_then(|group| group.iter().min_by_key(|entry| entry.document))
                 .cloned();
             let disk_text = self.files.read_settings(&path)?;
-            let mut settings_catalog_mutated = false;
 
             match (active_entry, disk_text) {
                 (None, Some(text)) => {
@@ -682,9 +754,7 @@ impl<'a> FolderProjection<'a> {
                     }
                     let id = Uuid::new_v4();
                     let room = format!("settings/{id}");
-                    let cat_doc = self.store.load(SETTINGS_ROOM)?;
-                    let cat = SettingsCatalog::load(&cat_doc.document)?;
-                    cat.insert(&cat_doc.document, id, &path)?;
+                    catalog.insert(&catalog_doc.document, id, &path)?;
                     let checkpoint = self.store.load(&room)?;
                     apply_settings_json(&checkpoint.document, &map)?;
                     let job = FileProjection {
@@ -696,10 +766,14 @@ impl<'a> FolderProjection<'a> {
                         pending: false,
                     };
                     self.store.save_with_projection(
-                        &[(room.as_str(), &checkpoint), (SETTINGS_ROOM, &cat_doc)],
+                        &[(room.as_str(), &checkpoint), (SETTINGS_ROOM, &catalog_doc)],
                         Some(&job),
                     )?;
-                    settings_catalog_mutated = true;
+                    catalog.record_insert(id, path.clone());
+                    settings_claims
+                        .entry(key)
+                        .or_default()
+                        .push(SettingsEntry { document: id, path });
                     changed = true;
                 }
                 (Some(entry), None) => {
@@ -711,19 +785,23 @@ impl<'a> FolderProjection<'a> {
                         .is_some()
                     {
                         // Previously projected to disk, now deleted externally -> tombstone.
-                        let cat_doc = self.store.load(SETTINGS_ROOM)?;
-                        let cat = SettingsCatalog::load(&cat_doc.document)?;
-                        cat.tombstone(&cat_doc.document, entry.document)?;
+                        catalog.tombstone(&catalog_doc.document, entry.document)?;
                         let cleared = projection.map(|mut job| {
                             job.expected = None;
                             job.pending = false;
                             job
                         });
                         self.store.save_with_projection(
-                            &[(SETTINGS_ROOM, &cat_doc)],
+                            &[(SETTINGS_ROOM, &catalog_doc)],
                             cleared.as_ref(),
                         )?;
-                        settings_catalog_mutated = true;
+                        catalog.record_tombstone(entry.document);
+                        if let Some(group) = settings_claims.get_mut(&key) {
+                            group.retain(|item| item.document != entry.document);
+                            if group.is_empty() {
+                                settings_claims.remove(&key);
+                            }
+                        }
                         changed = true;
                     } else if self.store.contains(&room)? {
                         // Synced from peer, not yet projected to disk -> write `.settings.json`.
@@ -748,19 +826,23 @@ impl<'a> FolderProjection<'a> {
                             continue;
                         };
                         if map.is_empty() {
-                            let cat_doc = self.store.load(SETTINGS_ROOM)?;
-                            let cat = SettingsCatalog::load(&cat_doc.document)?;
-                            cat.tombstone(&cat_doc.document, entry.document)?;
+                            catalog.tombstone(&catalog_doc.document, entry.document)?;
                             let cleared = projection.map(|mut job| {
                                 job.expected = None;
                                 job.pending = false;
                                 job
                             });
                             self.store.save_with_projection(
-                                &[(SETTINGS_ROOM, &cat_doc)],
+                                &[(SETTINGS_ROOM, &catalog_doc)],
                                 cleared.as_ref(),
                             )?;
-                            settings_catalog_mutated = true;
+                            catalog.record_tombstone(entry.document);
+                            if let Some(group) = settings_claims.get_mut(&key) {
+                                group.retain(|item| item.document != entry.document);
+                                if group.is_empty() {
+                                    settings_claims.remove(&key);
+                                }
+                            }
                             changed = true;
                         } else {
                             let checkpoint = self.store.load(&room)?;
@@ -801,12 +883,8 @@ impl<'a> FolderProjection<'a> {
                 }
                 (None, None) => {}
             }
-            if settings_catalog_mutated {
-                catalog_doc = self.store.load(SETTINGS_ROOM)?;
-                catalog = SettingsCatalog::load(&catalog_doc.document)?;
-                settings_claims = catalog.claims();
-            }
         }
+        *settings_vv = catalog_doc.document.oplog_vv().encode();
         Ok(changed)
     }
 
@@ -1430,4 +1508,66 @@ fn disambiguated_note_path(
         }
     }
     bail!("could not find a unique conflict path")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn chunked_reconcile_does_not_resurrect_note_tombstoned_between_chunks() -> Result<()> {
+        let dir = tempdir()?;
+        let db = dir.path().join("workspace.sqlite");
+        let folder = dir.path().join("notes");
+        std::fs::create_dir_all(&folder)?;
+
+        for i in 0..70 {
+            std::fs::write(
+                folder.join(format!("note-{i:04}.md")),
+                format!("# Note {i}\nBody {i}\n"),
+            )?;
+        }
+
+        let mut store = CheckpointStore::open(&db)?;
+        let root = MarkdownRoot::open(&folder)?;
+        FolderProjection::new(&mut store, &root).reconcile_notes()?;
+
+        let (_, paths, mut catalog_vv) =
+            FolderProjection::new(&mut store, &root).prepare_reconcile_notes()?;
+        let mut chunks = paths.chunks(64);
+        let first_chunk = chunks.next().expect("first chunk");
+        let second_chunk = chunks.next().expect("second chunk");
+
+        FolderProjection::new(&mut store, &root)
+            .reconcile_note_batch(first_chunk, &mut catalog_vv)?;
+
+        // Simulate a remote peer tombstoning `note-0069.md` in CATALOG_ROOM between chunks.
+        let catalog_doc = store.load(CATALOG_ROOM)?;
+        let catalog = Catalog::load(&catalog_doc.document)?;
+        let target = catalog
+            .entries()
+            .find(|e| e.path.as_str() == "note-0069.md")
+            .expect("note-0069.md in catalog");
+        catalog.delete(&catalog_doc.document, target.document)?;
+        store.save(CATALOG_ROOM, &catalog_doc)?;
+
+        FolderProjection::new(&mut store, &root)
+            .reconcile_note_batch(second_chunk, &mut catalog_vv)?;
+
+        let after_catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        let resurrected: Vec<_> = after_catalog
+            .entries()
+            .filter(|e| e.path.as_str() == "note-0069.md")
+            .collect();
+        assert!(
+            resurrected.is_empty(),
+            "Remotely tombstoned note-0069.md must not be resurrected: {resurrected:?}"
+        );
+        assert!(
+            !folder.join("note-0069.md").exists(),
+            "Tombstoned unmodified note-0069.md should be removed from disk"
+        );
+        Ok(())
+    }
 }

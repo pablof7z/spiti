@@ -116,15 +116,6 @@ final class FolderWatcher: @unchecked Sendable {
         }
     }
 
-    func recordCurrentSnapshot() {
-        queue.async { [weak self] in
-            guard let self, !self.isStopped else { return }
-            let scan = self.scanFolder()
-            self.lastSnapshot = scan.snapshot
-            self.syncWatchers(desiredPaths: scan.watchPaths)
-        }
-    }
-
     func stop() {
         queue.async { [weak self] in
             guard let self else { return }

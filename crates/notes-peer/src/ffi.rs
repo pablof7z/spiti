@@ -185,7 +185,7 @@ impl LocalNotes {
             .reconcile_lock
             .lock()
             .map_err(|_| WorkspaceError::Save)?;
-        let (mut changed, paths) = {
+        let (mut changed, paths, mut catalog_vv) = {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
             FolderProjection::new(&mut store, folder)
                 .prepare_reconcile_notes()
@@ -195,21 +195,37 @@ impl LocalNotes {
             std::thread::yield_now();
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
             changed |= FolderProjection::new(&mut store, folder)
-                .reconcile_note_batch(chunk)
+                .reconcile_note_batch(chunk, &mut catalog_vv)
                 .map_err(|_| WorkspaceError::Save)?;
         }
-        {
+        let (assets_changed, asset_paths, mut assets_vv) = {
+            std::thread::yield_now();
+            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+            FolderProjection::new(&mut store, folder)
+                .prepare_reconcile_assets()
+                .map_err(|_| WorkspaceError::Save)?
+        };
+        changed |= assets_changed;
+        for chunk in asset_paths.chunks(RECONCILE_CHUNK_SIZE) {
             std::thread::yield_now();
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
             changed |= FolderProjection::new(&mut store, folder)
-                .reconcile_assets()
+                .reconcile_asset_batch(chunk, &mut assets_vv)
                 .map_err(|_| WorkspaceError::Save)?;
         }
-        {
+        let (settings_changed, settings_paths, mut settings_vv) = {
+            std::thread::yield_now();
+            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+            FolderProjection::new(&mut store, folder)
+                .prepare_reconcile_settings()
+                .map_err(|_| WorkspaceError::Save)?
+        };
+        changed |= settings_changed;
+        for chunk in settings_paths.chunks(RECONCILE_CHUNK_SIZE) {
             std::thread::yield_now();
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
             changed |= FolderProjection::new(&mut store, folder)
-                .reconcile_settings()
+                .reconcile_settings_batch(chunk, &mut settings_vv)
                 .map_err(|_| WorkspaceError::Save)?;
         }
         Ok(changed)

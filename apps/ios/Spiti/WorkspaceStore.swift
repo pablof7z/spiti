@@ -502,9 +502,6 @@ final class WorkspaceStore: ObservableObject {
                 }.value
                 guard !Task.isCancelled else { return }
                 folderUnavailable = false
-                if changed {
-                    folderWatcher?.recordCurrentSnapshot()
-                }
                 if changed || forceReload {
                     try reload()
                 }
@@ -532,9 +529,6 @@ final class WorkspaceStore: ObservableObject {
             }
             let changed = try notes.reconcileFolder()
             folderUnavailable = false
-            if changed {
-                folderWatcher?.recordCurrentSnapshot()
-            }
             if changed || forceReload {
                 try reload()
             }

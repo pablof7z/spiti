@@ -229,6 +229,14 @@ impl AssetsCatalog {
         contains_active_id(document, id)
     }
 
+    pub(crate) fn record_insert(&mut self, id: Uuid, path: AssetPath) {
+        self.paths.insert(id, path);
+    }
+
+    pub(crate) fn record_tombstone(&mut self, id: Uuid) {
+        self.tombstones.insert(id);
+    }
+
     pub fn load(document: &LoroDoc) -> Result<Self> {
         let LoroValue::Map(paths) = document.get_map(PATHS).get_deep_value() else {
             bail!("invalid assets catalog");
@@ -336,6 +344,14 @@ pub struct SettingsCatalog {
 impl SettingsCatalog {
     pub fn contains_active(document: &LoroDoc, id: Uuid) -> bool {
         contains_active_id(document, id)
+    }
+
+    pub(crate) fn record_insert(&mut self, id: Uuid, path: SettingsPath) {
+        self.paths.insert(id, path);
+    }
+
+    pub(crate) fn record_tombstone(&mut self, id: Uuid) {
+        self.tombstones.insert(id);
     }
 
     pub fn load(document: &LoroDoc) -> Result<Self> {
