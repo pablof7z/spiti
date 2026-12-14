@@ -106,6 +106,7 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
 struct ActiveFilterPillsBar: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
+    let openCompactCriterion: (FilterRule) -> Void
     var onFilterChanged: (() -> Void)? = nil
 
     private var topLevelRules: [(index: Int, rule: FilterRule)] {
@@ -139,6 +140,7 @@ struct ActiveFilterPillsBar: View {
                         store: store,
                         filter: $filter,
                         rule: entry.rule,
+                        openCompactCriterion: openCompactCriterion,
                         onFilterChanged: onFilterChanged
                     )
                 }
@@ -151,9 +153,11 @@ private struct FilterCriterionPill: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
     let rule: FilterRule
+    let openCompactCriterion: (FilterRule) -> Void
     var onFilterChanged: (() -> Void)? = nil
 
     @State private var isEditingPopover = false
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var phrase: String {
         SavedViewRuleFormatter.englishPhrase(for: rule, roster: store.roster)
@@ -166,7 +170,11 @@ private struct FilterCriterionPill: View {
     var body: some View {
         HStack(spacing: 4) {
             Button {
-                isEditingPopover = true
+                if horizontalSizeClass == .compact {
+                    openCompactCriterion(rule)
+                } else {
+                    isEditingPopover = true
+                }
             } label: {
                 Text(phrase)
                     .font(.subheadline)
@@ -195,20 +203,12 @@ private struct FilterCriterionPill: View {
         )
         .accessibilityElement(children: .contain)
         .popover(isPresented: $isEditingPopover) {
-            NavigationStack {
-                FilterCriterionEditorView(
-                    store: store,
-                    filter: $filter,
-                    existingRuleID: rule.id,
-                    field: rule.field,
-                    initialRule: rule,
-                    isStandalonePopover: true,
-                    onFilterChanged: onFilterChanged
-                )
-            }
-            .frame(minWidth: 320, idealWidth: 360, minHeight: 360, idealHeight: 460)
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+            StandaloneFilterCriterionEditor(
+                store: store,
+                filter: $filter,
+                rule: rule,
+                onFilterChanged: onFilterChanged
+            )
         }
     }
 
@@ -411,6 +411,66 @@ struct ViewDisplayToolbarControls: View {
     }
 }
 
+enum CompactFilterEditor: Identifiable {
+    case builder
+    case criterion(FilterRule)
+
+    var id: String {
+        switch self {
+        case .builder: "builder"
+        case .criterion(let rule): "criterion-\(rule.id)"
+        }
+    }
+}
+
+extension View {
+    /// Keep the compact sheet attached to the screen while the toolbar and result rows update.
+    func compactFilterSheet(
+        item: Binding<CompactFilterEditor?>,
+        store: WorkspaceStore,
+        filter: Binding<FilterGroup>,
+        onFilterChanged: (() -> Void)? = nil
+    ) -> some View {
+        sheet(item: item) { editor in
+            switch editor {
+            case .builder:
+                FilterBuilderPopover(store: store, filter: filter, onFilterChanged: onFilterChanged)
+            case .criterion(let rule):
+                StandaloneFilterCriterionEditor(
+                    store: store,
+                    filter: filter,
+                    rule: rule,
+                    onFilterChanged: onFilterChanged
+                )
+            }
+        }
+    }
+}
+
+private struct StandaloneFilterCriterionEditor: View {
+    let store: WorkspaceStore
+    @Binding var filter: FilterGroup
+    let rule: FilterRule
+    var onFilterChanged: (() -> Void)? = nil
+
+    var body: some View {
+        NavigationStack {
+            FilterCriterionEditorView(
+                store: store,
+                filter: $filter,
+                existingRuleID: rule.id,
+                field: rule.field,
+                initialRule: rule,
+                isStandalone: true,
+                onFilterChanged: onFilterChanged
+            )
+        }
+        .frame(minWidth: 320, idealWidth: 360, minHeight: 360, idealHeight: 460)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
 /// Unified live-updating Filter popover (iPad / Mac) & medium-detent sheet (iPhone).
 /// Lets users browse active filters, drill into any category, and toggle multiple criteria
 /// in one continuous NavigationStack without stacking modal sheets.
@@ -420,6 +480,11 @@ struct FilterBuilderPopover: View {
     var onFilterChanged: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
+
+    private enum Criterion: Hashable {
+        case new(FilterField)
+        case existing(FilterRule)
+    }
 
     private var topLevelRules: [FilterRule] {
         filter.children.compactMap { node in
@@ -434,17 +499,7 @@ struct FilterBuilderPopover: View {
                 if !topLevelRules.isEmpty {
                     Section("Active") {
                         ForEach(topLevelRules) { rule in
-                            NavigationLink {
-                                FilterCriterionEditorView(
-                                    store: store,
-                                    filter: $filter,
-                                    existingRuleID: rule.id,
-                                    field: rule.field,
-                                    initialRule: rule,
-                                    isStandalonePopover: false,
-                                    onFilterChanged: onFilterChanged
-                                )
-                            } label: {
+                            NavigationLink(value: Criterion.existing(rule)) {
                                 let isNegated = (rule.op == .notEquals || rule.op == .notInList)
                                 Text(SavedViewRuleFormatter.englishPhrase(for: rule, roster: store.roster))
                                     .foregroundStyle(isNegated ? Color.red : Color.primary)
@@ -479,17 +534,7 @@ struct FilterBuilderPopover: View {
 
                 Section(topLevelRules.isEmpty ? "Filter By" : "Add Filter") {
                     ForEach(FilterBuilderCategory.allCases) { category in
-                        NavigationLink {
-                            FilterCriterionEditorView(
-                                store: store,
-                                filter: $filter,
-                                existingRuleID: nil,
-                                field: category.field,
-                                initialRule: nil,
-                                isStandalonePopover: false,
-                                onFilterChanged: onFilterChanged
-                            )
-                        } label: {
+                        NavigationLink(value: Criterion.new(category.field)) {
                             Label(category.title, systemImage: category.systemImage)
                                 .foregroundStyle(.primary)
                         }
@@ -498,6 +543,29 @@ struct FilterBuilderPopover: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .accessibilityIdentifier("filter-builder-list")
+            .navigationDestination(for: Criterion.self) { criterion in
+                switch criterion {
+                case .new(let field):
+                    FilterCriterionEditorView(
+                        store: store,
+                        filter: $filter,
+                        existingRuleID: nil,
+                        field: field,
+                        initialRule: nil,
+                        onFilterChanged: onFilterChanged
+                    )
+                case .existing(let rule):
+                    FilterCriterionEditorView(
+                        store: store,
+                        filter: $filter,
+                        existingRuleID: rule.id,
+                        field: rule.field,
+                        initialRule: rule,
+                        onFilterChanged: onFilterChanged
+                    )
+                }
+            }
             .navigationTitle("Filters")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -540,7 +608,7 @@ struct FilterCriterionEditorView: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
     let field: FilterField
-    let isStandalonePopover: Bool
+    let isStandalone: Bool
     var onFilterChanged: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -562,13 +630,13 @@ struct FilterCriterionEditorView: View {
         existingRuleID: String?,
         field: FilterField,
         initialRule: FilterRule?,
-        isStandalonePopover: Bool = false,
+        isStandalone: Bool = false,
         onFilterChanged: (() -> Void)? = nil
     ) {
         self.store = store
         self._filter = filter
         self.field = field
-        self.isStandalonePopover = isStandalonePopover
+        self.isStandalone = isStandalone
         self.onFilterChanged = onFilterChanged
 
         let resolvedRule = initialRule ?? FilterCriterionDraft.new(for: field).rule
@@ -680,7 +748,7 @@ struct FilterCriterionEditorView: View {
         .navigationTitle(field == .path ? "Folder / Path" : field.label)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if isStandalonePopover {
+            if isStandalone {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .fontWeight(.semibold)
@@ -716,13 +784,13 @@ struct FilterCriterionEditorView: View {
         onFilterChanged?()
     }
 
-    private func removeThisRuleAndDismissIfStandalone() {
+    private func removeThisRule() {
         filter.children.removeAll { node in
             if case .rule(let r) = node { return r.id == ruleID }
             return false
         }
         onFilterChanged?()
-        if isStandalonePopover {
+        if isStandalone {
             dismiss()
         }
     }
@@ -866,13 +934,14 @@ struct FilterCriterionEditorView: View {
             if hasRuleInFilter {
                 Section {
                     Button("Remove Filter", role: .destructive) {
-                        removeThisRuleAndDismissIfStandalone()
+                        removeThisRule()
                     }
                     .accessibilityIdentifier("criterion-remove-button")
                 }
             }
         }
         .listStyle(.insetGrouped)
+        .accessibilityIdentifier("filter-criteria-list")
     }
 
     private func inlineSearchBar(prompt: String) -> some View {
@@ -921,7 +990,7 @@ struct FilterCriterionEditorView: View {
         }
     }
 
-    // MARK: - Tags (deterministic coloring + fuzzy search + checkboxes)
+    // MARK: - Tags
 
     private var filteredTags: [WorkspaceTagSummary] {
         let all = store.index.allTags
@@ -939,37 +1008,26 @@ struct FilterCriterionEditorView: View {
             if filteredTags.isEmpty {
                 let typed = searchText.trimmingCharacters(in: CharacterSet(charactersIn: "# \t\n")).lowercased()
                 if !typed.isEmpty {
-                    Button {
-                        toggleValue(typed)
-                    } label: {
-                        HStack(spacing: 12) {
-                            checkboxIcon(selectedValues.contains(typed))
-                            Text("#\(typed)")
-                                .font(.body)
-                                .foregroundStyle(HashtagColor.color(for: typed))
-                            Spacer()
-                        }
-                    }
-                    .buttonStyle(.plain)
+                    TagFilterSwitch(tag: typed, isOn: selection(for: typed))
+                        .accessibilityIdentifier("criterion-tag-\(typed)")
                 } else {
                     Text("No tags yet")
                         .foregroundStyle(.secondary)
                 }
             } else {
                 ForEach(filteredTags) { summary in
-                    TagCheckboxRow(
-                        tagSummary: summary,
-                        isSelected: selectedValues.contains(summary.tag),
-                        accessibilityID: "criterion-tag-\(summary.tag)"
-                    ) {
-                        toggleValue(summary.tag)
-                    }
+                    TagFilterSwitch(
+                        tag: summary.tag,
+                        count: summary.count,
+                        isOn: selection(for: summary.tag)
+                    )
+                    .accessibilityIdentifier("criterion-tag-\(summary.tag)")
                 }
             }
         }
     }
 
-    // MARK: - Assigned to (checkboxes + avatars)
+    // MARK: - Assigned to
 
     private var assignedPickerSection: some View {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -978,56 +1036,51 @@ struct FilterCriterionEditorView: View {
         }
         return Section {
             if trimmed.isEmpty || "current user".contains(trimmed) || "me".contains(trimmed) {
-                checkboxRow(
+                optionSwitch(
                     title: "Current user",
                     token: SavedViewAssigneeToken.currentUser,
                     leadingIcon: "person.fill"
                 )
             }
             if trimmed.isEmpty || "unassigned".contains(trimmed) || "not assigned".contains(trimmed) {
-                checkboxRow(
+                optionSwitch(
                     title: "Unassigned",
                     token: SavedViewAssigneeToken.unassigned,
                     leadingIcon: "person.slash"
                 )
             }
             ForEach(members) { member in
-                Button {
-                    toggleValue(member.id.uuidString)
-                } label: {
+                Toggle(isOn: selection(for: member.id.uuidString)) {
                     HStack(spacing: 12) {
-                        checkboxIcon(selectedValues.contains(member.id.uuidString))
                         ContactAvatarBadge(name: member.name, size: 26)
+                            .accessibilityHidden(true)
                         Text(member.name)
-                            .foregroundStyle(.primary)
-                        Spacer()
                     }
-                    .frame(minHeight: 36)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .toggleStyle(.switch)
+                .tint(Color.spitiAccent)
                 .accessibilityIdentifier("criterion-member-\(member.name)")
             }
         }
     }
 
-    // MARK: - Type (checkboxes)
+    // MARK: - Type
 
     private var typePickerSection: some View {
         Section {
-            checkboxRow(title: "Notes", token: "note", leadingIcon: "doc.text")
-            checkboxRow(title: "Todos", token: "todo", leadingIcon: "checklist")
-            checkboxRow(title: "Calendar", token: "calendar", leadingIcon: "calendar")
-            checkboxRow(title: "Contacts", token: "contact", leadingIcon: "person.crop.circle")
+            optionSwitch(title: "Notes", token: "note", leadingIcon: "doc.text")
+            optionSwitch(title: "Todos", token: "todo", leadingIcon: "checklist")
+            optionSwitch(title: "Calendar", token: "calendar", leadingIcon: "calendar")
+            optionSwitch(title: "Contacts", token: "contact", leadingIcon: "person.crop.circle")
         }
     }
 
-    // MARK: - Todo Status (checkboxes)
+    // MARK: - Todo Status
 
     private var statusPickerSection: some View {
         Section {
-            checkboxRow(title: "Open", token: "open", leadingIcon: "circle")
-            checkboxRow(title: "Done", token: "done", leadingIcon: "checkmark.circle.fill")
+            optionSwitch(title: "Open", token: "open", leadingIcon: "circle")
+            optionSwitch(title: "Done", token: "done", leadingIcon: "checkmark.circle.fill")
         }
     }
 
@@ -1091,38 +1144,27 @@ struct FilterCriterionEditorView: View {
         }
     }
 
-    private func toggleValue(_ token: String) {
-        if selectedValues.contains(token) {
-            selectedValues.remove(token)
-        } else {
-            selectedValues.insert(token)
-        }
-    }
-
-    private func checkboxRow(title: String, token: String, leadingIcon: String) -> some View {
-        Button {
-            toggleValue(token)
-        } label: {
-            HStack(spacing: 12) {
-                checkboxIcon(selectedValues.contains(token))
-                Image(systemName: leadingIcon)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20)
-                Text(title)
-                    .foregroundStyle(.primary)
-                Spacer()
+    private func selection(for token: String) -> Binding<Bool> {
+        Binding(
+            get: { selectedValues.contains(token) },
+            set: { isSelected in
+                if isSelected {
+                    selectedValues.insert(token)
+                } else {
+                    selectedValues.remove(token)
+                }
             }
-            .frame(minHeight: 36)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("criterion-option-\(token)")
+        )
     }
 
-    private func checkboxIcon(_ checked: Bool) -> some View {
-        Image(systemName: checked ? "checkmark.square.fill" : "square")
-            .font(.title3)
-            .foregroundStyle(checked ? Color.spitiAccent : Color(.tertiaryLabel))
+    private func optionSwitch(title: String, token: String, leadingIcon: String) -> some View {
+        Toggle(isOn: selection(for: token)) {
+            Label(title, systemImage: leadingIcon)
+                .foregroundStyle(.primary, .secondary)
+        }
+        .toggleStyle(.switch)
+        .tint(Color.spitiAccent)
+        .accessibilityIdentifier("criterion-option-\(token)")
     }
 }
 

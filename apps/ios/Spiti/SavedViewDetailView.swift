@@ -26,6 +26,7 @@ struct SavedViewDetailView: View {
     @State private var inlineSearchQuery = ""
     @State private var isShowingFilterPills = false
     @State private var showingFilterPopover = false
+    @State private var compactFilterEditor: CompactFilterEditor?
     @State private var dummyNavPath: [WorkspaceDestination] = []
     @State private var stickyRetention = SavedViewStickyRetention()
     @State private var appleCalendarErrorMessage: String?
@@ -33,6 +34,7 @@ struct SavedViewDetailView: View {
     @State private var showingDisableAppleCalendarDialog = false
     @State private var calendarNewEventTrigger = 0
     @Environment(\.openURL) private var openURL
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var liveDraftView: SavedView? {
         guard let original = store.savedView(id: viewID) else { return nil }
@@ -92,7 +94,8 @@ struct SavedViewDetailView: View {
                         HStack(alignment: .top, spacing: 8) {
                             ActiveFilterPillsBar(
                                 store: store,
-                                filter: $draftFilter
+                                filter: $draftFilter,
+                                openCompactCriterion: { compactFilterEditor = .criterion($0) }
                             )
                             Spacer(minLength: 4)
                             Button("Done") {
@@ -135,7 +138,11 @@ struct SavedViewDetailView: View {
                         }
 
                         Button {
-                            showingFilterPopover = true
+                            if horizontalSizeClass == .compact {
+                                compactFilterEditor = .builder
+                            } else {
+                                showingFilterPopover = true
+                            }
                         } label: {
                             Label(
                                 "Filters",
@@ -150,11 +157,7 @@ struct SavedViewDetailView: View {
                             FilterBuilderPopover(
                                 store: store,
                                 filter: $draftFilter,
-                                onFilterChanged: {
-                                    if !draftFilter.isEmpty {
-                                        isShowingFilterPills = true
-                                    }
-                                }
+                                onFilterChanged: showFilterPillsIfNeeded
                             )
                         }
 
@@ -210,6 +213,12 @@ struct SavedViewDetailView: View {
                         }
                     }
                 }
+                .compactFilterSheet(
+                    item: $compactFilterEditor,
+                    store: store,
+                    filter: $draftFilter,
+                    onFilterChanged: showFilterPillsIfNeeded
+                )
                 .onAppear {
                     let wasLoaded = (loadedViewID == original.id)
                     syncDraftFromStoreIfNeeded(original)
@@ -379,7 +388,8 @@ struct SavedViewDetailView: View {
                     if isShowingFilterPills && !draftFilter.isEmpty {
                         ActiveFilterPillsBar(
                             store: store,
-                            filter: $draftFilter
+                            filter: $draftFilter,
+                            openCompactCriterion: { compactFilterEditor = .criterion($0) }
                         )
                         .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 20))
                         .listRowSeparator(.hidden)
@@ -398,7 +408,8 @@ struct SavedViewDetailView: View {
                     if isShowingFilterPills && !draftFilter.isEmpty {
                         ActiveFilterPillsBar(
                             store: store,
-                            filter: $draftFilter
+                            filter: $draftFilter,
+                            openCompactCriterion: { compactFilterEditor = .criterion($0) }
                         )
                         .padding(.horizontal, 20)
                         .padding(.top, 4)
@@ -417,7 +428,8 @@ struct SavedViewDetailView: View {
                     if isShowingFilterPills && !draftFilter.isEmpty {
                         ActiveFilterPillsBar(
                             store: store,
-                            filter: $draftFilter
+                            filter: $draftFilter,
+                            openCompactCriterion: { compactFilterEditor = .criterion($0) }
                         )
                         .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 20))
                         .listRowSeparator(.hidden)
@@ -437,6 +449,12 @@ struct SavedViewDetailView: View {
                 }
                 .listStyle(.plain)
             }
+        }
+    }
+
+    private func showFilterPillsIfNeeded() {
+        if !draftFilter.isEmpty {
+            isShowingFilterPills = true
         }
     }
 
