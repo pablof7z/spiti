@@ -446,6 +446,7 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
     private(set) var treeGuideDepth: Int = 0
     var hasTrailingDisclosureCaret: Bool { hasDisclosureAccessory }
     var disclosureButtonForTesting: UIButton? { hasDisclosureAccessory ? disclosureButton : nil }
+    var unreadDotFrameForTesting: CGRect? { unreadDot.isHidden ? nil : unreadDot.frame }
 
     private let unreadDot = UIView()
 
