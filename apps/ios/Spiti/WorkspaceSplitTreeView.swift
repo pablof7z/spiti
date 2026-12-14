@@ -171,12 +171,23 @@ struct WorkspaceSplitTreeView<LeafContent: View>: View {
                         SplitDividerHandleView(
                             axis: axis,
                             onDragDelta: { delta in
-                                let baseRatio = dragStartRatios[splitID] ?? ratio
+                                let renderedRatio = Double(lengths.first / usable)
+                                let baseRatio = dragStartRatios[splitID] ?? renderedRatio
                                 if dragStartRatios[splitID] == nil {
-                                    dragStartRatios[splitID] = ratio
+                                    dragStartRatios[splitID] = renderedRatio
                                 }
-                                let nextRatio = baseRatio + Double(delta / usable)
-                                onUpdateRatio(splitID, SplitNode.clampedRatio(nextRatio))
+                                let minAllowedRatio: Double
+                                let maxAllowedRatio: Double
+                                if usable > minChild * 2 {
+                                    minAllowedRatio = max(SplitNode.minRatio, Double(minChild / usable))
+                                    maxAllowedRatio = min(SplitNode.maxRatio, 1.0 - Double(minChild / usable))
+                                } else {
+                                    minAllowedRatio = 0.5
+                                    maxAllowedRatio = 0.5
+                                }
+                                let rawNext = baseRatio + Double(delta / usable)
+                                let clampedNext = min(max(rawNext, minAllowedRatio), maxAllowedRatio)
+                                onUpdateRatio(splitID, clampedNext)
                             },
                             onDragEnded: {
                                 dragStartRatios.removeValue(forKey: splitID)

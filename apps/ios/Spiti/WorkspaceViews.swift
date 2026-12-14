@@ -332,11 +332,22 @@ struct WorkspaceRootView: View {
         }
         .onAppear {
             #if targetEnvironment(macCatalyst)
-            layoutController.sanitizeAgainstStore(store, agentEnabled: agentStore.isEnabled)
+            let isLocalFolderOnly = !sync.isLinked && store.folder != nil
+            let initialAgentEnabled = !isLocalFolderOnly
+                && store.groupID.map { AgentPreferences.isEnabled(for: $0, in: store.localSettings) } == true
+            layoutController.sanitizeAgainstStore(store, agentEnabled: initialAgentEnabled || agentStore.isEnabled)
             sidebarSelection = layoutController.activeSelection
             #endif
             consumePendingDeepLink()
         }
+        #if targetEnvironment(macCatalyst)
+        .onChange(of: store.revisionTick) { _, _ in
+            layoutController.reconcileDeletedNotes(against: store)
+            if sidebarSelection != layoutController.activeSelection {
+                sidebarSelection = layoutController.activeSelection
+            }
+        }
+        #endif
         .onChange(of: pendingDeepLink) { _, _ in
             consumePendingDeepLink()
         }
@@ -878,7 +889,9 @@ struct WorkspaceDocumentScreen: View {
     let onOpenTreeSheet: (() -> Void)?
     let onOpenSearch: (() -> Void)?
     let isActivePane: Bool
-    let onRegisterFlush: ((@escaping () -> Void) -> Void)?
+    let onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)?
+    let onUnregisterFlush: ((UUID) -> Void)?
+    let shouldKeepPresenceOpen: ((String) -> Bool)?
     let onRequestFocusPane: (() -> Void)?
 
     @State private var activePath: String?
@@ -891,6 +904,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var isEditing: Bool
     @State private var reconciledUnlinkedPath: String?
     @State private var viewVisibilityToken = UUID()
+    @State private var flushRegistrationToken = UUID()
     @State private var isEditorFocused = false
     @State private var showsProperties = false
     @State private var showsIconEditor = false
@@ -936,7 +950,9 @@ struct WorkspaceDocumentScreen: View {
         onOpenTreeSheet: (() -> Void)? = nil,
         onOpenSearch: (() -> Void)? = nil,
         isActivePane: Bool = true,
-        onRegisterFlush: ((@escaping () -> Void) -> Void)? = nil,
+        onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)? = nil,
+        onUnregisterFlush: ((UUID) -> Void)? = nil,
+        shouldKeepPresenceOpen: ((String) -> Bool)? = nil,
         onRequestFocusPane: (() -> Void)? = nil
     ) {
         self.initialPath = path
@@ -956,6 +972,8 @@ struct WorkspaceDocumentScreen: View {
         self.onOpenSearch = onOpenSearch
         self.isActivePane = isActivePane
         self.onRegisterFlush = onRegisterFlush
+        self.onUnregisterFlush = onUnregisterFlush
+        self.shouldKeepPresenceOpen = shouldKeepPresenceOpen
         self.onRequestFocusPane = onRequestFocusPane
         let isUnwrittenSubNote = pendingSubNote != nil
             && !(path.map { store.exists($0) || store.didFailSave($0) } ?? false)
@@ -1322,7 +1340,7 @@ struct WorkspaceDocumentScreen: View {
             PhotoLightboxView(image: store.image(for: item.assetPath), title: item.alt)
         }
         .onAppear {
-            onRegisterFlush? {
+            onRegisterFlush?(flushRegistrationToken) {
                 editorFlushHandle.flush?()
                 if isDraft { commitDraftIfReady(force: true) }
             }
@@ -1342,7 +1360,7 @@ struct WorkspaceDocumentScreen: View {
             } else {
                 editorFlushHandle.flush?()
                 if isDraft { commitDraftIfReady(force: true) }
-                if let activePath {
+                if let activePath, shouldKeepPresenceOpen?(activePath) != true {
                     sync.hideNote(activePath)
                 }
             }
@@ -1381,6 +1399,10 @@ struct WorkspaceDocumentScreen: View {
             if nextActivePath == nil && autoFocus && !nextIsLocked {
                 focusTitleTrigger += 1
             }
+            onRegisterFlush?(flushRegistrationToken) {
+                editorFlushHandle.flush?()
+                if isDraft { commitDraftIfReady(force: true) }
+            }
         }
         .onChange(of: activePath) { oldPath, newPath in
             if oldPath != nil && newPath != nil && oldPath != newPath && !autoFocus {
@@ -1418,13 +1440,14 @@ struct WorkspaceDocumentScreen: View {
         }
         .onDisappear {
             editorFlushHandle.flush?()
+            onUnregisterFlush?(flushRegistrationToken)
             cancelPendingBeginViewing()
             store.endViewing(token: viewVisibilityToken)
             reconciledUnlinkedPath = nil
             isEditing = false
             pendingDraftSaveTask?.cancel()
             if isDraft { commitDraftIfReady(force: true) }
-            if let activePath {
+            if let activePath, shouldKeepPresenceOpen?(activePath) != true {
                 sync.hideNote(activePath)
             }
         }

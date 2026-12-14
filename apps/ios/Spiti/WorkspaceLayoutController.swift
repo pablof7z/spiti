@@ -8,7 +8,7 @@ final class WorkspaceLayoutController: ObservableObject {
     @Published private(set) var activeTabID: UUID
 
     private let layoutStore: WorkspaceLayoutStore?
-    private var paneFlushHandlers: [UUID: () -> Void] = [:]
+    private var paneFlushHandlers: [UUID: (token: UUID, handler: () -> Void)] = [:]
     private var debouncedSaveTask: Task<Void, Never>?
     private var lastPersistedSnapshot: WorkspaceLayoutSnapshot?
     var ratioSaveDebounceNanoseconds: UInt64 = 250_000_000
@@ -88,21 +88,24 @@ final class WorkspaceLayoutController: ObservableObject {
 
     // MARK: - Flush Registration
 
-    func registerFlushHandler(for paneID: UUID, handler: @escaping () -> Void) {
-        paneFlushHandlers[paneID] = handler
+    func registerFlushHandler(for paneID: UUID, token: UUID = UUID(), handler: @escaping () -> Void) {
+        paneFlushHandlers[paneID] = (token: token, handler: handler)
     }
 
-    func unregisterFlushHandler(for paneID: UUID) {
+    func unregisterFlushHandler(for paneID: UUID, token: UUID? = nil) {
+        if let token {
+            guard paneFlushHandlers[paneID]?.token == token else { return }
+        }
         paneFlushHandlers.removeValue(forKey: paneID)
     }
 
     func flushPane(id: UUID) {
-        paneFlushHandlers[id]?()
+        paneFlushHandlers[id]?.handler()
     }
 
     func flushAllPanes() {
-        for handler in paneFlushHandlers.values {
-            handler()
+        for entry in paneFlushHandlers.values {
+            entry.handler()
         }
     }
 
@@ -114,21 +117,34 @@ final class WorkspaceLayoutController: ObservableObject {
         opening target: WorkspaceSidebarSelection? = nil,
         availableSize: CGSize? = nil
     ) -> Bool {
+        splitPane(id: activePaneID, axis: axis, opening: target, availableSize: availableSize)
+    }
+
+    @discardableResult
+    func splitPane(
+        id targetID: UUID,
+        axis: SplitAxis,
+        opening target: WorkspaceSidebarSelection? = nil,
+        availableSize: CGSize? = nil
+    ) -> Bool {
         let tabIdx = activeTabIndex
-        let currentPane = tabs[tabIdx].activePane
+        guard let sourcePane = tabs[tabIdx].root.pane(id: targetID) else { return false }
         if let availableSize,
-           !tabs[tabIdx].root.canSplit(paneID: currentPane.id, axis: axis, in: availableSize) {
+           !tabs[tabIdx].root.canSplit(paneID: sourcePane.id, axis: axis, in: availableSize) {
             return false
         }
-        flushPane(id: currentPane.id)
+        flushPane(id: tabs[tabIdx].activePaneID)
+        if sourcePane.id != tabs[tabIdx].activePaneID {
+            flushPane(id: sourcePane.id)
+        }
         let resolvedTarget: WorkspaceSidebarSelection = {
             if let target { return target }
-            if case .newDraft = currentPane.selection { return .home }
-            return currentPane.selection
+            if case .newDraft = sourcePane.selection { return .home }
+            return sourcePane.selection
         }()
         let newPane = WorkspacePaneState(selection: resolvedTarget)
         tabs[tabIdx].root = tabs[tabIdx].root.splittingPane(
-            id: currentPane.id,
+            id: sourcePane.id,
             axis: axis,
             newPane: newPane
         )
@@ -420,7 +436,28 @@ final class WorkspaceLayoutController: ObservableObject {
         for idx in tabs.indices {
             tabs[idx].root = tabs[idx].root.mappingLeaves { pane in
                 var updated = pane
-                if case .note(let path) = pane.selection,
+                let previousHistoryCount = updated.history.count
+                let removedBeforeOrAtIndex = updated.history.prefix(updated.historyIndex + 1).filter { entry in
+                    if case .note(let p) = entry { return lowerDeleted.contains(p.lowercased()) }
+                    return false
+                }.count
+                updated.history.removeAll { entry in
+                    if case .note(let p) = entry { return lowerDeleted.contains(p.lowercased()) }
+                    return false
+                }
+                if updated.history.count != previousHistoryCount {
+                    changed = true
+                    if updated.history.isEmpty {
+                        updated.history = [.home]
+                        updated.historyIndex = 0
+                    } else {
+                        updated.historyIndex = min(
+                            updated.history.count - 1,
+                            max(0, updated.historyIndex - removedBeforeOrAtIndex)
+                        )
+                    }
+                }
+                if case .note(let path) = updated.selection,
                    lowerDeleted.contains(path.lowercased()) {
                     updated.navigate(to: .home, recordHistory: false)
                     changed = true
@@ -430,6 +467,25 @@ final class WorkspaceLayoutController: ObservableObject {
         }
         if changed {
             persistImmediately()
+        }
+    }
+
+    func reconcileDeletedNotes(against store: WorkspaceStore) {
+        var missingPaths = Set<String>()
+        for tab in tabs {
+            for leaf in tab.root.allLeaves {
+                if case .note(let path) = leaf.selection, !store.exists(path) {
+                    missingPaths.insert(path)
+                }
+                for entry in leaf.history {
+                    if case .note(let path) = entry, !store.exists(path) {
+                        missingPaths.insert(path)
+                    }
+                }
+            }
+        }
+        if !missingPaths.isEmpty {
+            handleDeletedNotes(missingPaths)
         }
     }
 

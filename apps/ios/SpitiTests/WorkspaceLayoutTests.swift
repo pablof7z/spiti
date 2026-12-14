@@ -287,4 +287,61 @@ final class WorkspaceLayoutTests: XCTestCase {
         let actions = sidebarController.splitMenuActions(for: .note(path: "kitchen.md"))
         XCTAssertEqual(actions.map(\.title), ["Open in Split Right", "Open in Split Below", "Open in New Tab"])
     }
+
+    func testSplitSpecificUnfocusedPaneAndTokenGuardedFlushUnregister() {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "recipes/dinner.md"))
+        let paneA = controller.activePaneID
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .home))
+        let paneB = controller.activePaneID
+        XCTAssertEqual(controller.activePaneID, paneB)
+
+        // Token-guarded flush registration: stale token cannot unregister newer handler
+        let oldToken = UUID()
+        let newToken = UUID()
+        var calls: [String] = []
+        controller.registerFlushHandler(for: paneA, token: oldToken) { calls.append("old") }
+        controller.registerFlushHandler(for: paneA, token: newToken) { calls.append("new") }
+        controller.unregisterFlushHandler(for: paneA, token: oldToken)
+        controller.flushPane(id: paneA)
+        XCTAssertEqual(calls, ["new"])
+
+        // Splitting specifically paneA (unfocused) splits paneA even while paneB is focused
+        XCTAssertTrue(
+            controller.splitPane(
+                id: paneA,
+                axis: .horizontal,
+                opening: .note(path: "recipes/sauce.md"),
+                availableSize: CGSize(width: 1000, height: 800)
+            )
+        )
+        XCTAssertEqual(controller.activeTab.paneCount, 3)
+        XCTAssertEqual(controller.activeSelection, .note(path: "recipes/sauce.md"))
+    }
+
+    func testDeleteNotePrunesHistoryReconcilesInactiveTabsAndPreservesAgentWhenEnabled() throws {
+        let dir = try makeTempDirectory()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("a.md", text: "# A\n")
+        store.edit("b.md", text: "# B\n")
+
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
+        controller.navigateActivePane(to: .note(path: "b.md"))
+        _ = controller.createTab(opening: .agent)
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "a.md")))
+
+        // Sanitize with agentEnabled == true keeps .agent pane intact
+        controller.sanitizeAgainstStore(store, agentEnabled: true)
+        XCTAssertTrue(controller.tabs[1].root.allLeaves.contains { $0.selection == .agent })
+
+        // Delete a.md directly in store (simulating in-note or remote delete) and reconcile
+        try store.softDelete("a.md")
+        controller.reconcileDeletedNotes(against: store)
+
+        // Inactive Tab 1 history no longer contains deleted a.md
+        let tab1Pane = controller.tabs[0].activePane
+        XCTAssertFalse(tab1Pane.history.contains(.note(path: "a.md")))
+        // Active Tab 2 leaf showing a.md fell back to .home while keeping .agent sibling
+        XCTAssertTrue(controller.tabs[1].root.allLeaves.contains { $0.selection == .home })
+        XCTAssertTrue(controller.tabs[1].root.allLeaves.contains { $0.selection == .agent })
+    }
 }
