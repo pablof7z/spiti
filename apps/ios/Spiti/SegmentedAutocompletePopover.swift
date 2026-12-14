@@ -237,6 +237,7 @@ final class SegmentedAutocompletePopover: UIView, UITableViewDataSource, UITable
         items = []
         selectedIndex = 0
         isHidden = true
+        tableView.reloadData()
     }
 
     func detach() {
@@ -274,6 +275,11 @@ final class SegmentedAutocompletePopover: UIView, UITableViewDataSource, UITable
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "cell")
             ?? UITableViewCell(style: .subtitle, reuseIdentifier: "cell")
+        // UIKit can request a previously scheduled row after suggestions have changed.
+        guard items.indices.contains(indexPath.row) else {
+            cell.contentConfiguration = nil
+            return cell
+        }
         let item = items[indexPath.row]
         var config = cell.defaultContentConfiguration()
         if let emoji = item.emoji {
