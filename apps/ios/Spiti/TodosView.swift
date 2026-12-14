@@ -15,6 +15,7 @@ struct TodosView: View {
     let nonMatchingItemIDs: Set<String>
     let nonMatchingGroupPaths: Set<String>
     let includeMatchedCompletedInSections: Bool
+    let externalSortOption: TodoSortOption?
     let todoLayout: TodoViewLayout
     let embeddedInSavedView: Bool
     let editableTitle: SavedViewInlineTitle?
@@ -89,6 +90,7 @@ struct TodosView: View {
         self.nonMatchingItemIDs = nonMatchingItemIDs
         self.nonMatchingGroupPaths = nonMatchingGroupPaths
         self.includeMatchedCompletedInSections = includeMatchedCompletedInSections
+        self.externalSortOption = initialSortOption
         self.todoLayout = todoLayout
         self.embeddedInSavedView = embeddedInSavedView
         self.editableTitle = editableTitle
@@ -120,12 +122,16 @@ struct TodosView: View {
         DevicePlatform.deviceName
     }
 
+    private var effectiveSortOption: TodoSortOption {
+        externalSortOption ?? sortOption
+    }
+
     var body: some View {
         let _ = store.revisionTick
         let snapshot = store.index.todos
         let outline = store.index.todoOutline(
             filter: filter,
-            sort: sortOption,
+            sort: effectiveSortOption,
             scope: activeScope,
             sessionCompletedIDs: sessionCompletedIDs,
             includeHiddenCompleted: showingHiddenCompleted,
@@ -133,16 +139,6 @@ struct TodosView: View {
             nonMatchingItemIDs: nonMatchingItemIDs,
             includeMatchedCompletedInSections: includeMatchedCompletedInSections
         )
-        let scopedTotalOpenCount = filter.hasAnyFilter
-            ? store.index.todoOutline(
-                filter: .init(),
-                sort: sortOption,
-                scope: activeScope,
-                allowedItemIDs: allowedItemIDs,
-                nonMatchingItemIDs: nonMatchingItemIDs,
-                includeMatchedCompletedInSections: includeMatchedCompletedInSections
-            ).openCount
-            : outline.openCount
         let currentMember = store.roster?.currentMember
         let personChoices = WorkspaceFilterHelpers.availablePersonChoices(
             roster: store.roster,
@@ -524,59 +520,30 @@ struct TodosView: View {
         .textCase(nil)
     }
 
-    @ViewBuilder
-    private func pageMetadataContent(
-        due: (text: String, isOverdue: Bool, isToday: Bool)?,
-        meta: [String]
-    ) -> some View {
-        if let due {
-            HStack(spacing: 3) {
-                Image(systemName: due.isOverdue ? "exclamationmark.circle.fill" : "calendar")
-                    .accessibilityHidden(true)
-                Text(due.text)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(
-                due.isOverdue
-                    ? HighContrastTint.overdueText
-                    : (due.isToday ? HighContrastTint.todayText : HighContrastTint.linkText)
-            )
-        }
-        if !meta.isEmpty {
-            Text(meta.joined(separator: " · "))
-                .font(.footnote)
-                .foregroundStyle(HighContrastTint.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func pageMetadataParts(for group: WorkspaceTodoPageGroup, omittingDirectory: Bool = false) -> [String] {
-        var parts: [String] = []
-        if group.isContact {
-            parts.append("Contact")
-        } else if !omittingDirectory, let dir = group.directoryLabel {
-            parts.append(dir)
-        }
-        if group.updatedAt > .distantPast {
-            parts.append(WorkspaceEntryRow.relativeTimestamp(for: group.updatedAt))
-        }
-        return parts
-    }
-
     private func commitFocusedRowEdit() {
         guard let item = editingRowItem else { return }
+        editingRowItem = nil
         let trimmed = editingRowText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != item.displayText else { return }
+        if let linkedPath = store.index.checklistLinkedNote(item.linkTarget, from: item.pagePath)?.path,
+           store.exists(linkedPath) {
+            let childSource = store.text(for: linkedPath)
+            guard !NoteDocument(childSource).isLocked else { return }
+            let updatedChild = SegmentedDocumentCodec.updatingLeadingTitle(in: childSource, to: trimmed)
+            store.edit(linkedPath, text: updatedChild)
+            return
+        }
         let source = store.text(for: item.pagePath)
-        _ = store.editTodoBranch(item, action: .rename(trimmed), expectedSource: source)
+        editBranch(item, action: .rename(trimmed), source: source)
     }
 
     private func setDueDate(for row: WorkspaceTodoOutline.Row, date: Date?) {
         let iso = date.map { NoteDocument.formatISODate($0) }
         if let linked = row.linkedNote {
             let current = store.text(for: linked.path)
-            if let updated = try? NoteDocument(current).settingDueDate(iso) {
+            let childDoc = NoteDocument(current)
+            guard !childDoc.isLocked else { return }
+            if let updated = try? childDoc.settingDueDate(iso) {
                 store.edit(linked.path, text: updated)
             }
             return
@@ -779,6 +746,7 @@ struct TodosView: View {
                             .onSubmit {
                                 commitFocusedRowEdit()
                                 focusedTodoFieldID = nil
+                                focusedRowID = nil
                             }
                             .padding(.top, 10)
                             .frame(maxWidth: .infinity, alignment: .leading)

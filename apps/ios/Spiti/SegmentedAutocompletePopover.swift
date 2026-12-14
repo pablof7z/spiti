@@ -14,13 +14,8 @@ enum SegmentedAutocompleteTrigger: Equatable {
     static func detect(in text: String, caretLocation: Int) -> SegmentedAutocompleteTrigger? {
         let ns = text as NSString
         guard caretLocation > 0, caretLocation <= ns.length else { return nil }
-        let prefix = ns.substring(to: caretLocation)
-        let lineStart: Int
-        if let lastNL = prefix.lastIndex(of: "\n") {
-            lineStart = prefix.distance(from: prefix.startIndex, to: prefix.index(after: lastNL))
-        } else {
-            lineStart = 0
-        }
+        let lastNL = ns.range(of: "\n", options: .backwards, range: NSRange(location: 0, length: caretLocation))
+        let lineStart = lastNL.location == NSNotFound ? 0 : NSMaxRange(lastNL)
         let currentLineNS = ns.substring(with: NSRange(location: lineStart, length: caretLocation - lineStart)) as NSString
         guard currentLineNS.length > 0 else { return nil }
 

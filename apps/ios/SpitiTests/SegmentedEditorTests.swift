@@ -891,4 +891,27 @@ final class SegmentedEditorTests: XCTestCase {
 
         XCTAssertTrue(saved.contains("Initial prose updated quickly"), "Expected fast prose edit to persist, got: \(saved)")
     }
+
+    func testAutocompleteTriggerHandlesEmojiOnEarlierLineUTF16() {
+        let text = "🏡 House note\nCheck with @al"
+        let ns = text as NSString
+        let trigger = SegmentedAutocompleteTrigger.detect(in: text, caretLocation: ns.length)
+        guard case .mention(let query, let range) = trigger else {
+            return XCTFail("Expected @mention trigger, got \(String(describing: trigger))")
+        }
+        XCTAssertEqual(query, "al")
+        XCTAssertEqual(ns.substring(with: range), "@al")
+    }
+
+    func testStyledLinkRangeDistinguishesWikilinksFromMarkdownLinks() {
+        let styled = MarkdownProseStyler.style(
+            markdown: "See [[groceries|Groceries]] and [Example](https://example.com).",
+            accentColor: .systemBlue
+        )
+        XCTAssertEqual(styled.links.count, 2)
+        let wiki = styled.links.first { $0.target == "groceries" }
+        let md = styled.links.first { $0.target == "https://example.com" }
+        XCTAssertEqual(wiki?.usesWikilink, true)
+        XCTAssertEqual(md?.usesWikilink, false)
+    }
 }

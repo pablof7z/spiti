@@ -691,6 +691,7 @@ enum MarkdownProseStyler {
         let sourceRange: NSRange
         let label: String
         let target: String
+        let usesWikilink: Bool
     }
 
     struct StyledResult {
@@ -728,7 +729,7 @@ enum MarkdownProseStyler {
         var delimiters: [MarkdownEditingProjection.Delimiters] = []
         var strongDelimiters: [MarkdownEditingProjection.Delimiters] = []
         var headings: [(range: NSRange, level: Int, delimiters: [NSRange])] = []
-        var links: [(range: NSRange, label: String, target: String)] = []
+        var links: [(range: NSRange, label: String, target: String, usesWikilink: Bool)] = []
         var excludedForHashtags = MarkdownProseParser.collectExcludedHashtagRanges(
             in: prepared.document,
             mapper: prepared.mapper
@@ -820,10 +821,10 @@ enum MarkdownProseStyler {
             )
         }
 
-        func registerLink(_ range: NSRange, label: String, target: String) {
+        func registerLink(_ range: NSRange, label: String, target: String, usesWikilink: Bool = false) {
             guard !label.isEmpty, !target.isEmpty else { return }
             replacements.append(.init(range: range, text: label))
-            links.append((range, label, target))
+            links.append((range, label, target, usesWikilink))
             excludedForHashtags.append(range)
             output.addAttributes([
                 .foregroundColor: accentColor,
@@ -979,7 +980,7 @@ enum MarkdownProseStyler {
                 if let range, text.string.contains("SPITIWIKILINK") {
                     for (token, wiki) in prepared.linksByToken where text.string.contains(token) {
                         if NSIntersectionRange(range, wiki.originalRange) == wiki.originalRange {
-                            registerLink(wiki.originalRange, label: wiki.fallbackLabel, target: wiki.target)
+                            registerLink(wiki.originalRange, label: wiki.fallbackLabel, target: wiki.target, usesWikilink: true)
                         }
                     }
                 }
@@ -1015,7 +1016,8 @@ enum MarkdownProseStyler {
                     range: projection.displayRange(forSourceRange: link.range),
                     sourceRange: link.range,
                     label: link.label,
-                    target: link.target
+                    target: link.target,
+                    usesWikilink: link.usesWikilink
                 )
             }.sorted { $0.range.location < $1.range.location },
             hashtags: hashtags.map { (projection.displayRange(forSourceRange: $0.range), $0.tag) },

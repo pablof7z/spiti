@@ -394,7 +394,7 @@ private struct ContactListRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            if let icon = contact.icon {
+            if let icon = contact.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
                 Text(icon)
                     .font(.title3)
                     .frame(width: 34, height: 34)

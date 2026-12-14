@@ -563,7 +563,7 @@ struct MarkdownReadView: View {
                     displayTitle = label.isEmpty ? (resolved?.title ?? WorkspacePath.displayName(for: target)) : label
                 }
                 var attrs: [NSAttributedString.Key: Any] = [
-                    .font: fontWithTraits(baseFont, traits: traits.union(usesWikilink ? [] : [])),
+                    .font: fontWithTraits(baseFont, traits: traits),
                     .foregroundColor: accentUI
                 ]
                 if usesWikilink {
@@ -1031,15 +1031,6 @@ private struct MarkdownCodeBlockCard: View {
 
 private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
-}
-
-private extension UIFont {
-    func bolded() -> UIFont {
-        guard let desc = fontDescriptor.withSymbolicTraits(fontDescriptor.symbolicTraits.union(.traitBold)) else {
-            return self
-        }
-        return UIFont(descriptor: desc, size: pointSize)
-    }
 }
 
 #if targetEnvironment(macCatalyst)

@@ -82,7 +82,6 @@ struct SegmentedNoteEditor: View {
     }
 
     private func syncSessionContext() {
-        let previousMode = session.interactionMode
         session.store = store
         session.path = path
         session.showsProperties = showsProperties
@@ -99,11 +98,6 @@ struct SegmentedNoteEditor: View {
         flushHandle?.flush = { [weak session] in
             session?.flushPendingPersist()
         }
-        if previousMode != interactionMode,
-           interactionMode == .locked || (previousMode == .editing && interactionMode == .reading) {
-            session.flushPendingPersist()
-        }
-        session.interactionMode = interactionMode
     }
 
     var body: some View {
@@ -408,13 +402,6 @@ struct SegmentedNoteEditor: View {
                     }
                     .frame(maxWidth: 760, minHeight: geo.size.height, alignment: .topLeading)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) {
-                        guard interactionMode == .reading else { return }
-                        pendingDoubleTapProseBlockID = nil
-                        pendingDoubleTapBottomCanvas = false
-                        onRequestEdit()
-                    }
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .background(Color(uiColor: .systemBackground))
@@ -475,6 +462,7 @@ struct SegmentedNoteEditor: View {
         .modifier(SegmentedEditorToolbarModifier(session: session, onInsertPhoto: onInsertPhoto))
         .onAppear {
             syncSessionContext()
+            session.interactionMode = interactionMode
             session.loadFromBody(bodyText)
             lastInsertToken = pendingInsertToken
             lastFocusTitleTrigger = focusTitleTrigger
@@ -485,6 +473,10 @@ struct SegmentedNoteEditor: View {
             }
         }
         .onChange(of: interactionMode) { oldMode, newMode in
+            if newMode == .locked || (oldMode == .editing && newMode == .reading) {
+                session.flushPendingPersist()
+            }
+            session.interactionMode = newMode
             if newMode == .locked || (oldMode == .editing && newMode == .reading) {
                 session.dismissEditing()
             }

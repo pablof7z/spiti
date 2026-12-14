@@ -378,13 +378,20 @@ struct NoteChangeDetailView: View {
                     .foregroundStyle(HighContrastTint.secondaryText)
                     .frame(width: 38, height: 38)
                     .accessibilityHidden(true)
+            } else if change.isAgentEdit {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 38, height: 38)
+                    .background(Color.accentColor.opacity(0.14), in: Circle())
+                    .accessibilityHidden(true)
             } else {
                 MemberAvatarView(name: change.authorName, avatarData: authorAvatarData, size: 38)
                     .accessibilityHidden(true)
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(change.authorName)
+                Text(change.displayAuthorLabel)
                     .font(.headline)
                     .foregroundStyle(.primary)
 
@@ -556,6 +563,12 @@ struct NoteChangeDetailView: View {
         var items: [NoteDocument.Property] = []
         if let due = doc.dueDateString, !due.isEmpty {
             items.append(NoteDocument.Property(key: "Due", value: due))
+        }
+        if let date = doc.calendarDateString, !date.isEmpty {
+            items.append(NoteDocument.Property(key: "Date", value: date))
+        }
+        if let range = doc.dateRangeString, !range.isEmpty {
+            items.append(NoteDocument.Property(key: "Date range", value: range))
         }
         if let assigned = doc.assignedTo, !assigned.isEmpty {
             items.append(NoteDocument.Property(key: "Assigned to", value: HouseholdMember.fallbackName(for: assigned)))

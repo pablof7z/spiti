@@ -408,7 +408,9 @@ final class SegmentedEditorSession {
               store.exists(childPath) else { return }
 
         let currentSource = store.text(for: childPath)
-        if let updated = try? NoteDocument(currentSource).settingPerson(.assignedTo, reference: ref),
+        let childDoc = NoteDocument(currentSource)
+        guard !childDoc.isLocked else { return }
+        if let updated = try? childDoc.settingPerson(.assignedTo, reference: ref),
            updated != currentSource {
             store.edit(childPath, text: updated)
         }
@@ -437,8 +439,10 @@ final class SegmentedEditorSession {
         }
 
         if let childPath, store.exists(childPath) {
+            let currentSource = store.text(for: childPath)
+            guard !NoteDocument(currentSource).isLocked else { return }
             switch SegmentedDocumentCodec.leadNoteEdit(
-                in: store.text(for: childPath),
+                in: currentSource,
                 baseline: baseline.text,
                 draft: trimmedNote,
                 titleFallback: displayTitle(for: item)
@@ -901,6 +905,7 @@ final class SegmentedEditorSession {
 
         if let store, let childPath = resolvedChildPath(for: items[idx]), store.exists(childPath) {
             let currentSource = store.text(for: childPath)
+            guard !NoteDocument(currentSource).isLocked else { return }
             let updatedSource = SegmentedDocumentCodec.updatingLeadingTitle(in: currentSource, to: newTitle)
             store.edit(childPath, text: updatedSource)
             items[idx].title = newTitle
@@ -965,7 +970,9 @@ final class SegmentedEditorSession {
               store.exists(childPath) else { return }
 
         let currentSource = store.text(for: childPath)
-        if let updated = try? NoteDocument(currentSource).settingDueDate(iso) {
+        let childDoc = NoteDocument(currentSource)
+        guard !childDoc.isLocked else { return }
+        if let updated = try? childDoc.settingDueDate(iso) {
             store.edit(childPath, text: updated)
         }
     }

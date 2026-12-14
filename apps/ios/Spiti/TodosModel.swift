@@ -574,7 +574,7 @@ extension WorkspaceIndex {
             if showInline {
                 visiblePagePaths.insert(root.pagePath)
             }
-            if item.isChecked && !includeMatchedCompletedInSections {
+            if item.isChecked {
                 completedByFile[root.pagePath, default: 0] += 1
             } else if !isRetainedNonMatching {
                 openByFile[root.pagePath, default: 0] += 1

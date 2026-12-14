@@ -336,6 +336,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
     }
 
+    static func dismantleUIView(_ uiView: UITextView, coordinator: Coordinator) {
+        coordinator.teardown()
+    }
+
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         let width = proposal.width ?? 680
         let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
@@ -363,7 +367,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private var lastReportedActiveState: SegmentedProseActiveState?
         private var pendingSelectionTask: Task<Void, Never>?
 
+        private var hasCreatedAutocompletePopover = false
         private lazy var autocompletePopover: SegmentedAutocompletePopover = {
+            hasCreatedAutocompletePopover = true
             let pop = SegmentedAutocompletePopover()
             pop.onSelect = { [weak self] item in
                 self?.applyAutocompleteSelection(item)
@@ -374,6 +380,15 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         init(_ parent: SegmentedProseTextView) {
             self.parent = parent
+        }
+
+        func teardown() {
+            pendingSelectionTask?.cancel()
+            pendingSelectionTask = nil
+            activeAutocompleteTrigger = nil
+            if hasCreatedAutocompletePopover {
+                autocompletePopover.detach()
+            }
         }
 
         var isAutocompleteVisible: Bool {
@@ -802,7 +817,16 @@ struct SegmentedProseTextView: UIViewRepresentable {
                       let range = SourceDifference(from: source, to: self.projection.source).rebase(link.sourceRange)
                 else { return }
                 if label == link.label && destination == link.target { return }
-                let replacement = SmartURLPaste.formatMarkdownLink(label: label, url: destination)
+                let replacement: String
+                if link.usesWikilink {
+                    let cleanTarget = destination.replacingOccurrences(of: "|", with: " ").replacingOccurrences(of: "]]", with: "")
+                    let cleanLabel = label.replacingOccurrences(of: "]]", with: "")
+                    replacement = cleanLabel.caseInsensitiveCompare(cleanTarget) == .orderedSame
+                        ? "[[\(cleanTarget)]]"
+                        : "[[\(cleanTarget)|\(cleanLabel)]]"
+                } else {
+                    replacement = SmartURLPaste.formatMarkdownLink(label: label, url: destination)
+                }
                 self.applyMarkdownEdit(MarkdownEdit(
                     range: range,
                     replacement: replacement,
