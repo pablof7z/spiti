@@ -24,7 +24,7 @@ run_dir=$(mktemp -d "$runs/$(date -u +%Y-%m-%dT%H%M%SZ).XXXXXX")
 echo "Spiti+ idle rendering results: $run_dir"
 exec >"$run_dir/run.log" 2>&1
 # The review builds notes-peer inside its own clone; its Cargo target is a 9-10 GiB
-cache that no later run reuses, so drop it with the derived data (each run is
+# cache that no later run reuses, so drop it with the derived data (each run is
 # otherwise kept for seven days).
 trap 'rm -rf "$run_dir/results/derived" "$run_dir/review-checkout/target"' EXIT
 
