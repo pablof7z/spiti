@@ -3019,7 +3019,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             capture("Editing the suggested name", in: app)
         }
 
-        let savedName = title.value as? String ?? ""
+        let savedName = (title.value as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let confirm = app.buttons["save-view-confirm-button"]
         XCTAssertTrue(confirm.isEnabled)
         confirm.tap()
@@ -3029,7 +3029,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         if isPhone { app.buttons["scope-title-button"].tap() }
         let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'sidebar-view-' AND label BEGINSWITH %@", savedName))
-        XCTAssertTrue(row.firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        let sidebar = app.collectionViews.containing(.cell, identifier: "sidebar-section-views").firstMatch
+        XCTAssertTrue(sidebar.waitForExistence(timeout: 5), app.debugDescription)
+        for _ in 0..<4 where !row.firstMatch.isHittable { sidebar.swipeUp() }
+        XCTAssertTrue(row.firstMatch.isHittable, app.debugDescription)
         XCTAssertEqual(row.count, 1)
         row.firstMatch.press(forDuration: 0.8)
         let deleteLabel = shareWithGroup ? "Delete for Everybody" : "Delete Personal View"
