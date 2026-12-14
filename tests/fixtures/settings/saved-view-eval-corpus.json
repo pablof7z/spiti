@@ -1,0 +1,152 @@
+{
+  "nowDate": "2026-12-13",
+  "members": {
+    "aliceId": "11111111-1111-4111-8111-111111111111",
+    "bobId": "22222222-2222-4222-8222-222222222222"
+  },
+  "unseenPaths": ["projects/move-to-platy-gialos/movers.md"],
+  "notes": [
+    {
+      "path": "projects/move-to-platy-gialos/movers.md",
+      "updatedAtMs": 1765612800000,
+      "content": "---\ncreated_at: 2026-12-01\ndue: 2026-12-15\npriority: High\nAssigned to: \"[@Alice](household-member:11111111-1111-4111-8111-111111111111)\"\n---\n# Movers\n\n- [ ] Call moving company #option1\n- [x] Already booked #option1\n- [ ] Excluded task #option1 #option3\n"
+    },
+    {
+      "path": "projects/move-to-platy-gialos/utilities.md",
+      "updatedAtMs": 1765526400000,
+      "content": "---\ncreated_at: 2026-12-12\ndue: 2026-12-25\npriority: Normal\n---\n# Utilities\n\n- [ ] Transfer electricity #option2\n"
+    },
+    {
+      "path": "projects/move-to-platy-gialos/bob-task.md",
+      "updatedAtMs": 1765440000000,
+      "content": "---\ncreated_at: 2026-12-01\npriority: High\nAssigned to: \"[@Bob](household-member:22222222-2222-4222-8222-222222222222)\"\n---\n# Bob Task\n\n- [ ] Bob's chore #option1\n"
+    },
+    {
+      "path": "other/errands.md",
+      "updatedAtMs": 1765353600000,
+      "content": "---\ncreated_at: 2026-12-01\n---\n# Errands\n\n- [ ] Outside project #option1\n"
+    },
+    {
+      "path": "path1/README.md",
+      "updatedAtMs": 1765353600000,
+      "content": "---\ncreated_at: 2026-12-10\n---\n# Path 1\nNotes inside prefix\n"
+    },
+    {
+      "path": "path10.md",
+      "updatedAtMs": 1765353600000,
+      "content": "---\ncreated_at: 2026-12-10\n---\n# Path 10\nShould not match /path1 prefix\n"
+    }
+  ],
+  "prefixCases": [
+    { "path": "path1.md", "prefix": "/path1", "expected": true },
+    { "path": "path1/README.md", "prefix": "/path1", "expected": true },
+    { "path": "path1/path2.md", "prefix": "/path1", "expected": true },
+    { "path": "projects/move-to-platy-gialos/packing.md", "prefix": "/projects/move-to-platy-gialos", "expected": true },
+    { "path": "path10.md", "prefix": "/path1", "expected": false },
+    { "path": "other/path1.md", "prefix": "/path1", "expected": false }
+  ],
+  "evaluations": [
+    {
+      "name": "alice_move_tasks_todos",
+      "currentMemberId": "11111111-1111-4111-8111-111111111111",
+      "view": {
+        "id": "move-tasks",
+        "title": "Move Tasks",
+        "scope": "household",
+        "isPinned": true,
+        "viewAs": "todos",
+        "todoLayout": "nested",
+        "showMatchingCount": true,
+        "showUnreadIndicator": true,
+        "sort": { "field": "due", "direction": "descending" },
+        "filter": {
+          "id": "root",
+          "match": "all",
+          "children": [
+            { "rule": { "_0": { "id": "r1", "field": "type", "op": "equals", "value": { "string": { "_0": "todo" } } } } },
+            { "rule": { "_0": { "id": "r2", "field": "status", "op": "notEquals", "value": { "string": { "_0": "done" } } } } },
+            { "rule": { "_0": { "id": "r3", "field": "assigned", "op": "inList", "value": { "stringList": { "_0": ["current_user", "unassigned"] } } } } },
+            { "rule": { "_0": { "id": "r4", "field": "path", "op": "startsWith", "value": { "string": { "_0": "/projects/move-to-platy-gialos" } } } } },
+            {
+              "group": {
+                "_0": {
+                  "id": "g-or",
+                  "match": "any",
+                  "children": [
+                    { "rule": { "_0": { "id": "r5", "field": "created_at", "op": "lessThanOrEqual", "value": { "date": { "_0": { "relativeDays": { "_0": -7 } } } } } } },
+                    { "rule": { "_0": { "id": "r6", "field": "due", "op": "greaterThanOrEqual", "value": { "date": { "_0": { "relativeDays": { "_0": 7 } } } } } } },
+                    { "group": { "_0": { "id": "g-empty-or", "match": "any", "children": [] } } }
+                  ]
+                }
+              }
+            },
+            { "rule": { "_0": { "id": "r7", "field": "tags", "op": "inList", "value": { "stringList": { "_0": ["option1", "option2"] } } } } },
+            { "rule": { "_0": { "id": "r8", "field": "tags", "op": "notInList", "value": { "stringList": { "_0": ["option3", "option4"] } } } } }
+          ]
+        }
+      },
+      "expectedMatchingCount": 2,
+      "expectedHasUnread": true,
+      "expectedTodoGroupPaths": [
+        "projects/move-to-platy-gialos/utilities.md",
+        "projects/move-to-platy-gialos/movers.md"
+      ],
+      "expectedMoversTodoTexts": ["Call moving company #option1"]
+    },
+    {
+      "name": "bob_switches_current_user_and_clears_movers_unread",
+      "currentMemberId": "22222222-2222-4222-8222-222222222222",
+      "useSameViewAs": "alice_move_tasks_todos",
+      "expectedMatchingCount": 2,
+      "expectedHasUnread": false,
+      "expectedTodoGroupPathsSet": [
+        "projects/move-to-platy-gialos/utilities.md",
+        "projects/move-to-platy-gialos/bob-task.md"
+      ]
+    },
+    {
+      "name": "custom_property_high_priority_notes_view",
+      "currentMemberId": "11111111-1111-4111-8111-111111111111",
+      "view": {
+        "id": "high-priority-notes",
+        "title": "High Priority",
+        "viewAs": "notes",
+        "notesLayout": "cards",
+        "sort": { "field": "title", "direction": "ascending" },
+        "filter": {
+          "id": "hp-root",
+          "match": "all",
+          "children": [
+            { "rule": { "_0": { "id": "hp-1", "field": { "kind": "property", "key": "Priority" }, "op": "equals", "value": { "string": { "_0": "high" } } } } }
+          ]
+        }
+      },
+      "expectedMatchingCount": 2,
+      "expectedEntryPaths": [
+        "projects/move-to-platy-gialos/bob-task.md",
+        "projects/move-to-platy-gialos/movers.md"
+      ]
+    },
+    {
+      "name": "notes_view_inherits_todo_type_predicate",
+      "currentMemberId": "11111111-1111-4111-8111-111111111111",
+      "view": {
+        "id": "notes-with-alice-todos",
+        "title": "Notes with Open Todos",
+        "viewAs": "notes",
+        "sort": { "field": "title", "direction": "ascending" },
+        "filter": {
+          "id": "nwt-root",
+          "match": "all",
+          "children": [
+            { "rule": { "_0": { "id": "nwt-1", "field": "type", "op": "equals", "value": { "string": { "_0": "todo" } } } } },
+            { "rule": { "_0": { "id": "nwt-2", "field": "status", "op": "notEquals", "value": { "string": { "_0": "done" } } } } },
+            { "rule": { "_0": { "id": "nwt-3", "field": "assigned", "op": "inList", "value": { "stringList": { "_0": ["current_user"] } } } } }
+          ]
+        }
+      },
+      "expectedMatchingCount": 1,
+      "expectedEntryPaths": ["projects/move-to-platy-gialos/movers.md"]
+    }
+  ]
+}

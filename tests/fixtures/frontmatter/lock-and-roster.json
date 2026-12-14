@@ -1,0 +1,153 @@
+{
+  "roster": {
+    "currentMemberId": "11111111-1111-1111-1111-111111111111",
+    "members": [
+      {
+        "id": "11111111-1111-1111-1111-111111111111",
+        "name": "Pablo",
+        "detail": null,
+        "active": true
+      },
+      {
+        "id": "22222222-2222-2222-2222-222222222222",
+        "name": "Eleni",
+        "detail": null,
+        "active": true
+      },
+      {
+        "id": "5f922f49-763b-4b9b-99d5-3eb404136e84",
+        "name": "Marina",
+        "detail": null,
+        "active": true
+      },
+      {
+        "id": "33333333-3333-3333-3333-333333333333",
+        "name": "Alex",
+        "detail": "Kitchen",
+        "active": true
+      },
+      {
+        "id": "44444444-4444-4444-4444-444444444444",
+        "name": "Alex",
+        "detail": "Garage",
+        "active": true
+      },
+      {
+        "id": "66666666-6666-6666-6666-666666666666",
+        "name": "Casey",
+        "detail": null,
+        "active": false
+      }
+    ]
+  },
+  "referenceFormattingCases": [
+    {
+      "memberId": "11111111-1111-1111-1111-111111111111",
+      "expectedReference": "[@Pablo](household-member:11111111-1111-1111-1111-111111111111)"
+    },
+    {
+      "memberId": "33333333-3333-3333-3333-333333333333",
+      "expectedReference": "[@Alex (Kitchen)](household-member:33333333-3333-3333-3333-333333333333)"
+    },
+    {
+      "memberId": "44444444-4444-4444-4444-444444444444",
+      "expectedReference": "[@Alex (Garage)](household-member:44444444-4444-4444-4444-444444444444)"
+    }
+  ],
+  "lockCases": [
+    {
+      "name": "lock_with_plain_name",
+      "initialSource": "# House Rules\n- [ ] Check gas valve\n",
+      "lock": true,
+      "by": "Pablo",
+      "expectedOutput": "---\nlock: true\nlocked_by: Pablo\n---\n# House Rules\n- [ ] Check gas valve\n",
+      "expectedLocked": true,
+      "expectedLockedBy": "Pablo",
+      "expectedHasUnsupported": false
+    },
+    {
+      "name": "lock_with_member_reference_quotes_yaml_value",
+      "initialSource": "# House Rules\n- [ ] Check gas valve\n",
+      "lock": true,
+      "by": "[@Marina](household-member:5f922f49-763b-4b9b-99d5-3eb404136e84)",
+      "expectedOutput": "---\nlock: true\n\"locked_by\": \"[@Marina](household-member:5f922f49-763b-4b9b-99d5-3eb404136e84)\"\n---\n# House Rules\n- [ ] Check gas valve\n",
+      "expectedLocked": true,
+      "expectedLockedBy": "[@Marina](household-member:5f922f49-763b-4b9b-99d5-3eb404136e84)",
+      "expectedHasUnsupported": false
+    },
+    {
+      "name": "unlock_clears_locked_by",
+      "initialSource": "---\nlock: true\nlocked_by: Pablo\n---\n# House Rules\n",
+      "lock": false,
+      "by": null,
+      "expectedOutput": "---\nlock: false\n---\n# House Rules\n",
+      "expectedLocked": false,
+      "expectedLockedBy": null,
+      "expectedHasUnsupported": false
+    },
+    {
+      "name": "legacy_locked_by_normalizes_key_on_relock",
+      "initialSource": "---\nLOCK: false\nLocked By:   Alex  \n---\n# Plan\n",
+      "lock": true,
+      "by": "Marina",
+      "expectedOutput": "---\nLOCK: true\nlocked_by: Marina\n---\n# Plan\n",
+      "expectedLocked": true,
+      "expectedLockedBy": "Marina",
+      "expectedHasUnsupported": false
+    },
+    {
+      "name": "uppercase_locked_by_preserves_key_casing",
+      "initialSource": "---\nLOCK: false\nLOCKED_BY: Alex\n---\n# Plan\n",
+      "lock": true,
+      "by": "Marina",
+      "expectedOutput": "---\nLOCK: true\nLOCKED_BY: Marina\n---\n# Plan\n",
+      "expectedLocked": true,
+      "expectedLockedBy": "Marina",
+      "expectedHasUnsupported": false
+    }
+  ],
+  "unlockAuthCases": [
+    {
+      "name": "locker_uuid_matches_even_if_display_name_differs",
+      "source": "---\nlock: true\n\"locked_by\": \"[@Pablo Old Name](household-member:11111111-1111-1111-1111-111111111111)\"\n---\n# Notes\n",
+      "currentMemberId": "11111111-1111-1111-1111-111111111111",
+      "displayName": "Pablo Renamed",
+      "expectedCanUnlock": true
+    },
+    {
+      "name": "different_member_uuid_cannot_unlock",
+      "source": "---\nlock: true\n\"locked_by\": \"[@Pablo](household-member:11111111-1111-1111-1111-111111111111)\"\n---\n# Notes\n",
+      "currentMemberId": "22222222-2222-2222-2222-222222222222",
+      "displayName": "Eleni",
+      "expectedCanUnlock": false
+    },
+    {
+      "name": "plain_name_fallback_when_no_member_link_exists",
+      "source": "---\nlock: true\nlocked_by: Pablo\n---\n# Notes\n",
+      "currentMemberId": null,
+      "displayName": "pablo",
+      "expectedCanUnlock": true
+    },
+    {
+      "name": "plain_name_mismatch_cannot_unlock",
+      "source": "---\nlock: true\nlocked_by: Pablo\n---\n# Notes\n",
+      "currentMemberId": "22222222-2222-2222-2222-222222222222",
+      "displayName": "Eleni",
+      "expectedCanUnlock": false
+    },
+    {
+      "name": "legacy_lock_without_locked_by_stays_unlockable",
+      "source": "---\nlock: true\n---\n# Notes\n",
+      "currentMemberId": "22222222-2222-2222-2222-222222222222",
+      "displayName": "Eleni",
+      "expectedCanUnlock": true
+    },
+    {
+      "name": "legacy_space_locked_by_matches_member_uuid",
+      "source": "---\nlock: true\n\"locked by\": \"[@Eleni](household-member:22222222-2222-2222-2222-222222222222)\"\n---\n# Notes\n",
+      "currentMemberId": "22222222-2222-2222-2222-222222222222",
+      "displayName": "Eleni",
+      "expectedCanUnlock": true
+    }
+  ]
+}

@@ -1,0 +1,185 @@
+{
+  "dueDateCases": [
+    {
+      "name": "unquoted_iso_due",
+      "input": "---\ndue: 2026-12-10\n---\nPay electric bill",
+      "expectedDueDateString": "2026-12-10",
+      "expectedHasUnsupported": false
+    },
+    {
+      "name": "quoted_iso_due",
+      "input": "---\ndue: \"2026-12-11\"\n---\nCall plumber",
+      "expectedDueDateString": "2026-12-11",
+      "expectedHasUnsupported": false
+    },
+    {
+      "name": "rejects_timed_due",
+      "input": "---\ndue: 2026-12-10 09:00\n---\nTimed due rejected",
+      "expectedDueDateString": null,
+      "expectedHasUnsupported": false
+    },
+    {
+      "name": "rejects_single_quoted_due",
+      "input": "---\ndue: '2026-12-10'\n---\nSingle quoted due rejected",
+      "expectedDueDateString": null,
+      "expectedHasUnsupported": false
+    },
+    {
+      "name": "rejects_impossible_calendar_date",
+      "input": "---\ndue: 2026-02-30\n---\nInvalid date",
+      "expectedDueDateString": null,
+      "expectedHasUnsupported": false
+    }
+  ],
+  "calendarDateCases": [
+    {
+      "name": "plain_iso_date",
+      "input": "---\ndate: 2026-12-15\n---\n# Event",
+      "expectedCalendarDateString": "2026-12-15"
+    },
+    {
+      "name": "strips_time_suffix_to_all_day",
+      "input": "---\ndate: 2026-12-15T14:30:00Z\n---\n# Event",
+      "expectedCalendarDateString": "2026-12-15"
+    },
+    {
+      "name": "quoted_iso_date",
+      "input": "---\ndate: \"2026-12-18\"\n---\n# Event",
+      "expectedCalendarDateString": "2026-12-18"
+    }
+  ],
+  "dateRangeCases": [
+    {
+      "name": "timed_to_syntax",
+      "raw": "2026-12-20 09:30 to 2026-12-20 11:00",
+      "expectedValid": true,
+      "expectedHasTime": true,
+      "expectedStartDate": "2026-12-20",
+      "expectedStartTime": "09:30",
+      "expectedEndDate": "2026-12-20",
+      "expectedEndTime": "11:00",
+      "expectedFormattedYaml": "2026-12-20 09:30 to 2026-12-20 11:00"
+    },
+    {
+      "name": "all_day_dots_syntax",
+      "raw": "2026-12-20..2026-12-24",
+      "expectedValid": true,
+      "expectedHasTime": false,
+      "expectedStartDate": "2026-12-20",
+      "expectedStartTime": null,
+      "expectedEndDate": "2026-12-24",
+      "expectedEndTime": null,
+      "expectedFormattedYaml": "2026-12-20 to 2026-12-24"
+    },
+    {
+      "name": "timed_slash_syntax",
+      "raw": "2026-12-20T09:00/2026-12-20T10:30",
+      "expectedValid": true,
+      "expectedHasTime": true,
+      "expectedStartDate": "2026-12-20",
+      "expectedStartTime": "09:00",
+      "expectedEndDate": "2026-12-20",
+      "expectedEndTime": "10:30",
+      "expectedFormattedYaml": "2026-12-20 09:00 to 2026-12-20 10:30"
+    },
+    {
+      "name": "same_day_shorthand_dash",
+      "raw": "2026-12-20 09:30 - 11:00",
+      "expectedValid": true,
+      "expectedHasTime": true,
+      "expectedStartDate": "2026-12-20",
+      "expectedStartTime": "09:30",
+      "expectedEndDate": "2026-12-20",
+      "expectedEndTime": "11:00",
+      "expectedFormattedYaml": "2026-12-20 09:30 to 2026-12-20 11:00"
+    },
+    {
+      "name": "en_dash_all_day",
+      "raw": "2026-12-20 – 2026-12-24",
+      "expectedValid": true,
+      "expectedHasTime": false,
+      "expectedStartDate": "2026-12-20",
+      "expectedStartTime": null,
+      "expectedEndDate": "2026-12-24",
+      "expectedEndTime": null,
+      "expectedFormattedYaml": "2026-12-20 to 2026-12-24"
+    },
+    {
+      "name": "yaml_inline_array",
+      "raw": "[2026-12-20, 2026-12-24]",
+      "expectedValid": true,
+      "expectedHasTime": false,
+      "expectedStartDate": "2026-12-20",
+      "expectedStartTime": null,
+      "expectedEndDate": "2026-12-24",
+      "expectedEndTime": null,
+      "expectedFormattedYaml": "2026-12-20 to 2026-12-24"
+    },
+    {
+      "name": "timed_start_untimed_end_defaults_2359",
+      "raw": "2026-12-20 09:00 to 2026-12-21",
+      "expectedValid": true,
+      "expectedHasTime": true,
+      "expectedStartDate": "2026-12-20",
+      "expectedStartTime": "09:00",
+      "expectedEndDate": "2026-12-21",
+      "expectedEndTime": "23:59",
+      "expectedFormattedYaml": "2026-12-20 09:00 to 2026-12-21 23:59"
+    },
+    {
+      "name": "end_2400_rolls_to_next_day",
+      "raw": "2026-12-20 22:00 to 24:00",
+      "expectedValid": true,
+      "expectedHasTime": true,
+      "expectedStartDate": "2026-12-20",
+      "expectedStartTime": "22:00",
+      "expectedEndDate": "2026-12-21",
+      "expectedEndTime": "00:00",
+      "expectedFormattedYaml": "2026-12-20 22:00 to 2026-12-21 00:00"
+    },
+    {
+      "name": "rejects_reversed_range",
+      "raw": "2026-12-24 to 2026-12-20",
+      "expectedValid": false
+    },
+    {
+      "name": "rejects_single_date",
+      "raw": "2026-12-20",
+      "expectedValid": false
+    },
+    {
+      "name": "rejects_garbage",
+      "raw": "not-a-date",
+      "expectedValid": false
+    }
+  ],
+  "createdAtCases": [
+    {
+      "name": "iso_utc_timestamp",
+      "input": "---\ncreated_at: 2026-12-10T14:30:00Z\n---\n# Note",
+      "expectedIsoInstant": "2026-12-10T14:30:00Z"
+    },
+    {
+      "name": "iso_fractional_seconds",
+      "input": "---\ncreated_at: \"2026-12-10T14:30:00.123Z\"\n---\n# Note",
+      "expectedIsoInstant": "2026-12-10T14:30:00.123Z"
+    },
+    {
+      "name": "iso_offset_without_colon",
+      "input": "---\ncreated_at: 2026-12-10T14:30:00+0200\n---\n# Offset Note",
+      "expectedIsoInstant": "2026-12-10T12:30:00Z"
+    },
+    {
+      "name": "date_only_fallback",
+      "input": "---\ncreated_at: 2026-12-05\n---\n# Old Note",
+      "zoneId": "UTC",
+      "expectedIsoInstant": "2026-12-05T00:00:00Z"
+    },
+    {
+      "name": "date_only_athens_zone",
+      "input": "---\ncreated_at: 2026-12-05\n---\n# Old Note",
+      "zoneId": "Europe/Athens",
+      "expectedIsoInstant": "2026-12-04T22:00:00Z"
+    }
+  ]
+}

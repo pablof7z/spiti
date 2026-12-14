@@ -1,0 +1,90 @@
+{
+  "roster": {
+    "currentMemberId": "5f922f49-763b-4b9b-99d5-3eb404136e84",
+    "members": [
+      {
+        "id": "5f922f49-763b-4b9b-99d5-3eb404136e84",
+        "name": "Marina",
+        "detail": null,
+        "active": true
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "mid_line_typing_does_not_promote",
+      "initialSource": "---\n\"phone\": \"+306976887165\"\n---\n# Κατίνα Katina Γιαννούλη\n",
+      "previousBody": "# Κατίνα Katina Γιαννούλη\n",
+      "newBody": "# Κατίνα Katina Γιαννούλη\nRole: civil engineer",
+      "isContact": true,
+      "preferDayFirst": true,
+      "expectedPromotedKey": null
+    },
+    {
+      "name": "contact_role_promotes_on_newline",
+      "initialSource": "---\n\"phone\": \"+306976887165\"\n---\n# Κατίνα Katina Γιαννούλη\n",
+      "previousBody": "# Κατίνα Katina Γιαννούλη\nRole: civil engineer",
+      "newBody": "# Κατίνα Katina Γιαννούλη\nRole: civil engineer\n",
+      "isContact": true,
+      "preferDayFirst": true,
+      "expectedPromotedKey": "role",
+      "expectedBody": "# Κατίνα Katina Γιαννούλη\n",
+      "expectedPropertyKey": "role",
+      "expectedPropertyValue": "civil engineer"
+    },
+    {
+      "name": "prose_note_prefix_is_not_promoted",
+      "initialSource": "---\n\"phone\": \"+306976887165\"\n---\n# Κατίνα Katina Γιαννούλη\n",
+      "previousBody": "# Κατίνα Katina Γιαννούλη\n",
+      "newBody": "# Κατίνα Katina Γιαννούλη\nNote: call her tomorrow\n",
+      "isContact": true,
+      "preferDayFirst": true,
+      "expectedPromotedKey": null
+    },
+    {
+      "name": "due_date_promotes_on_regular_note",
+      "initialSource": "# Kitchen\n",
+      "previousBody": "# Kitchen\n",
+      "newBody": "# Kitchen\nDue: 2026-12-20\n",
+      "isContact": false,
+      "preferDayFirst": true,
+      "expectedPromotedKey": "due",
+      "expectedBody": "# Kitchen\n",
+      "expectedDueDateString": "2026-12-20"
+    },
+    {
+      "name": "plain_title_promotes_custom_property",
+      "initialSource": "Property editor UI looks weird\n",
+      "previousBody": "Property editor UI looks weird\ntype: bug",
+      "newBody": "Property editor UI looks weird\ntype: bug\n",
+      "isContact": false,
+      "preferDayFirst": true,
+      "expectedPromotedKey": "type",
+      "expectedBody": "Property editor UI looks weird\n",
+      "expectedPropertyKey": "type",
+      "expectedPropertyValue": "bug"
+    },
+    {
+      "name": "plain_title_promotes_dd_mm_yyyy_due_date",
+      "initialSource": "---\n\"type\": \"bug\"\n---\nProperty editor UI looks weird\n",
+      "previousBody": "Property editor UI looks weird\nDue: 15/07/2027",
+      "newBody": "Property editor UI looks weird\nDue: 15/07/2027\n",
+      "isContact": false,
+      "preferDayFirst": true,
+      "expectedPromotedKey": "due",
+      "expectedBody": "Property editor UI looks weird\n",
+      "expectedDueDateString": "2027-07-15"
+    },
+    {
+      "name": "assigned_to_promotes_roster_reference",
+      "initialSource": "# Tasks\n",
+      "previousBody": "# Tasks\nAssigned to: Marina",
+      "newBody": "# Tasks\nAssigned to: Marina\n",
+      "isContact": false,
+      "preferDayFirst": true,
+      "expectedPromotedKey": "Assigned to",
+      "expectedBody": "# Tasks\n",
+      "expectedAssignedTo": "[@Marina](household-member:5f922f49-763b-4b9b-99d5-3eb404136e84)"
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "spanCases": [
+    {
+      "name": "skips_headings_urls_and_code_spans",
+      "text": "# Heading Should Not Match\n## Subheading\nCall plumber #plumber #Home-Repair and check `#not-a-tag`.\nLink [anchor](https://example.com#section) and https://foo.bar/#frag\nAnother tag (#urgent) at end #plumber\n",
+      "expectedExtracted": ["plumber", "home-repair", "urgent"],
+      "expectedSpans": [
+        { "matchedText": "#plumber", "tag": "plumber" },
+        { "matchedText": "#Home-Repair", "tag": "home-repair" },
+        { "matchedText": "#urgent", "tag": "urgent" },
+        { "matchedText": "#plumber", "tag": "plumber" }
+      ]
+    },
+    {
+      "name": "keeps_full_non_whitespace_suffix_and_lowercases",
+      "text": "#status/plan #status/needs-decision\t#status/PLAN\n#status/review.v2",
+      "expectedExtracted": ["status/plan", "status/needs-decision", "status/review.v2"],
+      "expectedSpans": [
+        { "matchedText": "#status/plan", "tag": "status/plan", "start": 0, "endExclusive": 12 },
+        { "matchedText": "#status/needs-decision", "tag": "status/needs-decision", "start": 13, "endExclusive": 35 },
+        { "matchedText": "#status/PLAN", "tag": "status/plan", "start": 36, "endExclusive": 48 },
+        { "matchedText": "#status/review.v2", "tag": "status/review.v2", "start": 49, "endExclusive": 66 }
+      ]
+    },
+    {
+      "name": "strips_enclosing_delimiters_and_tracks_utf16_emoji_offsets",
+      "text": "🥭 #fruit (#urgent) [#home] {#plan}",
+      "expectedExtracted": ["fruit", "urgent", "home", "plan"],
+      "expectedSpans": [
+        { "matchedText": "#fruit", "tag": "fruit", "start": 3, "endExclusive": 9 },
+        { "matchedText": "#urgent", "tag": "urgent", "start": 11, "endExclusive": 18 },
+        { "matchedText": "#home", "tag": "home", "start": 21, "endExclusive": 26 },
+        { "matchedText": "#plan", "tag": "plan", "start": 29, "endExclusive": 34 }
+      ]
+    },
+    {
+      "name": "ignores_markdown_link_destinations_and_unicode_letters",
+      "text": "See [spec](plans/foo.md#sec) and #café and #ελληνικά; also ,#delimited :#tag2",
+      "expectedExtracted": ["café", "ελληνικά;", "delimited", "tag2"],
+      "expectedSpans": [
+        { "matchedText": "#café", "tag": "café" },
+        { "matchedText": "#ελληνικά;", "tag": "ελληνικά;" },
+        { "matchedText": "#delimited", "tag": "delimited" },
+        { "matchedText": "#tag2", "tag": "tag2" }
+      ]
+    }
+  ],
+  "fencedCodeComparisonCases": [
+    {
+      "name": "workspace_hashtags_includes_fenced_code_while_block_filter_excludes_it",
+      "body": "# Plan\n\nProse #visible\n\n- [ ] Task #todo-tag\n\n```markdown\n#inside-fence\n```\n",
+      "expectedWorkspaceHashtags": ["visible", "todo-tag", "inside-fence"],
+      "expectedAllPageTagsExcludingCode": ["visible", "todo-tag"],
+      "expectedNonChecklistTagsExcludingCode": ["visible"]
+    }
+  ]
+}

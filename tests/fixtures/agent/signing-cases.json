@@ -1,0 +1,47 @@
+{
+  "testKey": {
+    "pkcs8DerHex": "302e020100300506032b6570042204200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+    "endpointId": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664"
+  },
+  "cases": [
+    {
+      "name": "post_message_with_agent_prefix",
+      "method": "POST",
+      "baseUrl": "https://notes.f7z.io/agent",
+      "rawPathOrUrl": "https://notes.f7z.io/agent/v1/groups/11111111-2222-3333-4444-555555555555/sessions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/messages",
+      "groupId": "11111111-2222-3333-4444-555555555555",
+      "timestampSeconds": 1765280000,
+      "body": "{\"client_message_id\":\"cm-1\",\"text\":\"Plan groceries for Crete\"}",
+      "expectedRoutePathAndQuery": "/v1/groups/11111111-2222-3333-4444-555555555555/sessions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/messages",
+      "expectedBodySha256Hex": "b121f7542684e87034fb426fdb076db55041b63102ff65d11d9887298e4a8603",
+      "expectedCanonicalPayload": "spiti-agent-v1\nPOST\n/v1/groups/11111111-2222-3333-4444-555555555555/sessions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/messages\n11111111-2222-3333-4444-555555555555\n1765280000\nb121f7542684e87034fb426fdb076db55041b63102ff65d11d9887298e4a8603",
+      "expectedSignatureBase64Url": "DxUcbfU5LBwEpExGZjHdX0WJyXYDTkhHwJH2JhnADoXKsWj0rvQnt1G75IofqNysyke8DgaeZRue-0VYrRPrAA"
+    },
+    {
+      "name": "get_stream_with_query_and_empty_body",
+      "method": "get",
+      "baseUrl": "https://notes.f7z.io/agent",
+      "rawPathOrUrl": "/agent/v1/groups/11111111-2222-3333-4444-555555555555/sessions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/stream?after=42#ignored",
+      "groupId": "11111111-2222-3333-4444-555555555555",
+      "timestampSeconds": 1765280123,
+      "body": "",
+      "expectedRoutePathAndQuery": "/v1/groups/11111111-2222-3333-4444-555555555555/sessions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/stream?after=42",
+      "expectedBodySha256Hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expectedCanonicalPayload": "spiti-agent-v1\nGET\n/v1/groups/11111111-2222-3333-4444-555555555555/sessions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/stream?after=42\n11111111-2222-3333-4444-555555555555\n1765280123\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expectedSignatureBase64Url": "la7TId3WVuV_06p0HmZuGSd_EoOMsmghG3-fy0_GWcu_593GyqBLEpHB1gLvbDBBzG5IirqxUNtxzTKToKd_DA"
+    },
+    {
+      "name": "delete_session_direct_v1_path",
+      "method": "DELETE",
+      "baseUrl": null,
+      "rawPathOrUrl": "/v1/groups/11111111-2222-3333-4444-555555555555/sessions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "groupId": "11111111-2222-3333-4444-555555555555",
+      "timestampSeconds": 1765280999,
+      "body": "",
+      "expectedRoutePathAndQuery": "/v1/groups/11111111-2222-3333-4444-555555555555/sessions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "expectedBodySha256Hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expectedCanonicalPayload": "spiti-agent-v1\nDELETE\n/v1/groups/11111111-2222-3333-4444-555555555555/sessions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n11111111-2222-3333-4444-555555555555\n1765280999\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expectedSignatureBase64Url": "_EAYXJuiqruPHHRF3B0rVtbrjp--NgAzUTJ-Btvd1xcODFEJlWYhp5ZfI5jKDcekXu-Of2KRIZm_3G3mxSsUDA"
+    }
+  ]
+}

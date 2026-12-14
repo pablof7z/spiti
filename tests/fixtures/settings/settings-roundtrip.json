@@ -1,0 +1,263 @@
+{
+  "rootSettingsJson": {
+    "appearance": {
+      "font": "serif",
+      "font_size": "large",
+      "heading_font": "Georgia"
+    },
+    "children": {
+      "athens": {
+        "appearance": {
+          "font": "mono"
+        },
+        "custom_child_flag": true
+      }
+    },
+    "custom_meta": {
+      "nested": [1, "two", { "ok": true }],
+      "version": 2
+    },
+    "members": ["pablo", "elena"],
+    "saved_views": {
+      "custom-complex": {
+        "calendarLayout": "week",
+        "filter": {
+          "children": [
+            {
+              "rule": {
+                "_0": {
+                  "field": "type",
+                  "id": "r-type",
+                  "op": "equals",
+                  "value": {
+                    "string": {
+                      "_0": "todo"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "rule": {
+                "_0": {
+                  "field": "status",
+                  "id": "r-status",
+                  "op": "notEquals",
+                  "value": {
+                    "string": {
+                      "_0": "done"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "rule": {
+                "_0": {
+                  "field": "assigned",
+                  "id": "r-assigned",
+                  "op": "inList",
+                  "value": {
+                    "stringList": {
+                      "_0": ["current_user", "unassigned"]
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "rule": {
+                "_0": {
+                  "field": "path",
+                  "id": "r-path",
+                  "op": "startsWith",
+                  "value": {
+                    "string": {
+                      "_0": "/projects/move-to-platy-gialos"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "group": {
+                "_0": {
+                  "children": [
+                    {
+                      "rule": {
+                        "_0": {
+                          "field": "created_at",
+                          "id": "r-created",
+                          "op": "lessThanOrEqual",
+                          "value": {
+                            "date": {
+                              "_0": {
+                                "relativeDays": {
+                                  "_0": -7
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "rule": {
+                        "_0": {
+                          "field": "due",
+                          "id": "r-due-preset",
+                          "op": "equals",
+                          "value": {
+                            "date": {
+                              "_0": {
+                                "preset": {
+                                  "_0": "next7Days"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "rule": {
+                        "_0": {
+                          "field": "date_range",
+                          "id": "r-range-abs",
+                          "op": "greaterThanOrEqual",
+                          "value": {
+                            "date": {
+                              "_0": {
+                                "absolute": {
+                                  "_0": "2026-12-20"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "group": {
+                        "_0": {
+                          "children": [],
+                          "id": "g-empty-or",
+                          "match": "any"
+                        }
+                      }
+                    }
+                  ],
+                  "id": "g-or",
+                  "match": "any"
+                }
+              }
+            },
+            {
+              "rule": {
+                "_0": {
+                  "field": {
+                    "kind": "property",
+                    "key": "priority"
+                  },
+                  "id": "r-prop-priority",
+                  "op": "equals",
+                  "value": {
+                    "stringList": {
+                      "_0": ["High", "Urgent"]
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "rule": {
+                "_0": {
+                  "field": "updated_at",
+                  "id": "r-updated-exists",
+                  "op": "exists",
+                  "value": {
+                    "none": {}
+                  }
+                }
+              }
+            }
+          ],
+          "id": "g-root",
+          "match": "all"
+        },
+        "icon": "🚚",
+        "id": "custom-complex",
+        "isPinned": true,
+        "notesLayout": "cards",
+        "order": 3,
+        "scope": "household",
+        "showMatchingCount": true,
+        "showUnreadIndicator": true,
+        "sort": {
+          "direction": "descending",
+          "field": "due"
+        },
+        "title": "Move Priorities",
+        "todoLayout": "list",
+        "viewAs": "todos"
+      },
+      "default-todos": {
+        "calendarLayout": "month",
+        "filter": {
+          "children": [
+            {
+              "rule": {
+                "_0": {
+                  "field": "type",
+                  "id": "default-todos-type",
+                  "op": "equals",
+                  "value": {
+                    "string": {
+                      "_0": "todo"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "rule": {
+                "_0": {
+                  "field": "status",
+                  "id": "default-todos-status",
+                  "op": "notEquals",
+                  "value": {
+                    "string": {
+                      "_0": "done"
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "id": "default-todos-root",
+          "match": "all"
+        },
+        "icon": "checklist",
+        "id": "default-todos",
+        "isPinned": true,
+        "notesLayout": "list",
+        "order": 0,
+        "scope": "household",
+        "showMatchingCount": true,
+        "showUnreadIndicator": false,
+        "sort": {
+          "direction": "descending",
+          "field": "updatedAt"
+        },
+        "title": "Todos",
+        "todoLayout": "nested",
+        "viewAs": "todos"
+      }
+    },
+    "saved_views_seeded": true
+  },
+  "updatedViewOrder": ["default-todos", "custom-complex"],
+  "expectedPreservedKeys": ["custom_meta", "members", "children", "appearance", "saved_views_seeded", "saved_views"],
+  "expectedChildAthensFont": "mono",
+  "expectedChildAthensCustomFlag": true
+}

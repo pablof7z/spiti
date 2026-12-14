@@ -1,0 +1,73 @@
+{
+  "importCases": [
+    {
+      "name": "full_contact_with_multiple_fields",
+      "input": {
+        "displayName": "Nikos Papadopoulos",
+        "organizationName": "Aegean Plumbing",
+        "jobTitle": "Master Plumber",
+        "phones": [
+          { "label": "mobile", "value": "+30 694 000 1122" },
+          { "label": "work", "value": "+30 210 555 3344" }
+        ],
+        "emails": [
+          { "label": "work", "value": "nikos@aegean.example" },
+          { "label": "home", "value": "nikos.home@aegean.example" }
+        ],
+        "addresses": [
+          { "label": "work", "formattedAddress": "12 Akti Miaouli\nPiraeus 18535\nGreece" }
+        ],
+        "urls": [
+          { "label": "Home Page", "value": "https://aegean.example" }
+        ]
+      },
+      "expectedName": "Nikos Papadopoulos",
+      "expectedRole": "Master Plumber, Aegean Plumbing",
+      "expectedPhone": "+30 694 000 1122",
+      "expectedEmail": "nikos@aegean.example",
+      "expectedAddress": "12 Akti Miaouli, Piraeus 18535, Greece",
+      "expectedNotes": "- Work phone: +30 210 555 3344\n- Home email: nikos.home@aegean.example\n- Website: https://aegean.example",
+      "expectedMarkdown": "---\ntype: contact\n\"phone\": \"+30 694 000 1122\"\n\"email\": \"nikos@aegean.example\"\n\"role\": \"Master Plumber, Aegean Plumbing\"\n\"address\": \"12 Akti Miaouli, Piraeus 18535, Greece\"\n---\n# Nikos Papadopoulos\n\n- Work phone: +30 210 555 3344\n- Home email: nikos.home@aegean.example\n- Website: https://aegean.example\n"
+    },
+    {
+      "name": "org_only_display_name_omits_redundant_role",
+      "input": {
+        "organizationName": "Plaka Bakery",
+        "phones": [
+          { "label": "main", "value": "+30 210 111 2233" }
+        ]
+      },
+      "expectedName": "Plaka Bakery",
+      "expectedRole": "",
+      "expectedPhone": "+30 210 111 2233",
+      "expectedEmail": "",
+      "expectedAddress": "",
+      "expectedNotes": "",
+      "expectedMarkdown": "---\ntype: contact\n\"phone\": \"+30 210 111 2233\"\n---\n# Plaka Bakery\n"
+    },
+    {
+      "name": "blank_contact_falls_back_to_imported_contact",
+      "input": {},
+      "expectedName": "Imported Contact",
+      "expectedRole": "",
+      "expectedPhone": "",
+      "expectedEmail": "",
+      "expectedAddress": "",
+      "expectedNotes": "",
+      "expectedMarkdown": "---\ntype: contact\n---\n# Imported Contact\n"
+    }
+  ],
+  "extractRecordNote": {
+    "path": "contacts/nikos.md",
+    "content": "---\ntype: contact\nphone: \"+30 694 000 1122\"\nemail: \"nikos@aegean.example\"\naddress: \"Piraeus\"\nrole: \"Plumber\"\n---\n# Nikos Papadopoulos\n\n- Website: https://aegean.example #trades #athens\n",
+    "expected": {
+      "name": "Nikos Papadopoulos",
+      "phone": "+30 694 000 1122",
+      "email": "nikos@aegean.example",
+      "address": "Piraeus",
+      "role": "Plumber",
+      "tags": ["trades", "athens"],
+      "extraDetailsMarkdown": "- Website: https://aegean.example #trades #athens"
+    }
+  }
+}

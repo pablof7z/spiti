@@ -1,0 +1,113 @@
+{
+  "groupKey": "11111111-1111-1111-1111-111111111111",
+  "precedenceCases": [
+    {
+      "name": "shared_root_mono_with_unset_app",
+      "path": "/notes/a",
+      "appFont": null,
+      "shared": {
+        "/": { "appearance": { "font": "mono" } },
+        "/path1": { "appearance": { "font": "default" } }
+      },
+      "personal": {},
+      "expectedFont": "mono",
+      "expectedSourceType": "sharedPath",
+      "expectedSourcePath": "/"
+    },
+    {
+      "name": "app_serif_beats_shared_root_mono",
+      "path": "/notes/a",
+      "appFont": "serif",
+      "shared": {
+        "/": { "appearance": { "font": "mono" } },
+        "/path1": { "appearance": { "font": "default" } }
+      },
+      "personal": {},
+      "expectedFont": "serif",
+      "expectedSourceType": "appPersonal"
+    },
+    {
+      "name": "shared_path1_default_beats_app_serif_and_shared_root",
+      "path": "/path1/path2/path3",
+      "appFont": "serif",
+      "shared": {
+        "/": { "appearance": { "font": "mono" } },
+        "/path1": { "appearance": { "font": "default" } }
+      },
+      "personal": {},
+      "expectedFont": "default",
+      "expectedSourceType": "sharedPath",
+      "expectedSourcePath": "/path1"
+    },
+    {
+      "name": "personal_path_beats_shared_at_deeper_path",
+      "path": "/path1/path2/file",
+      "appFont": "serif",
+      "shared": {
+        "/": { "appearance": { "font": "mono" } },
+        "/path1": { "appearance": { "font": "default" } }
+      },
+      "personal": {
+        "/path1/path2": { "appearance": { "font": "serif" } }
+      },
+      "expectedFont": "serif",
+      "expectedSourceType": "personalPath",
+      "expectedSourcePath": "/path1/path2"
+    },
+    {
+      "name": "deeper_shared_beats_shallower_personal",
+      "path": "/path1/path2/file",
+      "appFont": null,
+      "shared": {
+        "/path1/path2": { "appearance": { "font": "mono" } }
+      },
+      "personal": {
+        "/path1": { "appearance": { "font": "serif" } }
+      },
+      "expectedFont": "mono",
+      "expectedSourceType": "sharedPath",
+      "expectedSourcePath": "/path1/path2"
+    },
+    {
+      "name": "personal_beats_shared_at_same_depth",
+      "path": "/path1/path2/file",
+      "appFont": null,
+      "shared": {
+        "/path1/path2": { "appearance": { "font": "mono" } }
+      },
+      "personal": {
+        "/path1/path2": { "appearance": { "font": "PT Mono" } }
+      },
+      "expectedFont": "PT Mono",
+      "expectedSourceType": "personalPath",
+      "expectedSourcePath": "/path1/path2"
+    }
+  ],
+  "namedPageCascade": {
+    "notePath": "trips/athens.md",
+    "noteTitle": "Athens",
+    "font": "serif",
+    "expectedWriteDirectory": "/trips",
+    "expectedChildKey": "athens",
+    "expectedScopeFonts": {
+      "/trips/athens": "serif",
+      "/trips/athens/partenon": "serif",
+      "/trips/rome": "default"
+    }
+  },
+  "headingAndSizeInheritance": {
+    "shared": {
+      "/": {
+        "appearance": {
+          "font": "serif",
+          "heading_font": "Georgia",
+          "font_size": "large"
+        }
+      }
+    },
+    "queryPath": "/notes/a",
+    "expectedBodyFont": "serif",
+    "expectedHeadingFont": "custom:Georgia",
+    "expectedFontSize": "large"
+  }
+}

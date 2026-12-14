@@ -1,0 +1,176 @@
+{
+  "wikilinkCases": [
+    { "input": "[[items/milk.md|Organic Whole Milk]]", "expectedTarget": "items/milk.md", "expectedLabel": "Organic Whole Milk" },
+    { "input": "[[trips/athens]]", "expectedTarget": "trips/athens", "expectedLabel": null },
+    { "input": "not a link", "expectedTarget": null, "expectedLabel": null }
+  ],
+  "itemLinkCases": [
+    { "input": "[Flight ticket](flight-ticket.md)", "expectedLabel": "Flight ticket", "expectedTarget": "flight-ticket.md", "expectedExternal": false },
+    { "input": "[item1.md]", "expectedLabel": "Item1", "expectedTarget": "item1.md", "expectedExternal": false },
+    { "input": "[[rooms/kitchen.md|Kitchen]]", "expectedLabel": "Kitchen", "expectedTarget": "rooms/kitchen.md", "expectedExternal": false },
+    { "input": "[[todo:|Open Todos]]", "expectedLabel": "[[todo:|Open Todos]]", "expectedTarget": null, "expectedExternal": false },
+    { "input": "[@Alex](household-member:24de3d5d-8019-4cca-9e7a-863f99e6d758)", "expectedLabel": "[@Alex](household-member:24de3d5d-8019-4cca-9e7a-863f99e6d758)", "expectedTarget": null, "expectedExternal": false }
+  ],
+  "linkedWorkspacePathCases": [
+    {
+      "sourcePath": "path1/README.md",
+      "body": "Read this!\n* [item1.md]\n* [Sub](subdir/README.md)\n* [External](https://example.com)",
+      "expectedPaths": ["path1/item1.md", "path1/subdir/README.md"]
+    }
+  ],
+  "formatLinkCases": [
+    {
+      "label": "Swift",
+      "url": "https://en.wikipedia.org/wiki/Swift_(programming_language)",
+      "expected": "[Swift](https://en.wikipedia.org/wiki/Swift_(programming_language))"
+    },
+    {
+      "label": "Weird",
+      "url": "https://example.com/foo)bar(baz<1>",
+      "expected": "[Weird](https://example.com/foo%29bar%28baz%3C1%3E)"
+    },
+    {
+      "label": "[draft]",
+      "url": "https://example.com",
+      "expected": "[\\[draft\\]](https://example.com)"
+    }
+  ],
+  "smartPasteCases": [
+    {
+      "name": "wraps_selected_word",
+      "source": "Say hello world",
+      "selectionStart": 4,
+      "selectionEnd": 9,
+      "pastedText": "https://example.com",
+      "expectedKind": "wrapSelection",
+      "expectedResultText": "Say [hello](https://example.com) world",
+      "expectedSelectionStart": 32,
+      "expectedSelectionEnd": 32
+    },
+    {
+      "name": "preserves_surrounding_whitespace_outside_brackets",
+      "source": "Say  hello  world",
+      "selectionStart": 3,
+      "selectionEnd": 12,
+      "pastedText": "  https://example.com/docs  \n",
+      "expectedKind": "wrapSelection",
+      "expectedResultText": "Say  [hello](https://example.com/docs)  world",
+      "expectedSelectionStart": 38,
+      "expectedSelectionEnd": 38
+    },
+    {
+      "name": "inserts_bare_url_at_caret",
+      "source": "Check ",
+      "selectionStart": 6,
+      "selectionEnd": 6,
+      "pastedText": "  https://example.com/guide  ",
+      "expectedKind": "insertBareURL",
+      "expectedResultText": "Check https://example.com/guide",
+      "expectedSelectionStart": 31,
+      "expectedSelectionEnd": 31,
+      "expectedUrl": "https://example.com/guide"
+    },
+    {
+      "name": "passthrough_inside_inline_code",
+      "source": "Run `echo hi` now",
+      "selectionStart": 5,
+      "selectionEnd": 9,
+      "pastedText": "https://example.com",
+      "expectedKind": "passthrough"
+    },
+    {
+      "name": "passthrough_inside_fenced_code",
+      "source": "```swift\nlet x = 1\n```",
+      "selectionStart": 9,
+      "selectionEnd": 12,
+      "pastedText": "https://example.com",
+      "expectedKind": "passthrough"
+    },
+    {
+      "name": "passthrough_inside_empty_link_destination",
+      "source": "See [label]() here",
+      "selectionStart": 12,
+      "selectionEnd": 12,
+      "pastedText": "https://example.com",
+      "expectedKind": "passthrough"
+    }
+  ],
+  "publicUrlCases": [
+    { "url": "https://example.com/page", "expectedPublic": true },
+    { "url": "http://1.1.1.1", "expectedPublic": true },
+    { "url": "http://localhost", "expectedPublic": false },
+    { "url": "http://sub.localhost/test", "expectedPublic": false },
+    { "url": "http://127.0.0.1:3000", "expectedPublic": false },
+    { "url": "http://10.0.0.1", "expectedPublic": false },
+    { "url": "http://192.168.1.5", "expectedPublic": false },
+    { "url": "http://172.16.0.1", "expectedPublic": false },
+    { "url": "http://100.64.0.1", "expectedPublic": false },
+    { "url": "http://[::1]/", "expectedPublic": false },
+    { "url": "http://[fe80::1]/", "expectedPublic": false },
+    { "url": "http://[fd12:3456::1]/", "expectedPublic": false },
+    { "url": "http://myhost.local/notes", "expectedPublic": false },
+    { "url": "http://2130706433", "expectedPublic": false },
+    { "url": "ftp://example.com", "expectedPublic": false }
+  ],
+  "htmlTitleCases": [
+    {
+      "name": "decodes_title_and_collapses_whitespace",
+      "html": "<html><head><title>\n  Swift &amp;   Apple&#39;s   Guide\n</title></head></html>",
+      "expectedTitle": "Swift & Apple's Guide"
+    },
+    {
+      "name": "falls_back_to_og_title",
+      "html": "<html><head><title>   </title><meta property=\"og:title\" content=\"OpenGraph &quot;Title&quot; &#x27;Test&#x27;&nbsp;Here\"></head></html>",
+      "expectedTitle": "OpenGraph \"Title\" 'Test' Here"
+    },
+    {
+      "name": "falls_back_to_twitter_title",
+      "html": "<html><head><meta content=\"Twitter Card &lt;Title&gt;\" name=\"twitter:title\" /></head></html>",
+      "expectedTitle": "Twitter Card <Title>"
+    },
+    {
+      "name": "returns_null_when_missing",
+      "html": "<html><body>No title here</body></html>",
+      "expectedTitle": null
+    }
+  ],
+  "upgradeBareUrlCases": [
+    {
+      "name": "upgrades_url_and_shifts_trailing_caret",
+      "currentText": "Read https://example.com/guide\nNotes about this",
+      "originalUrl": "https://example.com/guide",
+      "preferredStart": 5,
+      "preferredEnd": 30,
+      "title": "Example Guide",
+      "selectionStart": 47,
+      "selectionEnd": 47,
+      "expectedResultText": "Read [Example Guide](https://example.com/guide)\nNotes about this",
+      "expectedSelectionStart": 64,
+      "expectedSelectionEnd": 64
+    },
+    {
+      "name": "upgrades_shifted_url_without_moving_prior_caret",
+      "currentText": "Prefix\nRead https://example.com/guide\nDone",
+      "originalUrl": "https://example.com/guide",
+      "preferredStart": 5,
+      "preferredEnd": 30,
+      "title": "Example Guide",
+      "selectionStart": 3,
+      "selectionEnd": 3,
+      "expectedResultText": "Prefix\nRead [Example Guide](https://example.com/guide)\nDone",
+      "expectedSelectionStart": 3,
+      "expectedSelectionEnd": 3
+    },
+    {
+      "name": "rejects_if_url_was_edited",
+      "currentText": "Read https://example.com/guide/extra",
+      "originalUrl": "https://example.com/guide",
+      "preferredStart": 5,
+      "preferredEnd": 30,
+      "title": "Example Guide",
+      "selectionStart": 0,
+      "selectionEnd": 0,
+      "expectedResultText": null
+    }
+  ]
+}

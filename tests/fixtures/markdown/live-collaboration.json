@@ -1,0 +1,101 @@
+{
+  "textSpliceCases": [
+    {
+      "name": "identical_returns_null",
+      "old": "Hello world",
+      "new": "Hello world",
+      "expectedIsNull": true
+    },
+    {
+      "name": "middle_insertion_ascii",
+      "old": "Hello world",
+      "new": "Hello Marina world",
+      "expectedIsNull": false,
+      "expectedStart": 6,
+      "expectedRemoved": 0,
+      "expectedInserted": 7
+    },
+    {
+      "name": "utf16_emoji_prefix",
+      "old": "🥭 bring rope",
+      "new": "🥭 bring blue rope",
+      "expectedIsNull": false,
+      "expectedStart": 9,
+      "expectedRemoved": 0,
+      "expectedInserted": 5
+    },
+    {
+      "name": "replacement_with_emoji_surrogate_pair",
+      "old": "Task A",
+      "new": "Task 🍳 B",
+      "expectedIsNull": false,
+      "expectedStart": 5,
+      "expectedRemoved": 1,
+      "expectedInserted": 4
+    }
+  ],
+  "highlightsCases": [
+    {
+      "name": "insert_coalesce_split_and_delete",
+      "steps": [
+        { "old": "Hello world", "new": "Hello Marina world", "author": "Marina" },
+        { "old": "Hello Marina world", "new": "Hello Marina! world", "author": "Marina" },
+        { "old": "Hello Marina! world", "new": "Hello MarXina! world", "author": "Pablo" },
+        { "old": "Hello MarXina! world", "new": "Hello Marina! world", "author": null }
+      ],
+      "expectedRanges": [
+        { "author": "Marina", "start": 6, "endExclusive": 14 }
+      ]
+    },
+    {
+      "name": "different_author_in_middle_splits_existing_highlight",
+      "steps": [
+        { "old": "Hello world", "new": "Hello Marina world", "author": "Marina" },
+        { "old": "Hello Marina world", "new": "Hello MarXina world", "author": "Pablo" }
+      ],
+      "expectedRanges": [
+        { "author": "Marina", "start": 6, "endExclusive": 9 },
+        { "author": "Pablo", "start": 9, "endExclusive": 10 },
+        { "author": "Marina", "start": 10, "endExclusive": 14 }
+      ]
+    }
+  ],
+  "cursorProjectionCases": [
+    {
+      "name": "caret_after_insertion_shifts_right",
+      "old": "Hello world",
+      "new": "Hello Marina world",
+      "selectionStart": 11,
+      "selectionEnd": 11,
+      "expectedStart": 18,
+      "expectedEnd": 18
+    },
+    {
+      "name": "caret_before_insertion_stays",
+      "old": "Hello world",
+      "new": "Hello Marina world",
+      "selectionStart": 3,
+      "selectionEnd": 3,
+      "expectedStart": 3,
+      "expectedEnd": 3
+    },
+    {
+      "name": "caret_inside_replaced_range_snaps_to_end_of_insert",
+      "old": "Hello Marina world",
+      "new": "Hello Alex world",
+      "selectionStart": 9,
+      "selectionEnd": 9,
+      "expectedStart": 10,
+      "expectedEnd": 10
+    },
+    {
+      "name": "emoji_boundary_safety",
+      "old": "A 👨‍👩‍👧‍👦 B",
+      "new": "A 👨‍👩‍👧‍👦 C",
+      "selectionStart": 4,
+      "selectionEnd": 14,
+      "expectedStart": 2,
+      "expectedEnd": 14
+    }
+  ]
+}

@@ -1,0 +1,193 @@
+package io.f7z.spiti
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isOn
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.ExternalResource
+import org.junit.rules.RuleChain
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class OnboardingAndShellUiTest {
+
+    private val resetRule = object : ExternalResource() {
+        override fun before() {
+            val targetContext = InstrumentationRegistry.getInstrumentation().targetContext
+            val app = targetContext.applicationContext as SpitiApplication
+            runBlocking {
+                app.resetForInstrumentationTest(localFixture = true)
+            }
+        }
+    }
+
+    private val composeRule = createAndroidComposeRule<MainActivity>()
+
+    @get:Rule
+    val ruleChain: RuleChain = RuleChain.outerRule(resetRule).around(composeRule)
+
+    @Test
+    fun onboardingCreateGroupAndDrawerNavigation() {
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("onboarding-create-group").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Verify Join a Group options (QR scanner + manual link paste)
+        composeRule.onNodeWithTag("onboarding-join-group").performClick()
+        composeRule.onNodeWithTag("join-scan-qr").assertIsDisplayed()
+        composeRule.onNodeWithTag("join-link-input").assertIsDisplayed()
+        composeRule.onNodeWithTag("join-paste-link").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Back").performClick()
+
+        // Complete Create a Group onboarding
+        createGroupFromOnboarding(groupName = "Casa Athens", displayName = "Pablo")
+
+        // Verify sidebar / split-pane navigation
+        openSidebarIfCompact()
+        composeRule.onNodeWithTag("sidebar-group-switcher").assertIsDisplayed()
+        composeRule.onNode(
+            hasAnyDescendant(hasText("Casa Athens")) and androidx.compose.ui.test.hasTestTag("sidebar-group-switcher")
+        ).assertIsDisplayed()
+        composeRule.onNodeWithTag("sidebar-home").assertIsDisplayed()
+        composeRule.onNodeWithTag("sidebar-agent").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Todos").performClick()
+        composeRule.onNodeWithText("No open todos").assertIsDisplayed()
+
+        openSidebarIfCompact()
+        composeRule.onNodeWithText("Calendar").performClick()
+        composeRule.onNodeWithText("No dated notes or events").assertIsDisplayed()
+
+        openSidebarIfCompact()
+        composeRule.onNodeWithText("Contacts").performClick()
+        composeRule.onNodeWithText("No contacts yet").assertIsDisplayed()
+
+        openSidebarIfCompact()
+        composeRule.onNodeWithTag("sidebar-home").performClick()
+        composeRule.onNodeWithTag("note-edit-toggle").assertIsDisplayed()
+    }
+
+    @Test
+    fun createEditNoteToggleChecklistAndAppearInNotesTree() {
+        createGroupFromOnboarding(groupName = "Family Home", displayName = "Elena")
+
+        // Create a new note and enter editing mode
+        composeRule.onNodeWithTag("shell-new-note-button").performClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("note-editor-field").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        val editor = composeRule.onNodeWithTag("note-editor-field")
+        editor.performTextReplacement("# Groceries\n\n- [ ] Whole milk #shop\n- [ ] Olive oil")
+        composeRule.onNodeWithTag("note-editor-done").performClick()
+
+        // Reading mode renders title and checklist items
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithText("Whole milk #shop").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Whole milk #shop").assertIsDisplayed()
+        composeRule.onNodeWithText("Olive oil").assertIsDisplayed()
+
+        // Toggle the first checklist item directly in Reading mode (toggleAndSort moves checked items down)
+        composeRule.onAllNodes(isToggleable()).onFirst().performClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodes(isToggleable() and isOn()).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Verify the created note shows in the Notes sidebar tree
+        openSidebarIfCompact()
+        composeRule.onNodeWithTag("sidebar-note-groceries.md").assertIsDisplayed()
+    }
+
+    @Test
+    fun settingsProfileMembersInvitePropertiesAndDevices() {
+        createGroupFromOnboarding(groupName = "Studio", displayName = "Pablo")
+
+        openSidebarIfCompact()
+        composeRule.onNodeWithTag("sidebar-settings-button").performClick()
+
+        // Update Profile name
+        composeRule.onNodeWithTag("settings-profile-row").performClick()
+        composeRule.onNodeWithTag("settings-profile-name-input").performTextReplacement("Pablo F.")
+        composeRule.onNodeWithTag("settings-profile-save").performClick()
+
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithText("Pablo F.").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Open Groups -> Active Group -> Members -> Generate Invite QR
+        composeRule.onNodeWithTag("settings-groups-row").performClick()
+        composeRule.onNodeWithText("Studio").performClick()
+        composeRule.onNodeWithTag("group-name-input").assertIsDisplayed()
+        composeRule.onNodeWithTag("group-members-row").performClick()
+
+        composeRule.onNodeWithTag("group-invite-member-button").performClick()
+        composeRule.onNodeWithTag("invite-recipient-name").performTextInput("Maria")
+        composeRule.onNodeWithTag("invite-create-button").performClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("invite-qr-image").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("invite-qr-image").assertIsDisplayed()
+        composeRule.onNodeWithText("Done").performClick()
+
+        // Back to Group Detail -> Group Properties (auto_hide_properties)
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.onNodeWithTag("group-properties-row").performClick()
+        composeRule.onNodeWithTag("group-property-add-input").performTextInput("category")
+        composeRule.onNodeWithTag("group-property-add-button").performClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithText("category").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("category").assertIsDisplayed()
+
+        // Navigate back to Settings root -> Devices
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.onNodeWithContentDescription("Back").performClick()
+
+        composeRule.onNodeWithTag("settings-devices-row").performClick()
+        composeRule.onNodeWithTag("devices-add-button").assertIsDisplayed()
+        composeRule.onNodeWithTag("devices-link-existing-button").assertIsDisplayed()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithText("This device", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun createGroupFromOnboarding(groupName: String, displayName: String) {
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("onboarding-create-group").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("onboarding-create-group").performClick()
+        composeRule.onNodeWithTag("create-group-name").performTextInput(groupName)
+        composeRule.onNodeWithTag("create-group-display-name").performTextInput(displayName)
+        composeRule.onNodeWithTag("create-group-submit").performClick()
+        composeRule.waitUntil(15_000) {
+            composeRule.onAllNodesWithTag("shell-new-note-button").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun openSidebarIfCompact() {
+        if (composeRule.onAllNodesWithTag("sidebar-open-button").fetchSemanticsNodes().isNotEmpty()) {
+            composeRule.onNodeWithTag("sidebar-open-button").performClick()
+        }
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("sidebar-home").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+}

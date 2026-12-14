@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Static architecture and security guardrails for Spiti+ Android.
+
+Mirrors apps/ios/scripts/check-ios-guardrails.py so compatibility and privacy
+invariants stay enforced in CI and locally.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+ANDROID_ROOT = REPO_ROOT / "apps" / "android"
+MANIFEST_PATH = ANDROID_ROOT / "app" / "src" / "main" / "AndroidManifest.xml"
+DATA_EXTRACTION_RULES = ANDROID_ROOT / "app" / "src" / "main" / "res" / "xml" / "data_extraction_rules.xml"
+BUILD_SCRIPT = ANDROID_ROOT / "scripts" / "build-notes-peer.sh"
+JNI_LIBS_DIR = ANDROID_ROOT / "core-peer" / "src" / "main" / "jniLibs"
+
+
+def iter_kotlin_files(root: pathlib.Path) -> list[pathlib.Path]:
+    if not root.exists():
+        return []
+    return sorted(
+        p for p in root.rglob("*.kt")
+        if "/build/" not in str(p) and "\\build\\" not in str(p)
+    )
+
+
+def check_manifest_backup(errors: list[str]) -> None:
+    if not MANIFEST_PATH.exists():
+        errors.append(f"[allow-backup] Missing {MANIFEST_PATH.relative_to(REPO_ROOT)}")
+        return
+    text = MANIFEST_PATH.read_text(encoding="utf-8")
+    if 'android:allowBackup="false"' not in text:
+        errors.append("[allow-backup] AndroidManifest.xml must declare android:allowBackup=\"false\"")
+    if not DATA_EXTRACTION_RULES.exists():
+        errors.append(f"[allow-backup] Missing {DATA_EXTRACTION_RULES.relative_to(REPO_ROOT)}")
+
+
+def check_single_hashtag_parser(errors: list[str]) -> None:
+    app_src = ANDROID_ROOT / "app" / "src" / "main"
+    for kt in iter_kotlin_files(app_src):
+        text = kt.read_text(encoding="utf-8")
+        if re.search(r"Regex\s*\([^)]*#\[", text) or re.search(r"\\p\{L\}\\p\{N\}", text):
+            errors.append(
+                f"[single-hashtag-parser] {kt.relative_to(REPO_ROOT)} defines an ad-hoc hashtag regex; "
+                "use WorkspaceHashtags.spans(in:) from :core-domain instead"
+            )
+
+
+def check_auto_hide_properties_source(errors: list[str]) -> None:
+    for kt in iter_kotlin_files(ANDROID_ROOT):
+        if "test" in kt.parts or "androidTest" in kt.parts:
+            continue
+        text = kt.read_text(encoding="utf-8")
+        if "auto_hide_properties" in text and "SettingsNode" in text:
+            errors.append(
+                f"[auto-hide-in-household-json] {kt.relative_to(REPO_ROOT)} references auto_hide_properties "
+                "with SettingsNode; read/write it exclusively via LocalNotes.autoHideProperties() / setAutoHideProperties()"
+            )
+
+
+def check_jnilibs_only_notes_peer(errors: list[str]) -> None:
+    if JNI_LIBS_DIR.exists():
+        for so_file in JNI_LIBS_DIR.rglob("*.so"):
+            if so_file.name != "libnotes_peer.so":
+                errors.append(
+                    f"[jnilibs-clean] Unexpected shared library {so_file.relative_to(REPO_ROOT)}; "
+                    "only libnotes_peer.so may be packaged"
+                )
+    if BUILD_SCRIPT.exists():
+        text = BUILD_SCRIPT.read_text(encoding="utf-8")
+        if "libnotes_peer.so" not in text:
+            errors.append("[jnilibs-clean] build-notes-peer.sh must explicitly copy only libnotes_peer.so")
+
+
+def check_sync_coordinator_interrupts(errors: list[str]) -> None:
+    coord = ANDROID_ROOT / "core-peer" / "src" / "main" / "kotlin" / "io" / "f7z" / "spiti" / "peer" / "WorkspaceSyncCoordinator.kt"
+    if not coord.exists():
+        return
+    text = coord.read_text(encoding="utf-8")
+    if "waitForSyncChange" in text and "interruptSyncWait" not in text:
+        errors.append("[uniffi-interrupt-on-cancel] WorkspaceSyncCoordinator.kt awaits waitForSyncChange without calling interruptSyncWait()")
+    if "waitForPresenceChange" in text and "interruptPresenceWait" not in text:
+        errors.append("[uniffi-interrupt-on-cancel] WorkspaceSyncCoordinator.kt awaits waitForPresenceChange without calling interruptPresenceWait()")
+
+
+def check_no_secret_logging(errors: list[str]) -> None:
+    secret_log = re.compile(r"Log\.(v|d|i|w|e)\s*\([^)]*(X-Spiti-Signature|signAgentAuth|textDelta|markdown)", re.IGNORECASE)
+    for kt in iter_kotlin_files(ANDROID_ROOT):
+        if "test" in kt.parts or "androidTest" in kt.parts:
+            continue
+        for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
+            if secret_log.search(line):
+                errors.append(
+                    f"[privacy-no-secret-log] {kt.relative_to(REPO_ROOT)}:{idx} may log sensitive signatures or note/chat bodies"
+                )
+
+
+def main() -> int:
+    errors: list[str] = []
+    check_manifest_backup(errors)
+    check_single_hashtag_parser(errors)
+    check_auto_hide_properties_source(errors)
+    check_jnilibs_only_notes_peer(errors)
+    check_sync_coordinator_interrupts(errors)
+    check_no_secret_logging(errors)
+
+    if errors:
+        print("Android guardrails FAILED:", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+
+    print("Android guardrails OK.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
