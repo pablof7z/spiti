@@ -173,7 +173,7 @@ struct CalendarEventDraft: Equatable, Identifiable {
 
     static func defaultNewEvent(
         on day: Date,
-        mode: CalendarViewMode,
+        mode: CalendarViewLayout,
         destinationDirectory: String,
         now: Date = Date(),
         calendar: Calendar = .current
@@ -189,7 +189,7 @@ struct CalendarEventDraft: Equatable, Identifiable {
                 destinationDirectory: destinationDirectory,
                 startsExpandedDateControls: true
             )
-        case .week:
+        case .week, .agenda:
             let nextHour: Int
             if calendar.isDate(dayStart, inSameDayAs: now) {
                 let currentHour = calendar.component(.hour, from: now)

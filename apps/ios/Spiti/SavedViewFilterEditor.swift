@@ -233,6 +233,8 @@ struct ViewDisplayToolbarControls: View {
     @Binding var showUnreadIndicator: Bool
     var showFilterPillsToggle: Bool = false
     @Binding var isShowingFilterPills: Bool
+    var onRenameCalendar: (() -> Void)?
+    var onEditCalendarIcon: (() -> Void)?
     var isAppleCalendarMirrored: Bool = false
     var appleCalendarStatus: String? = nil
     var onToggleAppleCalendarMirror: (() -> Void)? = nil
@@ -249,6 +251,8 @@ struct ViewDisplayToolbarControls: View {
         showUnreadIndicator: Binding<Bool> = .constant(false),
         showFilterPillsToggle: Bool = false,
         isShowingFilterPills: Binding<Bool> = .constant(false),
+        onRenameCalendar: (() -> Void)? = nil,
+        onEditCalendarIcon: (() -> Void)? = nil,
         isAppleCalendarMirrored: Bool = false,
         appleCalendarStatus: String? = nil,
         onToggleAppleCalendarMirror: (() -> Void)? = nil,
@@ -264,6 +268,8 @@ struct ViewDisplayToolbarControls: View {
         self._showUnreadIndicator = showUnreadIndicator
         self.showFilterPillsToggle = showFilterPillsToggle
         self._isShowingFilterPills = isShowingFilterPills
+        self.onRenameCalendar = onRenameCalendar
+        self.onEditCalendarIcon = onEditCalendarIcon
         self.isAppleCalendarMirrored = isAppleCalendarMirrored
         self.appleCalendarStatus = appleCalendarStatus
         self.onToggleAppleCalendarMirror = onToggleAppleCalendarMirror
@@ -371,6 +377,16 @@ struct ViewDisplayToolbarControls: View {
                     Label("Layout: \(calendarLayout.label)", systemImage: "calendar")
                 }
 
+                if let onRenameCalendar {
+                    Button(action: onRenameCalendar) {
+                        Label("Rename View", systemImage: "pencil")
+                    }
+                }
+                if let onEditCalendarIcon {
+                    Button(action: onEditCalendarIcon) {
+                        Label("Change View Icon", systemImage: "face.smiling")
+                    }
+                }
                 if onToggleAppleCalendarMirror != nil || icsExportItem != nil {
                     Divider()
                 }

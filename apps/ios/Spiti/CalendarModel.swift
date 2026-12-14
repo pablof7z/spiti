@@ -182,20 +182,11 @@ struct CalendarTimedBlockLayout: Equatable, Identifiable {
     var id: String { item.id }
 }
 
-enum CalendarViewMode: String, CaseIterable, Identifiable, Hashable {
-    case week
-    case month
+struct CalendarAgendaSection: Identifiable {
+    let day: Date
+    let items: [WorkspaceCalendarItem]
 
-    static let storageKey = "calendar-view-mode"
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .week: return "Week"
-        case .month: return "Month"
-        }
-    }
+    var id: Date { day }
 }
 
 struct WorkspaceCalendarSnapshot: Equatable {
@@ -291,27 +282,34 @@ struct WorkspaceCalendarSnapshot: Equatable {
         var result: [Date: [WorkspaceCalendarItem]] = [:]
         for day in days {
             let key = calendar.startOfDay(for: day)
-            let dayItems = items
-                .filter { $0.spansDay(key, calendar: calendar) }
-                .sorted { lhs, rhs in
-                    if lhs.isAllDay != rhs.isAllDay {
-                        return lhs.isAllDay
-                    }
-                    if !lhs.isAllDay && !rhs.isAllDay {
-                        let ls = lhs.timedSegment(on: key, calendar: calendar)?.startMinute ?? 0
-                        let rs = rhs.timedSegment(on: key, calendar: calendar)?.startMinute ?? 0
-                        if ls != rs { return ls < rs }
-                    }
-                    if lhs.kind.sortPriority != rhs.kind.sortPriority {
-                        return lhs.kind.sortPriority < rhs.kind.sortPriority
-                    }
-                    let titleOrder = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
-                    if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
-                    return lhs.id < rhs.id
-                }
-            result[key] = dayItems
+            result[key] = ordered(items.filter { $0.spansDay(key, calendar: calendar) }, on: key, calendar: calendar)
         }
         return result
+    }
+
+    static func agendaSections(from items: [WorkspaceCalendarItem], calendar: Calendar = .current) -> [CalendarAgendaSection] {
+        let groups = Dictionary(grouping: items) { calendar.startOfDay(for: $0.startDate) }
+        return groups.map { day, items in CalendarAgendaSection(day: day, items: ordered(items, on: day, calendar: calendar)) }
+            .sorted { $0.day < $1.day }
+    }
+
+    private static func ordered(_ items: [WorkspaceCalendarItem], on day: Date, calendar: Calendar) -> [WorkspaceCalendarItem] {
+        items.sorted { lhs, rhs in
+            if lhs.isAllDay != rhs.isAllDay {
+                return lhs.isAllDay
+            }
+            if !lhs.isAllDay {
+                let leftStart = lhs.timedSegment(on: day, calendar: calendar)?.startMinute ?? 0
+                let rightStart = rhs.timedSegment(on: day, calendar: calendar)?.startMinute ?? 0
+                if leftStart != rightStart { return leftStart < rightStart }
+            }
+            if lhs.kind.sortPriority != rhs.kind.sortPriority {
+                return lhs.kind.sortPriority < rhs.kind.sortPriority
+            }
+            let titleOrder = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
+            if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
+            return lhs.id < rhs.id
+        }
     }
 
     static func nearestItemDate(
@@ -583,18 +581,22 @@ enum CalendarDateGrid {
         return Array(symbols[startIdx...]) + Array(symbols[..<startIdx])
     }
 
-    static func shifted(_ date: Date, mode: CalendarViewMode, delta: Int, calendar: Calendar = .current) -> Date {
+    static func shifted(_ date: Date, mode: CalendarViewLayout, delta: Int, calendar: Calendar = .current) -> Date {
         switch mode {
         case .week:
             return calendar.date(byAdding: .day, value: delta * 7, to: date) ?? date
+        case .agenda:
+            return calendar.date(byAdding: .day, value: delta, to: date) ?? date
         case .month:
             let monthStart = startOfMonth(containing: date, calendar: calendar)
             return calendar.date(byAdding: .month, value: delta, to: monthStart) ?? date
         }
     }
 
-    static func periodTitle(for mode: CalendarViewMode, focusedDate: Date, calendar: Calendar = .current) -> String {
+    static func periodTitle(for mode: CalendarViewLayout, focusedDate: Date, calendar: Calendar = .current) -> String {
         switch mode {
+        case .agenda:
+            return focusedDate.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().year())
         case .month:
             let formatter = DateFormatter()
             formatter.calendar = calendar
