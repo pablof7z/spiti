@@ -110,7 +110,6 @@ impl MarkdownRoot {
         let name = staged_name(job);
         if fingerprint(&parent, &name)? == Some(expected) {
             fs::unlinkat(&parent, &name, fs::AtFlags::empty())?;
-            parent.sync_all()?;
         }
         Ok(())
     }
@@ -126,10 +125,7 @@ impl MarkdownRoot {
             None => Ok(true),
             Some(current) if current == expected => {
                 match fs::unlinkat(&parent, name, fs::AtFlags::empty()) {
-                    Ok(()) | Err(Errno::NOENT) => {
-                        parent.sync_all()?;
-                        Ok(true)
-                    }
+                    Ok(()) | Err(Errno::NOENT) => Ok(true),
                     Err(error) => Err(error.into()),
                 }
             }
@@ -188,10 +184,7 @@ impl MarkdownRoot {
             None => Ok(true),
             Some(current) if current == expected => {
                 match fs::unlinkat(&parent, name, fs::AtFlags::empty()) {
-                    Ok(()) | Err(Errno::NOENT) => {
-                        parent.sync_all()?;
-                        Ok(true)
-                    }
+                    Ok(()) | Err(Errno::NOENT) => Ok(true),
                     Err(error) => Err(error.into()),
                 }
             }
@@ -228,10 +221,7 @@ impl MarkdownRoot {
             None => Ok(true),
             Some(current) if current == expected => {
                 match fs::unlinkat(&parent, name, fs::AtFlags::empty()) {
-                    Ok(()) | Err(Errno::NOENT) => {
-                        parent.sync_all()?;
-                        Ok(true)
-                    }
+                    Ok(()) | Err(Errno::NOENT) => Ok(true),
                     Err(error) => Err(error.into()),
                 }
             }
@@ -276,8 +266,7 @@ impl MarkdownRoot {
                 Ok(next) => next,
                 Err(Errno::NOENT) if create => {
                     match fs::mkdirat(&current, component, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
-                        Ok(()) => current.sync_all()?,
-                        Err(Errno::EXIST) => {}
+                        Ok(()) | Err(Errno::EXIST) => {}
                         Err(error) => return Err(error.into()),
                     }
                     fs::openat(&current, component, directory_flags(), Mode::empty())?
@@ -325,14 +314,6 @@ fn project_bytes_file(
         if displaced.is_none() {
             return Ok(ProjectionOutcome::Complete);
         }
-        let fd = fs::openat(
-            parent,
-            name,
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        File::from(fd).sync_all()?;
-        parent.sync_all()?;
         return finish_projection(parent, sibling, displaced, expected, desired);
     }
     if current != expected {
@@ -350,8 +331,6 @@ fn project_bytes_file(
         )?;
         let mut staged = File::from(fd);
         staged.write_all(bytes)?;
-        staged.sync_all()?;
-        parent.sync_all()?;
     }
 
     let flags = if expected.is_some() {
@@ -364,7 +343,6 @@ fn project_bytes_file(
         Err(Errno::EXIST | Errno::NOENT) => return Ok(ProjectionOutcome::ExternalEdit),
         Err(error) => return Err(error.into()),
     }
-    parent.sync_all()?;
     let displaced = fingerprint_bytes(parent, &sibling, max_bytes)?;
     finish_projection(parent, sibling, displaced, expected, desired)
 }
@@ -554,7 +532,6 @@ fn finish_projection(
             return Ok(ProjectionOutcome::DisplacedExternalEdit { sibling });
         }
         fs::unlinkat(parent, &sibling, fs::AtFlags::empty())?;
-        parent.sync_all()?;
     }
     Ok(ProjectionOutcome::Complete)
 }

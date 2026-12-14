@@ -1263,10 +1263,21 @@ impl<'a> FolderProjection<'a> {
         let Some(path) = self.note_path(room)? else {
             return Ok(());
         };
+        self.project_or_reconcile_room_at_path(room, &path, checkpoint)
+    }
+
+    /// Projects an already-saved note room whose canonical `path` is already
+    /// known, avoiding a redundant `CATALOG_ROOM` load.
+    pub(crate) fn project_or_reconcile_room_at_path(
+        &mut self,
+        room: &str,
+        path: &WorkspacePath,
+        checkpoint: &RoomCheckpoint,
+    ) -> Result<()> {
         let previous = self.store.projection(room)?;
-        let disk_missing = self.files.read(&path)?.is_none();
+        let disk_missing = self.files.read(path)?.is_none();
         if previous.as_ref().is_some_and(|job| job.pending) && !disk_missing {
-            let _ = self.reconcile_external(&path)?;
+            let _ = self.reconcile_external(path)?;
             return Ok(());
         }
         let expected_str = if disk_missing {
@@ -1291,7 +1302,7 @@ impl<'a> FolderProjection<'a> {
         };
         self.store.save_with_projection(&[], Some(&job))?;
         let text = checkpoint.document.get_text("content").to_string();
-        match self.files.project(job.job, &path, expected_hash, &text)? {
+        match self.files.project(job.job, path, expected_hash, &text)? {
             ProjectionOutcome::Complete => {
                 job.expected = Some(blake3::hash(text.as_bytes()).to_hex().to_string());
                 job.expected_version = checkpoint.document.oplog_vv().encode();
@@ -1299,10 +1310,10 @@ impl<'a> FolderProjection<'a> {
                 self.store.save_with_projection(&[], Some(&job))
             }
             ProjectionOutcome::ExternalEdit => {
-                if self.files.read(&path)?.is_none() {
+                if self.files.read(path)?.is_none() {
                     job.expected = None;
                     if matches!(
-                        self.files.project(job.job, &path, None, &text)?,
+                        self.files.project(job.job, path, None, &text)?,
                         ProjectionOutcome::Complete
                     ) {
                         job.expected = Some(blake3::hash(text.as_bytes()).to_hex().to_string());
@@ -1311,11 +1322,11 @@ impl<'a> FolderProjection<'a> {
                         return self.store.save_with_projection(&[], Some(&job));
                     }
                 }
-                let _ = self.reconcile_external(&path)?;
+                let _ = self.reconcile_external(path)?;
                 Ok(())
             }
             ProjectionOutcome::DisplacedExternalEdit { .. } => {
-                let _ = self.reconcile_external(&path)?;
+                let _ = self.reconcile_external(path)?;
                 Ok(())
             }
         }
@@ -1424,7 +1435,15 @@ impl RoomStore for FolderProjection<'_> {
 
 pub(crate) fn resolve_catalog_conflicts(store: &mut CheckpointStore) -> Result<bool> {
     let catalog_doc = store.load(CATALOG_ROOM)?;
-    let catalog = Catalog::load(&catalog_doc.document)?;
+    let mut catalog = Catalog::load(&catalog_doc.document)?;
+    resolve_catalog_conflicts_in_doc(store, &catalog_doc, &mut catalog)
+}
+
+pub(crate) fn resolve_catalog_conflicts_in_doc(
+    store: &mut CheckpointStore,
+    catalog_doc: &RoomCheckpoint,
+    catalog: &mut Catalog,
+) -> Result<bool> {
     let claims = catalog.claims();
     let mut used_keys: BTreeSet<String> = claims.keys().cloned().collect();
     let mut changed = false;
@@ -1442,9 +1461,8 @@ pub(crate) fn resolve_catalog_conflicts(store: &mut CheckpointStore) -> Result<b
             used_keys.insert(disambiguated.comparison_key());
 
             let mut new_id = deterministic_conflict_uuid("spiti-conflict-note", loser.document);
-            let current_catalog = Catalog::load(&catalog_doc.document)?;
-            if current_catalog.entries().any(|e| e.document == new_id)
-                || current_catalog
+            if catalog.entries().any(|e| e.document == new_id)
+                || catalog
                     .tombstoned_entries()
                     .any(|e| e.document == new_id)
             {
@@ -1466,10 +1484,12 @@ pub(crate) fn resolve_catalog_conflicts(store: &mut CheckpointStore) -> Result<b
                 new_checkpoint.document.commit();
             }
 
-            current_catalog.delete(&catalog_doc.document, loser.document)?;
-            current_catalog.insert(&catalog_doc.document, new_id, &disambiguated)?;
+            catalog.delete(&catalog_doc.document, loser.document)?;
+            catalog.insert(&catalog_doc.document, new_id, &disambiguated)?;
+            catalog.record_delete(loser.document);
+            catalog.record_insert(new_id, disambiguated);
 
-            store.save_all(&[(CATALOG_ROOM, &catalog_doc), (&new_room, &new_checkpoint)])?;
+            store.save_all(&[(CATALOG_ROOM, catalog_doc), (&new_room, &new_checkpoint)])?;
             changed = true;
         }
     }

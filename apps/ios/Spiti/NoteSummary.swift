@@ -283,10 +283,28 @@ struct NoteSummary: Equatable {
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func plainLines(from markdown: String) -> [String] {
+    private static func forEachLine(in text: String, _ body: (Substring) -> Bool) {
+        var index = text.startIndex
+        let end = text.endIndex
+        while index < end {
+            if let newline = text[index..<end].firstIndex(where: \.isNewline) {
+                if !body(text[index..<newline]) { return }
+                index = text.index(after: newline)
+            } else {
+                _ = body(text[index..<end])
+                return
+            }
+        }
+    }
+
+    static func plainLines(from markdown: String, limit: Int? = nil) -> [String] {
+        if let limit, limit <= 0 { return [] }
         var lines: [String] = []
+        if let limit {
+            lines.reserveCapacity(limit)
+        }
         var openFence: (char: Character, count: Int)?
-        for rawLine in markdown.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+        forEachLine(in: markdown) { rawLine in
             if let fence = codeFenceDelimiter(in: rawLine) {
                 if let current = openFence {
                     if fence.char == current.char && fence.count >= current.count && fence.info.isEmpty {
@@ -295,14 +313,18 @@ struct NoteSummary: Equatable {
                 } else {
                     openFence = (fence.char, fence.count)
                 }
-                continue
+                return true
             }
             let cleaned = openFence != nil
                 ? String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
                 : plainLine(from: rawLine)
             if !cleaned.isEmpty {
                 lines.append(cleaned)
+                if let limit, lines.count >= limit {
+                    return false
+                }
             }
+            return true
         }
         return lines
     }
@@ -334,28 +356,30 @@ struct NoteSummary: Equatable {
 
     /// Returns the cleaned title text only when the first non-empty line is an explicit `# ` (H1) heading.
     static func explicitTitle(from markdown: String) -> String? {
-        for rawLine in markdown.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+        var title: String?
+        forEachLine(in: markdown) { rawLine in
             let trimmed = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
-            if codeFenceDelimiter(in: rawLine) != nil { return nil }
+            if trimmed.isEmpty { return true }
+            if codeFenceDelimiter(in: rawLine) != nil { return false }
             let range = NSRange(trimmed.startIndex..., in: trimmed)
             guard leadingH1Pattern.firstMatch(in: trimmed, range: range) != nil else {
-                return nil
+                return false
             }
             let cleaned = plainLine(from: rawLine)
-            return cleaned.isEmpty ? nil : cleaned
+            title = cleaned.isEmpty ? nil : cleaned
+            return false
         }
-        return nil
+        return title
     }
 
     init(text: String, pending: Bool, blocked: Bool, showsApproval: Bool) {
-        let nonEmptyLines = Self.plainLines(from: text)
-
         if let explicit = Self.explicitTitle(from: text) {
+            let nonEmptyLines = Self.plainLines(from: text, limit: 2)
             self.isUntitled = false
             self.title = explicit
             self.preview = nonEmptyLines.count > 1 ? nonEmptyLines[1] : nil
         } else {
+            let nonEmptyLines = Self.plainLines(from: text, limit: 1)
             self.isUntitled = true
             self.title = "Untitled"
             self.preview = nonEmptyLines.first

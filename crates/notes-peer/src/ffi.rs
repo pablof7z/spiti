@@ -18,8 +18,8 @@ use crate::{
     markdown::{MAX_ASSET_BYTES, MarkdownRoot},
     presence::PeerPresence,
     workspace::{
-        ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
-        apply_settings_json, read_settings_json, remote_version_token,
+        ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, CatalogEntry, SETTINGS_ROOM,
+        SettingsCatalog, apply_settings_json, read_settings_json, remote_version_token,
     },
     workspace_path::{AssetPath, SettingsPath, WorkspacePath},
 };
@@ -1120,45 +1120,63 @@ impl LocalNotes {
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not save notes"))?;
-        let _ = crate::folder::resolve_catalog_conflicts(&mut store)?;
         let catalog_doc = store.load(CATALOG_ROOM)?;
+        let mut catalog = Catalog::load(&catalog_doc.document)?;
+        let _ = crate::folder::resolve_catalog_conflicts_in_doc(
+            &mut store,
+            &catalog_doc,
+            &mut catalog,
+        )?;
         let catalog_version = catalog_doc.document.oplog_vv();
+        let mut claims = catalog.claims();
         let mut deleted_entries = Vec::new();
         for path in &parsed_deletes {
-            let catalog = Catalog::load(&catalog_doc.document)?;
-            let claims = catalog.claims();
-            if let Some(matches) = claims.get(&path.comparison_key()) {
+            let key = path.comparison_key();
+            if let Some(matches) = claims.remove(&key) {
                 for entry in matches {
                     catalog.delete(&catalog_doc.document, entry.document)?;
-                    deleted_entries.push((format!("note/{}", entry.document), entry.path.clone()));
+                    catalog.record_delete(entry.document);
+                    deleted_entries.push((format!("note/{}", entry.document), entry.path));
                 }
             }
         }
         let mut changed = Vec::with_capacity(parsed_notes.len());
         let now_ms = unix_timestamp_ms();
         for (path, markdown) in parsed_notes {
-            let catalog = Catalog::load(&catalog_doc.document)?;
-            let claims = catalog.claims();
-            let matches = claims
-                .get(&path.comparison_key())
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            let id = if let Some(entry) = matches.first() {
+            let key = path.comparison_key();
+            let existing = claims.get(&key).and_then(|matches| matches.first()).cloned();
+            let id = if let Some(entry) = existing {
                 if entry.path == path {
                     entry.document
                 } else {
                     catalog.delete(&catalog_doc.document, entry.document)?;
+                    catalog.record_delete(entry.document);
+                    if let Some(group) = claims.get_mut(&key) {
+                        group.retain(|item| item.document != entry.document);
+                    }
                     let id = Uuid::new_v4();
-                    Catalog::load(&catalog_doc.document)?.insert(
-                        &catalog_doc.document,
-                        id,
-                        &path,
-                    )?;
+                    catalog.insert(&catalog_doc.document, id, &path)?;
+                    catalog.record_insert(id, path.clone());
+                    claims
+                        .entry(key)
+                        .or_default()
+                        .push(CatalogEntry {
+                            document: id,
+                            path: path.clone(),
+                        });
                     id
                 }
             } else {
                 let id = Uuid::new_v4();
                 catalog.insert(&catalog_doc.document, id, &path)?;
+                catalog.record_insert(id, path.clone());
+                claims
+                    .entry(key)
+                    .or_default()
+                    .push(CatalogEntry {
+                        document: id,
+                        path: path.clone(),
+                    });
                 id
             };
             let room = format!("note/{id}");
@@ -1183,11 +1201,11 @@ impl LocalNotes {
                 checkpoint.document.set_next_commit_message(message);
             }
             checkpoint.document.commit();
-            changed.push((room, checkpoint));
+            changed.push((room, path, checkpoint));
         }
         let mut writes: Vec<_> = changed
             .iter()
-            .map(|(room, checkpoint)| (room.as_str(), checkpoint))
+            .map(|(room, _, checkpoint)| (room.as_str(), checkpoint))
             .collect();
         if catalog_doc.document.oplog_vv() != catalog_version {
             writes.push((CATALOG_ROOM, &catalog_doc));
@@ -1199,15 +1217,16 @@ impl LocalNotes {
         if let Some(folder) = &self.folder {
             let mut projection = FolderProjection::new(&mut store, folder);
             if !deleted_entries.is_empty() {
-                let active_claims = Catalog::load(&catalog_doc.document)?.claims();
                 for (room, entry_path) in &deleted_entries {
-                    if !active_claims.contains_key(&entry_path.comparison_key()) {
+                    if !claims.contains_key(&entry_path.comparison_key()) {
                         projection.remove_deleted_note(room, entry_path)?;
                     }
                 }
             }
-            for (room, checkpoint) in &changed {
-                projection.project_or_reconcile_room(room, checkpoint)?;
+            for (room, path, checkpoint) in &changed {
+                let conflict_count = claims.get(&path.comparison_key()).map_or(0, Vec::len);
+                ensure!(conflict_count == 1, "conflicting workspace paths");
+                projection.project_or_reconcile_room_at_path(room, path, checkpoint)?;
             }
         }
         Ok(())

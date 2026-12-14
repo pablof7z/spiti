@@ -217,20 +217,20 @@ enum WorkspaceSidebarTree {
             )
         }
         let doc = NoteDocument(markdown)
-        let summary = NoteSummary(text: doc.body, pending: false, blocked: false, showsApproval: false)
-        let title = summary.isUntitled ? WorkspacePath.displayName(for: path) : summary.title
+        let title = NoteSummary.explicitTitle(from: doc.body) ?? WorkspacePath.displayName(for: path)
         let companionDir = WorkspacePath.isReadme(path)
             ? WorkspacePath.parentDirectory(of: path)
             : WorkspacePath.companionDirectory(for: path)
-        let links = checklistLinkedTargetPaths(in: markdown, from: path, companionDirectory: companionDir)
         let blocks = MarkdownBlocks.parse(doc.body)
+        let links = checklistLinkedTargetPaths(from: blocks, sourcePath: path, companionDirectory: companionDir)
         let hasChecklist = blocks.contains(where: \.isChecklist)
+        let metrics = iconMetrics(forPath: path, blocks: blocks, contactPaths: [])
         return SidebarSignature(
             title: title,
             icon: doc.icon,
             isContact: doc.isContact,
-            leafIconKind: classifyIcon(forPath: path, markdown: markdown, isDirectory: false, hasChildren: false, contactPaths: []),
-            containerIconKind: classifyIcon(forPath: path, markdown: markdown, isDirectory: false, hasChildren: true, contactPaths: []),
+            leafIconKind: resolveIconKind(metrics: metrics, isDirectory: false, hasChildren: false),
+            containerIconKind: resolveIconKind(metrics: metrics, isDirectory: false, hasChildren: true),
             checklistLinkedTargets: links,
             hasChecklistItems: hasChecklist
         )
@@ -323,6 +323,13 @@ enum WorkspaceSidebarTree {
         pattern: #"!\[[^\[\]\r\n]*\]\([^)\r\n]+\)"#
     )
 
+    private struct IconMetrics {
+        let meaningfulCount: Int
+        let checklistCount: Int
+        let internalLinkCount: Int
+        let imageCount: Int
+    }
+
     static func classifyIcon(
         forPath path: String,
         markdown: String?,
@@ -335,7 +342,15 @@ enum WorkspaceSidebarTree {
         }
         let body = NoteDocument(markdown).body
         let blocks = MarkdownBlocks.parse(body)
+        let metrics = iconMetrics(forPath: path, blocks: blocks, contactPaths: contactPaths)
+        return resolveIconKind(metrics: metrics, isDirectory: isDirectory, hasChildren: hasChildren)
+    }
 
+    private static func iconMetrics(
+        forPath path: String,
+        blocks: [MarkdownBlock],
+        contactPaths: Set<String>
+    ) -> IconMetrics {
         var meaningfulCount = 0
         var checklistCount = 0
         var internalLinkCount = 0
@@ -357,17 +372,30 @@ enum WorkspaceSidebarTree {
             }
         }
 
-        if meaningfulCount == 0 {
+        return IconMetrics(
+            meaningfulCount: meaningfulCount,
+            checklistCount: checklistCount,
+            internalLinkCount: internalLinkCount,
+            imageCount: imageCount
+        )
+    }
+
+    private static func resolveIconKind(
+        metrics: IconMetrics,
+        isDirectory: Bool,
+        hasChildren: Bool
+    ) -> WorkspaceSidebarIconKind {
+        if metrics.meaningfulCount == 0 {
             return (isDirectory || hasChildren) ? .folder : .document
         }
-        if internalLinkCount > 0 && internalLinkCount * 2 >= meaningfulCount
-            && (isDirectory || hasChildren || internalLinkCount >= 2) {
+        if metrics.internalLinkCount > 0 && metrics.internalLinkCount * 2 >= metrics.meaningfulCount
+            && (isDirectory || hasChildren || metrics.internalLinkCount >= 2) {
             return .folder
         }
-        if checklistCount > 0 && checklistCount * 2 >= meaningfulCount {
+        if metrics.checklistCount > 0 && metrics.checklistCount * 2 >= metrics.meaningfulCount {
             return .checklist
         }
-        if imageCount > 0 && imageCount * 2 >= meaningfulCount {
+        if metrics.imageCount > 0 && metrics.imageCount * 2 >= metrics.meaningfulCount {
             return .photo
         }
         if isDirectory {
@@ -840,28 +868,34 @@ enum WorkspaceSidebarTree {
     }
 
     private static func checklistLinkedTargetPaths(
+        from blocks: [MarkdownBlock],
+        sourcePath parentPath: String,
+        companionDirectory: String
+    ) -> Set<String> {
+        var targets: Set<String> = []
+        for block in blocks where block.isChecklist {
+            guard let rawTarget = block.linkTarget, !rawTarget.isEmpty,
+                  !block.isExternalLink,
+                  !WorkspacePath.isExternalURL(rawTarget) else { continue }
+            if let resolved = WorkspacePath.resolveLink(rawTarget, from: parentPath) {
+                targets.insert(resolved.lowercased())
+            }
+            if !rawTarget.contains("/") && !companionDirectory.isEmpty {
+                let normalized = rawTarget.hasSuffix(".md") ? rawTarget : "\(rawTarget).md"
+                targets.insert("\(companionDirectory)/\(normalized)".lowercased())
+            }
+        }
+        return targets
+    }
+
+    private static func checklistLinkedTargetPaths(
         in markdown: String?,
         from parentPath: String,
         companionDirectory: String
     ) -> Set<String> {
         guard let markdown, !markdown.isEmpty else { return [] }
-        let parsed = SegmentedDocumentCodec.parse(NoteDocument(markdown).body)
-        var targets: Set<String> = []
-        for block in parsed.blocks {
-            guard case .checklist(_, let items) = block else { continue }
-            for item in items {
-                guard let rawTarget = item.linkTarget, !rawTarget.isEmpty,
-                      !WorkspacePath.isExternalURL(rawTarget) else { continue }
-                if let resolved = WorkspacePath.resolveLink(rawTarget, from: parentPath) {
-                    targets.insert(resolved.lowercased())
-                }
-                if !rawTarget.contains("/") && !companionDirectory.isEmpty {
-                    let normalized = rawTarget.hasSuffix(".md") ? rawTarget : "\(rawTarget).md"
-                    targets.insert("\(companionDirectory)/\(normalized)".lowercased())
-                }
-            }
-        }
-        return targets
+        let blocks = MarkdownBlocks.parse(NoteDocument(markdown).body)
+        return checklistLinkedTargetPaths(from: blocks, sourcePath: parentPath, companionDirectory: companionDirectory)
     }
 
     private static func shouldHideChecklistLeaf(

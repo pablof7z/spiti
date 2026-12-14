@@ -531,9 +531,21 @@ struct WorkspaceIndex {
     }
 
     static func twoLinePreview(from body: String, omittingTitle title: String?) -> String? {
+        let initialLimit = 8
+        let initialLines = NoteSummary.plainLines(from: body, limit: initialLimit)
+        let initial = collectTwoLinePreview(from: initialLines, omittingTitle: title)
+        if initialLines.count < initialLimit || initial.count == 2 {
+            return initial.isEmpty ? nil : initial.joined(separator: "\n")
+        }
+        let all = collectTwoLinePreview(from: NoteSummary.plainLines(from: body), omittingTitle: title)
+        return all.isEmpty ? nil : all.joined(separator: "\n")
+    }
+
+    private static func collectTwoLinePreview(from lines: [String], omittingTitle title: String?) -> [String] {
         var collected: [String] = []
+        collected.reserveCapacity(2)
         var skippedTitle = false
-        for clean in NoteSummary.plainLines(from: body) {
+        for clean in lines {
             if !skippedTitle, let title, clean == title {
                 skippedTitle = true
                 continue
@@ -544,7 +556,7 @@ struct WorkspaceIndex {
             collected.append(clean)
             if collected.count == 2 { break }
         }
-        return collected.isEmpty ? nil : collected.joined(separator: "\n")
+        return collected
     }
 
     private static func isTagOnlyLine(_ text: String) -> Bool {

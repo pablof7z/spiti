@@ -65,6 +65,16 @@ final class WorkspaceStore: ObservableObject {
 
     private var cachedSidebarTick = -1
     private var cachedSidebarTree: [WorkspaceSidebarNode] = []
+    private var sidebarSignatureByPath: [String: WorkspaceSidebarTree.SidebarSignature] = [:]
+    private struct NoteSummaryCacheKey: Hashable {
+        let path: String
+        let revisionTick: Int
+        let pending: Bool
+        let blocked: Bool
+        let showsApproval: Bool
+    }
+    private var noteSummaryCacheRevisionTick = -1
+    private var noteSummaryCache: [NoteSummaryCacheKey: NoteSummary] = [:]
     private var cachedSavedViewSidebarSummariesKey: SavedViewSidebarSummariesCacheKey?
     private var cachedSavedViewSidebarSummaries: [SavedViewSidebarSummary] = []
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
@@ -570,17 +580,26 @@ final class WorkspaceStore: ObservableObject {
     private func updateFiles(_ files: [String: String], modifiedAt: [String: Date]) {
         if markdown != files || modifiedAtByPath != modifiedAt {
             var sidebarChanged = (paths.count != files.count || paths.contains(where: { files[$0] == nil }))
-            if !sidebarChanged {
-                for (path, newText) in files {
-                    guard let oldText = markdown[path] else {
-                        sidebarChanged = true
-                        break
-                    }
-                    if oldText != newText,
-                       WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: oldText)
-                        != WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: newText) {
-                        sidebarChanged = true
-                        break
+            for cachedPath in Array(sidebarSignatureByPath.keys) where files[cachedPath] == nil {
+                sidebarSignatureByPath.removeValue(forKey: cachedPath)
+            }
+            for (path, newText) in files {
+                guard let oldText = markdown[path] else {
+                    sidebarChanged = true
+                    sidebarSignatureByPath.removeValue(forKey: path)
+                    continue
+                }
+                if oldText != newText {
+                    if !sidebarChanged {
+                        let oldSig = sidebarSignatureByPath[path]
+                            ?? WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: oldText)
+                        let newSig = WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: newText)
+                        sidebarSignatureByPath[path] = newSig
+                        if oldSig != newSig {
+                            sidebarChanged = true
+                        }
+                    } else {
+                        sidebarSignatureByPath.removeValue(forKey: path)
                     }
                 }
             }
@@ -733,6 +752,35 @@ final class WorkspaceStore: ObservableObject {
     func text(for rawPath: String) -> String {
         guard let path = notePath(rawPath) else { return "" }
         return failedDrafts[path] ?? markdown[path] ?? ""
+    }
+
+    func noteSummary(
+        for rawPath: String,
+        pending: Bool = false,
+        blocked: Bool = false,
+        showsApproval: Bool = false
+    ) -> NoteSummary {
+        guard let path = notePath(rawPath) else {
+            return NoteSummary(text: "", pending: pending, blocked: blocked, showsApproval: showsApproval)
+        }
+        if noteSummaryCacheRevisionTick != revisionTick {
+            noteSummaryCache.removeAll(keepingCapacity: true)
+            noteSummaryCacheRevisionTick = revisionTick
+        }
+        let key = NoteSummaryCacheKey(
+            path: path,
+            revisionTick: revisionTick,
+            pending: pending,
+            blocked: blocked,
+            showsApproval: showsApproval
+        )
+        if let cached = noteSummaryCache[key] {
+            return cached
+        }
+        let body = NoteDocument(text(for: path)).body
+        let summary = NoteSummary(text: body, pending: pending, blocked: blocked, showsApproval: showsApproval)
+        noteSummaryCache[key] = summary
+        return summary
     }
 
     func isPending(_ rawPath: String) -> Bool {
@@ -939,6 +987,7 @@ final class WorkspaceStore: ObservableObject {
         for item in resolved {
             markdown.removeValue(forKey: item.path)
             modifiedAtByPath.removeValue(forKey: item.path)
+            sidebarSignatureByPath.removeValue(forKey: item.path)
             pendingPaths.remove(item.path)
             latestNoteFingerprints.removeValue(forKey: item.path.lowercased())
         }
@@ -960,6 +1009,7 @@ final class WorkspaceStore: ObservableObject {
 
     private func didFail(_ error: Error, path: String, draft: String) {
         failedDrafts[path] = draft
+        sidebarSignatureByPath.removeValue(forKey: path)
         sidebarRevisionTick += 1
         revisionTick += 1
     }
@@ -969,14 +1019,19 @@ final class WorkspaceStore: ObservableObject {
         var sidebarChanged = false
         for (path, text) in updates {
             let previousText = failedDrafts[path] ?? markdown[path]
+            let newSig = WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: text)
             if !sidebarChanged {
                 if previousText == nil {
                     sidebarChanged = true
-                } else if WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: previousText)
-                    != WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: text) {
-                    sidebarChanged = true
+                } else {
+                    let oldSig = sidebarSignatureByPath[path]
+                        ?? WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: previousText)
+                    if oldSig != newSig {
+                        sidebarChanged = true
+                    }
                 }
             }
+            sidebarSignatureByPath[path] = newSig
             markdown[path] = text
             modifiedAtByPath[path] = now
             failedDrafts.removeValue(forKey: path)
@@ -1297,6 +1352,7 @@ final class WorkspaceStore: ObservableObject {
         for oldPath in deletes {
             markdown.removeValue(forKey: oldPath)
             modifiedAtByPath.removeValue(forKey: oldPath)
+            sidebarSignatureByPath.removeValue(forKey: oldPath)
             failedDrafts.removeValue(forKey: oldPath)
             failedLinkSaves.removeValue(forKey: oldPath)
             pendingPaths.remove(oldPath)
@@ -1304,6 +1360,7 @@ final class WorkspaceStore: ObservableObject {
         for (path, content) in writes {
             markdown[path] = resolvedSavedText(for: path, fallback: content)
             modifiedAtByPath[path] = now
+            sidebarSignatureByPath.removeValue(forKey: path)
             failedDrafts.removeValue(forKey: path)
             failedLinkSaves.removeValue(forKey: path)
             pendingPaths.insert(path)

@@ -283,6 +283,63 @@ fn read_apis_decode_catalog_at_most_once() -> Result<()> {
     Ok(())
 }
 
+/// Ensures `save_note` and batched `apply_workspace_changes` decode the catalog at most once.
+#[test]
+fn save_note_decodes_catalog_at_most_once() -> Result<()> {
+    let _guard = lock_counters();
+    let dir = tempdir()?;
+    let db = dir.path().join("workspace.sqlite");
+    let folder = dir.path().join("notes");
+    fs::create_dir_all(&folder)?;
+
+    for i in 0..50 {
+        fs::write(folder.join(format!("n-{i:03}.md")), format!("# Note {i}\n"))?;
+    }
+
+    let local = LocalNotes::open_with_folder(
+        db.to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )?;
+
+    // Single edit on existing note
+    let before = perf_counters::snapshot();
+    local.save_note("n-000.md".to_owned(), "# Note 0\nUpdated body\n".to_owned())?;
+    let delta = perf_counters::snapshot().since(before);
+    assert!(
+        delta.notes <= 1,
+        "save_note() on existing note decoded catalog {} times",
+        delta.notes
+    );
+
+    // Single create of new note
+    let before = perf_counters::snapshot();
+    local.save_note("fresh.md".to_owned(), "# Fresh\nNew body\n".to_owned())?;
+    let delta = perf_counters::snapshot().since(before);
+    assert!(
+        delta.notes <= 1,
+        "save_note() on new note decoded catalog {} times",
+        delta.notes
+    );
+
+    // Batch writes + deletes via apply_workspace_changes
+    let writes = (0..10)
+        .map(|i| notes_peer::PeerNoteWrite {
+            path: format!("batch-{i:02}.md"),
+            markdown: format!("# Batch {i}\n"),
+        })
+        .collect();
+    let deletes = (1..=5).map(|i| format!("n-{i:03}.md")).collect();
+    let before = perf_counters::snapshot();
+    local.apply_workspace_changes(writes, deletes)?;
+    let delta = perf_counters::snapshot().since(before);
+    assert!(
+        delta.notes <= 1,
+        "apply_workspace_changes() decoded catalog {} times",
+        delta.notes
+    );
+    Ok(())
+}
+
 /// Ensures a second `reconcile_folder()` pass is strictly idempotent across notes, assets,
 /// and pretty/compact `.settings.json` files (never rewrites or touches disk, preventing watcher loops).
 #[test]

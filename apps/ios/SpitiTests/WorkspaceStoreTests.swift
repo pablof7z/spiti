@@ -582,4 +582,52 @@ final class WorkspaceStoreTests: XCTestCase {
             assetBytes
         )
     }
+
+    func testSidebarSignatureCacheTracksEditsReloadAndDelete() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("notes/plan.md", text: "# Plan\nFirst paragraph.\n")
+        let afterCreateSidebarTick = store.sidebarRevisionTick
+
+        // Body-only edit must not bump sidebarRevisionTick (hits cached signature).
+        store.edit("notes/plan.md", text: "# Plan\nFirst paragraph.\nSecond paragraph.\n")
+        XCTAssertEqual(store.sidebarRevisionTick, afterCreateSidebarTick)
+
+        // Second body-only edit continues to hit cached signature.
+        store.edit("notes/plan.md", text: "# Plan\nUpdated body text.\n")
+        XCTAssertEqual(store.sidebarRevisionTick, afterCreateSidebarTick)
+
+        // Title change must bump sidebarRevisionTick.
+        store.edit("notes/plan.md", text: "# Renamed Plan\nUpdated body text.\n")
+        XCTAssertGreaterThan(store.sidebarRevisionTick, afterCreateSidebarTick)
+        let afterRenameSidebarTick = store.sidebarRevisionTick
+
+        // Deleting and re-creating the same path with a different title bumps sidebarRevisionTick.
+        try store.softDelete("notes/plan.md")
+        XCTAssertGreaterThan(store.sidebarRevisionTick, afterRenameSidebarTick)
+        let afterDeleteSidebarTick = store.sidebarRevisionTick
+        store.edit("notes/plan.md", text: "# Recreated\nBody.\n")
+        XCTAssertGreaterThan(store.sidebarRevisionTick, afterDeleteSidebarTick)
+    }
+
+    func testNoteSummaryCacheInvalidatesOnRevisionTick() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("README.md", text: "# Home\nInitial preview\n")
+
+        let first = store.noteSummary(for: "README.md")
+        let second = store.noteSummary(for: "README.md")
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.title, "Home")
+        XCTAssertEqual(first.preview, "Initial preview")
+
+        store.edit("README.md", text: "# Updated Home\nNew preview\n")
+        let third = store.noteSummary(for: "README.md")
+        XCTAssertEqual(third.title, "Updated Home")
+        XCTAssertEqual(third.preview, "New preview")
+    }
 }

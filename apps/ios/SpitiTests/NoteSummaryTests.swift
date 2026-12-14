@@ -172,4 +172,58 @@ final class NoteSummaryTests: XCTestCase {
             "network: PlatyGialos\npass: sunny-day"
         )
     }
+
+    func testPlainLinesLimitStopsEarlyAndMatchesPrefix() {
+        let markdown = """
+        ---
+        # Heading
+        ```swift
+        let x = 1
+        ```
+        Second line
+        Third line
+        Fourth line
+        """
+        let full = NoteSummary.plainLines(from: markdown)
+        XCTAssertEqual(full, ["Heading", "let x = 1", "Second line", "Third line", "Fourth line"])
+        XCTAssertEqual(NoteSummary.plainLines(from: markdown, limit: 0), [])
+        XCTAssertEqual(NoteSummary.plainLines(from: markdown, limit: 1), Array(full.prefix(1)))
+        XCTAssertEqual(NoteSummary.plainLines(from: markdown, limit: 2), Array(full.prefix(2)))
+        XCTAssertEqual(NoteSummary.plainLines(from: markdown, limit: 3), Array(full.prefix(3)))
+    }
+
+    func testTwoLinePreviewHandlesManyLeadingTagLines() {
+        let manyTags = (1...10).map { "#tag\($0)" }.joined(separator: "\n")
+        let body = "# Title\n\(manyTags)\nFirst real line\nSecond real line\nThird real line"
+        XCTAssertEqual(
+            WorkspaceIndex.twoLinePreview(from: body, omittingTitle: "Title"),
+            "First real line\nSecond real line"
+        )
+    }
+
+    func testSidebarSignatureCapturesTitleIconChecklistAndLinks() {
+        let md = """
+        ---
+        icon: 🏠
+        ---
+        # Home Tasks
+        - [ ] [Kitchen](home/kitchen.md)
+        - [ ] [[plumber]]
+        """
+        let sig = WorkspaceSidebarTree.sidebarSignature(forPath: "home.md", markdown: md)
+        XCTAssertEqual(sig.title, "Home Tasks")
+        XCTAssertEqual(sig.icon, "🏠")
+        XCTAssertFalse(sig.isContact)
+        XCTAssertTrue(sig.hasChecklistItems)
+        XCTAssertEqual(sig.leafIconKind, .checklist)
+        XCTAssertEqual(sig.containerIconKind, .checklist)
+        XCTAssertTrue(sig.checklistLinkedTargets.contains("home/kitchen.md"))
+        XCTAssertTrue(sig.checklistLinkedTargets.contains("home/plumber.md"))
+
+        let untitled = WorkspaceSidebarTree.sidebarSignature(forPath: "notes/shopping-list.md", markdown: "Milk\nEggs\n")
+        XCTAssertEqual(untitled.title, "Shopping list")
+        XCTAssertFalse(untitled.hasChecklistItems)
+        XCTAssertEqual(untitled.leafIconKind, .document)
+        XCTAssertEqual(untitled.containerIconKind, .document)
+    }
 }
