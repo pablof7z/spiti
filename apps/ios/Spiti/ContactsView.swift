@@ -273,38 +273,6 @@ struct ContactsTabView: View {
                     clearAccessibilityID: "contacts-filter-clear"
                 )
             }
-            .navigationDestination(for: WorkspaceDestination.self) { destination in
-                WorkspaceDestinationRouter(
-                    destination: destination,
-                    store: store,
-                    sync: sync,
-                    onNavigate: { navPath.append($0) },
-                    onNavigateBack: {
-                        if !navPath.isEmpty { navPath.removeLast() }
-                    },
-                    onReplaceTop: { replacement in
-                        if !navPath.isEmpty {
-                            navPath[navPath.count - 1] = replacement
-                        } else {
-                            navPath.append(replacement)
-                        }
-                    },
-                    onJumpToHierarchy: { target in
-                        switch target {
-                        case .contactsRoot:
-                            navPath = []
-                        case .note(let path):
-                            if store.index.isContact(path: path) {
-                                navPath = [.file(path: path, autoFocus: false)]
-                            } else {
-                                navPath.append(.file(path: path, autoFocus: false))
-                            }
-                        }
-                    },
-                    onOpenTagSearch: onOpenTagSearch,
-                    onOpenTreeSheet: onOpenTreeSheet
-                )
-            }
             .sheet(isPresented: $showingNewContact, onDismiss: {
                 if pendingContactPickerAfterDismiss {
                     pendingContactPickerAfterDismiss = false
@@ -354,6 +322,38 @@ struct ContactsTabView: View {
         if embedInNavigationStack {
             NavigationStack(path: $navPath) {
                 content
+                    .navigationDestination(for: WorkspaceDestination.self) { destination in
+                        WorkspaceDestinationRouter(
+                            destination: destination,
+                            store: store,
+                            sync: sync,
+                            onNavigate: { navPath.append($0) },
+                            onNavigateBack: {
+                                if !navPath.isEmpty { navPath.removeLast() }
+                            },
+                            onReplaceTop: { replacement in
+                                if !navPath.isEmpty {
+                                    navPath[navPath.count - 1] = replacement
+                                } else {
+                                    navPath.append(replacement)
+                                }
+                            },
+                            onJumpToHierarchy: { target in
+                                switch target {
+                                case .contactsRoot:
+                                    navPath = []
+                                case .note(let path):
+                                    if store.index.isContact(path: path) {
+                                        navPath = [.file(path: path, autoFocus: false)]
+                                    } else {
+                                        navPath.append(.file(path: path, autoFocus: false))
+                                    }
+                                }
+                            },
+                            onOpenTagSearch: onOpenTagSearch,
+                            onOpenTreeSheet: onOpenTreeSheet
+                        )
+                    }
             }
         } else {
             content

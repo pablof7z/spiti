@@ -408,6 +408,74 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testContactRendersFromContactsAndSearchAndSwipesBack() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "unified-home-showcase"
+        app.launch()
+
+        let usesCompactNavigation = app.frame.width < 600
+        let drawer = app.buttons["scope-title-button"]
+        if usesCompactNavigation {
+            XCTAssertTrue(drawer.waitForExistence(timeout: 10))
+            drawer.tap()
+        }
+        let contacts = app.cells["sidebar-view-default-contacts"]
+        XCTAssertTrue(contacts.waitForExistence(timeout: 5))
+        contacts.tap()
+
+        let contactPath = "contacts/maria-garcia.md"
+        let row = app.buttons["contact-row-\(contactPath)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+
+        let call = app.buttons["property-call-phone"]
+        let message = app.buttons["property-message-phone"]
+        XCTAssertTrue(call.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(message.exists)
+        capture("Contact opened from Contacts", in: app)
+
+        if !usesCompactNavigation {
+            app.buttons["nav-back-button"].tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            return
+        }
+
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.003, dy: 0.62))
+        let inside = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.62))
+        edge.press(forDuration: 0.05, thenDragTo: inside, withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Contacts after edge swipe", in: app)
+        XCTAssertTrue(row.isHittable)
+        XCTAssertFalse(contacts.isHittable)
+
+        row.tap()
+        XCTAssertTrue(call.waitForExistence(timeout: 5))
+        app.buttons["nav-back-button"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+
+        drawer.tap()
+        let home = app.cells["sidebar-home"]
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        home.tap()
+        app.buttons["open-search-button"].tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("Maria Garcia")
+        let result = app.buttons["search-result-\(contactPath)"]
+        XCTAssertTrue(result.waitForExistence(timeout: 5), app.debugDescription)
+        result.tap()
+        XCTAssertTrue(call.waitForExistence(timeout: 5))
+        XCTAssertTrue(message.exists)
+        capture("Contact opened from Search", in: app)
+
+        edge.press(forDuration: 0.05, thenDragTo: inside, withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertTrue(result.waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    @MainActor
     func testPinSetIconAndDeleteNoteFromActionsMenu() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
