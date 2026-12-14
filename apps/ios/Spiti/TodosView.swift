@@ -228,7 +228,7 @@ struct TodosView: View {
                     }
                 }
             } else {
-                ForEach(outline.sections) { section in
+                ForEach(Array(outline.sections.enumerated()), id: \.element.id) { index, section in
                     let sources = Set((section.rows + section.recentlyCompletedRows).map(\.item.pagePath))
                         .reduce(into: [String: String]()) {
                             $0[$1] = store.text(for: $1)
@@ -237,6 +237,12 @@ struct TodosView: View {
                         && !NoteDocument(store.text(for: section.page.pagePath)).isLocked
                         && !store.didFailSave(section.page.pagePath)
                     Section {
+                        pageSectionHeader(section, editable: sectionEditable)
+                            .listRowInsets(EdgeInsets(top: index == 0 ? 8 : 20, leading: 20, bottom: 4, trailing: 20))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                            .deleteDisabled(true)
+                            .moveDisabled(true)
                         ForEach(section.rows) { row in
                             todoRow(row, in: section)
                         }
@@ -272,8 +278,6 @@ struct TodosView: View {
                                 .accessibilityIdentifier("todos-quick-add-\(section.page.pagePath)")
                             }
                         }
-                    } header: {
-                        pageSectionHeader(section, editable: sectionEditable)
                     }
                 }
             }

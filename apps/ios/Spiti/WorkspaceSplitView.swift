@@ -460,60 +460,50 @@ struct WorkspaceSplitView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: 14, height: 14)
+                    .fixedSize()
             } else if let icon = crumb.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
                 Text(icon)
                     .font(.system(size: 13))
+                    .fixedSize()
             }
             Text(crumb.title)
                 .fontWeight(isCurrent ? .semibold : .regular)
                 .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
     }
 
     private func macBreadcrumbTitle(_ breadcrumbs: [Breadcrumb]) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 6) {
-                ForEach(breadcrumbs.indices, id: \.self) { index in
-                    if index > 0 {
-                        Image(systemName: "chevron.forward")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
+        HStack(spacing: 6) {
+            ForEach(breadcrumbs.indices, id: \.self) { index in
+                if index > 0 {
+                    Image(systemName: "chevron.forward")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                }
+                let crumb = breadcrumbs[index]
+                let isCurrent = (index == breadcrumbs.count - 1)
+                if let open = crumb.open {
+                    Button(action: open) {
+                        breadcrumbLabel(crumb, isCurrent: isCurrent)
                     }
-                    let crumb = breadcrumbs[index]
-                    let isCurrent = (index == breadcrumbs.count - 1)
-                    if let open = crumb.open {
-                        Button(action: open) {
-                            breadcrumbLabel(crumb, isCurrent: isCurrent)
-                        }
-                        .buttonStyle(.plain)
-                        .help(crumb.title)
-                    } else {
-                        breadcrumbLabel(crumb, isCurrent: true)
-                    }
+                    .buttonStyle(.plain)
+                    .help(crumb.title)
+                    .layoutPriority(isCurrent ? 1 : 0)
+                } else {
+                    breadcrumbLabel(crumb, isCurrent: true)
+                        .layoutPriority(1)
                 }
             }
-            .padding(.horizontal, 4)
-            .fixedSize(horizontal: true, vertical: false)
-
-            Menu {
-                ForEach(breadcrumbs.indices, id: \.self) { index in
-                    let crumb = breadcrumbs[index]
-                    if let open = crumb.open {
-                        Button(crumb.title, action: open)
-                    }
-                }
-            } label: {
-                Text(breadcrumbs.last?.title ?? "Home")
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Current path")
-            .accessibilityValue(breadcrumbs.map(\.title).joined(separator: ", "))
         }
+        .padding(.horizontal, 4)
         .lineLimit(1)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Current path")
+        .accessibilityValue(breadcrumbs.map(\.title).joined(separator: ", "))
     }
     #endif
 
@@ -833,7 +823,7 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
                     }
                 }
                 if let breadcrumbTitle {
-                    if canGoBack || canGoForward {
+                    if showsSidebarToggle || canGoBack || canGoForward {
                         ToolbarSpacer(.fixed, placement: .topBarLeading)
                     }
                     ToolbarItem(placement: .topBarLeading) { breadcrumbTitle }
