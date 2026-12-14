@@ -719,7 +719,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Empty Calendar", in: app)
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "date-range")).firstMatch.exists)
         newEvent.tap()
-        XCTAssertTrue(app.textFields["calendar-event-title-field"].waitForExistence(timeout: 5), app.debugDescription)
+        let eventTitle = app.textFields.matching(identifier: "calendar-event-creation-sheet").firstMatch
+        XCTAssertTrue(eventTitle.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(eventTitle.placeholderValue, "New Event")
     }
 
     @MainActor
