@@ -199,8 +199,7 @@ pub fn rename_person(
     let checkpoint = store.load(PEOPLE_ROOM)?;
     let roster = People::load(&checkpoint.document)?;
     let peer = roster
-        .peers
-        .get(&endpoint)
+        .active_peer(&endpoint)
         .context("only a group member can update their display name")?;
     let Some(person_id) = peer.person else {
         return Ok(());
@@ -236,8 +235,7 @@ pub fn set_person_avatar(
     let checkpoint = store.load(PEOPLE_ROOM)?;
     let roster = People::load(&checkpoint.document)?;
     let peer = roster
-        .peers
-        .get(&endpoint)
+        .active_peer(&endpoint)
         .context("only a group member can update their avatar")?;
     let Some(person_id) = peer.person else {
         return Ok(());
@@ -310,7 +308,7 @@ pub fn set_auto_hide_properties(
     let checkpoint = store.load(PEOPLE_ROOM)?;
     let roster = People::load(&checkpoint.document)?;
     ensure!(
-        roster.peers.contains_key(&endpoint),
+        roster.is_active_peer(&endpoint),
         "only a group member can update group properties"
     );
     if read::<Vec<String>>(&checkpoint.document, GROUP, AUTO_HIDE_PROPERTIES)?.as_ref()
@@ -718,6 +716,12 @@ impl People {
 
     pub fn is_active_person(&self, person_id: &Uuid) -> bool {
         self.people.contains_key(person_id) && !self.revoked_people.contains(person_id)
+    }
+
+    pub fn active_peer(&self, endpoint: &EndpointId) -> Option<&GroupPeer> {
+        self.is_active_peer(endpoint)
+            .then(|| self.peers.get(endpoint))
+            .flatten()
     }
 
     pub fn is_active_peer(&self, endpoint: &EndpointId) -> bool {

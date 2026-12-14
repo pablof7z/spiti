@@ -89,6 +89,9 @@ async fn multi_group_pairing_links_same_person_and_skips_existing_groups() {
             )
             .unwrap();
         let roster = laptop_notes.roster().unwrap().unwrap();
+        // Initial sync must remain incomplete after enroll_paired until CATALOG_ROOM arrives
+        // so SeenChangeStore does not bootstrap empty and mark every household note unseen.
+        assert!(!laptop_notes.sync_snapshot().is_initial_sync_complete);
         // Still exactly 1 person ("Alice") with 2 active endpoints!
         assert_eq!(roster.members.len(), 1);
         assert_eq!(roster.members[0].name, "Alice");

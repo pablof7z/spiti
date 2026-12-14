@@ -102,7 +102,8 @@ impl SettingsPath {
     }
 
     pub fn from_scope_path(scope: &str) -> Result<Self> {
-        let trimmed = scope.trim().trim_matches('/');
+        let normalized: String = scope.nfc().collect();
+        let trimmed = normalized.trim().trim_matches('/');
         if trimmed.is_empty() {
             return Self::parse(SETTINGS_FILE_NAME);
         }

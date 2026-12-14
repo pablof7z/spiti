@@ -201,7 +201,7 @@ impl MarkdownRoot {
 
     pub fn read_bytes(&self, path: &AssetPath) -> Result<Option<Vec<u8>>> {
         match self.parent_str(path.as_str(), false) {
-            Ok((parent, name)) => read_file_bytes(&parent, name),
+            Ok((parent, name)) => read_file_bytes(&parent, name, MAX_ASSET_BYTES),
             Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => Ok(None),
             Err(error) => Err(error),
         }
@@ -224,7 +224,7 @@ impl MarkdownRoot {
             Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => return Ok(true),
             Err(error) => return Err(error),
         };
-        match fingerprint_bytes(&parent, name)? {
+        match fingerprint_bytes(&parent, name, MAX_ASSET_BYTES)? {
             None => Ok(true),
             Some(current) if current == expected => {
                 match fs::unlinkat(&parent, name, fs::AtFlags::empty()) {
@@ -318,8 +318,8 @@ fn project_bytes_file(
     ensure!(bytes.len() <= max_bytes, "file exceeds the workspace limit");
     let sibling = staged_name(id);
     let desired = blake3::hash(bytes);
-    let current = fingerprint_bytes(parent, name)?;
-    let displaced = fingerprint_bytes(parent, &sibling)?;
+    let current = fingerprint_bytes(parent, name, max_bytes)?;
+    let displaced = fingerprint_bytes(parent, &sibling, max_bytes)?;
 
     if current == Some(desired) {
         let fd = fs::openat(
@@ -362,7 +362,7 @@ fn project_bytes_file(
         Err(error) => return Err(error.into()),
     }
     parent.sync_all()?;
-    let displaced = fingerprint_bytes(parent, &sibling)?;
+    let displaced = fingerprint_bytes(parent, &sibling, max_bytes)?;
     finish_projection(parent, sibling, displaced, expected, desired)
 }
 
@@ -509,7 +509,7 @@ fn read_file(directory: &File, name: &str) -> Result<Option<String>> {
     Ok(Some(markdown))
 }
 
-fn read_file_bytes(directory: &File, name: &str) -> Result<Option<Vec<u8>>> {
+fn read_file_bytes(directory: &File, name: &str, max_bytes: usize) -> Result<Option<Vec<u8>>> {
     let fd = match fs::openat(
         directory,
         name,
@@ -526,10 +526,10 @@ fn read_file_bytes(directory: &File, name: &str) -> Result<Option<Vec<u8>>> {
         "workspace entry is not a regular file"
     );
     let mut bytes = Vec::new();
-    file.take((MAX_ASSET_BYTES + 1) as u64)
+    file.take((max_bytes + 1) as u64)
         .read_to_end(&mut bytes)?;
     ensure!(
-        bytes.len() <= MAX_ASSET_BYTES,
+        bytes.len() <= max_bytes,
         "File exceeds the workspace limit"
     );
     Ok(Some(bytes))
@@ -539,8 +539,8 @@ fn fingerprint(directory: &File, name: &str) -> Result<Option<Hash>> {
     Ok(read_file(directory, name)?.map(|markdown| blake3::hash(markdown.as_bytes())))
 }
 
-fn fingerprint_bytes(directory: &File, name: &str) -> Result<Option<Hash>> {
-    Ok(read_file_bytes(directory, name)?.map(|bytes| blake3::hash(&bytes)))
+fn fingerprint_bytes(directory: &File, name: &str, max_bytes: usize) -> Result<Option<Hash>> {
+    Ok(read_file_bytes(directory, name, max_bytes)?.map(|bytes| blake3::hash(&bytes)))
 }
 
 fn finish_projection(

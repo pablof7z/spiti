@@ -274,10 +274,32 @@ impl DevicePairingHost {
                     }
                 }
             };
-            let Ok(conn) = incoming.await else {
-                continue;
+            let conn = tokio::select! {
+                changed = cancel_rx.changed() => {
+                    let _ = changed;
+                    if *cancel_rx.borrow() {
+                        break Err(WorkspaceError::Unavailable);
+                    }
+                    continue;
+                }
+                res = incoming => {
+                    match res {
+                        Ok(conn) => conn,
+                        Err(_) => continue,
+                    }
+                }
             };
-            match self.handle_connection(conn).await {
+            let handle_result = tokio::select! {
+                changed = cancel_rx.changed() => {
+                    let _ = changed;
+                    if *cancel_rx.borrow() {
+                        break Err(WorkspaceError::Unavailable);
+                    }
+                    continue;
+                }
+                res = self.handle_connection(conn) => res,
+            };
+            match handle_result {
                 Ok(device_name) => break Ok(device_name),
                 Err(_) => {
                     // Reject unauthenticated/malformed attempts and keep waiting until
@@ -338,34 +360,55 @@ impl DevicePairingHost {
             }
         }
 
-        for path in &self.inactive_state_paths {
-            let Ok(mut store) = CheckpointStore::open(Path::new(path)) else {
-                continue;
-            };
-            let Ok(Some(issuer)) = read_store_endpoint_id(&store) else {
-                continue;
-            };
-            if let Ok(Some((skipped_id, bundle))) = build_bundle_from_store(
-                &mut store,
-                issuer,
-                req.device_id,
-                &clean_name,
-                req.device_class.as_deref(),
-                &existing,
-                false,
-            ) {
-                if let Some(id) = skipped_id
-                    && seen_groups.insert(id)
+        let inactive_paths = self.inactive_state_paths.clone();
+        let req_device_id = req.device_id;
+        let clean_name_bg = clean_name.clone();
+        let req_device_class = req.device_class.clone();
+        let existing_bg = existing.clone();
+        let seen_bg = seen_groups.clone();
+        let (inactive_groups, inactive_skipped) = tokio::task::spawn_blocking(move || {
+            let mut bg_groups = Vec::new();
+            let mut bg_skipped = Vec::new();
+            let mut bg_seen = seen_bg;
+            for path in &inactive_paths {
+                let Ok(mut store) = CheckpointStore::open(Path::new(path)) else {
+                    continue;
+                };
+                let Ok(Some(issuer)) = read_store_endpoint_id(&store) else {
+                    continue;
+                };
+                if let Ok(Some(people)) = crate::group_mobile::GroupMobile::people(&store)
+                    && bg_seen.contains(&people.group.id)
                 {
-                    skipped.push(id);
+                    continue;
                 }
-                if let Some(bundle) = bundle
-                    && seen_groups.insert(bundle.group_id)
-                {
-                    groups.push(bundle);
+                if let Ok(Some((skipped_id, bundle))) = build_bundle_from_store(
+                    &mut store,
+                    issuer,
+                    req_device_id,
+                    &clean_name_bg,
+                    req_device_class.as_deref(),
+                    &existing_bg,
+                    false,
+                ) {
+                    if let Some(id) = skipped_id
+                        && bg_seen.insert(id)
+                    {
+                        bg_skipped.push(id);
+                    }
+                    if let Some(bundle) = bundle
+                        && bg_seen.insert(bundle.group_id)
+                    {
+                        bg_groups.push(bundle);
+                    }
                 }
             }
-        }
+            (bg_groups, bg_skipped)
+        })
+        .await
+        .context("inactive group pairing task failed")?;
+        groups.extend(inactive_groups);
+        skipped.extend(inactive_skipped);
 
         let response = PairResponse {
             version: PAIRING_PROTOCOL_VERSION,

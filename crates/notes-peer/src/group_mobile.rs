@@ -445,12 +445,7 @@ impl GroupMobile {
         if local_fixture {
             store.set_setting(LOCAL_FIXTURE, b"1")?;
         }
-        if store.contains(CATALOG_ROOM)? {
-            store.save(PEOPLE_ROOM, &checkpoint)?;
-        } else {
-            let catalog = store.load(CATALOG_ROOM)?;
-            store.save_all(&[(PEOPLE_ROOM, &checkpoint), (CATALOG_ROOM, &catalog)])?;
-        }
+        store.save(PEOPLE_ROOM, &checkpoint)?;
         *self.key.write().expect("endpoint key lock") = key.clone();
         let _ = group::register_peer_author(store, key.public());
         let _ = group::register_device_metadata(
@@ -837,7 +832,7 @@ async fn push_rooms(
             let storage = lock(store)?;
             let people = GroupMobile::people(&storage)?.context("missing people file")?;
             ensure!(
-                people.peers.contains_key(&own) && people.peers.contains_key(&remote),
+                people.is_active_peer(&own) && people.is_active_peer(&remote),
                 "peer was removed from the group"
             );
         }
@@ -2075,10 +2070,13 @@ mod tests {
 
         let founder_after = wait_until_sync(&founder, |s| {
             s.data_revision > founder_before.data_revision
-                && founder
-                    .notes()
-                    .ok()
-                    .is_some_and(|notes| notes.iter().any(|n| n.path == "NewNote.md"))
+                && founder.notes().ok().is_some_and(|notes| {
+                    notes.iter().any(|n| n.path == "NewNote.md")
+                        && notes.iter().any(|n| {
+                            n.path == "README.md"
+                                && n.markdown == "Edited by Casey over persistent link"
+                        })
+                })
         })
         .await?;
         assert!(!founder_after.is_downloading_missing);

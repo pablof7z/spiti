@@ -242,29 +242,38 @@ impl LocalNotes {
         }
         let catalog_doc = store.load(SETTINGS_ROOM).map_err(|_| WorkspaceError::Read)?;
         let catalog = SettingsCatalog::load(&catalog_doc.document).map_err(|_| WorkspaceError::Read)?;
-        let mut by_key: std::collections::BTreeMap<String, (Uuid, SettingsPath)> =
+        let mut by_key: std::collections::BTreeMap<String, Vec<(Uuid, SettingsPath)>> =
             std::collections::BTreeMap::new();
         for entry in catalog.entries() {
-            let key = entry.path.comparison_key();
-            match by_key.get(&key) {
-                Some((existing_id, _)) if *existing_id <= entry.document => {}
-                _ => {
-                    by_key.insert(key, (entry.document, entry.path));
-                }
-            }
+            by_key
+                .entry(entry.path.comparison_key())
+                .or_default()
+                .push((entry.document, entry.path));
         }
         let mut out = std::collections::HashMap::new();
-        for (_, (id, settings_path)) in by_key {
-            let room = format!("settings/{id}");
-            if !store.contains(&room).map_err(|_| WorkspaceError::Read)? {
+        for (_, mut group) in by_key {
+            group.sort_by_key(|(id, _)| *id);
+            let Some((_, settings_path)) = group.first().cloned() else {
+                continue;
+            };
+            let mut merged = serde_json::Map::new();
+            // Merge in descending UUID order so the lowest UUID wins on conflicting keys,
+            // while disjoint keys from concurrent offline creations are preserved.
+            for (id, _) in group.iter().rev() {
+                let room = format!("settings/{id}");
+                if !store.contains(&room).map_err(|_| WorkspaceError::Read)? {
+                    continue;
+                }
+                let doc = store.load(&room).map_err(|_| WorkspaceError::Read)?;
+                let map = read_settings_json(&doc.document).map_err(|_| WorkspaceError::Read)?;
+                for (k, v) in map {
+                    merged.insert(k, v);
+                }
+            }
+            if merged.is_empty() {
                 continue;
             }
-            let doc = store.load(&room).map_err(|_| WorkspaceError::Read)?;
-            let map = read_settings_json(&doc.document).map_err(|_| WorkspaceError::Read)?;
-            if map.is_empty() {
-                continue;
-            }
-            let json = serde_json::to_string(&serde_json::Value::Object(map))
+            let json = serde_json::to_string(&serde_json::Value::Object(merged))
                 .map_err(|_| WorkspaceError::Read)?;
             out.insert(settings_path.scope_path(), json);
         }
@@ -292,7 +301,7 @@ impl LocalNotes {
 
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
         if let Some(people) = GroupMobile::people(&store).map_err(|_| WorkspaceError::Save)?
-            && !people.peers.contains_key(&self.peer.endpoint_id())
+            && !people.is_active_peer(&self.peer.endpoint_id())
         {
             return Err(WorkspaceError::ApprovalRequired);
         }
@@ -333,14 +342,24 @@ impl LocalNotes {
             None => (Uuid::new_v4(), requested_path, true),
         };
         let room = format!("settings/{id}");
+        let mut catalog_changed = is_new;
         if is_new {
             catalog
                 .insert(&catalog_doc.document, id, &effective_path)
                 .map_err(|_| WorkspaceError::Save)?;
+        } else {
+            for duplicate in &matching {
+                if duplicate.document != id {
+                    catalog
+                        .tombstone(&catalog_doc.document, duplicate.document)
+                        .map_err(|_| WorkspaceError::Save)?;
+                    catalog_changed = true;
+                }
+            }
         }
         let checkpoint = store.load(&room).map_err(|_| WorkspaceError::Save)?;
         apply_settings_json(&checkpoint.document, &map).map_err(|_| WorkspaceError::Save)?;
-        if is_new {
+        if catalog_changed {
             store
                 .save_all(&[(SETTINGS_ROOM, &catalog_doc), (room.as_str(), &checkpoint)])
                 .map_err(|_| WorkspaceError::Save)?;
