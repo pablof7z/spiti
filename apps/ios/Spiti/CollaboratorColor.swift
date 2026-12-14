@@ -2,16 +2,34 @@ import SwiftUI
 
 enum CollaboratorColor {
     static func forName(_ name: String) -> UIColor {
-        let colorKey = name.precomposedStringWithCanonicalMapping.lowercased()
-        let hash = colorKey.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 }
-        let colors: [UIColor] = [.systemIndigo, .systemBlue, .systemRed, .systemTeal,
-                                 .systemGreen, .systemPurple, .systemOrange, .systemPink]
-        return colors[Int(hash % UInt32(colors.count))]
+        let hue = Double(hashAndHue(for: name).hue)
+        let saturation = 0.65
+        let lightness = 0.45
+        let amplitude = saturation * min(lightness, 1 - lightness)
+
+        // CSS HSL conversion to sRGB.
+        func channel(_ offset: Double) -> Double {
+            let position = (offset + hue / 30).truncatingRemainder(dividingBy: 12)
+            return lightness - amplitude * max(-1, min(position - 3, 9 - position, 1))
+        }
+
+        return UIColor(red: channel(0), green: channel(8), blue: channel(4), alpha: 1)
     }
 
-    static func swatchImage(for name: String, avatar: UIImage? = nil, colorScheme: ColorScheme) -> UIImage {
-        let style: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        let color = forName(name).resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+    static func hashAndHue(for name: String) -> (hash: UInt64, hue: Int) {
+        let offsetBasis: UInt64 = 0xcbf29ce484222325
+        let prime: UInt64 = 0x100000001b3
+        let trimmed = name.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n"))
+        guard !trimmed.isEmpty else { return (offsetBasis, 0) }
+        let asciiLowercased = trimmed.utf8.map { (0x41...0x5a).contains($0) ? $0 + 0x20 : $0 }
+        let normalized = String(decoding: asciiLowercased, as: UTF8.self)
+            .precomposedStringWithCanonicalMapping
+        let hash = normalized.utf8.reduce(offsetBasis) { ($0 ^ UInt64($1)) &* prime }
+        return (hash, Int(hash % 360))
+    }
+
+    static func swatchImage(for name: String, avatar: UIImage? = nil) -> UIImage {
+        let color = forName(name)
         if let avatar {
             let diameter: CGFloat = 18
             let bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
@@ -82,7 +100,7 @@ enum CollaboratorColor {
             var x: CGFloat = 0
             for participant in participants {
                 let rect = CGRect(x: x, y: 0, width: diameter, height: diameter)
-                let color = forName(participant.name).resolvedColor(with: traits)
+                let color = forName(participant.name)
                 if let avatar = participant.avatar {
                     let circle = UIBezierPath(ovalIn: rect.insetBy(dx: 0.75, dy: 0.75))
                     cg.saveGState()
