@@ -1179,7 +1179,9 @@ struct FilterCriterionEditorView: View {
                     .accessibilityIdentifier("criterion-date-window-\(direction.rawValue)")
                 }
                 if dateWindowIsActive {
-                    LabeledContent("Days") {
+                    HStack {
+                        Text("Days")
+                            .accessibilityHidden(true)
                         TextField("Days", text: $dateWindowDays)
                             .keyboardType(.numberPad)
                             .multilineTextAlignment(.trailing)
