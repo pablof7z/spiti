@@ -582,7 +582,7 @@ struct FilterBuilderPopover: View {
                     Button("Done") {
                         dismiss()
                     }
-                    .fontWeight(.semibold)
+                    .buttonStyle(.glassProminent)
                     .accessibilityIdentifier("filter-builder-done")
                 }
             }
@@ -752,7 +752,7 @@ struct FilterCriterionEditorView: View {
             if isStandalone {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
-                        .fontWeight(.semibold)
+                        .buttonStyle(.glassProminent)
                         .accessibilityIdentifier("criterion-done-button")
                 }
             }

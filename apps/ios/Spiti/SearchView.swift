@@ -558,7 +558,7 @@ struct TagFilterSheet: View {
                     Button("Done") {
                         dismiss()
                     }
-                    .fontWeight(.semibold)
+                    .buttonStyle(.glassProminent)
                     .accessibilityIdentifier("filter-sheet-done")
                 }
             }

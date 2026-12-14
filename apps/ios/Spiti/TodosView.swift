@@ -867,7 +867,7 @@ struct TodosView: View {
                                 ),
                                 arrowEdge: .top
                             ) {
-                                SegmentedDueDatePopover(
+                                SegmentedDueDatePicker(
                                     selectedDate: $duePickerDate,
                                     hasExistingDue: itemDueDate != nil,
                                     accent: Color.spitiAccent,
@@ -876,7 +876,7 @@ struct TodosView: View {
                                         duePickerRowID = nil
                                     }
                                 )
-                                .presentationCompactAdaptation(.popover)
+                                .presentationCompactAdaptation(.sheet)
                             }
 
                             Spacer()

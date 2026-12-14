@@ -102,8 +102,7 @@ struct SavedViewDetailView: View {
                             isShowingFilterPills = false
                         }
                         .font(.subheadline)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
+                        .buttonStyle(.glassProminent)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)

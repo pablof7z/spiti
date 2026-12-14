@@ -257,7 +257,7 @@ final class SegmentedEditorSession {
     func assignMentionedMember(_ member: HouseholdMember, blockIndex: Int, itemID: UUID) {
         guard interactionMode.allowsChecklistEditing,
               let store,
-              let roster = store.roster,
+              store.roster != nil,
               blockIndex < parsed.blocks.count,
               case .checklist(_, let items) = parsed.blocks[blockIndex],
               let item = items.first(where: { $0.id == itemID }) else { return }
@@ -271,14 +271,21 @@ final class SegmentedEditorSession {
             updateItemTitle(blockIndex: blockIndex, itemID: itemID, newTitle: stripped)
         }
         guard !stripped.isEmpty else { return }
-        let ref = member.reference(in: roster)
-        guard let childPath = ensureLinkedChildPath(blockIndex: blockIndex, itemID: itemID, assignedToReference: ref),
-              store.exists(childPath) else { return }
-        let currentSource = store.text(for: childPath)
-        if let updated = try? NoteDocument(currentSource).settingPerson(.assignedTo, reference: ref),
-           updated != currentSource {
-            store.edit(childPath, text: updated)
-        }
+        setAssignee(member, blockIndex: blockIndex, itemID: itemID)
+    }
+
+    func setAssignee(_ member: HouseholdMember?, blockIndex: Int, itemID: UUID) {
+        guard interactionMode.allowsChecklistEditing, let store else { return }
+        let reference = store.roster.flatMap { roster in member?.reference(in: roster) }
+        guard let childPath = ensureLinkedChildPath(
+            blockIndex: blockIndex, itemID: itemID, assignedToReference: reference
+        ), store.exists(childPath) else { return }
+        let source = store.text(for: childPath)
+        let document = NoteDocument(source)
+        guard !document.isLocked,
+              let updated = try? document.settingPerson(.assignedTo, reference: reference),
+              updated != source else { return }
+        store.edit(childPath, text: updated)
     }
 
     // MARK: - Frontmatter-Only Metadata & Single-Source-of-Truth Title Sync
@@ -301,13 +308,9 @@ final class SegmentedEditorSession {
         return NoteDocument(store.text(for: childPath)).dueDate
     }
 
-    func assignedMemberName(for item: SegmentedChecklistItem) -> String? {
-        guard let store, let childPath = resolvedChildPath(for: item), store.exists(childPath),
-              let assignedRef = NoteDocument(store.text(for: childPath)).assignedTo else { return nil }
-        if let member = store.roster?.member(for: assignedRef) {
-            return member.name
-        }
-        return HouseholdMember.fallbackName(for: assignedRef)
+    func assignedMemberReference(for item: SegmentedChecklistItem) -> String? {
+        guard let store, let childPath = resolvedChildPath(for: item), store.exists(childPath) else { return nil }
+        return NoteDocument(store.text(for: childPath)).assignedTo
     }
 
     func notePreview(for item: SegmentedChecklistItem) -> String? {
@@ -980,6 +983,16 @@ final class SegmentedEditorSession {
               let source = sourceChecklistBlock(for: draggedID),
               let target = sourceChecklistBlock(for: targetID) else { return }
         applyChecklistBranchEdit(from: source, to: target)
+    }
+
+    func removeBullet(blockID: UUID, source: String, lines: Range<Int>) {
+        guard interactionMode.allowsChecklistEditing else { return }
+        flushPendingPersist()
+        guard let range = sourceRange(for: blockID),
+              let updated = SegmentedDocumentCodec.removingProseLines(
+                  from: persistedBody, blockRange: range, expectedSource: source, lines: lines
+              ), onEdit?(persistedBody, updated) == true else { return }
+        loadFromBody(updated)
     }
 
     func deleteItem(blockIndex: Int, itemID: UUID) {

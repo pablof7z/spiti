@@ -15,12 +15,14 @@ struct SegmentedChecklistSection: View {
     let itemFocusTokens: [UUID: Int]
     @FocusState.Binding var activeField: SegmentedNoteEditor.ActiveField?
     @Binding var quickNoteDraft: String
+    @Binding var revealedSwipeRow: UUID?
+    @State private var confirmsRemoval: UUID?
     @Binding var duePickerItemID: UUID?
     @Binding var duePickerDate: Date
 
     let displayTitleForItem: (SegmentedChecklistItem) -> String
     let dueDateForItem: (SegmentedChecklistItem) -> Date?
-    let assignedMemberForItem: (SegmentedChecklistItem) -> String?
+    let assignedReferenceForItem: (SegmentedChecklistItem) -> String?
     let previewForItem: (SegmentedChecklistItem) -> String?
     let onToggle: (UUID) -> Void
     let onTitleChange: (UUID, String) -> Void
@@ -35,6 +37,7 @@ struct SegmentedChecklistSection: View {
     let onToolbarInsertPhoto: () -> Void
     let onSetDueDate: (UUID, Date?) -> Void
     let onSelectMention: (UUID, HouseholdMember) -> Void
+    let onSetAssignee: (UUID, HouseholdMember?) -> Void
     let onIndent: (UUID, Int) -> Void
     let onReorder: (UUID, UUID) -> Void
     let onDelete: (UUID) -> Void
@@ -47,15 +50,15 @@ struct SegmentedChecklistSection: View {
                 let isFocused = focusedItemID == item.id && allowsChecklistEditing
                 let title = displayTitleForItem(item)
                 let due = dueDateForItem(item)
-                let assignedMember = assignedMemberForItem(item)
+                let assignedReference = assignedReferenceForItem(item)
                 let preview = previewForItem(item)
 
                 SegmentedChecklistRow(
                     item: item,
                     displayTitle: title,
                     dueDate: due,
-                    assignedMember: assignedMember,
-                    rosterMembers: store.roster?.members ?? [],
+                    assignedReference: assignedReference,
+                    roster: store.roster,
                     preview: preview,
                     accent: accent,
                     appearance: appearance,
@@ -83,10 +86,10 @@ struct SegmentedChecklistSection: View {
                     onToolbarInsertPhoto: onToolbarInsertPhoto,
                     onSetDueDate: { onSetDueDate(item.id, $0) },
                     onSelectMention: { onSelectMention(item.id, $0) },
+                    onSetAssignee: { onSetAssignee(item.id, $0) },
                     onIndent: { onIndent(item.id, $0) },
                     onOpenItemPage: { onOpenItemPage(item.id) }
                 )
-                .id(item.id)
                 .modifier(ChecklistReorderModifier(
                     item: item,
                     title: title,
@@ -94,6 +97,13 @@ struct SegmentedChecklistSection: View {
                     isEnabled: allowsChecklistEditing,
                     onReorder: onReorder
                 ))
+                .modifier(ChecklistSwipeModifier(
+                    isEnabled: allowsChecklistEditing,
+                    revealedRow: $revealedSwipeRow,
+                    onOpen: { onOpenItemPage(item.id) },
+                    onRemove: { confirmsRemoval = item.id }
+                ))
+                .id(item.id)
                 .contextMenu {
                     if allowsChecklistEditing || item.linkTarget != nil {
                         Button {
@@ -123,7 +133,6 @@ struct SegmentedChecklistSection: View {
                             }
                             Divider()
                             Button {
-                                onFocusItem(item.id)
                                 duePickerDate = due ?? Date()
                                 duePickerItemID = item.id
                             } label: {
@@ -160,6 +169,27 @@ struct SegmentedChecklistSection: View {
                     }
                 }
             }
+        }
+        .confirmationDialog("Remove to-do?", isPresented: Binding(
+            get: { confirmsRemoval != nil },
+            set: { if !$0 { confirmsRemoval = nil } }
+        ), titleVisibility: .visible, presenting: confirmsRemoval) { itemID in
+            Button("Remove", role: .destructive) { onDelete(itemID) }
+        }
+    }
+}
+
+private struct ChecklistSwipeModifier: ViewModifier {
+    let isEnabled: Bool
+    @Binding var revealedRow: UUID?
+    let onOpen: () -> Void
+    let onRemove: () -> Void
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.modifier(DocumentRowSwipeActions(revealedRow: $revealedRow, onOpen: onOpen, onRemove: onRemove))
+        } else {
+            content
         }
     }
 }
@@ -201,8 +231,8 @@ private struct SegmentedChecklistRow: View {
     let item: SegmentedChecklistItem
     let displayTitle: String
     let dueDate: Date?
-    let assignedMember: String?
-    let rosterMembers: [HouseholdMember]
+    let assignedReference: String?
+    let roster: HouseholdRoster?
     let preview: String?
     let accent: Color
     var appearance: AppearanceSettings = .default
@@ -228,8 +258,19 @@ private struct SegmentedChecklistRow: View {
     let onToolbarInsertPhoto: () -> Void
     let onSetDueDate: (Date?) -> Void
     let onSelectMention: (HouseholdMember) -> Void
+    let onSetAssignee: (HouseholdMember?) -> Void
     let onIndent: (Int) -> Void
     let onOpenItemPage: () -> Void
+
+    @State private var showsAssigneePicker = false
+
+    private var assignedMember: String? {
+        guard let assignedReference else { return nil }
+        if let roster, let member = roster.member(for: assignedReference) {
+            return member.choiceLabel(in: roster)
+        }
+        return HouseholdMember.fallbackName(for: assignedReference)
+    }
 
     private static let dueFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -253,7 +294,7 @@ private struct SegmentedChecklistRow: View {
     }
 
     private var matchingMentionMembers: [HouseholdMember] {
-        guard isFocused, !rosterMembers.isEmpty else { return [] }
+        guard isFocused, let rosterMembers = roster?.choices, !rosterMembers.isEmpty else { return [] }
         let ns = displayTitle as NSString
         guard let regex = try? NSRegularExpression(pattern: #"(?:^|\s)@([^\s@#]*)$"#),
               let match = regex.firstMatch(in: displayTitle, range: NSRange(location: 0, length: ns.length)),
@@ -358,18 +399,16 @@ private struct SegmentedChecklistRow: View {
                                     isShowingDuePicker = true
                                 }
                             )
-                            .popover(isPresented: $isShowingDuePicker, arrowEdge: .top) {
-                                SegmentedDueDatePopover(
-                                    selectedDate: $duePickerDate,
-                                    hasExistingDue: dueDate != nil,
-                                    accent: accent,
-                                    onSelectDate: { picked in
-                                        onSetDueDate(picked)
-                                        isShowingDuePicker = false
-                                    }
-                                )
-                                .presentationCompactAdaptation(.popover)
-                            }
+                            .accessibilityValue(dueDisplayText ?? "No due date")
+
+                            SegmentedQuickPill(
+                                icon: "at",
+                                isActive: assignedReference != nil,
+                                activeTint: accent,
+                                accessibility: "Assignee",
+                                action: { showsAssigneePicker = true }
+                            )
+                            .accessibilityValue(assignedMember ?? "Unassigned")
 
                             SegmentedQuickPill(
                                 icon: item.indentLevel > 0 ? "decrease.indent" : "increase.indent",
@@ -440,7 +479,62 @@ private struct SegmentedChecklistRow: View {
                     .opacity(0.5)
             }
         }
+        .popover(isPresented: $isShowingDuePicker, arrowEdge: .top) {
+            SegmentedDueDatePicker(
+                selectedDate: $duePickerDate,
+                hasExistingDue: dueDate != nil,
+                accent: accent,
+                onSelectDate: { picked in
+                    isShowingDuePicker = false
+                    onSetDueDate(picked)
+                }
+            )
+            .presentationCompactAdaptation(.sheet)
+        }
+        .sheet(isPresented: $showsAssigneePicker) {
+            NavigationStack {
+                List {
+                    assigneeChoice("Unassigned", isSelected: assignedReference == nil, member: nil)
+                    if let roster {
+                        ForEach(roster.choices) { member in
+                            assigneeChoice(
+                                member.choiceLabel(in: roster),
+                                isSelected: roster.member(for: assignedReference ?? "")?.id == member.id,
+                                member: member
+                            )
+                        }
+                    }
+                }
+                .navigationTitle("Assignee")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showsAssigneePicker = false }
+                    }
+                }
+                .tint(accent)
+            }
+        }
         .animation(.spring(response: 0.3, dampingFraction: 0.82), value: isFocused)
+    }
+
+    private func assigneeChoice(_ title: String, isSelected: Bool, member: HouseholdMember?) -> some View {
+        Button {
+            showsAssigneePicker = false
+            onSetAssignee(member)
+        } label: {
+            HStack {
+                Text(title)
+                    .foregroundStyle(.primary)
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(accent)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -493,59 +587,58 @@ struct SegmentedCircularCheckbox: View {
     }
 }
 
-struct SegmentedDueDatePopover: View {
+struct SegmentedDueDatePicker: View {
     @Binding var selectedDate: Date
     let hasExistingDue: Bool
     let accent: Color
     let onSelectDate: (Date?) -> Void
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                presetChip("Today") { onSelectDate(Date()) }
-                presetChip("Tomorrow") {
-                    onSelectDate(Calendar.current.date(byAdding: .day, value: 1, to: Date()))
-                }
-                presetChip("Next Week") {
-                    onSelectDate(Calendar.current.date(byAdding: .day, value: 7, to: Date()))
-                }
-                if hasExistingDue {
-                    Button {
-                        onSelectDate(nil)
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                            .padding(6)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-            DatePicker(
-                "Due Date",
-                selection: $selectedDate,
-                displayedComponents: [.date]
-            )
-            .datePickerStyle(.graphical)
-            .tint(accent)
-            .onChange(of: selectedDate) { _, newDate in
-                onSelectDate(newDate)
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if typeSize.isAccessibilitySize {
+                        DatePicker("Due Date", selection: $selectedDate, displayedComponents: .date)
+                            .datePickerStyle(.wheel)
+                            .labelsHidden()
+                    } else {
+                        DatePicker("Due Date", selection: $selectedDate, displayedComponents: .date)
+                            .datePickerStyle(.graphical)
+                            .labelsHidden()
+                    }
+                }
+                Section {
+                    Button("Today") { onSelectDate(Date()) }
+                    Button("Tomorrow") { selectDate(daysFromToday: 1) }
+                    Button("Next Week") { selectDate(daysFromToday: 7) }
+                    if hasExistingDue {
+                        Button("Clear Date", role: .destructive) { onSelectDate(nil) }
+                    }
+                }
             }
+            .navigationTitle("Due Date")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { onSelectDate(selectedDate) }
+                        .buttonStyle(.glassProminent)
+                }
+            }
+            .tint(accent)
         }
-        .padding(14)
-        .frame(width: 320)
+        .presentationSizing(.form)
     }
 
-    private func presetChip(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(accent)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(accent.opacity(0.12), in: Capsule())
+    private func selectDate(daysFromToday: Int) {
+        if let date = Calendar.current.date(byAdding: .day, value: daysFromToday, to: Date()) {
+            onSelectDate(date)
         }
-        .buttonStyle(.plain)
     }
 }
 
@@ -566,6 +659,8 @@ struct SegmentedQuickPill: View {
                     isActive ? activeTint.opacity(0.14) : Color(uiColor: .secondarySystemFill),
                     in: Circle()
                 )
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibility)
@@ -847,6 +942,110 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
             parent.onReturn()
             return false
+        }
+    }
+}
+
+// The document is a single ScrollView on iOS 26. Keep its editable rows in place
+// and reveal the action behind the row without taking over vertical scrolling.
+struct DocumentRowSwipeActions: ViewModifier {
+    @Binding var revealedRow: UUID?
+    var onOpen: (() -> Void)? = nil
+    let onRemove: () -> Void
+
+    @State private var rowID = UUID()
+    @State private var edge: HorizontalEdge = .trailing
+    @State private var drag: CGFloat?
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let actionWidth: CGFloat = 76
+    private var direction: CGFloat { layoutDirection == .leftToRight ? 1 : -1 }
+    private var restingOffset: CGFloat {
+        revealedRow == rowID ? (edge == .leading ? actionWidth : -actionWidth) : 0
+    }
+
+    func body(content: Content) -> some View {
+        let offset = drag ?? restingOffset
+        content
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+            .background(Color(uiColor: .systemBackground))
+            .gesture(RowHorizontalPan { phase, translation in
+                let translation = translation * direction
+                let minimum = -actionWidth
+                let maximum = onOpen == nil ? 0 : actionWidth
+                let target = min(maximum, max(minimum, restingOffset + translation))
+                switch phase {
+                case .began, .changed:
+                    if revealedRow != rowID { revealedRow = nil }
+                    drag = target
+                case .ended:
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                        edge = target > 0 ? .leading : .trailing
+                        revealedRow = abs(target) >= actionWidth / 2 ? rowID : nil
+                        drag = nil
+                    }
+                default:
+                    drag = nil
+                }
+            })
+            .offset(x: offset * direction)
+            .background(alignment: offset > 0 ? .leading : .trailing) {
+                if offset > 0, let onOpen {
+                    actionButton("Open", icon: "arrow.up.right", color: .spitiAccent, action: onOpen)
+                } else if offset < 0 {
+                    actionButton("Remove", icon: "trash", color: .red, action: onRemove)
+                }
+            }
+            .clipped()
+            .accessibilityAction(named: Text("Remove"), onRemove)
+            .accessibilityActions {
+                if let onOpen { Button("Open", action: onOpen) }
+            }
+    }
+
+    private func actionButton(_ title: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button {
+            revealedRow = nil
+            action()
+        } label: {
+            Image(systemName: icon)
+                .font(.body.weight(.semibold))
+        }
+        .buttonStyle(.glassProminent)
+        .buttonBorderShape(.circle)
+        .tint(color)
+        .frame(width: actionWidth)
+        .frame(maxHeight: .infinity)
+        .accessibilityLabel(title)
+        .accessibilityHidden(revealedRow != rowID)
+    }
+}
+
+private struct RowHorizontalPan: UIGestureRecognizerRepresentable {
+    let update: (UIGestureRecognizer.State, CGFloat) -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let recognizer = UIPanGestureRecognizer()
+        recognizer.maximumNumberOfTouches = 1
+        recognizer.delegate = context.coordinator
+        return recognizer
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        update(recognizer.state, recognizer.translation(in: recognizer.view).x)
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let window = pan.view?.window else { return false }
+            let speed = pan.velocity(in: window)
+            let startX = pan.location(in: window).x - pan.translation(in: window).x
+            return abs(speed.x) > abs(speed.y) * 1.4 && startX > 28 && startX < window.bounds.width - 28
         }
     }
 }

@@ -14,7 +14,11 @@ struct MarkdownReadView: View {
     var resolveEntryIconImage: (WorkspaceEntrySummary) -> UIImage? = { _ in nil }
     let onOpenLink: (String) -> Void
     let onOpenTag: (String) -> Void
+    var revealedSwipeRow: Binding<UUID?> = .constant(nil)
+    var onRemoveBullet: ((Range<Int>) -> Void)? = nil
     var onDoubleTap: (() -> Void)? = nil
+
+    @State private var confirmsBulletRemoval: Range<Int>?
 
     private static let linkScheme = "spiti-md-link"
     private static let tagScheme = "spiti-md-tag"
@@ -68,6 +72,12 @@ struct MarkdownReadView: View {
             onOpenLink(url.absoluteString)
             return .handled
         })
+        .confirmationDialog("Remove bullet?", isPresented: Binding(
+            get: { confirmsBulletRemoval != nil },
+            set: { if !$0 { confirmsBulletRemoval = nil } }
+        ), titleVisibility: .visible, presenting: confirmsBulletRemoval) { lines in
+            Button("Remove", role: .destructive) { onRemoveBullet?(lines) }
+        }
     }
 
     @ViewBuilder
@@ -168,29 +178,13 @@ struct MarkdownReadView: View {
                             MarkdownLinkListContainer(
                                 items: linkItems,
                                 appearance: appearance,
-                                onOpenLink: onOpenLink
+                                onOpenLink: onOpenLink,
+                                onRemove: onRemoveBullet == nil ? nil : { confirmsBulletRemoval = $0 }
                             )
                         case .bullets(let bulletItems):
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(bulletItems) { item in
-                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                        Text("•")
-                                            .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .body, weight: .bold, fontSize: appearance.fontSize))
-                                            .foregroundStyle(.primary)
-                                            .accessibilityHidden(true)
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            ForEach(item.blocks) { child in
-                                                renderBlock(child)
-                                            }
-                                            if let preview = standaloneBulletPreview(for: item) {
-                                                Text(preview)
-                                                    .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .subheadline, fontSize: appearance.fontSize))
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(2)
-                                            }
-                                        }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    }
+                                    bulletRow(item)
                                 }
                             }
                         }
@@ -304,6 +298,35 @@ struct MarkdownReadView: View {
         .padding(.vertical, 2)
     }
 
+    @ViewBuilder
+    private func bulletRow(_ item: MarkdownReadListItem) -> some View {
+        let row = HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("•")
+                .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .body, weight: .bold, fontSize: appearance.fontSize))
+                .foregroundStyle(.primary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(item.blocks) { child in
+                    renderBlock(child)
+                }
+                if let preview = standaloneBulletPreview(for: item) {
+                    Text(preview)
+                        .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .subheadline, fontSize: appearance.fontSize))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if let sourceLines = item.sourceLines, onRemoveBullet != nil {
+            row.modifier(DocumentRowSwipeActions(revealedRow: revealedSwipeRow) {
+                confirmsBulletRemoval = sourceLines
+            })
+        } else {
+            row
+        }
+    }
+
     struct LinkListItem: Equatable, Identifiable {
         let id: Int
         let target: String
@@ -312,6 +335,7 @@ struct MarkdownReadView: View {
         let emojiIcon: String?
         let iconImage: UIImage?
         let isExternal: Bool
+        var sourceLines: Range<Int>? = nil
 
         static func == (lhs: LinkListItem, rhs: LinkListItem) -> Bool {
             lhs.id == rhs.id
@@ -321,6 +345,7 @@ struct MarkdownReadView: View {
                 && lhs.emojiIcon == rhs.emojiIcon
                 && (lhs.iconImage === rhs.iconImage)
                 && lhs.isExternal == rhs.isExternal
+                && lhs.sourceLines == rhs.sourceLines
         }
     }
 
@@ -454,7 +479,8 @@ struct MarkdownReadView: View {
             subtitle: subtitle,
             emojiIcon: emojiIcon,
             iconImage: iconImage,
-            isExternal: WorkspacePath.isExternalURL(target)
+            isExternal: WorkspacePath.isExternalURL(target),
+            sourceLines: item.sourceLines
         )
     }
 
@@ -641,6 +667,7 @@ private struct MarkdownLinkListContainer: View {
     let items: [MarkdownReadView.LinkListItem]
     let appearance: AppearanceSettings
     let onOpenLink: (String) -> Void
+    let onRemove: ((Range<Int>) -> Void)?
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -649,7 +676,8 @@ private struct MarkdownLinkListContainer: View {
             items: items,
             appearance: appearance,
             isAccessibilitySize: typeSize.isAccessibilitySize,
-            onOpenLink: onOpenLink
+            onOpenLink: onOpenLink,
+            onRemove: onRemove
         )
         .padding(.horizontal, -20)
         .accessibilityIdentifier("markdown-link-list")
@@ -676,9 +704,10 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
     let appearance: AppearanceSettings
     let isAccessibilitySize: Bool
     let onOpenLink: (String) -> Void
+    let onRemove: ((Range<Int>) -> Void)?
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onOpenLink: onOpenLink)
+        Coordinator(onOpenLink: onOpenLink, onRemove: onRemove)
     }
 
     func makeUIView(context: Context) -> SelfSizingLinkListCollectionView {
@@ -686,6 +715,12 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
         listConfig.backgroundColor = .clear
         listConfig.showsSeparators = true
         listConfig.headerTopPadding = 0
+        listConfig.leadingSwipeActionsConfigurationProvider = { [weak coordinator = context.coordinator] indexPath in
+            coordinator?.swipeActions(at: indexPath, edge: .leading)
+        }
+        listConfig.trailingSwipeActionsConfigurationProvider = { [weak coordinator = context.coordinator] indexPath in
+            coordinator?.swipeActions(at: indexPath, edge: .trailing)
+        }
 
         let layout = UICollectionViewCompositionalLayout.list(using: listConfig)
         let collectionView = SelfSizingLinkListCollectionView(frame: .zero, collectionViewLayout: layout)
@@ -709,6 +744,7 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
 
     func updateUIView(_ collectionView: SelfSizingLinkListCollectionView, context: Context) {
         context.coordinator.onOpenLink = onOpenLink
+        context.coordinator.onRemove = onRemove
         context.coordinator.apply(
             items: items,
             appearance: appearance,
@@ -742,13 +778,40 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
         }
 
         var onOpenLink: (String) -> Void
+        var onRemove: ((Range<Int>) -> Void)?
         private var items: [MarkdownReadView.LinkListItem] = []
         private var appearance: AppearanceSettings = .default
         private var isAccessibilitySize: Bool = false
         private var dataSource: UICollectionViewDiffableDataSource<Section, Int>?
 
-        init(onOpenLink: @escaping (String) -> Void) {
+        init(onOpenLink: @escaping (String) -> Void, onRemove: ((Range<Int>) -> Void)?) {
             self.onOpenLink = onOpenLink
+            self.onRemove = onRemove
+        }
+
+        func swipeActions(at indexPath: IndexPath, edge: HorizontalEdge) -> UISwipeActionsConfiguration? {
+            guard items.indices.contains(indexPath.item) else { return nil }
+            let item = items[indexPath.item]
+            let action: UIContextualAction
+            switch edge {
+            case .leading:
+                action = UIContextualAction(style: .normal, title: "Open") { [weak self] _, _, complete in
+                    complete(true)
+                    self?.onOpenLink(item.target)
+                }
+                action.image = UIImage(systemName: "arrow.up.right")
+                action.backgroundColor = .spitiAccent
+            case .trailing:
+                guard let lines = item.sourceLines, onRemove != nil else { return nil }
+                action = UIContextualAction(style: .destructive, title: "Remove") { [weak self] _, _, complete in
+                    complete(false)
+                    self?.onRemove?(lines)
+                }
+                action.image = UIImage(systemName: "trash")
+            }
+            let configuration = UISwipeActionsConfiguration(actions: [action])
+            configuration.performsFirstActionWithFullSwipe = false
+            return configuration
         }
 
         func configureDataSource(for collectionView: UICollectionView) {

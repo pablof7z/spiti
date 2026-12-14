@@ -283,6 +283,7 @@ private struct AddDevicePairingView: View {
                     host?.cancel()
                     dismiss()
                 }
+                .buttonStyle(.glassProminent)
                 .accessibilityIdentifier("pairing-done-button")
             }
         }

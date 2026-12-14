@@ -104,6 +104,24 @@ final class SegmentedEditorTests: XCTestCase {
         )
     }
 
+    func testRemovingRenderedBulletPreservesSurroundingMarkdown() throws {
+        let body = "# Plan\n\n- [[🧰 kit.md|Tool kit]]\n  - Extra parts\n- Keep this\n\n* [X] Done"
+        let document = SegmentedDocumentCodec.parse(body)
+        guard case .prose(_, let text) = document.blocks.first,
+              case .unorderedList(_, let items) = MarkdownProseParser.parseReadBlocks(text).first else {
+            return XCTFail("Missing rendered bullets")
+        }
+        let lines = try XCTUnwrap(items.first?.sourceLines)
+        let range = try XCTUnwrap(document.blockRanges.first)
+        XCTAssertEqual(
+            SegmentedDocumentCodec.removingProseLines(from: body, blockRange: range, expectedSource: text, lines: lines),
+            "# Plan\n\n- Keep this\n\n* [X] Done"
+        )
+        XCTAssertNil(SegmentedDocumentCodec.removingProseLines(
+            from: body, blockRange: range, expectedSource: text + " changed", lines: lines
+        ))
+    }
+
     func testQuickNoteBlurPreservesPeerEditAndOnlyChangesLeadText() {
         let current = "# Paint\n\nBlue\n\n* [X] [[brush.md|Big brush]]\n\nKeep this."
         XCTAssertEqual(SegmentedDocumentCodec.leadNoteEdit(

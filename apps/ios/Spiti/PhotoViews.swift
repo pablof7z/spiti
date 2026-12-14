@@ -102,11 +102,12 @@ struct PhotoLightboxView: View {
             .navigationTitle(title.isEmpty ? "Photo" : title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
+                        .buttonStyle(.glassProminent)
                 }
                 if let image {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .topBarLeading) {
                         ShareLink(item: Image(uiImage: image), preview: SharePreview(title.isEmpty ? "Photo" : title, image: Image(uiImage: image))) {
                             Label("Share", systemImage: "square.and.arrow.up")
                         }

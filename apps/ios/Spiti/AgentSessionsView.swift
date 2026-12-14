@@ -137,9 +137,9 @@ struct AgentSessionsView: View {
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             if let onDismiss {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("Done", action: onDismiss)
-                        .fontWeight(.semibold)
+                        .buttonStyle(.glassProminent)
                         .accessibilityIdentifier("agent-sheet-done-button")
                 }
             } else if let onShowSettings {
