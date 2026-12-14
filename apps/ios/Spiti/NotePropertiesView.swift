@@ -420,7 +420,7 @@ struct InlinePropertiesPanel: View {
 
         VStack(alignment: .leading, spacing: PropertyPanelMetrics.rowSpacing) {
             if !document.canEditProperties {
-                Text("This note’s frontmatter format can’t be safely edited here.")
+                Text("This note’s properties can’t be edited.")
                     .font(.footnote)
                     .foregroundStyle(HighContrastTint.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -432,14 +432,6 @@ struct InlinePropertiesPanel: View {
 
                 if !isReadOnly {
                     addPropertyDraftRow(document: document, matchingSuggestions: matchingSuggestions)
-                }
-
-                if document.hasUnsupportedProperties {
-                    Text("Other frontmatter properties are preserved in the file.")
-                        .font(.caption)
-                        .foregroundStyle(HighContrastTint.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.vertical, 2)
                 }
 
                 if !rows.isEmpty || !isReadOnly {
@@ -662,7 +654,7 @@ struct InlinePropertiesPanel: View {
         )
         let valueControl = Group {
             if !document.canEditDueDate {
-                Text("Preserved")
+                Text("Can’t edit")
                     .font(.subheadline)
                     .foregroundStyle(HighContrastTint.secondaryText)
             } else if let currentDue = document.dueDate {
@@ -708,7 +700,7 @@ struct InlinePropertiesPanel: View {
         )
         let valueControl = Group {
             if !document.canEditCalendarDate {
-                Text("Preserved")
+                Text("Can’t edit")
                     .font(.subheadline)
                     .foregroundStyle(HighContrastTint.secondaryText)
             } else if let currentDate = document.calendarDate {
@@ -747,7 +739,7 @@ struct InlinePropertiesPanel: View {
         let keyLabel = propertyKeyLabel(title: "Date range")
         let valueControl = Group {
             if !document.canEditDateRange {
-                Text("Preserved")
+                Text("Can’t edit")
                     .font(.subheadline)
                     .foregroundStyle(HighContrastTint.secondaryText)
             } else if let range = document.dateRange {
@@ -861,7 +853,7 @@ struct InlinePropertiesPanel: View {
                 .foregroundStyle(reference == nil ? HighContrastTint.secondaryText : Color(.label))
                 .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
         } else if !editable {
-            Text("Preserved")
+            Text("Can’t edit")
                 .font(.subheadline)
                 .foregroundStyle(HighContrastTint.secondaryText)
         } else if roster?.choices.isEmpty == false {

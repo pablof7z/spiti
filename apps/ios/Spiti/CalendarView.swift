@@ -162,12 +162,6 @@ struct CalendarView: View {
             if scopedTotalItemCount == 0 {
                 ContentUnavailableView {
                     Label("No Scheduled Items", systemImage: "calendar")
-                } description: {
-                    Text(
-                        activeScope.isHome
-                            ? "Notes with a date, due, or date-range property will appear here."
-                            : "Notes with a date, due, or date-range property in this section will appear here."
-                    )
                 } actions: {
                     Button("New Event") {
                         presentDefaultEventDraft(calendar: calendar)
@@ -2634,7 +2628,7 @@ struct CalendarView: View {
         do {
             markdown = try draft.buildMarkdown(calendar: calendar)
         } catch {
-            return "Could not format event frontmatter."
+            return "Couldn’t save the event. Try again."
         }
 
         let titleForSlug = WorkspacePath.normalize("\(WorkspacePath.slugify(trimmedTitle)).md") != nil
@@ -2646,7 +2640,7 @@ struct CalendarView: View {
             body: markdown
         )
         guard store.exists(createdPath), !store.didFailSave(createdPath) else {
-            return "Could not save event note. Please try again."
+            return "Couldn’t save the event. Try again."
         }
 
         let createdDay = calendar.startOfDay(for: draft.startDate)

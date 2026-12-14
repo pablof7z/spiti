@@ -10,7 +10,7 @@ enum GroupSwitchError: LocalizedError, Equatable {
         case .unsavedDraft:
             return "Save or resolve your unsaved note before switching groups."
         case .workspaceUnavailable:
-            return "Couldn’t open that group’s local storage on this device."
+            return "Couldn’t open this group on this device."
         case .alreadyInGroup(let name):
             return "You’re already in “\(name)”."
         }

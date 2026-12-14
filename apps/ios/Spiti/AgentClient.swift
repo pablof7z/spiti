@@ -245,7 +245,7 @@ final class HTTPAAgentClient: AgentBackend {
             throw AgentClientError.offline("Can’t reach the household agent right now.")
         }
         guard let http = response as? HTTPURLResponse else {
-            throw AgentClientError.offline("Invalid server response.")
+            throw AgentClientError.offline("Can’t reach the household agent right now.")
         }
         switch http.statusCode {
         case 200...299:
@@ -261,16 +261,12 @@ final class HTTPAAgentClient: AgentBackend {
                 if code == "session_not_found" {
                     throw AgentClientError.serverError(404, "Session not found.")
                 }
-                if let msg = err["message"] as? String, !msg.isEmpty {
-                    throw AgentClientError.serverError(404, msg)
-                }
             }
-            throw AgentClientError.serverError(404, "The server at this endpoint doesn’t provide the Spiti+ Agent API.")
+            throw AgentClientError.serverError(404, "Couldn’t connect to a household agent at this address.")
         case 423:
             throw AgentClientError.paused
         default:
-            let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String
-            throw AgentClientError.serverError(http.statusCode, message ?? "Server error (\(http.statusCode)).")
+            throw AgentClientError.serverError(http.statusCode, "The household agent couldn’t complete that request.")
         }
     }
 
@@ -350,7 +346,7 @@ final class HTTPAAgentClient: AgentBackend {
                 do {
                     let (bytes, response) = try await session.bytes(for: req)
                     guard let http = response as? HTTPURLResponse else {
-                        continuation.finish(throwing: AgentClientError.offline("Invalid streaming response."))
+                        continuation.finish(throwing: AgentClientError.offline("Lost the connection to the household agent."))
                         return
                     }
                     guard (200...299).contains(http.statusCode) else {
@@ -360,7 +356,7 @@ final class HTTPAAgentClient: AgentBackend {
                         case 423:
                             continuation.finish(throwing: AgentClientError.paused)
                         default:
-                            continuation.finish(throwing: AgentClientError.serverError(http.statusCode, "Streaming connection failed (\(http.statusCode))."))
+                            continuation.finish(throwing: AgentClientError.serverError(http.statusCode, "Lost the connection to the household agent."))
                         }
                         return
                     }

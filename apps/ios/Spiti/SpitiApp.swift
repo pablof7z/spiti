@@ -459,9 +459,11 @@ struct SpitiApp: App {
                 Label(hasFolder ? "Notes folder unavailable" : "Notes unavailable",
                       systemImage: "exclamationmark.triangle")
             } description: {
-                Text(folderError ?? (hasFolder
-                    ? "Reconnect the folder or choose another one."
-                    : "Couldn’t open local notes storage on this device."))
+                if let folderError {
+                    Text(folderError)
+                } else if hasFolder {
+                    Text("Reconnect the folder or choose another one.")
+                }
             } actions: {
                 Button("Try again", action: openNotes)
                     .buttonStyle(.borderedProminent)
@@ -1109,6 +1111,8 @@ struct SpitiApp: App {
                 "phone": "+1-555-0142"
                 "email": "maria@example.com"
                 "role": "Plumber"
+                created by: Pablo
+                aliases: [Maria]
                 ---
                 # Maria Garcia
 
