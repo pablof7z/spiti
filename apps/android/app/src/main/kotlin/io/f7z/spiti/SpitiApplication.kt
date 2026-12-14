@@ -3,6 +3,7 @@ package io.f7z.spiti
 import android.app.Application
 import io.f7z.spiti.peer.AndroidDnsInit
 import io.f7z.spiti.peer.LocalStorageLayout
+import io.f7z.spiti.state.AgentStore
 import io.f7z.spiti.state.WorkspaceStore
 import java.io.File
 
@@ -14,6 +15,9 @@ class SpitiApplication : Application() {
     lateinit var workspaceStore: WorkspaceStore
         private set
 
+    lateinit var agentStore: AgentStore
+        private set
+
     override fun onCreate() {
         super.onCreate()
         AndroidDnsInit.init(this)
@@ -22,6 +26,7 @@ class SpitiApplication : Application() {
             context = this,
             storageLayout = storageLayout,
         )
+        agentStore = AgentStore(context = this)
     }
 
     /**
@@ -29,6 +34,7 @@ class SpitiApplication : Application() {
      * for isolated instrumentation tests before activity launch.
      */
     suspend fun resetForInstrumentationTest(localFixture: Boolean = true) {
+        agentStore.configure(groupId = null, peer = null)
         workspaceStore.resetForTest(localFixture = localFixture)
         val root = File(filesDir, "spiti")
         if (root.exists()) {

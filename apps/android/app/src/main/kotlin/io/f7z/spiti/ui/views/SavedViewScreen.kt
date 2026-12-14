@@ -1,0 +1,2227 @@
+package io.f7z.spiti.ui.views
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FilterAlt
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Mood
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Numbers
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.markdown.WorkspaceHashtags
+import io.f7z.spiti.domain.views.CalendarViewLayout
+import io.f7z.spiti.domain.views.DateFilterPreset
+import io.f7z.spiti.domain.views.FilterDateValue
+import io.f7z.spiti.domain.views.FilterField
+import io.f7z.spiti.domain.views.FilterGroup
+import io.f7z.spiti.domain.views.FilterMatchMode
+import io.f7z.spiti.domain.views.FilterNode
+import io.f7z.spiti.domain.views.FilterOperator
+import io.f7z.spiti.domain.views.FilterRule
+import io.f7z.spiti.domain.views.FilterValue
+import io.f7z.spiti.domain.views.LayeredSettingsResolver
+import io.f7z.spiti.domain.views.NotesViewLayout
+import io.f7z.spiti.domain.views.PersonalViewsStore
+import io.f7z.spiti.domain.views.SavedView
+import io.f7z.spiti.domain.views.SavedViewAssigneeToken
+import io.f7z.spiti.domain.views.SavedViewEvaluator
+import io.f7z.spiti.domain.views.SavedViewPresentation
+import io.f7z.spiti.domain.views.SavedViewRuleFormatter
+import io.f7z.spiti.domain.views.SavedViewScope
+import io.f7z.spiti.domain.views.SavedViewSort
+import io.f7z.spiti.domain.views.SavedViewSortDirection
+import io.f7z.spiti.domain.views.SavedViewSortField
+import io.f7z.spiti.domain.views.SavedViewStickyRetention
+import io.f7z.spiti.domain.views.SettingsNode
+import io.f7z.spiti.domain.views.TodoViewLayout
+import io.f7z.spiti.domain.workspace.HouseholdRoster
+import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
+import io.f7z.spiti.domain.workspace.WorkspaceIndex
+import io.f7z.spiti.domain.workspace.WorkspacePath
+import io.f7z.spiti.domain.workspace.WorkspaceScope
+import io.f7z.spiti.domain.workspace.WorkspaceSidebarNode
+import io.f7z.spiti.ui.editor.NoteEmojiIconPickerDialog
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.abs
+
+/**
+ * Deterministic 18-slot hashtag palette matching iOS `HashtagColor.swift` and Opensidian.
+ */
+object HashtagPalette {
+    private data class Slot(
+        val hue: Float,
+        val lightSat: Float,
+        val lightLum: Float,
+        val darkSat: Float,
+        val darkLum: Float,
+        val solidSat: Float,
+        val solidLum: Float,
+    )
+
+    private val slots = listOf(
+        Slot(350f, 74f, 38f, 78f, 76f, 68f, 42f),
+        Slot(10f, 74f, 36f, 78f, 74f, 68f, 41f),
+        Slot(24f, 74f, 34f, 78f, 72f, 68f, 38f),
+        Slot(36f, 74f, 31f, 78f, 70f, 68f, 35f),
+        Slot(48f, 74f, 28f, 78f, 68f, 68f, 32f),
+        Slot(78f, 74f, 25f, 78f, 68f, 68f, 29f),
+        Slot(122f, 74f, 26f, 78f, 69f, 68f, 30f),
+        Slot(150f, 74f, 27f, 78f, 68f, 68f, 30f),
+        Slot(172f, 74f, 25f, 78f, 68f, 68f, 29f),
+        Slot(192f, 74f, 28f, 78f, 70f, 68f, 32f),
+        Slot(208f, 74f, 32f, 78f, 72f, 68f, 36f),
+        Slot(224f, 74f, 38f, 78f, 75f, 68f, 44f),
+        Slot(244f, 74f, 42f, 78f, 78f, 68f, 48f),
+        Slot(264f, 74f, 42f, 78f, 78f, 68f, 47f),
+        Slot(284f, 74f, 39f, 78f, 76f, 68f, 44f),
+        Slot(308f, 74f, 36f, 78f, 75f, 68f, 41f),
+        Slot(330f, 74f, 38f, 78f, 76f, 68f, 42f),
+        Slot(214f, 28f, 33f, 32f, 74f, 28f, 38f),
+    )
+
+    fun normalize(raw: String): String = raw.trim().removePrefix("#").trim().lowercase(Locale.ROOT)
+
+    fun slotIndex(raw: String): Int {
+        val norm = normalize(raw)
+        if (norm.isEmpty()) return 0
+        var h = 0x811c9dc5u
+        for (ch in norm) {
+            h = (h xor ch.code.toUInt()) * 0x01000193u
+        }
+        h = h xor (h shr 16)
+        h *= 0x85ebca6bu
+        h = h xor (h shr 13)
+        h *= 0xc2b2ae35u
+        h = h xor (h shr 16)
+        return (h % slots.size.toUInt()).toInt()
+    }
+
+    fun colorFor(tag: String, darkTheme: Boolean): Color {
+        val spec = slots[slotIndex(tag)]
+        return if (darkTheme) {
+            hslToColor(spec.hue, spec.darkSat, spec.darkLum)
+        } else {
+            hslToColor(spec.hue, spec.lightSat, spec.lightLum)
+        }
+    }
+
+    fun solidColor(tag: String): Color {
+        val spec = slots[slotIndex(tag)]
+        return hslToColor(spec.hue, spec.solidSat, spec.solidLum)
+    }
+
+    fun annotatedText(text: String, darkTheme: Boolean): AnnotatedString {
+        val spans = WorkspaceHashtags.spans(text)
+        if (spans.isEmpty()) return AnnotatedString(text)
+        val builder = AnnotatedString.Builder(text)
+        for (span in spans) {
+            builder.addStyle(
+                style = SpanStyle(
+                    color = colorFor(span.tag, darkTheme),
+                    fontWeight = FontWeight.Medium,
+                ),
+                start = span.range.start,
+                end = span.range.endExclusive,
+            )
+        }
+        return builder.toAnnotatedString()
+    }
+
+    private fun hslToColor(h: Float, sPct: Float, lPct: Float): Color {
+        val s = sPct / 100f
+        val l = lPct / 100f
+        val c = (1f - abs(2f * l - 1f)) * s
+        val hp = (h % 360f) / 60f
+        val x = c * (1f - abs((hp % 2f) - 1f))
+        val (r1, g1, b1) = when {
+            hp < 1f -> Triple(c, x, 0f)
+            hp < 2f -> Triple(x, c, 0f)
+            hp < 3f -> Triple(0f, c, x)
+            hp < 4f -> Triple(0f, x, c)
+            hp < 5f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        val m = l - c / 2f
+        return Color(
+            red = (r1 + m).coerceIn(0f, 1f),
+            green = (g1 + m).coerceIn(0f, 1f),
+            blue = (b1 + m).coerceIn(0f, 1f),
+            alpha = 1f,
+        )
+    }
+}
+
+/**
+ * Helper to persist a SavedView into either PersonalViewsStore (`personal-views.json`) or
+ * shared `.settings.json` (`saved_views` map) via LayeredSettingsResolver preserving unknown keys.
+ */
+fun upsertSavedViewToStores(
+    view: SavedView,
+    currentSharedSettings: Map<String, SettingsNode>,
+    personalViewsStore: PersonalViewsStore,
+    onWriteSharedRootSettings: (rootKey: String, updatedNode: SettingsNode) -> Unit,
+): SavedView {
+    if (view.scope == SavedViewScope.HOUSEHOLD) {
+        personalViewsStore.delete(view.id)
+        val currentShared = LayeredSettingsResolver.resolvedHouseholdSavedViews(currentSharedSettings).toMutableList()
+        val idx = currentShared.indexOfFirst { it.id == view.id }
+        val normalized = view.copy(scope = SavedViewScope.HOUSEHOLD)
+        if (idx >= 0) {
+            currentShared[idx] = normalized
+        } else {
+            currentShared.add(normalized.copy(order = currentShared.size))
+        }
+        val (rootKey, rootNode) = LayeredSettingsResolver.updatedRootNodeForSavedViews(
+            views = currentShared,
+            shared = currentSharedSettings,
+        )
+        onWriteSharedRootSettings(rootKey, rootNode)
+        return normalized
+    }
+    val personal = view.copy(scope = SavedViewScope.PERSONAL)
+    personalViewsStore.upsert(personal)
+    return personal
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SavedViewScreen(
+    view: SavedView,
+    index: WorkspaceIndex,
+    notesMap: Map<String, String>,
+    roster: HouseholdRoster? = null,
+    unseenPaths: Set<String> = emptySet(),
+    sidebarNodes: List<WorkspaceSidebarNode> = emptyList(),
+    activeScope: WorkspaceScope = WorkspaceScope.home,
+    groupId: String? = null,
+    canMutateHouseholdViews: Boolean = true,
+    isReadOnly: Boolean = false,
+    onSaveView: (SavedView) -> Unit,
+    onDeleteView: ((SavedView) -> Unit)? = null,
+    onOpenPage: (String) -> Unit,
+    onSaveNote: (path: String, markdown: String) -> Unit,
+    onCreateContactNote: (path: String, markdown: String) -> Unit = onSaveNote,
+    onCreateCalendarNote: (path: String, markdown: String) -> String? = { p, m -> onSaveNote(p, m); null },
+    onOpenTagSearch: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+
+    var draftTitle by remember(view.id) { mutableStateOf(view.title) }
+    var draftIcon by remember(view.id) { mutableStateOf(view.icon) }
+    var draftScope by remember(view.id) { mutableStateOf(view.scope) }
+    var draftFilter by remember(view.id) { mutableStateOf(view.filter) }
+    var draftSort by remember(view.id) { mutableStateOf(view.sort) }
+    var draftViewAs by remember(view.id) { mutableStateOf(view.viewAs) }
+    var draftNotesLayout by remember(view.id) { mutableStateOf(view.notesLayout) }
+    var draftTodoLayout by remember(view.id) { mutableStateOf(view.todoLayout) }
+    var draftCalendarLayout by remember(view.id) { mutableStateOf(view.calendarLayout) }
+    var draftShowCount by remember(view.id) { mutableStateOf(view.showMatchingCount) }
+    var draftShowUnread by remember(view.id) { mutableStateOf(view.showUnreadIndicator) }
+
+    var inlineSearchQuery by remember(view.id) { mutableStateOf("") }
+    var showFilterSheet by remember { mutableStateOf(false) }
+    var activeEditingRule by remember { mutableStateOf<FilterRule?>(null) }
+    var showMetadataSheet by remember { mutableStateOf(false) }
+    var showIconPicker by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameInput by remember(view.id) { mutableStateOf(view.title) }
+    var calendarNewEventTrigger by remember { mutableIntStateOf(0) }
+    var showFilterPills by remember(view.id) { mutableStateOf(false) }
+
+    val stickyRetention = remember(view.id) { SavedViewStickyRetention() }
+
+    val liveDraftView = remember(
+        view,
+        draftTitle,
+        draftIcon,
+        draftScope,
+        draftFilter,
+        draftSort,
+        draftViewAs,
+        draftNotesLayout,
+        draftTodoLayout,
+        draftCalendarLayout,
+        draftShowCount,
+        draftShowUnread,
+    ) {
+        val cleanTitle = draftTitle.trim().ifEmpty { view.title }
+        view.copy(
+            title = cleanTitle,
+            icon = draftIcon,
+            scope = draftScope,
+            filter = draftFilter,
+            sort = draftSort,
+            viewAs = draftViewAs,
+            notesLayout = draftNotesLayout,
+            todoLayout = draftTodoLayout,
+            calendarLayout = draftCalendarLayout,
+            showMatchingCount = draftShowCount,
+            showUnreadIndicator = draftShowUnread,
+        )
+    }
+
+    val isDirty = remember(view, liveDraftView) {
+        liveDraftView != view
+    }
+
+    // Sync non-dirty fields when view updates externally
+    LaunchedEffect(view) {
+        draftTitle = view.title
+        draftIcon = view.icon
+        draftScope = view.scope
+        draftFilter = view.filter
+        draftSort = view.sort
+        draftViewAs = view.viewAs
+        draftNotesLayout = view.notesLayout
+        draftTodoLayout = view.todoLayout
+        draftCalendarLayout = view.calendarLayout
+        draftShowCount = view.showMatchingCount
+        draftShowUnread = view.showUnreadIndicator
+    }
+
+    val evalContext = remember(index, notesMap, roster, unseenPaths) {
+        SavedViewEvaluator.Context(
+            index = index,
+            textForPath = { notesMap[it].orEmpty() },
+            currentMemberId = roster?.currentMemberId,
+            unseenPaths = unseenPaths,
+        )
+    }
+
+    val evaluation = remember(liveDraftView, inlineSearchQuery, evalContext) {
+        SavedViewEvaluator.evaluate(
+            view = liveDraftView,
+            extraSearchText = inlineSearchQuery,
+            context = evalContext,
+        )
+    }
+
+    val retentionKey = remember(view.id, liveDraftView.filter, liveDraftView.viewAs, inlineSearchQuery) {
+        SavedViewStickyRetention.ResetKey(
+            viewId = view.id,
+            filter = liveDraftView.filter,
+            viewAs = liveDraftView.viewAs,
+            searchQuery = inlineSearchQuery,
+        )
+    }
+
+    LaunchedEffect(evaluation, retentionKey, index) {
+        stickyRetention.sync(evaluation = evaluation, key = retentionKey, index = index)
+    }
+    DisposableEffect(view.id) {
+        onDispose { stickyRetention.clear() }
+    }
+
+    val resolved = remember(evaluation, retentionKey, liveDraftView, index) {
+        stickyRetention.resolved(
+            evaluation = evaluation,
+            key = retentionKey,
+            view = liveDraftView,
+            index = index,
+        )
+    }
+
+    val isDefaultView = view.id == SavedView.DEFAULT_TODOS_ID ||
+        view.id == SavedView.DEFAULT_CALENDAR_ID ||
+        view.id == SavedView.DEFAULT_CONTACTS_ID
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("saved-view-screen-${view.id}"),
+    ) {
+        // View header bar (title, icon, count/unread, filters, options, Save)
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val emoji = liveDraftView.emojiIcon
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !isReadOnly) { showIconPicker = true }
+                            .testTag("saved-view-icon-button"),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (emoji != null) {
+                                Text(emoji, style = MaterialTheme.typography.titleMedium)
+                            } else {
+                                PresentationIcon(
+                                    presentation = draftViewAs,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = !isReadOnly) {
+                                renameInput = draftTitle
+                                showRenameDialog = true
+                            }
+                            .testTag("saved-view-title-button"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = liveDraftView.title,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (draftShowCount) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.testTag("saved-view-count-badge"),
+                                ) {
+                                    Text(
+                                        text = evaluation.matchingCount.toString(),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            if (draftShowUnread && evaluation.hasUnread) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                        .testTag("saved-view-unread-dot"),
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (draftScope == SavedViewScope.HOUSEHOLD) "Shared with group" else "Personal view",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("saved-view-scope-label"),
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            activeEditingRule = null
+                            showFilterSheet = true
+                        },
+                        modifier = Modifier.testTag("saved-view-filter-button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FilterAlt,
+                            contentDescription = "Filters",
+                            tint = if (draftFilter.isEmpty) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        )
+                    }
+
+                    ViewDisplayOptionsMenu(
+                        sort = draftSort,
+                        onSortChange = { draftSort = it },
+                        viewAs = draftViewAs,
+                        onViewAsChange = { draftViewAs = it },
+                        notesLayout = draftNotesLayout,
+                        onNotesLayoutChange = { draftNotesLayout = it },
+                        todoLayout = draftTodoLayout,
+                        onTodoLayoutChange = { draftTodoLayout = it },
+                        calendarLayout = draftCalendarLayout,
+                        onCalendarLayoutChange = { draftCalendarLayout = it },
+                        showMatchingCount = draftShowCount,
+                        onShowMatchingCountChange = { draftShowCount = it },
+                        showUnreadIndicator = draftShowUnread,
+                        onShowUnreadIndicatorChange = { draftShowUnread = it },
+                        showViewSettings = !isReadOnly,
+                        onOpenViewSettings = { showMetadataSheet = true },
+                        onRename = {
+                            renameInput = draftTitle
+                            showRenameDialog = true
+                        },
+                        onEditIcon = { showIconPicker = true },
+                        onExportIcs = if (draftViewAs == SavedViewPresentation.CALENDAR && resolved.calendarItems.isNotEmpty()) {
+                            {
+                                exportCalendarIcs(
+                                    context = context,
+                                    items = resolved.calendarItems,
+                                    viewTitle = liveDraftView.title,
+                                    groupId = groupId,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onDeleteView = if (!isDefaultView && onDeleteView != null && !isReadOnly) {
+                            { onDeleteView(view) }
+                        } else {
+                            null
+                        },
+                    )
+
+                    if (isDirty && !isReadOnly) {
+                        Button(
+                            onClick = { onSaveView(liveDraftView) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("saved-view-save-button"),
+                        ) {
+                            Text("Save")
+                        }
+                    }
+                }
+
+                // Inline filter search field
+                OutlinedTextField(
+                    value = inlineSearchQuery,
+                    onValueChange = { inlineSearchQuery = it },
+                    placeholder = { Text("Search ${liveDraftView.title.lowercase(Locale.ROOT)}…") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = if (inlineSearchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { inlineSearchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("saved-view-search-field"),
+                )
+
+                if (!draftFilter.isEmpty && (showFilterPills || draftViewAs == SavedViewPresentation.NOTES)) {
+                    ActiveFilterPillsBar(
+                        filter = draftFilter,
+                        roster = roster,
+                        onFilterChange = { draftFilter = it },
+                        onTapRule = { rule ->
+                            activeEditingRule = rule
+                            showFilterSheet = true
+                        },
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (draftViewAs) {
+                SavedViewPresentation.TODOS -> {
+                    val includeMatchedCompleted = remember(draftFilter) {
+                        filterReferencesCompletedStatus(draftFilter)
+                    }
+                    TodosScreen(
+                        index = index,
+                        notesMap = notesMap,
+                        roster = roster,
+                        scope = activeScope,
+                        todoLayout = draftTodoLayout,
+                        allowedItemIds = resolved.allowedTodoItemIds,
+                        nonMatchingItemIds = resolved.nonMatchingTodoItemIds,
+                        nonMatchingGroupPaths = resolved.nonMatchingTodoGroupPaths,
+                        includeMatchedCompletedInSections = includeMatchedCompleted,
+                        isReadOnly = isReadOnly,
+                        embeddedInSavedView = true,
+                        searchQueryOverride = inlineSearchQuery,
+                        onOpenPage = onOpenPage,
+                        onSaveNote = onSaveNote,
+                    )
+                }
+
+                SavedViewPresentation.CALENDAR -> {
+                    CalendarScreen(
+                        items = resolved.calendarItems,
+                        nonMatchingItemIds = resolved.nonMatchingCalendarItemIds,
+                        hasFilters = !draftFilter.isEmpty || inlineSearchQuery.isNotBlank(),
+                        layout = draftCalendarLayout,
+                        onLayoutChange = { draftCalendarLayout = it },
+                        sidebarNodes = sidebarNodes,
+                        existingPaths = notesMap.keys,
+                        viewTitle = liveDraftView.title,
+                        groupId = groupId,
+                        isReadOnly = isReadOnly,
+                        embeddedInSavedView = true,
+                        newEventTrigger = calendarNewEventTrigger,
+                        onOpenPage = onOpenPage,
+                        onCreateEventNote = onCreateCalendarNote,
+                    )
+                }
+
+                SavedViewPresentation.CONTACTS -> {
+                    ContactsScreen(
+                        index = index,
+                        notesMap = notesMap,
+                        roster = roster,
+                        activeScope = activeScope,
+                        overrideContacts = resolved.entries,
+                        nonMatchingPaths = resolved.nonMatchingEntryPaths,
+                        embeddedInSavedView = true,
+                        isReadOnly = isReadOnly,
+                        searchQueryOverride = inlineSearchQuery,
+                        onOpenContact = onOpenPage,
+                        onCreateContactNote = onCreateContactNote,
+                    )
+                }
+
+                SavedViewPresentation.NOTES -> {
+                    NotesSavedViewContent(
+                        entries = resolved.entries,
+                        nonMatchingPaths = resolved.nonMatchingEntryPaths,
+                        layout = draftNotesLayout,
+                        onOpenPage = onOpenPage,
+                        onOpenTag = onOpenTagSearch,
+                    )
+                }
+            }
+        }
+    }
+
+    if (showFilterSheet) {
+        SavedViewFilterEditorSheet(
+            filter = draftFilter,
+            index = index,
+            roster = roster,
+            sidebarNodes = sidebarNodes,
+            initialEditingRule = activeEditingRule,
+            onFilterChange = { next ->
+                draftFilter = next
+                if (!next.isEmpty) showFilterPills = true
+            },
+            onDismiss = {
+                activeEditingRule = null
+                showFilterSheet = false
+            },
+        )
+    }
+
+    if (showMetadataSheet) {
+        SaveSavedViewSheet(
+            initialTitle = liveDraftView.title,
+            initialIcon = draftIcon,
+            initialShareWithGroup = draftScope == SavedViewScope.HOUSEHOLD,
+            initialShowCount = draftShowCount,
+            initialShowUnread = draftShowUnread,
+            canShareWithGroup = canMutateHouseholdViews,
+            confirmLabel = "Apply",
+            onConfirm = { title, icon, shareWithGroup, showCount, showUnread ->
+                draftTitle = title
+                draftIcon = icon
+                draftScope = if (shareWithGroup && canMutateHouseholdViews) {
+                    SavedViewScope.HOUSEHOLD
+                } else {
+                    SavedViewScope.PERSONAL
+                }
+                draftShowCount = showCount
+                draftShowUnread = showUnread
+                onSaveView(
+                    liveDraftView.copy(
+                        title = title,
+                        icon = icon,
+                        scope = if (shareWithGroup && canMutateHouseholdViews) {
+                            SavedViewScope.HOUSEHOLD
+                        } else {
+                            SavedViewScope.PERSONAL
+                        },
+                        showMatchingCount = showCount,
+                        showUnreadIndicator = showUnread,
+                    )
+                )
+                showMetadataSheet = false
+            },
+            onDismiss = { showMetadataSheet = false },
+        )
+    }
+
+    if (showIconPicker) {
+        NoteEmojiIconPickerDialog(
+            currentIcon = liveDraftView.emojiIcon,
+            onSelectIcon = { chosen ->
+                draftIcon = chosen
+                showIconPicker = false
+            },
+            onDismiss = { showIconPicker = false },
+        )
+    }
+
+    if (showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text("Rename View") },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    label = { Text("View Name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("saved-view-rename-input"),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = renameInput.trim().isNotEmpty(),
+                    onClick = {
+                        draftTitle = renameInput.trim()
+                        showRenameDialog = false
+                    },
+                ) {
+                    Text("Done")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun NotesSavedViewContent(
+    entries: List<WorkspaceEntrySummary>,
+    nonMatchingPaths: Set<String> = emptySet(),
+    layout: NotesViewLayout = NotesViewLayout.LIST,
+    onOpenPage: (String) -> Unit,
+    onOpenTag: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    if (entries.isEmpty()) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .padding(32.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "No matching notes",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("notes-view-empty"),
+            )
+        }
+        return
+    }
+
+    if (layout == NotesViewLayout.CARDS) {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 240.dp),
+            modifier = modifier
+                .fillMaxSize()
+                .testTag("notes-cards-grid"),
+            contentPadding = PaddingValues(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            gridItems(items = entries, key = { "card-${it.path}" }) { entry ->
+                val isNonMatching = entry.path.lowercase(Locale.ROOT) in nonMatchingPaths
+                NoteViewCard(
+                    entry = entry,
+                    isNonMatching = isNonMatching,
+                    onClick = { onOpenPage(entry.path) },
+                    onOpenTag = onOpenTag,
+                )
+            }
+        }
+    } else {
+        LazyColumn(
+            modifier = modifier
+                .fillMaxSize()
+                .testTag("notes-list-view"),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(items = entries, key = { "note-${it.path}" }) { entry ->
+                val isNonMatching = entry.path.lowercase(Locale.ROOT) in nonMatchingPaths
+                NoteViewCard(
+                    entry = entry,
+                    isNonMatching = isNonMatching,
+                    onClick = { onOpenPage(entry.path) },
+                    onOpenTag = onOpenTag,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NoteViewCard(
+    entry: WorkspaceEntrySummary,
+    isNonMatching: Boolean,
+    onClick: () -> Unit,
+    onOpenTag: ((String) -> Unit)?,
+) {
+    val dark = isSystemInDarkTheme()
+    Card(
+        onClick = onClick,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (isNonMatching) SavedViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f)
+            .testTag("notes-entry-${entry.path}"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (entry.icon != null) {
+                    Text(entry.icon!!, style = MaterialTheme.typography.titleMedium)
+                }
+                Text(
+                    text = entry.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (entry.isPinned) {
+                    Icon(
+                        imageVector = Icons.Default.PushPin,
+                        contentDescription = "Pinned",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+
+            val preview = entry.shortDescription ?: entry.preview
+            if (!preview.isNullOrBlank()) {
+                Text(
+                    text = preview,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (entry.tags.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    entry.tags.take(4).forEach { tag ->
+                        val color = HashtagPalette.colorFor(tag, dark)
+                        Text(
+                            text = "#$tag",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = color,
+                            fontWeight = FontWeight.Medium,
+                            modifier = if (onOpenTag != null) {
+                                Modifier.clickable { onOpenTag(tag) }
+                            } else {
+                                Modifier
+                            },
+                        )
+                    }
+                }
+            }
+
+            if (!entry.directoryLabel.isNullOrBlank()) {
+                Text(
+                    text = entry.directoryLabel!!,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ViewDisplayOptionsMenu(
+    sort: SavedViewSort,
+    onSortChange: (SavedViewSort) -> Unit,
+    viewAs: SavedViewPresentation,
+    onViewAsChange: (SavedViewPresentation) -> Unit,
+    notesLayout: NotesViewLayout,
+    onNotesLayoutChange: (NotesViewLayout) -> Unit,
+    todoLayout: TodoViewLayout,
+    onTodoLayoutChange: (TodoViewLayout) -> Unit,
+    calendarLayout: CalendarViewLayout,
+    onCalendarLayoutChange: (CalendarViewLayout) -> Unit,
+    showMatchingCount: Boolean,
+    onShowMatchingCountChange: (Boolean) -> Unit,
+    showUnreadIndicator: Boolean,
+    onShowUnreadIndicatorChange: (Boolean) -> Unit,
+    showSidebarToggles: Boolean = true,
+    showViewSettings: Boolean = false,
+    onOpenViewSettings: (() -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
+    onEditIcon: (() -> Unit)? = null,
+    onExportIcs: (() -> Unit)? = null,
+    onDeleteView: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Box(modifier = modifier) {
+        IconButton(
+            onClick = { expanded = true },
+            modifier = Modifier.testTag("view-options-menu-button"),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Tune,
+                contentDescription = "View Options",
+            )
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            Text(
+                text = "View As",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+            SavedViewPresentation.entries.forEach { mode ->
+                DropdownMenuItem(
+                    text = { Text(mode.label) },
+                    leadingIcon = { PresentationIcon(mode, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (viewAs == mode) Icon(Icons.Default.Check, contentDescription = null)
+                    },
+                    onClick = {
+                        onViewAsChange(mode)
+                        expanded = false
+                    },
+                )
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            Text(
+                text = "Layout",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+            when (viewAs) {
+                SavedViewPresentation.NOTES -> NotesViewLayout.entries.forEach { opt ->
+                    DropdownMenuItem(
+                        text = { Text(opt.label) },
+                        leadingIcon = {
+                            Icon(
+                                if (opt == NotesViewLayout.CARDS) Icons.Default.GridView else Icons.AutoMirrored.Filled.List,
+                                contentDescription = null,
+                            )
+                        },
+                        trailingIcon = {
+                            if (notesLayout == opt) Icon(Icons.Default.Check, contentDescription = null)
+                        },
+                        onClick = {
+                            onNotesLayoutChange(opt)
+                            expanded = false
+                        },
+                    )
+                }
+                SavedViewPresentation.TODOS -> TodoViewLayout.entries.forEach { opt ->
+                    DropdownMenuItem(
+                        text = { Text(opt.label) },
+                        trailingIcon = {
+                            if (todoLayout == opt) Icon(Icons.Default.Check, contentDescription = null)
+                        },
+                        onClick = {
+                            onTodoLayoutChange(opt)
+                            expanded = false
+                        },
+                    )
+                }
+                SavedViewPresentation.CALENDAR -> CalendarViewLayout.entries.forEach { opt ->
+                    DropdownMenuItem(
+                        text = { Text(opt.label) },
+                        trailingIcon = {
+                            if (calendarLayout == opt) Icon(Icons.Default.Check, contentDescription = null)
+                        },
+                        onClick = {
+                            onCalendarLayoutChange(opt)
+                            expanded = false
+                        },
+                    )
+                }
+                SavedViewPresentation.CONTACTS -> {}
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            Text(
+                text = "Sort",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+            SavedViewSortField.entries.forEach { field ->
+                val selected = sort.field == field
+                DropdownMenuItem(
+                    text = { Text(field.label) },
+                    trailingIcon = {
+                        if (selected) {
+                            Icon(
+                                imageVector = if (sort.direction == SavedViewSortDirection.DESCENDING) {
+                                    Icons.Default.ArrowDownward
+                                } else {
+                                    Icons.Default.ArrowUpward
+                                },
+                                contentDescription = sort.direction.label,
+                            )
+                        }
+                    },
+                    onClick = {
+                        val next = if (selected) {
+                            val flipped = if (sort.direction == SavedViewSortDirection.DESCENDING) {
+                                SavedViewSortDirection.ASCENDING
+                            } else {
+                                SavedViewSortDirection.DESCENDING
+                            }
+                            sort.copy(direction = flipped)
+                        } else {
+                            sort.copy(field = field)
+                        }
+                        onSortChange(next)
+                        expanded = false
+                    },
+                )
+            }
+
+            if (showSidebarToggles) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                DropdownMenuItem(
+                    text = { Text("Show Count Badge") },
+                    trailingIcon = {
+                        Checkbox(checked = showMatchingCount, onCheckedChange = null)
+                    },
+                    onClick = {
+                        onShowMatchingCountChange(!showMatchingCount)
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Show Unread Dot") },
+                    trailingIcon = {
+                        Checkbox(checked = showUnreadIndicator, onCheckedChange = null)
+                    },
+                    onClick = {
+                        onShowUnreadIndicatorChange(!showUnreadIndicator)
+                    },
+                )
+            }
+
+            if (showViewSettings && onOpenViewSettings != null) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                DropdownMenuItem(
+                    text = { Text("View Sharing & Options…") },
+                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        onOpenViewSettings()
+                    },
+                )
+            }
+
+            if (onRename != null) {
+                DropdownMenuItem(
+                    text = { Text("Rename View") },
+                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        onRename()
+                    },
+                )
+            }
+
+            if (onEditIcon != null) {
+                DropdownMenuItem(
+                    text = { Text("Change View Icon") },
+                    leadingIcon = { Icon(Icons.Default.Mood, contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        onEditIcon()
+                    },
+                )
+            }
+
+            if (onExportIcs != null) {
+                DropdownMenuItem(
+                    text = { Text("Export .ics…") },
+                    leadingIcon = { Icon(Icons.Default.CalendarMonth, contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        onExportIcs()
+                    },
+                )
+            }
+
+            if (onDeleteView != null) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                DropdownMenuItem(
+                    text = { Text("Delete View", color = MaterialTheme.colorScheme.error) },
+                    leadingIcon = {
+                        Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    },
+                    onClick = {
+                        expanded = false
+                        onDeleteView()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ActiveFilterPillsBar(
+    filter: FilterGroup,
+    roster: HouseholdRoster?,
+    onFilterChange: (FilterGroup) -> Unit,
+    onTapRule: (FilterRule) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val rules = filter.children.mapNotNull { (it as? FilterNode.Rule)?.rule }
+    if (rules.isEmpty()) return
+
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        rules.forEachIndexed { idx, rule ->
+            if (idx > 0) {
+                TextButton(
+                    onClick = {
+                        val nextMatch = if (filter.match == FilterMatchMode.ALL) {
+                            FilterMatchMode.ANY
+                        } else {
+                            FilterMatchMode.ALL
+                        }
+                        onFilterChange(filter.copy(match = nextMatch))
+                    },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("filter-connector-$idx"),
+                ) {
+                    Text(
+                        text = if (filter.match == FilterMatchMode.ALL) "and" else "or",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+
+            val phrase = SavedViewRuleFormatter.englishPhrase(rule, roster)
+            val isNegated = rule.op == FilterOperator.NOT_EQUALS || rule.op == FilterOperator.NOT_IN_LIST
+
+            Surface(
+                color = if (isNegated) {
+                    MaterialTheme.colorScheme.errorContainer
+                } else {
+                    MaterialTheme.colorScheme.secondaryContainer
+                },
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable { onTapRule(rule) }
+                    .testTag("filter-pill-${rule.id}"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = phrase,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isNegated) {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Remove $phrase",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable {
+                                val nextChildren = filter.children.filterNot {
+                                    it is FilterNode.Rule && it.rule.id == rule.id
+                                }
+                                onFilterChange(filter.copy(children = nextChildren))
+                            }
+                            .testTag("filter-pill-remove-${rule.id}"),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private enum class FilterEditorCategory(
+    val title: String,
+    val field: FilterField,
+) {
+    TAGS("Tags", FilterField.Tags),
+    ASSIGNED("Assigned to", FilterField.Assigned),
+    STATUS("Todo status", FilterField.Status),
+    TYPE("Type", FilterField.Type),
+    PATH("Folder / Path", FilterField.Path),
+    DUE("Due date", FilterField.Due),
+    DATE("Calendar date", FilterField.Date),
+    DATE_RANGE("Date range", FilterField.DateRange),
+    CREATED("Created date", FilterField.CreatedAt),
+    UPDATED("Updated date", FilterField.UpdatedAt),
+    TEXT("Contains text", FilterField.Text),
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SavedViewFilterEditorSheet(
+    filter: FilterGroup,
+    index: WorkspaceIndex,
+    roster: HouseholdRoster?,
+    sidebarNodes: List<WorkspaceSidebarNode>,
+    initialEditingRule: FilterRule? = null,
+    onFilterChange: (FilterGroup) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var editingRule by remember { mutableStateOf(initialEditingRule) }
+    var customPropKeyInput by remember { mutableStateOf("") }
+
+    val updateOrInsertRule: (FilterRule) -> Unit = { updated ->
+        val idx = filter.children.indexOfFirst { it is FilterNode.Rule && it.rule.id == updated.id }
+        val nextChildren = if (idx >= 0) {
+            filter.children.toMutableList().apply { set(idx, FilterNode.Rule(updated)) }
+        } else {
+            filter.children + FilterNode.Rule(updated)
+        }
+        onFilterChange(filter.copy(children = nextChildren))
+        editingRule = updated
+    }
+
+    val removeRuleById: (String) -> Unit = { id ->
+        val nextChildren = filter.children.filterNot { it is FilterNode.Rule && it.rule.id == id }
+        onFilterChange(filter.copy(children = nextChildren))
+        if (editingRule?.id == id) {
+            editingRule = null
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        val currentRule = editingRule
+        if (currentRule == null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .testTag("saved-view-filter-sheet"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Filters",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (!filter.isEmpty) {
+                        TextButton(
+                            onClick = { onFilterChange(filter.copy(children = emptyList())) },
+                            modifier = Modifier.testTag("filter-clear-all-button"),
+                        ) {
+                            Text("Clear All")
+                        }
+                    }
+                }
+
+                // ALL / ANY match mode toggle
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("filter-match-mode-picker"),
+                ) {
+                    FilterMatchMode.entries.forEachIndexed { i, mode ->
+                        SegmentedButton(
+                            selected = filter.match == mode,
+                            onClick = { onFilterChange(filter.copy(match = mode)) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = i,
+                                count = FilterMatchMode.entries.size,
+                            ),
+                            modifier = Modifier.testTag("filter-match-${mode.rawValue}"),
+                        ) {
+                            Text(if (mode == FilterMatchMode.ALL) "Match ALL (and)" else "Match ANY (or)")
+                        }
+                    }
+                }
+
+                val currentRules = filter.children.mapNotNull { (it as? FilterNode.Rule)?.rule }
+                if (currentRules.isNotEmpty()) {
+                    Text("Active Rules", style = MaterialTheme.typography.labelLarge)
+                    currentRules.forEach { rule ->
+                        val phrase = SavedViewRuleFormatter.englishPhrase(rule, roster)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { editingRule = rule }
+                                .testTag("filter-active-rule-${rule.id}"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = phrase,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = { removeRuleById(rule.id) },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Remove rule")
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+
+                Text("Add Filter", style = MaterialTheme.typography.labelLarge)
+                FilterEditorCategory.entries.forEach { cat ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                val fresh = newDefaultRuleForField(cat.field)
+                                editingRule = fresh
+                            }
+                            .testTag("filter-category-${cat.field.label.lowercase(Locale.ROOT)}"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(cat.title, style = MaterialTheme.typography.bodyMedium)
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                if (index.allPropertyKeys.isNotEmpty() || true) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("Custom Properties", style = MaterialTheme.typography.labelLarge)
+                    index.allPropertyKeys.forEach { propKey ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    editingRule = newDefaultRuleForField(FilterField.Property(propKey))
+                                }
+                                .testTag("filter-property-key-$propKey"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(propKey, style = MaterialTheme.typography.bodyMedium)
+                                Icon(
+                                    imageVector = Icons.Default.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = customPropKeyInput,
+                            onValueChange = { customPropKeyInput = it },
+                            placeholder = { Text("Property key (e.g. status)") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("filter-custom-property-key-input"),
+                        )
+                        FilledTonalButton(
+                            enabled = customPropKeyInput.trim().isNotEmpty(),
+                            onClick = {
+                                val key = customPropKeyInput.trim()
+                                customPropKeyInput = ""
+                                editingRule = newDefaultRuleForField(FilterField.Property(key))
+                            },
+                            modifier = Modifier.testTag("filter-custom-property-key-add"),
+                        ) {
+                            Text("Add")
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp, bottom = 12.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Button(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("filter-sheet-done"),
+                    ) {
+                        Text("Done")
+                    }
+                }
+            }
+        } else {
+            FilterRuleCriterionEditor(
+                rule = currentRule,
+                index = index,
+                roster = roster,
+                sidebarNodes = sidebarNodes,
+                isExisting = filter.children.any { it is FilterNode.Rule && it.rule.id == currentRule.id },
+                onBack = { editingRule = null },
+                onSaveRule = { updated ->
+                    updateOrInsertRule(updated)
+                },
+                onDoneRule = { updated ->
+                    updateOrInsertRule(updated)
+                    editingRule = null
+                },
+                onRemoveRule = { removeRuleById(currentRule.id) },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+private fun FilterRuleCriterionEditor(
+    rule: FilterRule,
+    index: WorkspaceIndex,
+    roster: HouseholdRoster?,
+    sidebarNodes: List<WorkspaceSidebarNode>,
+    isExisting: Boolean,
+    onBack: () -> Unit,
+    onSaveRule: (FilterRule) -> Unit,
+    onDoneRule: (FilterRule) -> Unit,
+    onRemoveRule: () -> Unit,
+) {
+    var draft by remember(rule.id) { mutableStateOf(rule) }
+    var textInput by remember(rule.id) {
+        mutableStateOf(
+            when (val f = rule.field) {
+                FilterField.Text, is FilterField.Property -> rule.value.stringValue
+                else -> ""
+            }
+        )
+    }
+    var customDatePickerOpen by remember { mutableStateOf(false) }
+
+    val applyChange: (FilterRule) -> Unit = { next ->
+        draft = next
+        if (isExisting) {
+            onSaveRule(next)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .testTag("filter-rule-editor"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to filters")
+            }
+            Text(
+                text = draft.field.label,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            if (isExisting) {
+                TextButton(onClick = onRemoveRule) {
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+
+        // Operator selector
+        Text("Condition", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            draft.field.allowedOperators.forEach { op ->
+                FilterChip(
+                    selected = draft.op == op,
+                    onClick = {
+                        val nextVal = if (!op.requiresValue) FilterValue.None else draft.value
+                        applyChange(draft.copy(op = op, value = nextVal))
+                    },
+                    label = { Text(op.label) },
+                    modifier = Modifier.testTag("filter-op-${op.rawValue}"),
+                )
+            }
+        }
+
+        if (draft.op.requiresValue) {
+            when (val field = draft.field) {
+                FilterField.Tags -> {
+                    val selected = draft.value.listValue.map { HashtagPalette.normalize(it) }.toSet()
+                    var customTag by remember { mutableStateOf("") }
+                    Text("Select Tags", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        index.allTags.forEach { summary ->
+                            val active = summary.tag in selected
+                            FilterChip(
+                                selected = active,
+                                onClick = {
+                                    val nextSet = if (active) selected - summary.tag else selected + summary.tag
+                                    applyChange(draft.copy(value = FilterValue.StringList(nextSet.sorted())))
+                                },
+                                label = { Text("#${summary.tag} (${summary.count})") },
+                                modifier = Modifier.testTag("filter-tag-option-${summary.tag}"),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = customTag,
+                            onValueChange = { customTag = it },
+                            placeholder = { Text("Add custom #tag") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilledTonalButton(
+                            enabled = HashtagPalette.normalize(customTag).isNotEmpty(),
+                            onClick = {
+                                val normalized = HashtagPalette.normalize(customTag)
+                                customTag = ""
+                                val nextSet = (selected + normalized).sorted()
+                                applyChange(draft.copy(value = FilterValue.StringList(nextSet)))
+                            },
+                        ) {
+                            Text("Add")
+                        }
+                    }
+                }
+
+                FilterField.Assigned -> {
+                    val selectedTokens = draft.value.listValue.map { it.lowercase(Locale.ROOT) }.toSet()
+                    val toggleToken: (String) -> Unit = { token ->
+                        val lower = token.lowercase(Locale.ROOT)
+                        val next = if (lower in selectedTokens) {
+                            draft.value.listValue.filterNot { it.equals(token, ignoreCase = true) }
+                        } else {
+                            draft.value.listValue + token
+                        }
+                        applyChange(draft.copy(value = FilterValue.StringList(next)))
+                    }
+                    Text("Household Members", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FilterChip(
+                            selected = SavedViewAssigneeToken.CURRENT_USER in selectedTokens,
+                            onClick = { toggleToken(SavedViewAssigneeToken.CURRENT_USER) },
+                            label = { Text("Current user") },
+                            modifier = Modifier.testTag("filter-assigned-current-user"),
+                        )
+                        FilterChip(
+                            selected = SavedViewAssigneeToken.UNASSIGNED in selectedTokens,
+                            onClick = { toggleToken(SavedViewAssigneeToken.UNASSIGNED) },
+                            label = { Text("Unassigned") },
+                            modifier = Modifier.testTag("filter-assigned-unassigned"),
+                        )
+                        roster?.choices.orEmpty().forEach { member ->
+                            val active = member.id.lowercase(Locale.ROOT) in selectedTokens
+                            val isMe = member.id.equals(roster?.currentMemberId, ignoreCase = true)
+                            FilterChip(
+                                selected = active,
+                                onClick = { toggleToken(member.id.lowercase(Locale.ROOT)) },
+                                label = { Text(if (isMe) "${member.name} (Me)" else member.name) },
+                                modifier = Modifier.testTag("filter-assigned-member-${member.id}"),
+                            )
+                        }
+                    }
+                }
+
+                FilterField.Status -> {
+                    val selected = draft.value.listValue.map { it.lowercase(Locale.ROOT) }.toSet()
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("open" to "Open", "done" to "Completed").forEach { (token, label) ->
+                            FilterChip(
+                                selected = token in selected,
+                                onClick = {
+                                    applyChange(
+                                        draft.copy(
+                                            op = if (draft.op == FilterOperator.NOT_EQUALS) FilterOperator.NOT_EQUALS else FilterOperator.EQUALS,
+                                            value = FilterValue.Str(token),
+                                        )
+                                    )
+                                },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("filter-status-$token"),
+                            )
+                        }
+                    }
+                }
+
+                FilterField.Type -> {
+                    val selected = draft.value.listValue.map { it.lowercase(Locale.ROOT) }.toSet()
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            "note" to "Notes",
+                            "todo" to "Todos",
+                            "calendar" to "Calendar",
+                            "contact" to "Contacts",
+                        ).forEach { (token, label) ->
+                            FilterChip(
+                                selected = token in selected,
+                                onClick = {
+                                    val next = if (token in selected) {
+                                        draft.value.listValue.filterNot { it.equals(token, ignoreCase = true) }
+                                    } else {
+                                        draft.value.listValue + token
+                                    }
+                                    applyChange(
+                                        draft.copy(
+                                            op = if (next.size > 1 && draft.op == FilterOperator.EQUALS) FilterOperator.IN_LIST else draft.op,
+                                            value = FilterValue.StringList(next),
+                                        )
+                                    )
+                                },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("filter-type-$token"),
+                            )
+                        }
+                    }
+                }
+
+                FilterField.Path -> {
+                    val selected = draft.value.listValue.toSet()
+                    val folderPaths = remember(sidebarNodes) {
+                        collectDirectoriesFromTree(sidebarNodes)
+                    }
+                    var pathPrefixInput by remember { mutableStateOf("") }
+                    Text("Folders", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        folderPaths.forEach { dir ->
+                            val active = selected.any { it.equals(dir, ignoreCase = true) }
+                            FilterChip(
+                                selected = active,
+                                onClick = {
+                                    val next = if (active) {
+                                        selected.filterNot { it.equals(dir, ignoreCase = true) }
+                                    } else {
+                                        (selected + dir).toList()
+                                    }
+                                    applyChange(draft.copy(value = FilterValue.StringList(next.sorted())))
+                                },
+                                label = { Text("/$dir") },
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = pathPrefixInput,
+                            onValueChange = { pathPrefixInput = it },
+                            placeholder = { Text("e.g. trips/2026") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilledTonalButton(
+                            enabled = pathPrefixInput.trim('/').isNotEmpty(),
+                            onClick = {
+                                val cleaned = pathPrefixInput.trim('/')
+                                pathPrefixInput = ""
+                                applyChange(draft.copy(value = FilterValue.StringList((selected + cleaned).sorted())))
+                            },
+                        ) {
+                            Text("Add")
+                        }
+                    }
+                }
+
+                FilterField.Due, FilterField.Date, FilterField.DateRange, FilterField.CreatedAt, FilterField.UpdatedAt -> {
+                    val currentDateVal = (draft.value as? FilterValue.DateVal)?.value
+                    Text("Date Presets", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        DateFilterPreset.entries.forEach { preset ->
+                            val isSelected = (currentDateVal as? FilterDateValue.Preset)?.preset == preset
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    applyChange(
+                                        draft.copy(
+                                            op = FilterOperator.EQUALS,
+                                            value = FilterValue.DateVal(FilterDateValue.Preset(preset)),
+                                        )
+                                    )
+                                },
+                                label = { Text(preset.label) },
+                                modifier = Modifier.testTag("filter-date-preset-${preset.rawValue}"),
+                            )
+                        }
+                    }
+
+                    Text("Relative Days", style = MaterialTheme.typography.labelLarge)
+                    val currentRelDays = (currentDateVal as? FilterDateValue.RelativeDays)?.days ?: 0
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val nextDays = currentRelDays - 1
+                                applyChange(draft.copy(value = FilterValue.DateVal(FilterDateValue.RelativeDays(nextDays))))
+                            },
+                        ) {
+                            Text("-1d")
+                        }
+                        Text(
+                            text = FilterDateValue.RelativeDays(currentRelDays).displayLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val nextDays = currentRelDays + 1
+                                applyChange(draft.copy(value = FilterValue.DateVal(FilterDateValue.RelativeDays(nextDays))))
+                            },
+                        ) {
+                            Text("+1d")
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { customDatePickerOpen = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        val absLabel = (currentDateVal as? FilterDateValue.Absolute)?.iso ?: "Pick Specific Date…"
+                        Text(absLabel)
+                    }
+                }
+
+                FilterField.Text -> {
+                    OutlinedTextField(
+                        value = textInput,
+                        onValueChange = {
+                            textInput = it
+                            applyChange(draft.copy(value = FilterValue.Str(it)))
+                        },
+                        label = { Text("Search text") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("filter-text-input"),
+                    )
+                }
+
+                is FilterField.Property -> {
+                    OutlinedTextField(
+                        value = textInput,
+                        onValueChange = {
+                            textInput = it
+                            applyChange(draft.copy(value = FilterValue.Str(it)))
+                        },
+                        label = { Text("Value for ${field.key}") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("filter-property-value-input"),
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            TextButton(onClick = onBack) {
+                Text("Back")
+            }
+            Button(
+                onClick = { onDoneRule(draft) },
+                modifier = Modifier.testTag("filter-rule-apply-button"),
+            ) {
+                Text(if (isExisting) "Done" else "Add Filter")
+            }
+        }
+    }
+
+    if (customDatePickerOpen) {
+        val currentIso = ((draft.value as? FilterValue.DateVal)?.value as? FilterDateValue.Absolute)?.iso
+        val initialDate = currentIso?.let { NoteDocument.parseISODate(it) } ?: LocalDate.now()
+        val initialUtcMs = remember(initialDate) {
+            initialDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        }
+        val state = rememberDatePickerState(initialSelectedDateMillis = initialUtcMs)
+        DatePickerDialog(
+            onDismissRequest = { customDatePickerOpen = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val ms = state.selectedDateMillis ?: initialUtcMs
+                        val picked = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
+                        val iso = NoteDocument.formatISODate(picked)
+                        applyChange(draft.copy(value = FilterValue.DateVal(FilterDateValue.Absolute(iso))))
+                        customDatePickerOpen = false
+                    },
+                ) {
+                    Text("OK")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { customDatePickerOpen = false }) {
+                    Text("Cancel")
+                }
+            },
+        ) {
+            DatePicker(state = state)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SaveSavedViewSheet(
+    initialTitle: String,
+    initialIcon: String? = null,
+    initialShareWithGroup: Boolean = false,
+    initialShowCount: Boolean = true,
+    initialShowUnread: Boolean = false,
+    canShareWithGroup: Boolean = true,
+    confirmLabel: String = "Save View",
+    onConfirm: (
+        title: String,
+        icon: String?,
+        shareWithGroup: Boolean,
+        showCount: Boolean,
+        showUnread: Boolean,
+    ) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var title by remember { mutableStateOf(initialTitle) }
+    var icon by remember { mutableStateOf(initialIcon?.takeIf { NoteDocument.isEmoji(it) }) }
+    var shareWithGroup by remember { mutableStateOf(initialShareWithGroup && canShareWithGroup) }
+    var showCount by remember { mutableStateOf(initialShowCount) }
+    var showUnread by remember { mutableStateOf(initialShowUnread) }
+    var showEmojiDialog by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .testTag("save-view-sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Save View",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showEmojiDialog = true }
+                        .testTag("save-view-icon-picker"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (icon != null) {
+                            Text(icon!!, style = MaterialTheme.typography.titleLarge)
+                        } else {
+                            Icon(Icons.Default.Mood, contentDescription = "Choose emoji icon")
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("View Name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("save-view-title-input"),
+                )
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Share with group", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = if (shareWithGroup) {
+                                    "Saved in shared .settings.json for everyone"
+                                } else {
+                                    "Saved privately on this device"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = shareWithGroup,
+                            enabled = canShareWithGroup,
+                            onCheckedChange = { shareWithGroup = it },
+                            modifier = Modifier.testTag("save-view-share-switch"),
+                        )
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Show item count badge", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = showCount,
+                            onCheckedChange = { showCount = it },
+                            modifier = Modifier.testTag("save-view-count-switch"),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Show unread indicator", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = showUnread,
+                            onCheckedChange = { showUnread = it },
+                            modifier = Modifier.testTag("save-view-unread-switch"),
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+                Button(
+                    enabled = title.trim().isNotEmpty(),
+                    onClick = {
+                        onConfirm(
+                            title.trim(),
+                            icon,
+                            shareWithGroup,
+                            showCount,
+                            showUnread,
+                        )
+                    },
+                    modifier = Modifier.testTag("save-view-confirm-button"),
+                ) {
+                    Text(confirmLabel)
+                }
+            }
+        }
+    }
+
+    if (showEmojiDialog) {
+        NoteEmojiIconPickerDialog(
+            currentIcon = icon,
+            onSelectIcon = { chosen ->
+                icon = chosen
+                showEmojiDialog = false
+            },
+            onDismiss = { showEmojiDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun PresentationIcon(
+    presentation: SavedViewPresentation,
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    val vector = when (presentation) {
+        SavedViewPresentation.NOTES -> Icons.Default.Description
+        SavedViewPresentation.TODOS -> Icons.Default.CheckCircle
+        SavedViewPresentation.CALENDAR -> Icons.Default.CalendarMonth
+        SavedViewPresentation.CONTACTS -> Icons.Default.Contacts
+    }
+    Icon(imageVector = vector, contentDescription = null, tint = tint, modifier = modifier)
+}
+
+private fun newDefaultRuleForField(field: FilterField): FilterRule = when (field) {
+    FilterField.Tags -> FilterRule(field = field, op = FilterOperator.IN_LIST, value = FilterValue.StringList(emptyList()))
+    FilterField.Assigned -> FilterRule(field = field, op = FilterOperator.IN_LIST, value = FilterValue.StringList(emptyList()))
+    FilterField.Status -> FilterRule(field = field, op = FilterOperator.EQUALS, value = FilterValue.Str("open"))
+    FilterField.Type -> FilterRule(field = field, op = FilterOperator.IN_LIST, value = FilterValue.StringList(emptyList()))
+    FilterField.Path -> FilterRule(field = field, op = FilterOperator.IN_LIST, value = FilterValue.StringList(emptyList()))
+    FilterField.Text -> FilterRule(field = field, op = FilterOperator.CONTAINS, value = FilterValue.Str(""))
+    FilterField.Due, FilterField.Date, FilterField.DateRange, FilterField.CreatedAt, FilterField.UpdatedAt ->
+        FilterRule(field = field, op = FilterOperator.EXISTS, value = FilterValue.None)
+    is FilterField.Property -> FilterRule(field = field, op = FilterOperator.EQUALS, value = FilterValue.Str(""))
+}
+
+private fun collectDirectoriesFromTree(nodes: List<WorkspaceSidebarNode>): List<String> {
+    val result = linkedSetOf<String>()
+    fun walk(list: List<WorkspaceSidebarNode>) {
+        for (node in list) {
+            val dir = node.childDirectory.trim('/')
+            if (dir.isNotEmpty()) {
+                result.add(dir)
+            }
+            node.children?.let(::walk)
+        }
+    }
+    walk(nodes)
+    return result.toList()
+}
+
+private fun filterReferencesCompletedStatus(group: FilterGroup): Boolean {
+    for (node in group.children) {
+        when (node) {
+            is FilterNode.Group -> if (filterReferencesCompletedStatus(node.group)) return true
+            is FilterNode.Rule -> {
+                if (node.rule.field == FilterField.Status &&
+                    node.rule.op != FilterOperator.NOT_EQUALS &&
+                    node.rule.op != FilterOperator.NOT_IN_LIST
+                ) {
+                    val values = node.rule.value.listValue.map { it.trim().lowercase(Locale.ROOT) }
+                    if ("done" in values || "completed" in values) return true
+                }
+            }
+        }
+    }
+    return false
+}

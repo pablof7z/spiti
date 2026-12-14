@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -86,8 +87,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.f7z.spiti.domain.workspace.HouseholdMember
+import io.f7z.spiti.state.AgentStore
 import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.state.WorkspaceUiState
+import io.f7z.spiti.ui.agent.AgentGroupSettingsSection
 import io.f7z.spiti.ui.onboarding.CreateGroupScreen
 import io.f7z.spiti.ui.onboarding.JoinGroupScreen
 import io.f7z.spiti.ui.onboarding.QrCodeImage
@@ -101,6 +104,7 @@ import java.util.Locale
 private enum class SettingsRoute {
     ROOT,
     PROFILE,
+    APPEARANCE,
     GROUPS,
     GROUP_DETAIL,
     GROUP_MEMBERS,
@@ -113,6 +117,7 @@ private enum class SettingsRoute {
 @Composable
 fun SettingsScreen(
     store: WorkspaceStore,
+    agentStore: AgentStore,
     state: WorkspaceUiState,
     onClose: () -> Unit,
 ) {
@@ -124,7 +129,7 @@ fun SettingsScreen(
                 onClose()
                 SettingsRoute.ROOT
             }
-            SettingsRoute.PROFILE, SettingsRoute.GROUPS, SettingsRoute.DEVICES -> SettingsRoute.ROOT
+            SettingsRoute.PROFILE, SettingsRoute.APPEARANCE, SettingsRoute.GROUPS, SettingsRoute.DEVICES -> SettingsRoute.ROOT
             SettingsRoute.GROUP_DETAIL, SettingsRoute.CREATE_GROUP, SettingsRoute.JOIN_GROUP -> SettingsRoute.GROUPS
             SettingsRoute.GROUP_MEMBERS, SettingsRoute.GROUP_PROPERTIES -> SettingsRoute.GROUP_DETAIL
         }
@@ -139,6 +144,7 @@ fun SettingsScreen(
             state = state,
             onClose = onClose,
             onOpenProfile = { route = SettingsRoute.PROFILE },
+            onOpenAppearance = { route = SettingsRoute.APPEARANCE },
             onOpenGroups = { route = SettingsRoute.GROUPS },
             onOpenDevices = {
                 store.refreshLinkedDevices()
@@ -148,6 +154,19 @@ fun SettingsScreen(
         SettingsRoute.PROFILE -> ProfileEditorPage(
             state = state,
             store = store,
+            onBack = navigateBack,
+        )
+        SettingsRoute.APPEARANCE -> AppearanceSettingsScreen(
+            groupKey = state.activeGroupId,
+            groupTitle = state.resolvedGroupTitle,
+            localSettings = state.localSettings,
+            sharedPathSettings = state.sharedPathSettings,
+            sidebarNodes = state.sidebarTree,
+            canEditShared = state.canMutateGroupSettings,
+            onUpdateLocalSettings = { store.updateLocalSettings(it) },
+            onUpdateSharedPathSettings = { scopePath, node ->
+                store.updateSharedPathSettings(scopePath, node)
+            },
             onBack = navigateBack,
         )
         SettingsRoute.GROUPS -> GroupsManagementPage(
@@ -161,6 +180,7 @@ fun SettingsScreen(
         SettingsRoute.GROUP_DETAIL -> GroupDetailPage(
             state = state,
             store = store,
+            agentStore = agentStore,
             onBack = navigateBack,
             onOpenMembers = { route = SettingsRoute.GROUP_MEMBERS },
             onOpenProperties = { route = SettingsRoute.GROUP_PROPERTIES },
@@ -223,6 +243,7 @@ private fun SettingsRootPage(
     state: WorkspaceUiState,
     onClose: () -> Unit,
     onOpenProfile: () -> Unit,
+    onOpenAppearance: () -> Unit,
     onOpenGroups: () -> Unit,
     onOpenDevices: () -> Unit,
 ) {
@@ -273,6 +294,42 @@ private fun SettingsRootPage(
                         )
                         Text(
                             text = "Profile name and photo",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null)
+                }
+            }
+
+            Card(
+                onClick = onOpenAppearance,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings-appearance-row"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Palette,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    val appAppearance = state.resolvedAppearance(forNotePath = null)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Appearance",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "${appAppearance.bodyFont.displayName} \u00b7 ${appAppearance.fontSize.displayName}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -650,6 +707,7 @@ private fun GroupsManagementPage(
 private fun GroupDetailPage(
     state: WorkspaceUiState,
     store: WorkspaceStore,
+    agentStore: AgentStore,
     onBack: () -> Unit,
     onOpenMembers: () -> Unit,
     onOpenProperties: () -> Unit,
@@ -754,6 +812,14 @@ private fun GroupDetailPage(
                     }
                     Icon(Icons.Default.ChevronRight, contentDescription = null)
                 }
+            }
+
+            if (state.activeGroupId != null) {
+                AgentGroupSettingsSection(
+                    agentStore = agentStore,
+                    groupId = state.activeGroupId,
+                    peer = store.activeLocalNotesOrNull(),
+                )
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))

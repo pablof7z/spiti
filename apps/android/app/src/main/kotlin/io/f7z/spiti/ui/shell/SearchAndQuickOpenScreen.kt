@@ -1,0 +1,1063 @@
+package io.f7z.spiti.ui.shell
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.FilterAlt
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.f7z.spiti.domain.views.CalendarViewLayout
+import io.f7z.spiti.domain.views.FilterField
+import io.f7z.spiti.domain.views.FilterGroup
+import io.f7z.spiti.domain.views.FilterMatchMode
+import io.f7z.spiti.domain.views.FilterNode
+import io.f7z.spiti.domain.views.FilterOperator
+import io.f7z.spiti.domain.views.FilterRule
+import io.f7z.spiti.domain.views.FilterValue
+import io.f7z.spiti.domain.views.NotesViewLayout
+import io.f7z.spiti.domain.views.QuickOpenHistoryEntry
+import io.f7z.spiti.domain.views.QuickOpenItem
+import io.f7z.spiti.domain.views.QuickOpenPathFormatting
+import io.f7z.spiti.domain.views.QuickOpenRanker
+import io.f7z.spiti.domain.views.RecentSearchEntry
+import io.f7z.spiti.domain.views.RecentSearchesStore
+import io.f7z.spiti.domain.views.SavedView
+import io.f7z.spiti.domain.views.SavedViewEvaluator
+import io.f7z.spiti.domain.views.SavedViewPresentation
+import io.f7z.spiti.domain.views.SavedViewRuleFormatter
+import io.f7z.spiti.domain.views.SavedViewScope
+import io.f7z.spiti.domain.views.SavedViewSort
+import io.f7z.spiti.domain.views.SavedViewStickyRetention
+import io.f7z.spiti.domain.views.TodoViewLayout
+import io.f7z.spiti.domain.workspace.HouseholdRoster
+import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
+import io.f7z.spiti.domain.workspace.WorkspaceIndex
+import io.f7z.spiti.domain.workspace.WorkspacePath
+import io.f7z.spiti.domain.workspace.WorkspaceScope
+import io.f7z.spiti.domain.workspace.WorkspaceSidebarNode
+import io.f7z.spiti.ui.views.ActiveFilterPillsBar
+import io.f7z.spiti.ui.views.CalendarScreen
+import io.f7z.spiti.ui.views.ContactsScreen
+import io.f7z.spiti.ui.views.NotesSavedViewContent
+import io.f7z.spiti.ui.views.SaveSavedViewSheet
+import io.f7z.spiti.ui.views.SavedViewFilterEditorSheet
+import io.f7z.spiti.ui.views.TodosScreen
+import io.f7z.spiti.ui.views.ViewDisplayOptionsMenu
+import java.util.Locale
+
+@Composable
+fun SearchAndQuickOpenScreen(
+    index: WorkspaceIndex,
+    notesMap: Map<String, String>,
+    roster: HouseholdRoster? = null,
+    unseenPaths: Set<String> = emptySet(),
+    sidebarNodes: List<WorkspaceSidebarNode> = emptyList(),
+    activeFolder: String? = null,
+    activeScope: WorkspaceScope = WorkspaceScope.home,
+    recentSearchesStore: RecentSearchesStore? = null,
+    recentSearches: List<RecentSearchEntry> = recentSearchesStore?.entries ?: emptyList(),
+    quickOpenHistory: Map<String, QuickOpenHistoryEntry> = emptyMap(),
+    initialQuery: String = "",
+    initialTags: Set<String> = emptySet(),
+    canMutateHouseholdViews: Boolean = true,
+    groupId: String? = null,
+    onOpenNote: (String) -> Unit,
+    onCreateNote: (path: String) -> Unit,
+    onTogglePin: ((path: String, pinned: Boolean) -> Unit)? = null,
+    onRecordRecentSearch: (RecentSearchEntry) -> Unit = {},
+    onDeleteRecentSearch: (String) -> Unit = {},
+    onClearRecentSearches: () -> Unit = {},
+    onSaveView: (SavedView) -> Unit = {},
+    onSaveNote: (path: String, markdown: String) -> Unit = { _, _ -> },
+    onCreateCalendarNote: (path: String, markdown: String) -> String? = { p, m -> onSaveNote(p, m); null },
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var query by remember { mutableStateOf(initialQuery) }
+    var filterGroup by remember {
+        mutableStateOf(
+            if (initialTags.isEmpty()) {
+                FilterGroup()
+            } else {
+                FilterGroup(
+                    children = listOf(
+                        FilterNode.Rule(
+                            FilterRule(
+                                field = FilterField.Tags,
+                                op = FilterOperator.IN_LIST,
+                                value = FilterValue.StringList(initialTags.sorted()),
+                            )
+                        )
+                    )
+                )
+            }
+        )
+    }
+    var sort by remember { mutableStateOf(SavedViewSort.DEFAULT_RECENT) }
+    var viewAs by remember { mutableStateOf(SavedViewPresentation.NOTES) }
+    var notesLayout by remember { mutableStateOf(NotesViewLayout.LIST) }
+    var todoLayout by remember { mutableStateOf(TodoViewLayout.NESTED) }
+    var calendarLayout by remember { mutableStateOf(CalendarViewLayout.MONTH) }
+    var dummyShowCount by remember { mutableStateOf(true) }
+    var dummyShowUnread by remember { mutableStateOf(false) }
+
+    var storeEntries by remember(recentSearchesStore, recentSearches) {
+        mutableStateOf(recentSearchesStore?.entries ?: recentSearches)
+    }
+    var showFilterSheet by remember { mutableStateOf(false) }
+    var editingRule by remember { mutableStateOf<FilterRule?>(null) }
+    var showSaveViewSheet by remember { mutableStateOf(false) }
+
+    val recordSearchIfMeaningful: () -> Unit = {
+        val summary = SavedViewRuleFormatter.englishSummary(filterGroup, query, roster).trim()
+        if (summary.isNotEmpty()) {
+            val entry = RecentSearchEntry(
+                summary = summary,
+                query = query,
+                filter = filterGroup,
+                sort = sort,
+                viewAs = viewAs,
+                notesLayout = notesLayout,
+                todoLayout = todoLayout,
+                calendarLayout = calendarLayout,
+            )
+            if (recentSearchesStore != null) {
+                storeEntries = recentSearchesStore.record(entry)
+            }
+            onRecordRecentSearch(entry)
+        }
+    }
+
+    val deleteRecent: (String) -> Unit = { id ->
+        if (recentSearchesStore != null) {
+            storeEntries = recentSearchesStore.delete(id)
+        } else {
+            storeEntries = storeEntries.filterNot { it.id == id }
+        }
+        onDeleteRecentSearch(id)
+    }
+
+    val clearRecent: () -> Unit = {
+        if (recentSearchesStore != null) {
+            storeEntries = recentSearchesStore.clear()
+        } else {
+            storeEntries = emptyList()
+        }
+        onClearRecentSearches()
+    }
+
+    val composedFilter = remember(filterGroup, activeScope) {
+        composeScopedFilterGroup(filterGroup, activeScope, includingTextQuery = null)
+    }
+
+    val hasActiveSearch = query.trim().isNotEmpty() ||
+        !filterGroup.isEmpty ||
+        viewAs != SavedViewPresentation.NOTES ||
+        notesLayout != NotesViewLayout.LIST ||
+        sort != SavedViewSort.DEFAULT_RECENT
+
+    val isPureQuickOpenMode = filterGroup.isEmpty &&
+        viewAs == SavedViewPresentation.NOTES &&
+        sort == SavedViewSort.DEFAULT_RECENT &&
+        notesLayout == NotesViewLayout.LIST
+
+    val previewView = remember(
+        composedFilter,
+        sort,
+        viewAs,
+        notesLayout,
+        todoLayout,
+        calendarLayout,
+    ) {
+        SavedView(
+            id = "__search_preview__",
+            title = "Search",
+            filter = composedFilter,
+            sort = sort,
+            viewAs = viewAs,
+            notesLayout = notesLayout,
+            todoLayout = todoLayout,
+            calendarLayout = calendarLayout,
+        )
+    }
+
+    val evalContext = remember(index, notesMap, roster, unseenPaths) {
+        SavedViewEvaluator.Context(
+            index = index,
+            textForPath = { notesMap[it].orEmpty() },
+            currentMemberId = roster?.currentMemberId,
+            unseenPaths = unseenPaths,
+        )
+    }
+
+    val evaluation = remember(hasActiveSearch, previewView, query, evalContext) {
+        if (hasActiveSearch) {
+            SavedViewEvaluator.evaluate(previewView, extraSearchText = query, context = evalContext)
+        } else {
+            SavedViewEvaluator.evaluate(previewView, extraSearchText = "", context = evalContext).copy(
+                entries = emptyList(),
+                todoGroups = emptyList(),
+                calendarItems = emptyList(),
+                matchingCount = 0,
+            )
+        }
+    }
+
+    val stickyRetention = remember { SavedViewStickyRetention() }
+    val retentionKey = remember(previewView.filter, viewAs, query) {
+        SavedViewStickyRetention.ResetKey(
+            viewId = "__search_preview__",
+            filter = previewView.filter,
+            viewAs = viewAs,
+            searchQuery = query,
+        )
+    }
+    LaunchedEffect(hasActiveSearch, evaluation, retentionKey, index) {
+        if (hasActiveSearch) {
+            stickyRetention.sync(evaluation, retentionKey, index)
+        } else {
+            stickyRetention.clear()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { stickyRetention.clear() }
+    }
+    val resolved = remember(evaluation, retentionKey, previewView, index) {
+        stickyRetention.resolved(evaluation, retentionKey, previewView, index)
+    }
+
+    val quickOpenItems = remember(query, index.entries, quickOpenHistory, activeFolder, isPureQuickOpenMode) {
+        if (isPureQuickOpenMode) {
+            QuickOpenRanker.rank(
+                rawQuery = query,
+                entries = index.entries,
+                history = quickOpenHistory,
+                activeFolder = activeFolder,
+                limit = 25,
+            )
+        } else {
+            emptyList()
+        }
+    }
+
+    val fullTextFallbackEntries = remember(query, index, activeScope, notesMap, quickOpenItems, isPureQuickOpenMode) {
+        val trimmed = query.trim()
+        if (!isPureQuickOpenMode || trimmed.isEmpty()) {
+            emptyList()
+        } else {
+            val quickPaths = quickOpenItems.mapNotNull { it.notePath?.lowercase(Locale.ROOT) }.toSet()
+            index.search(
+                query = trimmed,
+                selectedTags = emptySet(),
+                contactsOnly = false,
+                scope = activeScope,
+                textForPath = { notesMap[it].orEmpty() },
+            ).filter { it.path.lowercase(Locale.ROOT) !in quickPaths }
+        }
+    }
+
+    val activateQuickOpenItem: (QuickOpenItem) -> Unit = { item ->
+        recordSearchIfMeaningful()
+        when (val k = item.kind) {
+            is QuickOpenItem.Kind.Note -> onOpenNote(k.path)
+            is QuickOpenItem.Kind.Folder -> {
+                val dir = k.path.trimEnd('/')
+                val readmePath = "$dir/${WorkspacePath.ROOT_README}"
+                val existing = index.entries.firstOrNull {
+                    it.path.equals(readmePath, ignoreCase = true)
+                }?.path
+                if (existing != null) onOpenNote(existing) else onCreateNote(readmePath)
+            }
+            is QuickOpenItem.Kind.Create -> onCreateNote(k.path)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .imePadding()
+            .testTag("search-quick-open-screen"),
+    ) {
+        // Search Header with icon-only Filter button, Sort/Layout menu, and Save action
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("search-close-button"),
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Close search")
+                    }
+
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Jump to note, search text, or #tag…") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = if (query.isNotEmpty()) {
+                            {
+                                IconButton(
+                                    onClick = { query = "" },
+                                    modifier = Modifier.testTag("search-clear-query"),
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear search")
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                recordSearchIfMeaningful()
+                                if (isPureQuickOpenMode && quickOpenItems.isNotEmpty()) {
+                                    activateQuickOpenItem(quickOpenItems.first())
+                                }
+                            },
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("search-query-field"),
+                    )
+
+                    // Icon-only Filter sheet trigger
+                    IconButton(
+                        onClick = {
+                            editingRule = null
+                            showFilterSheet = true
+                        },
+                        modifier = Modifier.testTag("search-filter-button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FilterAlt,
+                            contentDescription = "Filters",
+                            tint = if (filterGroup.isEmpty) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        )
+                    }
+
+                    ViewDisplayOptionsMenu(
+                        sort = sort,
+                        onSortChange = { sort = it },
+                        viewAs = viewAs,
+                        onViewAsChange = { viewAs = it },
+                        notesLayout = notesLayout,
+                        onNotesLayoutChange = { notesLayout = it },
+                        todoLayout = todoLayout,
+                        onTodoLayoutChange = { todoLayout = it },
+                        calendarLayout = calendarLayout,
+                        onCalendarLayoutChange = { calendarLayout = it },
+                        showMatchingCount = dummyShowCount,
+                        onShowMatchingCountChange = { dummyShowCount = it },
+                        showUnreadIndicator = dummyShowUnread,
+                        onShowUnreadIndicatorChange = { dummyShowUnread = it },
+                        showSidebarToggles = false,
+                        modifier = Modifier.testTag("search-sort-layout-menu"),
+                    )
+
+                    if (hasActiveSearch) {
+                        Button(
+                            onClick = {
+                                recordSearchIfMeaningful()
+                                showSaveViewSheet = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("search-save-view-button"),
+                        ) {
+                            Text("Save")
+                        }
+                    }
+                }
+
+                if (!filterGroup.isEmpty) {
+                    ActiveFilterPillsBar(
+                        filter = filterGroup,
+                        roster = roster,
+                        onFilterChange = { next ->
+                            filterGroup = next
+                            recordSearchIfMeaningful()
+                        },
+                        onTapRule = { rule ->
+                            editingRule = rule
+                            showFilterSheet = true
+                        },
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        // Body
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                !hasActiveSearch -> {
+                    QuickOpenIdleAndRecentBody(
+                        recentSearches = storeEntries,
+                        quickOpenItems = quickOpenItems,
+                        onRestoreRecent = { entry ->
+                            query = entry.query
+                            filterGroup = entry.filter
+                            sort = entry.sort
+                            viewAs = entry.viewAs
+                            notesLayout = entry.notesLayout
+                            todoLayout = entry.todoLayout
+                            calendarLayout = entry.calendarLayout
+                        },
+                        onDeleteRecent = deleteRecent,
+                        onClearRecent = clearRecent,
+                        onActivateQuickItem = activateQuickOpenItem,
+                        onTogglePin = onTogglePin,
+                    )
+                }
+
+                isPureQuickOpenMode -> {
+                    QuickOpenAndTextResultsBody(
+                        quickOpenItems = quickOpenItems,
+                        fullTextMatches = fullTextFallbackEntries,
+                        onActivateQuickItem = activateQuickOpenItem,
+                        onTogglePin = onTogglePin,
+                        onOpenFullTextEntry = { entry ->
+                            recordSearchIfMeaningful()
+                            onOpenNote(entry.path)
+                        },
+                    )
+                }
+
+                else -> {
+                    when (viewAs) {
+                        SavedViewPresentation.TODOS -> {
+                            TodosScreen(
+                                index = index,
+                                notesMap = notesMap,
+                                roster = roster,
+                                scope = activeScope,
+                                todoLayout = todoLayout,
+                                allowedItemIds = resolved.allowedTodoItemIds,
+                                nonMatchingItemIds = resolved.nonMatchingTodoItemIds,
+                                nonMatchingGroupPaths = resolved.nonMatchingTodoGroupPaths,
+                                embeddedInSavedView = true,
+                                searchQueryOverride = query,
+                                onOpenPage = { path ->
+                                    recordSearchIfMeaningful()
+                                    onOpenNote(path)
+                                },
+                                onSaveNote = onSaveNote,
+                            )
+                        }
+
+                        SavedViewPresentation.CALENDAR -> {
+                            CalendarScreen(
+                                items = resolved.calendarItems,
+                                nonMatchingItemIds = resolved.nonMatchingCalendarItemIds,
+                                hasFilters = true,
+                                layout = calendarLayout,
+                                onLayoutChange = { calendarLayout = it },
+                                sidebarNodes = sidebarNodes,
+                                existingPaths = notesMap.keys,
+                                viewTitle = "Search Results",
+                                groupId = groupId,
+                                embeddedInSavedView = true,
+                                onOpenPage = { path ->
+                                    recordSearchIfMeaningful()
+                                    onOpenNote(path)
+                                },
+                                onCreateEventNote = onCreateCalendarNote,
+                            )
+                        }
+
+                        SavedViewPresentation.CONTACTS -> {
+                            ContactsScreen(
+                                index = index,
+                                notesMap = notesMap,
+                                roster = roster,
+                                activeScope = activeScope,
+                                overrideContacts = resolved.entries,
+                                nonMatchingPaths = resolved.nonMatchingEntryPaths,
+                                embeddedInSavedView = true,
+                                searchQueryOverride = query,
+                                onOpenContact = { path ->
+                                    recordSearchIfMeaningful()
+                                    onOpenNote(path)
+                                },
+                                onCreateContactNote = onSaveNote,
+                            )
+                        }
+
+                        SavedViewPresentation.NOTES -> {
+                            NotesSavedViewContent(
+                                entries = resolved.entries,
+                                nonMatchingPaths = resolved.nonMatchingEntryPaths,
+                                layout = notesLayout,
+                                onOpenPage = { path ->
+                                    recordSearchIfMeaningful()
+                                    onOpenNote(path)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showFilterSheet) {
+        SavedViewFilterEditorSheet(
+            filter = filterGroup,
+            index = index,
+            roster = roster,
+            sidebarNodes = sidebarNodes,
+            initialEditingRule = editingRule,
+            onFilterChange = { next ->
+                filterGroup = next
+                recordSearchIfMeaningful()
+            },
+            onDismiss = {
+                editingRule = null
+                showFilterSheet = false
+            },
+        )
+    }
+
+    if (showSaveViewSheet) {
+        val defaultSummary = SavedViewRuleFormatter.englishSummary(filterGroup, query, roster)
+            .ifBlank { viewAs.label }
+        SaveSavedViewSheet(
+            initialTitle = defaultSummary,
+            initialIcon = null,
+            initialShareWithGroup = false,
+            canShareWithGroup = canMutateHouseholdViews,
+            onConfirm = { title, icon, shareWithGroup, showCount, showUnread ->
+                val finalFilter = composeScopedFilterGroup(
+                    filterGroup = filterGroup,
+                    activeScope = activeScope,
+                    includingTextQuery = query,
+                )
+                val newView = SavedView(
+                    title = title,
+                    icon = icon,
+                    scope = if (shareWithGroup && canMutateHouseholdViews) {
+                        SavedViewScope.HOUSEHOLD
+                    } else {
+                        SavedViewScope.PERSONAL
+                    },
+                    filter = finalFilter,
+                    sort = sort,
+                    viewAs = viewAs,
+                    notesLayout = notesLayout,
+                    todoLayout = todoLayout,
+                    calendarLayout = calendarLayout,
+                    showMatchingCount = showCount,
+                    showUnreadIndicator = showUnread,
+                )
+                onSaveView(newView)
+                showSaveViewSheet = false
+            },
+            onDismiss = { showSaveViewSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun QuickOpenIdleAndRecentBody(
+    recentSearches: List<RecentSearchEntry>,
+    quickOpenItems: List<QuickOpenItem>,
+    onRestoreRecent: (RecentSearchEntry) -> Unit,
+    onDeleteRecent: (String) -> Unit,
+    onClearRecent: () -> Unit,
+    onActivateQuickItem: (QuickOpenItem) -> Unit,
+    onTogglePin: ((path: String, pinned: Boolean) -> Unit)?,
+) {
+    if (recentSearches.isEmpty() && quickOpenItems.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "Type a note title, path, #tag, or open Filters",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("search-idle-list"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (recentSearches.isNotEmpty()) {
+            item(key = "recent-header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Recent Searches",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = onClearRecent,
+                        modifier = Modifier.testTag("recent-searches-clear"),
+                    ) {
+                        Text("Clear")
+                    }
+                }
+            }
+            items(
+                items = recentSearches,
+                key = { "recent-${it.id}" },
+            ) { entry ->
+                Card(
+                    onClick = { onRestoreRecent(entry) },
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("recent-search-item-${entry.id}"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = entry.summary,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (entry.viewAs != SavedViewPresentation.NOTES) {
+                                Text(
+                                    text = entry.viewAs.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onDeleteRecent(entry.id) },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("recent-search-delete-${entry.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Remove recent search",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+            item(key = "recent-spacer") {
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+        }
+
+        if (quickOpenItems.isNotEmpty()) {
+            item(key = "quick-jump-header") {
+                Text(
+                    text = "Quick Open",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            items(
+                items = quickOpenItems,
+                key = { "qo-idle-${it.id}" },
+            ) { item ->
+                QuickOpenResultRow(
+                    item = item,
+                    onClick = { onActivateQuickItem(item) },
+                    onTogglePin = onTogglePin,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickOpenAndTextResultsBody(
+    quickOpenItems: List<QuickOpenItem>,
+    fullTextMatches: List<WorkspaceEntrySummary>,
+    onActivateQuickItem: (QuickOpenItem) -> Unit,
+    onTogglePin: ((path: String, pinned: Boolean) -> Unit)?,
+    onOpenFullTextEntry: (WorkspaceEntrySummary) -> Unit,
+) {
+    if (quickOpenItems.isEmpty() && fullTextMatches.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "No matching notes",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("search-no-results"),
+            )
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("search-results-list"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (quickOpenItems.isNotEmpty()) {
+            item(key = "qo-header") {
+                Text(
+                    text = "Quick Open",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            items(
+                items = quickOpenItems,
+                key = { "qo-${it.id}" },
+            ) { item ->
+                QuickOpenResultRow(
+                    item = item,
+                    onClick = { onActivateQuickItem(item) },
+                    onTogglePin = onTogglePin,
+                )
+            }
+        }
+
+        if (fullTextMatches.isNotEmpty()) {
+            item(key = "fulltext-header") {
+                Text(
+                    text = "Content & Property Matches",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            items(
+                items = fullTextMatches,
+                key = { "ft-${it.path}" },
+            ) { entry ->
+                Card(
+                    onClick = { onOpenFullTextEntry(entry) },
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("search-fulltext-row-${entry.path}"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = if (entry.icon != null) "${entry.icon} ${entry.title}" else entry.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val preview = entry.shortDescription ?: entry.preview
+                        if (!preview.isNullOrBlank()) {
+                            Text(
+                                text = preview,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = QuickOpenPathFormatting.stripMarkdownExtension(entry.path),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickOpenResultRow(
+    item: QuickOpenItem,
+    onClick: () -> Unit,
+    onTogglePin: ((path: String, pinned: Boolean) -> Unit)?,
+) {
+    val highlightColor = MaterialTheme.colorScheme.primary
+    val secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val primaryColor = MaterialTheme.colorScheme.onSurface
+
+    val testTagStr = when (val k = item.kind) {
+        is QuickOpenItem.Kind.Note -> "quick-open-note-${k.path}"
+        is QuickOpenItem.Kind.Folder -> "quick-open-folder-${k.path}"
+        is QuickOpenItem.Kind.Create -> "quick-open-create-row"
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTagStr),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            when (item.kind) {
+                is QuickOpenItem.Kind.Note -> Icon(
+                    imageVector = Icons.Default.Description,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                is QuickOpenItem.Kind.Folder -> Icon(
+                    imageVector = Icons.Default.Folder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(20.dp),
+                )
+                is QuickOpenItem.Kind.Create -> Icon(
+                    imageVector = Icons.Default.AddCircleOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                when (val k = item.kind) {
+                    is QuickOpenItem.Kind.Note -> {
+                        Text(
+                            text = k.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val displayPath = QuickOpenPathFormatting.stripMarkdownExtension(k.path)
+                        Text(
+                            text = buildHighlightedPath(
+                                path = displayPath,
+                                matchedIndices = item.matchedPathIndices,
+                                highlightColor = highlightColor,
+                                baseColor = secondaryColor,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    is QuickOpenItem.Kind.Folder -> {
+                        Text(
+                            text = buildHighlightedPath(
+                                path = k.path,
+                                matchedIndices = item.matchedPathIndices,
+                                highlightColor = highlightColor,
+                                baseColor = primaryColor,
+                            ),
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Open folder",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = secondaryColor,
+                        )
+                    }
+
+                    is QuickOpenItem.Kind.Create -> {
+                        Text(
+                            text = "Create \"${QuickOpenPathFormatting.stripMarkdownExtension(k.path)}\"",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = highlightColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            val noteKind = item.kind as? QuickOpenItem.Kind.Note
+            if (noteKind != null && onTogglePin != null) {
+                IconButton(
+                    onClick = { onTogglePin(noteKind.path, !noteKind.isPinned) },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PushPin,
+                        contentDescription = if (noteKind.isPinned) "Unpin" else "Pin",
+                        tint = if (noteKind.isPinned) highlightColor else secondaryColor.copy(alpha = 0.5f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun buildHighlightedPath(
+    path: String,
+    matchedIndices: Set<Int>,
+    highlightColor: Color,
+    baseColor: Color,
+): AnnotatedString {
+    if (matchedIndices.isEmpty()) {
+        return AnnotatedString(path, SpanStyle(color = baseColor))
+    }
+    val builder = AnnotatedString.Builder(path)
+    builder.addStyle(SpanStyle(color = baseColor), start = 0, end = path.length)
+    for (idx in matchedIndices) {
+        if (idx in path.indices) {
+            builder.addStyle(
+                SpanStyle(color = highlightColor, fontWeight = FontWeight.Bold),
+                start = idx,
+                end = idx + 1,
+            )
+        }
+    }
+    return builder.toAnnotatedString()
+}
+
+private fun composeScopedFilterGroup(
+    filterGroup: FilterGroup,
+    activeScope: WorkspaceScope,
+    includingTextQuery: String?,
+): FilterGroup {
+    val extra = mutableListOf<FilterNode>()
+    if (!activeScope.isHome) {
+        extra.add(
+            FilterNode.Rule(
+                FilterRule(
+                    id = "__active_scope__",
+                    field = FilterField.Path,
+                    op = FilterOperator.STARTS_WITH,
+                    value = FilterValue.Str(activeScope.companionDirectory),
+                )
+            )
+        )
+    }
+    val trimmed = includingTextQuery?.trim().orEmpty()
+    if (trimmed.isNotEmpty()) {
+        extra.add(
+            FilterNode.Rule(
+                FilterRule(
+                    field = FilterField.Text,
+                    op = FilterOperator.CONTAINS,
+                    value = FilterValue.Str(trimmed),
+                )
+            )
+        )
+    }
+    if (extra.isEmpty()) return filterGroup
+    return if (filterGroup.match == FilterMatchMode.ALL) {
+        filterGroup.copy(children = filterGroup.children + extra)
+    } else {
+        FilterGroup(
+            id = "__wrapped_search__",
+            match = FilterMatchMode.ALL,
+            children = listOf(FilterNode.Group(filterGroup)) + extra,
+        )
+    }
+}

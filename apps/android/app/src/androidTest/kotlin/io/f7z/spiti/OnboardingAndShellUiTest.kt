@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -72,7 +73,10 @@ class OnboardingAndShellUiTest {
 
         openSidebarIfCompact()
         composeRule.onNodeWithText("Calendar").performClick()
-        composeRule.onNodeWithText("No dated notes or events").assertIsDisplayed()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithText("No events on this day").fetchSemanticsNodes().isNotEmpty() ||
+                composeRule.onAllNodesWithText("No dated notes or events").fetchSemanticsNodes().isNotEmpty()
+        }
 
         openSidebarIfCompact()
         composeRule.onNodeWithText("Contacts").performClick()
@@ -95,7 +99,7 @@ class OnboardingAndShellUiTest {
 
         val editor = composeRule.onNodeWithTag("note-editor-field")
         editor.performTextReplacement("# Groceries\n\n- [ ] Whole milk #shop\n- [ ] Olive oil")
-        composeRule.onNodeWithTag("note-editor-done").performClick()
+        composeRule.onNodeWithTag("toolbar-done").performClick()
 
         // Reading mode renders title and checklist items
         composeRule.waitUntil(10_000) {
@@ -112,7 +116,10 @@ class OnboardingAndShellUiTest {
 
         // Verify the created note shows in the Notes sidebar tree
         openSidebarIfCompact()
-        composeRule.onNodeWithTag("sidebar-note-groceries.md").assertIsDisplayed()
+        composeRule.onNodeWithTag("sidebar-note-new-note.md").performScrollTo().assertIsDisplayed()
+        composeRule.onNode(
+            hasText("Groceries") and androidx.compose.ui.test.hasTestTag("sidebar-note-new-note.md")
+        ).assertIsDisplayed()
     }
 
     @Test
@@ -130,10 +137,9 @@ class OnboardingAndShellUiTest {
         composeRule.waitUntil(10_000) {
             composeRule.onAllNodesWithText("Pablo F.").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithContentDescription("Back").performClick()
 
         // Open Groups -> Active Group -> Members -> Generate Invite QR
-        composeRule.onNodeWithTag("settings-groups-row").performClick()
+        composeRule.onNodeWithTag("settings-groups-row").performScrollTo().performClick()
         composeRule.onNodeWithText("Studio").performClick()
         composeRule.onNodeWithTag("group-name-input").assertIsDisplayed()
         composeRule.onNodeWithTag("group-members-row").performClick()
@@ -162,7 +168,7 @@ class OnboardingAndShellUiTest {
         composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.onNodeWithContentDescription("Back").performClick()
 
-        composeRule.onNodeWithTag("settings-devices-row").performClick()
+        composeRule.onNodeWithTag("settings-devices-row").performScrollTo().performClick()
         composeRule.onNodeWithTag("devices-add-button").assertIsDisplayed()
         composeRule.onNodeWithTag("devices-link-existing-button").assertIsDisplayed()
         composeRule.waitUntil(10_000) {

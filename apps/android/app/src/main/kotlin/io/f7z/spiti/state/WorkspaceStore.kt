@@ -24,14 +24,17 @@ import io.f7z.spiti.domain.views.LocalSettingsStore
 import io.f7z.spiti.domain.views.PersonalViewsStore
 import io.f7z.spiti.domain.views.QuickOpenItem
 import io.f7z.spiti.domain.views.QuickOpenRanker
+import io.f7z.spiti.domain.views.RecentSearchEntry
 import io.f7z.spiti.domain.views.RecentSearchesStore
 import io.f7z.spiti.domain.views.SavedView
 import io.f7z.spiti.domain.views.SavedViewEvaluationResult
 import io.f7z.spiti.domain.views.SavedViewEvaluator
+import io.f7z.spiti.domain.views.SavedViewScope
 import io.f7z.spiti.domain.views.SavedViewSidebarSummary
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.workspace.HouseholdMember
 import io.f7z.spiti.domain.workspace.HouseholdRoster
+import io.f7z.spiti.domain.workspace.NoteChangeEntry
 import io.f7z.spiti.domain.workspace.PresenceInput
 import io.f7z.spiti.domain.workspace.SeenChangeStore
 import io.f7z.spiti.domain.workspace.SeenNoteFingerprint
@@ -40,6 +43,9 @@ import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarNode
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarTree
+import io.f7z.spiti.ui.editor.PromotedSubNoteResult
+import io.f7z.spiti.ui.editor.mapPeerNoteChanges
+import io.f7z.spiti.ui.views.upsertSavedViewToStores
 import io.f7z.spiti.peer.DeviceIdentity
 import io.f7z.spiti.peer.DevicePairingClient
 import io.f7z.spiti.peer.GroupRegistry
@@ -1967,6 +1973,238 @@ class WorkspaceStore(
         val loaded = runCatching { notes.readAsset(normalized) }.getOrNull() ?: return null
         cachedAssets[normalized] = loaded
         return loaded
+    }
+
+    fun activeLocalNotesOrNull(): LocalNotes? = activeNotes
+
+    fun activeGroupDirOrNull(): File? = activeGroupDir?.let { storageLayout.groupDir(it) }
+
+    fun saveLinkedNote(result: PromotedSubNoteResult) {
+        val parentPath = normalizeNotePath(result.parentPath) ?: WorkspacePath.normalize(result.parentPath) ?: return
+        val childPath = normalizeNotePath(result.childPath) ?: WorkspacePath.normalize(result.childPath) ?: return
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    withContext(Dispatchers.IO) {
+                        notes.saveLinkedNote(
+                            parent = parentPath,
+                            parentMarkdown = result.parentMarkdown,
+                            child = childPath,
+                            childMarkdown = result.childMarkdown,
+                        )
+                        notes.nudgeSync()
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't save linked note.")
+            }
+        }
+    }
+
+    suspend fun saveAsset(assetPath: String, bytes: ByteArray): Boolean {
+        val normalized = normalizeAssetPath(assetPath) ?: WorkspacePath.normalizeAsset(assetPath) ?: return false
+        return try {
+            storeMutex.withLock {
+                val notes = activeNotes ?: return@withLock false
+                withContext(Dispatchers.IO) {
+                    notes.saveAsset(normalized, bytes)
+                    notes.nudgeSync()
+                }
+                cachedAssets[normalized] = bytes
+                _uiState.update { it.copy(assetRevision = it.assetRevision + 1) }
+                true
+            }
+        } catch (_: Throwable) {
+            setError("Couldn't save attachment.")
+            false
+        }
+    }
+
+    fun updatePresenceSelection(start: Int?, end: Int?) {
+        scope.launch {
+            val notes = activeNotes ?: return@launch
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    notes.updatePresenceSelection(
+                        start = start?.takeIf { it >= 0 }?.toUInt(),
+                        end = end?.takeIf { it >= 0 }?.toUInt(),
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun loadNoteChanges(rawPath: String): List<NoteChangeEntry> {
+        val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return emptyList()
+        val notes = activeNotes ?: return emptyList()
+        val state = _uiState.value
+        return withContext(Dispatchers.IO) {
+            val raw = runCatching { notes.noteChanges(path) }.getOrDefault(emptyList())
+            mapPeerNoteChanges(
+                rawChanges = raw,
+                localDisplayName = state.resolvedDisplayName,
+                roster = state.roster,
+            )
+        }
+    }
+
+    fun restoreNoteVersion(rawPath: String, markdown: String) {
+        val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    withContext(Dispatchers.IO) {
+                        notes.restoreNote(path, markdown)
+                        notes.nudgeSync()
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't restore note version.")
+            }
+        }
+    }
+
+    fun upsertSavedView(view: SavedView) {
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    val pStore = personalViewsStore ?: return@withLock
+                    val currentShared = _uiState.value.sharedPathSettings
+                    withContext(Dispatchers.IO) {
+                        upsertSavedViewToStores(
+                            view = view,
+                            currentSharedSettings = currentShared,
+                            personalViewsStore = pStore,
+                            onWriteSharedRootSettings = { rootKey, updatedNode ->
+                                notes.setPathSettings(rootKey, updatedNode.toJsonString())
+                                notes.nudgeSync()
+                            },
+                        )
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't save view.")
+            }
+        }
+    }
+
+    fun deleteSavedView(view: SavedView) {
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    val pStore = personalViewsStore ?: return@withLock
+                    val currentShared = _uiState.value.sharedPathSettings
+                    withContext(Dispatchers.IO) {
+                        if (view.scope == SavedViewScope.HOUSEHOLD) {
+                            val remaining = LayeredSettingsResolver.resolvedHouseholdSavedViews(currentShared)
+                                .filterNot { it.id == view.id }
+                            val (rootKey, rootNode) = LayeredSettingsResolver.updatedRootNodeForSavedViews(
+                                views = remaining,
+                                shared = currentShared,
+                            )
+                            notes.setPathSettings(rootKey, rootNode.toJsonString())
+                            notes.nudgeSync()
+                        } else {
+                            pStore.delete(view.id)
+                        }
+                    }
+                    val activeDest = _uiState.value.destination
+                    if (activeDest is WorkspaceDestination.SavedViewDest && activeDest.viewId == view.id) {
+                        _uiState.update { it.copy(destination = WorkspaceDestination.Home, isEditingNote = false) }
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't delete view.")
+            }
+        }
+    }
+
+    fun updateLocalSettings(next: LocalSettingsDocument) {
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    withContext(Dispatchers.IO) {
+                        localSettingsStore.save(next)
+                    }
+                    _uiState.update { it.copy(localSettings = next) }
+                    val notes = activeNotes
+                    val gid = _uiState.value.activeGroupId
+                    if (notes != null && gid != null) {
+                        reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                    }
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't save appearance settings.")
+            }
+        }
+    }
+
+    fun updateSharedPathSettings(scopePath: String, node: SettingsNode?) {
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    withContext(Dispatchers.IO) {
+                        val json = node?.takeUnless { it.isEmpty }?.toJsonString()
+                        notes.setPathSettings(scopePath, json)
+                        notes.nudgeSync()
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't update shared folder settings.")
+            }
+        }
+    }
+
+    fun recentSearchesStoreOrNull(): RecentSearchesStore? = recentSearchesStore
+
+    fun recordRecentSearch(entry: RecentSearchEntry) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { recentSearchesStore?.record(entry) }
+            }
+        }
+    }
+
+    fun deleteRecentSearch(id: String) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { recentSearchesStore?.delete(id) }
+            }
+        }
+    }
+
+    fun clearRecentSearches() {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { recentSearchesStore?.clear() }
+            }
+        }
+    }
+
+    fun createNoteAtPath(path: String, markdown: String): String? {
+        val normalized = normalizeNotePath(path) ?: WorkspacePath.normalize(path)
+            ?: return "Invalid note path."
+        val exists = _uiState.value.notesMap.keys.any { it.equals(normalized, ignoreCase = true) }
+        if (exists) {
+            return "A note already exists at $normalized."
+        }
+        saveNote(normalized, markdown)
+        return null
     }
 
     fun clearError() {
