@@ -553,6 +553,35 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertNil(SegmentedAutocompleteTrigger.detect(in: "test@example.com", caretLocation: 16))
     }
 
+    func testAutocompleteDismissalInvalidatesRowsAndToleratesLateCellRequests() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let textView = UITextView(frame: window.bounds)
+        window.addSubview(textView)
+        let popover = SegmentedAutocompletePopover()
+        let table = try XCTUnwrap(popover.subviews.compactMap { $0 as? UITableView }.first)
+        let item = SegmentedAutocompleteItem(
+            id: "tag:planning", displayText: "#planning", subtitle: nil, emoji: nil,
+            systemImage: nil, textColor: nil, kind: .tag("planning")
+        )
+        let row = IndexPath(row: 0, section: 0)
+        let caret = CGRect(x: 20, y: 20, width: 1, height: 20)
+        popover.update(items: [item], anchoredTo: caret, in: textView)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+
+        popover.dismiss()
+        XCTAssertFalse(popover.isVisible)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
+        let staleCell = popover.tableView(table, cellForRowAt: row)
+        XCTAssertNil(staleCell.contentConfiguration)
+
+        popover.update(items: [item], anchoredTo: caret, in: textView)
+        var accepted: SegmentedAutocompleteItem?
+        popover.onSelect = { accepted = $0 }
+        XCTAssertTrue(popover.acceptCurrentSelection())
+        XCTAssertEqual(accepted, item)
+    }
+
     // MARK: - Spec 027: Interaction Modes & Read-Only Todo Editing
 
     func testEditorInteractionModeCapabilities() {
