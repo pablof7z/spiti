@@ -112,6 +112,45 @@ final class WorkspaceStoreTests: XCTestCase {
         checkIndex()
     }
 
+    func testSummaryPropertyKeysIncludeUsedBuiltInsAndDeduplicateCustomKeys() {
+        let files = [
+            "event.md": """
+            ---
+            date: 2026-12-10
+            date-range: 2026-12-10 to 2026-12-12
+            icon: "📅"
+            Status: Planned
+            ---
+            # Event
+            """,
+            "task.md": """
+            ---
+            Created by: Alex
+            Assigned to: Casey
+            due: 2026-12-12
+            locked by: Alex
+            status: Open
+            ---
+            # Task
+            """,
+        ]
+        var cache = WorkspaceIndex.PageCache()
+        let index = cache.build(
+            paths: files.keys.sorted(),
+            textForPath: { files[$0, default: ""] },
+            modifiedAtForPath: { _ in .distantPast }
+        )
+        XCTAssertEqual(index.summaryPropertyKeys, ["Assigned to", "Created by", "date", "date-range", "due", "Status"])
+        XCTAssertEqual(index.allPropertyKeys, ["Status"])
+
+        let afterRemoval = cache.build(
+            paths: ["event.md"],
+            textForPath: { files[$0, default: ""] },
+            modifiedAtForPath: { _ in .distantPast }
+        )
+        XCTAssertEqual(afterRemoval.summaryPropertyKeys, ["date", "date-range", "Status"])
+    }
+
     func testExistingFolderReadsAndWritesMarkdownInPlaceWithSyncSupport() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
