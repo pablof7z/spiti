@@ -133,6 +133,64 @@ final class AgentClientTests: XCTestCase {
     }
 
     @MainActor
+    func testAgentConnectionStatusRequiresSuccessfulCheckAndRecovers() async {
+        let group = UUID()
+        let backend = StubAgentBackend()
+        let store = AgentStore(groupID: group, backend: backend)
+        XCTAssertEqual(store.statusText, "Unchecked")
+        XCTAssertFalse(store.canStartSession)
+
+        backend.statusError = .groupNotConfigured
+        await store.refreshSessions()
+        XCTAssertEqual(store.statusText, "Unavailable")
+        XCTAssertEqual(store.unavailabilityMessage, AgentClientError.groupNotConfigured.localizedDescription)
+        XCTAssertFalse(store.canStartSession)
+
+        backend.statusError = .serverError(404, "The server at this endpoint doesn’t provide the Spiti+ Agent API.")
+        await store.refreshSessions()
+        XCTAssertEqual(store.statusText, "Unavailable")
+        XCTAssertEqual(store.unavailabilityMessage, backend.statusError?.localizedDescription)
+        XCTAssertFalse(store.canStartSession)
+
+        backend.statusError = nil
+        await store.refreshSessions()
+        XCTAssertEqual(store.statusText, "Connected")
+        XCTAssertNil(store.unavailabilityMessage)
+        XCTAssertTrue(store.canStartSession)
+    }
+
+    @MainActor
+    func testAgentPreferenceIsPerGroupAndMigratesOnlyTheOldDefault() async throws {
+        let suite = "AgentPreferencesTests-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let group = UUID()
+        let otherGroup = UUID()
+        let backend = StubAgentBackend()
+        let store = AgentStore(groupID: group, backend: backend)
+
+        XCTAssertTrue(AgentPreferences.isEnabled(for: group, defaults: defaults))
+        store.setEnabled(false, for: group, defaults: defaults)
+        XCTAssertFalse(AgentPreferences.isEnabled(for: group, defaults: defaults))
+        XCTAssertTrue(AgentPreferences.isEnabled(for: otherGroup, defaults: defaults))
+        XCTAssertEqual(store.statusText, "Off")
+        await store.refreshSessions()
+        XCTAssertFalse(store.hasCheckedConnection)
+        let session = await store.sendPrompt(text: "Synthetic prompt", in: nil)
+        XCTAssertNil(session)
+        XCTAssertTrue(backend.sessionsByGroup.isEmpty)
+
+        store.setEnabled(true, for: group, defaults: defaults)
+        await store.refreshSessions()
+        XCTAssertTrue(store.canStartSession)
+
+        AgentPreferences.setURLString("https://agent.f7z.io/", for: group, defaults: defaults)
+        XCTAssertEqual(AgentPreferences.url(for: group, defaults: defaults).absoluteString, "https://notes.f7z.io/agent")
+        AgentPreferences.setURLString("https://example.com/custom-agent", for: group, defaults: defaults)
+        XCTAssertEqual(AgentPreferences.url(for: group, defaults: defaults).absoluteString, "https://example.com/custom-agent")
+    }
+
+    @MainActor
     func testAgentStoreHandlesStreamingPausedLocalFolderAndOfflineCache() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-agent-cache-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }

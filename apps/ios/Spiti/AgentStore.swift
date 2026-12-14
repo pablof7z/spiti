@@ -2,7 +2,21 @@ import Foundation
 import NotesPeer
 import SwiftUI
 
-enum AgentEndpointPreferences {
+enum AgentPreferences {
+    private static let retiredDefaultURL = "https://agent.f7z.io"
+
+    private static func disabledKey(for groupID: UUID) -> String {
+        "spiti-agent-disabled-\(groupID.uuidString.lowercased())"
+    }
+
+    static func isEnabled(for groupID: UUID, defaults: UserDefaults = .standard) -> Bool {
+        !defaults.bool(forKey: disabledKey(for: groupID))
+    }
+
+    static func setEnabled(_ enabled: Bool, for groupID: UUID, defaults: UserDefaults = .standard) {
+        defaults.set(!enabled, forKey: disabledKey(for: groupID))
+    }
+
     private static func key(for groupID: UUID) -> String {
         "spiti-agent-endpoint-\(groupID.uuidString.lowercased())"
     }
@@ -11,7 +25,9 @@ enum AgentEndpointPreferences {
         if let raw = defaults.string(forKey: key(for: groupID))?.trimmingCharacters(in: .whitespacesAndNewlines),
            !raw.isEmpty,
            let parsed = URL(string: raw),
-           parsed.scheme == "https" || parsed.scheme == "http" {
+           parsed.scheme == "https" || parsed.scheme == "http",
+           parsed.host != nil,
+           raw.trimmingCharacters(in: CharacterSet(charactersIn: "/")) != retiredDefaultURL {
             return parsed
         }
         return HTTPAAgentClient.defaultBaseURL
@@ -30,6 +46,8 @@ enum AgentEndpointPreferences {
 @MainActor
 final class AgentStore: ObservableObject {
     @Published private(set) var groupID: UUID?
+    @Published private(set) var isEnabled = false
+    @Published private(set) var hasCheckedConnection = false
     @Published private(set) var isLocalFolderOnly: Bool = false
     @Published private(set) var isPaused: Bool = false
     @Published private(set) var isLoadingSessions: Bool = false
@@ -41,6 +59,24 @@ final class AgentStore: ObservableObject {
     @Published var sendErrorMessage: String?
 
     private var backend: AgentBackend?
+    private var endpoint: URL?
+    private var connectionID = UUID()
+    private var sessionRefreshID: UUID?
+
+    private var activeBackend: AgentBackend? { isEnabled ? backend : nil }
+
+    var canStartSession: Bool {
+        isEnabled && hasCheckedConnection && !isOffline && !isPaused && unavailabilityMessage == nil
+    }
+
+    var statusText: String {
+        if !isEnabled { return "Off" }
+        if isLoadingSessions { return "Checking…" }
+        if isOffline { return "Offline" }
+        if isPaused { return "Paused" }
+        if unavailabilityMessage != nil { return "Unavailable" }
+        return hasCheckedConnection ? "Connected" : "Unchecked"
+    }
     private var cacheURL: URL?
     private var lastEventSeqBySession: [UUID: Int] = [:]
     private var streamTasks: [UUID: Task<Void, Never>] = [:]
@@ -64,6 +100,7 @@ final class AgentStore: ObservableObject {
     ) {
         self.groupID = groupID
         self.isLocalFolderOnly = isLocalFolderOnly
+        self.isEnabled = !isLocalFolderOnly && groupID != nil
         self.backend = backend
         self.cacheURL = cacheURL
         if isLocalFolderOnly {
@@ -81,19 +118,17 @@ final class AgentStore: ObservableObject {
     ) {
         let changedGroup = self.groupID != groupID || self.isLocalFolderOnly != isLocalFolderOnly
         if changedGroup {
-            cancelAllStreams()
+            resetConnection()
             sessions = []
             transcripts = [:]
             streamingSessionIDs = []
             lastEventSeqBySession = [:]
             activeClientMessageIDBySession = [:]
-            sendErrorMessage = nil
-            isPaused = false
-            isOffline = false
         }
 
         self.groupID = groupID
         self.isLocalFolderOnly = isLocalFolderOnly
+        self.isEnabled = !isLocalFolderOnly && groupID.map { AgentPreferences.isEnabled(for: $0, defaults: defaults) } == true
         self.cacheURL = cacheDirectory?.appendingPathComponent("agent-cache.json")
 
         if isLocalFolderOnly {
@@ -108,58 +143,98 @@ final class AgentStore: ObservableObject {
             return
         }
 
-        let endpoint = AgentEndpointPreferences.url(for: groupID, defaults: defaults)
-        self.backend = HTTPAAgentClient(baseURL: endpoint, signer: PeerAgentAuthSigner(peer: peer))
-        self.unavailabilityMessage = nil
+        let endpoint = AgentPreferences.url(for: groupID, defaults: defaults)
+        if changedGroup || self.endpoint != endpoint || backend == nil {
+            self.endpoint = endpoint
+            self.backend = HTTPAAgentClient(baseURL: endpoint, signer: PeerAgentAuthSigner(peer: peer))
+        }
         if changedGroup || sessions.isEmpty {
             loadCache()
         }
     }
 
     func configureWithCustomBackend(groupID: UUID, backend: AgentBackend) {
-        cancelAllStreams()
+        resetConnection()
         self.groupID = groupID
         self.isLocalFolderOnly = false
+        self.isEnabled = AgentPreferences.isEnabled(for: groupID)
         self.backend = backend
         self.cacheURL = nil
-        self.unavailabilityMessage = nil
-        self.isPaused = false
-        self.isOffline = false
     }
 
-    func reloadEndpoint(peer: LocalNotes?, defaults: UserDefaults = .standard) {
-        guard !isLocalFolderOnly, let groupID, let peer else { return }
-        let endpoint = AgentEndpointPreferences.url(for: groupID, defaults: defaults)
-        self.backend = HTTPAAgentClient(baseURL: endpoint, signer: PeerAgentAuthSigner(peer: peer))
-        Task { await refreshSessions() }
+    func setEnabled(_ enabled: Bool, for groupID: UUID, defaults: UserDefaults = .standard) {
+        guard self.groupID == groupID, isEnabled != enabled else { return }
+        AgentPreferences.setEnabled(enabled, for: groupID, defaults: defaults)
+        isEnabled = enabled
+        resetConnection()
+    }
+
+    func reloadEndpoint(for groupID: UUID, peer: LocalNotes, defaults: UserDefaults = .standard) {
+        guard self.groupID == groupID else { return }
+        let endpoint = AgentPreferences.url(for: groupID, defaults: defaults)
+        guard self.endpoint != endpoint else { return }
+        self.endpoint = endpoint
+        backend = HTTPAAgentClient(baseURL: endpoint, signer: PeerAgentAuthSigner(peer: peer))
+        resetConnection()
+    }
+
+    private func resetConnection() {
+        connectionID = UUID()
+        sessionRefreshID = nil
+        isLoadingSessions = false
+        hasCheckedConnection = false
+        unavailabilityMessage = nil
+        sendErrorMessage = nil
+        isOffline = false
+        isPaused = false
+        cancelAllStreams()
     }
 
     func refreshSessions() async {
-        guard let groupID, let backend, !isLocalFolderOnly else { return }
+        guard let groupID, let backend = activeBackend else { return }
+        let refreshID = UUID()
+        sessionRefreshID = refreshID
         isLoadingSessions = true
-        defer { isLoadingSessions = false }
+        defer {
+            if sessionRefreshID == refreshID {
+                sessionRefreshID = nil
+                isLoadingSessions = false
+            }
+        }
 
         do {
             let status = try await backend.fetchStatus(groupID: groupID)
+            guard sessionRefreshID == refreshID, !Task.isCancelled else { return }
+            if status.available {
+                let list = try await backend.listSessions(groupID: groupID)
+                guard sessionRefreshID == refreshID, !Task.isCancelled else { return }
+                sessions = list.sorted { $0.updatedAt > $1.updatedAt }
+                saveCache()
+            }
             isPaused = status.paused
             isOffline = false
-            unavailabilityMessage = status.available ? nil : "No household agent is connected for this group."
-            let list = try await backend.listSessions(groupID: groupID)
-            sessions = list.sorted { $0.updatedAt > $1.updatedAt }
-            saveCache()
-        } catch let err as AgentClientError {
-            handleClientError(err)
-        } catch is URLError {
-            isOffline = true
+            unavailabilityMessage = status.available ? nil : AgentClientError.groupNotConfigured.localizedDescription
+            hasCheckedConnection = true
         } catch {
-            sendErrorMessage = error.localizedDescription
+            guard sessionRefreshID == refreshID, !Task.isCancelled, !(error is CancellationError) else { return }
+            isPaused = false
+            isOffline = false
+            hasCheckedConnection = false
+            if let clientError = error as? AgentClientError {
+                handleClientError(clientError)
+                unavailabilityMessage = clientError.localizedDescription
+            } else {
+                unavailabilityMessage = "The household agent returned an invalid response."
+            }
         }
     }
 
     func openSession(_ sessionID: UUID) async {
-        guard let groupID, let backend, !isLocalFolderOnly else { return }
+        guard let groupID, let backend = activeBackend else { return }
+        let connectionID = self.connectionID
         do {
             let detail = try await backend.fetchSessionDetail(groupID: groupID, sessionID: sessionID)
+            guard self.connectionID == connectionID else { return }
             upsertSession(detail.session)
             let isActivelyStreaming = streamingSessionIDs.contains(sessionID)
             let existingCount = transcripts[sessionID]?.count ?? 0
@@ -175,10 +250,13 @@ final class AgentStore: ObservableObject {
                 startStream(for: sessionID)
             }
         } catch let err as AgentClientError {
+            guard self.connectionID == connectionID else { return }
             handleClientError(err)
         } catch is URLError {
+            guard self.connectionID == connectionID else { return }
             isOffline = true
         } catch {
+            guard self.connectionID == connectionID else { return }
             sendErrorMessage = error.localizedDescription
         }
     }
@@ -188,13 +266,15 @@ final class AgentStore: ObservableObject {
     @discardableResult
     func sendPrompt(text rawText: String, in sessionID: UUID?) async -> UUID? {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let groupID, let backend, !isLocalFolderOnly else { return sessionID }
+        guard !text.isEmpty, let groupID, let backend = activeBackend else { return sessionID }
         sendErrorMessage = nil
+        let connectionID = self.connectionID
 
         var targetID = sessionID
         do {
             if targetID == nil {
                 let created = try await backend.createSession(groupID: groupID, title: String(text.prefix(80)))
+                guard self.connectionID == connectionID else { return sessionID }
                 upsertSession(created)
                 targetID = created.id
             }
@@ -208,6 +288,7 @@ final class AgentStore: ObservableObject {
                 clientMessageID: clientMsgID,
                 text: text
             )
+            guard self.connectionID == connectionID else { return sessionID }
             activeClientMessageIDBySession[activeID] = nil
             isOffline = false
             isPaused = false
@@ -235,59 +316,72 @@ final class AgentStore: ObservableObject {
             saveCache()
             return activeID
         } catch let err as AgentClientError {
+            guard self.connectionID == connectionID else { return sessionID }
             handleClientError(err)
             sendErrorMessage = err.localizedDescription
             return targetID
         } catch is URLError {
+            guard self.connectionID == connectionID else { return sessionID }
             isOffline = true
             sendErrorMessage = "Couldn’t reach the household agent. Your message is kept below."
             return targetID
         } catch {
+            guard self.connectionID == connectionID else { return sessionID }
             sendErrorMessage = error.localizedDescription
             return targetID
         }
     }
 
     func stop(sessionID: UUID) async {
-        guard let groupID, let backend else { return }
+        guard let groupID, let backend = activeBackend else { return }
+        let connectionID = self.connectionID
         do {
             try await backend.stopTurn(groupID: groupID, sessionID: sessionID)
         } catch {
+            guard self.connectionID == connectionID else { return }
             sendErrorMessage = "Couldn’t stop the agent right now."
         }
     }
 
     func rename(sessionID: UUID, title: String) async {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let groupID, let backend else { return }
+        guard !trimmed.isEmpty, let groupID, let backend = activeBackend else { return }
+        let connectionID = self.connectionID
         do {
             let updated = try await backend.renameSession(groupID: groupID, sessionID: sessionID, title: trimmed)
+            guard self.connectionID == connectionID else { return }
             upsertSession(updated)
             saveCache()
         } catch let err as AgentClientError {
+            guard self.connectionID == connectionID else { return }
             sendErrorMessage = err.localizedDescription
         } catch {
+            guard self.connectionID == connectionID else { return }
             sendErrorMessage = "Couldn’t rename session."
         }
     }
 
     func delete(sessionID: UUID) async {
-        guard let groupID, let backend else { return }
+        guard let groupID, let backend = activeBackend else { return }
+        let connectionID = self.connectionID
         stopStream(for: sessionID)
         do {
             try await backend.deleteSession(groupID: groupID, sessionID: sessionID)
+            guard self.connectionID == connectionID else { return }
             sessions.removeAll { $0.id == sessionID }
             transcripts.removeValue(forKey: sessionID)
             saveCache()
         } catch let err as AgentClientError {
+            guard self.connectionID == connectionID else { return }
             sendErrorMessage = err.localizedDescription
         } catch {
+            guard self.connectionID == connectionID else { return }
             sendErrorMessage = "Couldn’t delete session."
         }
     }
 
     func startStream(for sessionID: UUID) {
-        guard let groupID, let backend else { return }
+        guard let groupID, let backend = activeBackend else { return }
         stopStream(for: sessionID)
         let streamToken = UUID()
         streamTokenBySession[sessionID] = streamToken
@@ -335,6 +429,7 @@ final class AgentStore: ObservableObject {
                 }
                 do {
                     let detail = try await backend.fetchSessionDetail(groupID: groupID, sessionID: sessionID)
+                    guard !Task.isCancelled else { return }
                     self.upsertSession(detail.session)
                     if !detail.transcript.isEmpty {
                         self.transcripts[sessionID] = detail.transcript
@@ -364,6 +459,7 @@ final class AgentStore: ObservableObject {
             task.cancel()
         }
         streamTasks.removeAll()
+        streamTokenBySession.removeAll()
         streamingSessionIDs.removeAll()
     }
 
