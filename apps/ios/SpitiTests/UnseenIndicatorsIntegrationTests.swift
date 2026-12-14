@@ -103,6 +103,16 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             icon: nil,
             children: nil
         )
+        let siblingChild = WorkspaceSidebarNode(
+            id: "path1/other.md",
+            title: "Other",
+            notePath: "path1/other.md",
+            childDirectory: "path1/other",
+            isDirectory: false,
+            iconKind: .document,
+            icon: nil,
+            children: nil
+        )
         let folder = WorkspaceSidebarNode(
             id: "dir:path1",
             title: "Path 1",
@@ -111,7 +121,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             isDirectory: true,
             iconKind: .folder,
             icon: nil,
-            children: [child]
+            children: [child, siblingChild]
         )
 
         let contactsView = SavedView.defaultHouseholdViews.first { $0.id == SavedView.defaultContactsID }!
@@ -126,7 +136,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             savedViews: savedViews,
             pinnedItems: [],
             rootIcon: nil,
-            unseenPaths: ["path1/path2/path3.md", "README.md"],
+            unseenPaths: ["path1/path2/path3.md", "path1/other.md", "README.md"],
             hasUnseenContacts: true,
             selection: nil,
             expandedNodeIDs: []
@@ -136,6 +146,12 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         let collectionView = controller.view.subviews.compactMap { $0 as? UICollectionView }.first!
         collectionView.layoutIfNeeded()
         let cells = collectionView.visibleCells.compactMap { $0 as? WorkspaceSidebarTreeCell }
+
+        let metrics = WorkspaceSidebarOutlineController.treeGuideMetrics(
+            isAccessibility: controller.traitCollection.preferredContentSizeCategory.isAccessibilityCategory,
+            fallbackBaseLeading: UIListContentConfiguration.sidebarCell().directionalLayoutMargins.leading,
+            showsUnreadColumn: true
+        )
 
         let homeCell = cells.first { $0.accessibilityIdentifier == "sidebar-home" }
         XCTAssertEqual(homeCell?.accessories.count, 0)
@@ -158,14 +174,15 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         XCTAssertEqual(folderDot.minX, homeDot.minX)
         XCTAssertEqual(folderDot.size, homeDot.size)
 
-        // Expanding the folder moves the unread indication to the visible child.
+        // Expanding the folder moves the unread indication to the visible children,
+        // aligned within their nested level (to the right of the parent guide line and left of the child icon).
         controller.update(
             mode: .fullSidebar,
             tree: [folder],
             savedViews: savedViews,
             pinnedItems: [],
             rootIcon: nil,
-            unseenPaths: ["path1/path2/path3.md", "README.md"],
+            unseenPaths: ["path1/path2/path3.md", "path1/other.md", "README.md"],
             hasUnseenContacts: true,
             selection: nil,
             expandedNodeIDs: ["dir:path1"]
@@ -181,8 +198,15 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         XCTAssertEqual(leafCell?.accessories.count, 0)
         XCTAssertTrue(leafCell?.accessibilityValue?.contains("Unread changes") == true)
         let leafDot = try XCTUnwrap(leafCell?.unreadDotFrameForTesting)
-        XCTAssertEqual(leafDot.minX, homeDot.minX)
+        XCTAssertEqual(leafDot.minX, homeDot.minX + metrics.indentStep, accuracy: 0.5)
+        XCTAssertGreaterThan(leafDot.minX, metrics.firstGuideX + 1.0)
+        XCTAssertLessThan(leafDot.maxX, metrics.baseLeading + metrics.indentStep)
         XCTAssertEqual(leafDot.size, homeDot.size)
+
+        let siblingCell = expandedCells.first { $0.accessibilityIdentifier == "sidebar-note-path1/other.md" }
+        let siblingDot = try XCTUnwrap(siblingCell?.unreadDotFrameForTesting)
+        XCTAssertEqual(siblingDot.minX, leafDot.minX, accuracy: 0.5)
+        XCTAssertEqual(siblingDot.size, leafDot.size)
     }
 
     func testTwoPeerSyncUnseenLifecycleRefreshFolderRaceAndOccludedStack() async throws {

@@ -229,6 +229,14 @@ struct SidebarTreeGuideMetrics: Equatable {
     var firstGuideX: CGFloat {
         baseLeading + firstGuideOffsetFromLeading
     }
+
+    func unreadDotLeading(
+        forDepth depth: Int,
+        dotDiameter: CGFloat,
+        gapToIcon: CGFloat = 3.5
+    ) -> CGFloat {
+        max(2, baseLeading + CGFloat(max(depth, 0)) * indentStep - gapToIcon - dotDiameter)
+    }
 }
 
 enum SidebarTreeGuideGeometry {
@@ -454,31 +462,39 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
     var disclosureButtonForTesting: UIButton? { hasDisclosureAccessory ? disclosureButton : nil }
     var unreadDotFrameForTesting: CGRect? { unreadDot.isHidden ? nil : unreadDot.frame }
 
+    static let unreadDotDiameter: CGFloat = 6
+
     private let unreadDot = UIView()
+    private var unreadDotLeadingConstraint: NSLayoutConstraint?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         disclosureButton.contentHorizontalAlignment = .trailing
         disclosureButton.addTarget(self, action: #selector(handleDisclosureTap), for: .touchUpInside)
 
-        let dotDiameter: CGFloat = 8
+        let dotDiameter = Self.unreadDotDiameter
         unreadDot.backgroundColor = .systemBlue
         unreadDot.layer.cornerRadius = dotDiameter / 2
         unreadDot.isHidden = true
         unreadDot.isAccessibilityElement = false
         unreadDot.isUserInteractionEnabled = false
         unreadDot.translatesAutoresizingMaskIntoConstraints = false
-        // UIKit replaces the configured content view. Keep the dot in the cell's gutter.
+        // UIKit replaces the configured content view. Keep the dot in the cell's leading gutter for its nested level.
         addSubview(unreadDot)
+        let leadingConstraint = unreadDot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6.5)
+        unreadDotLeadingConstraint = leadingConstraint
         NSLayoutConstraint.activate([
-            unreadDot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            leadingConstraint,
             unreadDot.centerYAnchor.constraint(equalTo: centerYAnchor),
             unreadDot.widthAnchor.constraint(equalToConstant: dotDiameter),
             unreadDot.heightAnchor.constraint(equalTo: unreadDot.widthAnchor),
         ])
     }
 
-    func setUnread(_ isUnread: Bool) {
+    func setUnread(_ isUnread: Bool, leadingOffset: CGFloat? = nil) {
+        if let leadingOffset, unreadDotLeadingConstraint?.constant != leadingOffset {
+            unreadDotLeadingConstraint?.constant = leadingOffset
+        }
         unreadDot.isHidden = !isUnread
         if isUnread {
             bringSubviewToFront(unreadDot)
@@ -1292,7 +1308,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             return SidebarTreeGuideMetrics(
                 baseLeading: showsUnreadColumn ? 16 : 6,
                 firstGuideOffsetFromLeading: 8.5,
-                indentStep: 18,
+                indentStep: showsUnreadColumn ? 22 : 18,
                 capInset: 2,
                 selectedCornerRadius: 6
             )
@@ -1300,7 +1316,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             return SidebarTreeGuideMetrics(
                 baseLeading: showsUnreadColumn ? max(16, fallbackBaseLeading) : fallbackBaseLeading,
                 firstGuideOffsetFromLeading: 11.5,
-                indentStep: 22,
+                indentStep: showsUnreadColumn ? 26 : 22,
                 capInset: 3,
                 selectedCornerRadius: 6
             )
@@ -1310,7 +1326,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             return SidebarTreeGuideMetrics(
                 baseLeading: showsUnreadColumn ? 18 : 16,
                 firstGuideOffsetFromLeading: 10.5,
-                indentStep: 20,
+                indentStep: showsUnreadColumn ? 24 : 20,
                 capInset: 4,
                 selectedCornerRadius: 10
             )
@@ -1318,7 +1334,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             return SidebarTreeGuideMetrics(
                 baseLeading: showsUnreadColumn ? 18 : 16,
                 firstGuideOffsetFromLeading: 10.5,
-                indentStep: 22,
+                indentStep: showsUnreadColumn ? 26 : 22,
                 capInset: 4,
                 selectedCornerRadius: 10
             )
@@ -1643,7 +1659,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let initialDefaultLeading = UIListContentConfiguration.sidebarCell().directionalLayoutMargins.leading
         cell.indentationWidth = Self.treeGuideMetrics(
             isAccessibility: isAccessibilityInitial,
-            fallbackBaseLeading: initialDefaultLeading
+            fallbackBaseLeading: initialDefaultLeading,
+            showsUnreadColumn: mode != .pathMultiPicker
         ).indentStep
 
         cell.configurationUpdateHandler = { [weak self] cell, state in
@@ -1771,10 +1788,20 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 bg.strokeWidth = 0
             }
             listCell.backgroundConfiguration = bg
-            listCell.setTreeGuideDepth(depth)
+            let currentDepth: Int = {
+                if case .note(let id) = itemID {
+                    return self.depthByNodeID[id] ?? depth
+                }
+                return 0
+            }()
+            listCell.setTreeGuideDepth(currentDepth)
 
             let rowUnseenKind = self.mode == .pathMultiPicker ? .none : self.unseenKind(for: itemID)
-            listCell.setUnread(rowUnseenKind != .none)
+            let unreadDotLeading = metrics.unreadDotLeading(
+                forDepth: currentDepth,
+                dotDiameter: WorkspaceSidebarTreeCell.unreadDotDiameter
+            )
+            listCell.setUnread(rowUnseenKind != .none, leadingOffset: unreadDotLeading)
             let unseenAccessibilitySuffix: String? = switch rowUnseenKind {
             case .none: nil
             case .direct: "Unread changes"
