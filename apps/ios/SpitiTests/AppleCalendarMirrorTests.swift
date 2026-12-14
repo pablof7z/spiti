@@ -8,6 +8,10 @@ private final class MockEventKitCalendarClient: EventKitCalendarClient {
     var calendars: [String: ManagedCalendarRecord] = [:]
     var eventsByCalendar: [String: [ManagedCalendarEventRecord]] = [:]
     var nextID = 1
+    var normalizeAllDayEndLikeEventKit = false
+    var createCalendarError: Error?
+    var saveEventError: Error?
+    var fetchCallCount = 0
 
     func authorizationState() -> AppleCalendarAuthState {
         authState
@@ -23,14 +27,21 @@ private final class MockEventKitCalendarClient: EventKitCalendarClient {
         }
     }
 
-    func findCalendar(identifier: String?, fallbackTitle: String) -> ManagedCalendarRecord? {
-        if let identifier, let cal = calendars[identifier] {
+    func findCalendar(
+        identifier: String?,
+        fallbackTitle: String,
+        excludingIdentifiers: Set<String>
+    ) -> ManagedCalendarRecord? {
+        if let identifier, !excludingIdentifiers.contains(identifier), let cal = calendars[identifier] {
             return cal
         }
-        return calendars.values.first(where: { $0.title == fallbackTitle })
+        return calendars.values.first(where: {
+            !excludingIdentifiers.contains($0.identifier) && $0.title == fallbackTitle
+        })
     }
 
     func createCalendar(title: String) throws -> ManagedCalendarRecord {
+        if let createCalendarError { throw createCalendarError }
         let id = "cal-\(nextID)"
         nextID += 1
         let record = ManagedCalendarRecord(identifier: id, title: title)
@@ -51,25 +62,34 @@ private final class MockEventKitCalendarClient: EventKitCalendarClient {
     }
 
     func fetchEvents(inCalendar identifier: String, from start: Date, to end: Date) -> [ManagedCalendarEventRecord] {
-        eventsByCalendar[identifier] ?? []
+        fetchCallCount += 1
+        return (eventsByCalendar[identifier] ?? []).filter { event in
+            event.startDate < end && event.endDate >= start
+        }
     }
 
     func saveEvent(_ event: ManagedCalendarEventRecord, inCalendar identifier: String) throws {
+        if let saveEventError { throw saveEventError }
+        var normalized = event
+        if normalizeAllDayEndLikeEventKit && event.isAllDay {
+            let endDayStart = Calendar.current.startOfDay(for: event.endDate)
+            normalized.endDate = endDayStart.addingTimeInterval(86_399)
+        }
         var list = eventsByCalendar[identifier] ?? []
-        if let existingID = event.eventIdentifier,
+        if let existingID = normalized.eventIdentifier,
            let idx = list.firstIndex(where: { $0.eventIdentifier == existingID }) {
-            list[idx] = event
+            list[idx] = normalized
         } else {
             let assignedID = "evt-\(nextID)"
             nextID += 1
             let saved = ManagedCalendarEventRecord(
                 eventIdentifier: assignedID,
-                title: event.title,
-                startDate: event.startDate,
-                endDate: event.endDate,
-                isAllDay: event.isAllDay,
-                url: event.url,
-                notes: event.notes
+                title: normalized.title,
+                startDate: normalized.startDate,
+                endDate: normalized.endDate,
+                isAllDay: normalized.isAllDay,
+                url: normalized.url,
+                notes: normalized.notes
             )
             list.append(saved)
         }
@@ -184,7 +204,6 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let item1 = makeItem(id: "date:trips/crete.md", path: "trips/crete.md", title: "Ferry to Chania", kind: .date, start: baseDate)
         let item2 = makeItem(id: "due:bills/rent.md", path: "bills/rent.md", title: "Pay Rent", kind: .due, start: baseDate.addingTimeInterval(86_400))
 
-        // 1. Enable inserts both items into a newly created managed calendar
         let firstStats = try await coordinator.enable(
             view: view,
             items: [item1, item2],
@@ -202,7 +221,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertTrue(savedEvents.contains(where: { $0.title == "Due: Pay Rent" }))
         XCTAssertTrue(savedEvents.allSatisfy { SpitiNoteDeepLink.isSpitiNoteURL($0.url) })
 
-        // Add an unrelated non-Spiti event to verify reconciliation never touches it
+        // Unrelated non-Spiti event must never be touched
         try client.saveEvent(
             ManagedCalendarEventRecord(
                 eventIdentifier: nil,
@@ -216,7 +235,6 @@ final class AppleCalendarMirrorTests: XCTestCase {
             inCalendar: calID
         )
 
-        // 2. Re-running with identical items is completely idempotent
         let secondStats = try coordinator.reconcile(
             view: view,
             items: [item1, item2],
@@ -226,7 +244,6 @@ final class AppleCalendarMirrorTests: XCTestCase {
         )
         XCTAssertEqual(secondStats, AppleCalendarReconcileStats(inserted: 0, updated: 0, deleted: 0, unchanged: 2))
 
-        // 3. Updating item1 title and removing item2 updates in place, deletes item2, keeps non-Spiti event
         let item1Updated = makeItem(id: "date:trips/crete.md", path: "trips/crete.md", title: "Overnight Ferry to Chania", kind: .date, start: baseDate)
         let thirdStats = try coordinator.reconcile(
             view: view,
@@ -240,6 +257,137 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertEqual(remaining.count, 2)
         XCTAssertTrue(remaining.contains(where: { $0.title == "Overnight Ferry to Chania" }))
         XCTAssertTrue(remaining.contains(where: { $0.title == "Personal Dentist" }))
+    }
+
+    @MainActor
+    func testAllDayEventsCompareEqualAfterEventKitEndOfDayNormalization() async throws {
+        let dir = try makeTempDir()
+        let client = MockEventKitCalendarClient()
+        client.normalizeAllDayEndLikeEventKit = true
+        let coordinator = AppleCalendarMirrorCoordinator(rootDirectory: dir, client: client)
+
+        let view = makeCalendarView(title: "Calendar")
+        let dayStart = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000))
+        let multiEnd = Calendar.current.date(byAdding: .day, value: 2, to: dayStart)!
+        let single = makeItem(id: "date:a.md", path: "a.md", title: "Single Day", kind: .date, start: dayStart, end: dayStart, isAllDay: true)
+        let multi = makeItem(id: "range:b.md", path: "b.md", title: "Multi Day", kind: .dateRange, start: dayStart, end: multiEnd, isAllDay: true)
+
+        _ = try await coordinator.enable(view: view, items: [single, multi], groupID: nil, groupName: nil, now: dayStart)
+        let second = try coordinator.reconcile(view: view, items: [single, multi], groupID: nil, groupName: nil, now: dayStart)
+        XCTAssertEqual(second, AppleCalendarReconcileStats(inserted: 0, updated: 0, deleted: 0, unchanged: 2))
+    }
+
+    @MainActor
+    func testFarFutureOrPastItemsDoNotDuplicateAcrossReconciles() async throws {
+        let dir = try makeTempDir()
+        let client = MockEventKitCalendarClient()
+        let coordinator = AppleCalendarMirrorCoordinator(rootDirectory: dir, client: client)
+
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let farFuture = Calendar.current.date(byAdding: .year, value: 8, to: now)!
+        let farPast = Calendar.current.date(byAdding: .year, value: -5, to: now)!
+        let view = makeCalendarView(title: "Long Range")
+        let items = [
+            makeItem(id: "date:past.md", path: "past.md", title: "Past Milestone", start: farPast),
+            makeItem(id: "date:future.md", path: "future.md", title: "Passport Renewal", start: farFuture),
+        ]
+
+        let s1 = try await coordinator.enable(view: view, items: items, groupID: nil, groupName: nil, now: now)
+        XCTAssertEqual(s1, AppleCalendarReconcileStats(inserted: 2, updated: 0, deleted: 0, unchanged: 0))
+
+        let s2 = try coordinator.reconcile(view: view, items: items, groupID: nil, groupName: nil, now: now)
+        XCTAssertEqual(s2, AppleCalendarReconcileStats(inserted: 0, updated: 0, deleted: 0, unchanged: 2))
+        let calID = try XCTUnwrap(coordinator.config(for: view.id)?.calendarIdentifier)
+        XCTAssertEqual(client.eventsByCalendar[calID]?.count, 2)
+    }
+
+    @MainActor
+    func testTwoViewsWithSameTitleUseDistinctCalendarsWithoutWipingEvents() async throws {
+        let dir = try makeTempDir()
+        let client = MockEventKitCalendarClient()
+        let coordinator = AppleCalendarMirrorCoordinator(rootDirectory: dir, client: client)
+
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let viewA = makeCalendarView(id: "view-a", title: "Trips")
+        let viewB = makeCalendarView(id: "view-b", title: "Trips")
+        let itemA = makeItem(id: "date:a.md", path: "a.md", title: "Crete", start: now)
+        let itemB = makeItem(id: "date:b.md", path: "b.md", title: "Alps", start: now)
+
+        _ = try await coordinator.enable(view: viewA, items: [itemA], groupID: nil, groupName: "Home", now: now)
+        let statsB = try await coordinator.enable(view: viewB, items: [itemB], groupID: nil, groupName: "Home", now: now)
+
+        let calA = try XCTUnwrap(coordinator.config(for: viewA.id)?.calendarIdentifier)
+        let calB = try XCTUnwrap(coordinator.config(for: viewB.id)?.calendarIdentifier)
+        XCTAssertNotEqual(calA, calB)
+        XCTAssertEqual(client.calendars.count, 2)
+        XCTAssertEqual(statsB.deleted, 0)
+        XCTAssertEqual(client.eventsByCalendar[calA]?.map(\.title), ["Crete"])
+        XCTAssertEqual(client.eventsByCalendar[calB]?.map(\.title), ["Alps"])
+    }
+
+    @MainActor
+    func testFailedEnableRollsBackEnabledStateAndRecordsError() async throws {
+        let dir = try makeTempDir()
+        let client = MockEventKitCalendarClient()
+        client.createCalendarError = AppleCalendarMirrorError.noWritableCalendarSource
+        let coordinator = AppleCalendarMirrorCoordinator(rootDirectory: dir, client: client)
+        let view = makeCalendarView(title: "Calendar")
+
+        do {
+            _ = try await coordinator.enable(view: view, items: [], groupID: nil, groupName: nil)
+            XCTFail("Expected noWritableCalendarSource error")
+        } catch let error as AppleCalendarMirrorError {
+            XCTAssertEqual(error, .noWritableCalendarSource)
+        }
+        XCTAssertFalse(coordinator.isEnabled(for: view.id))
+        XCTAssertNil(coordinator.statusSubtitle(for: view.id))
+        XCTAssertNotNil(coordinator.config(for: view.id)?.lastError)
+    }
+
+    @MainActor
+    func testReconcileAllEnabledRecordsErrorInsteadOfClaimingSynced() async throws {
+        let dir = try makeTempDir()
+        let client = MockEventKitCalendarClient()
+        let coordinator = AppleCalendarMirrorCoordinator(rootDirectory: dir, client: client)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let view = makeCalendarView(title: "Calendar")
+
+        _ = try await coordinator.enable(view: view, items: [], groupID: nil, groupName: nil, now: now)
+        XCTAssertEqual(coordinator.statusSubtitle(for: view.id), "Synced to Spiti+ · Calendar")
+
+        client.saveEventError = AppleCalendarMirrorError.saveFailed("disk full")
+        let newItem = makeItem(id: "date:x.md", path: "x.md", title: "Trip", start: now)
+        coordinator.reconcileAllEnabled(views: [view], evaluate: { _ in [newItem] }, groupID: nil, groupName: nil, now: now)
+
+        XCTAssertNotEqual(coordinator.statusSubtitle(for: view.id), "Synced to Spiti+ · Calendar")
+        XCTAssertTrue(coordinator.statusSubtitle(for: view.id)?.contains("disk full") == true)
+    }
+
+    @MainActor
+    func testWorkspaceStoreLocalMutationsReconcileMirror() async throws {
+        let dir = try makeTempDir()
+        let client = MockEventKitCalendarClient()
+        let store = try WorkspaceStore(rootDirectory: dir, appleCalendarClient: client)
+
+        let calendarView = makeCalendarView(id: "personal-cal", title: "My Cal")
+        store.upsertPersonalSavedView(calendarView)
+        _ = try await store.appleCalendarMirror.enable(
+            view: calendarView,
+            items: store.evaluateSavedView(calendarView).calendarItems,
+            groupID: store.groupID,
+            groupName: store.groupName
+        )
+
+        let before = client.fetchCallCount
+        store.edit("trip.md", text: "---\ndate: 2026-07-10\n---\n# Summer Trip\n")
+        XCTAssertGreaterThan(client.fetchCallCount, before)
+        let calID = try XCTUnwrap(store.appleCalendarMirror.config(for: calendarView.id)?.calendarIdentifier)
+        XCTAssertEqual(client.eventsByCalendar[calID]?.map(\.title), ["Summer Trip"])
+
+        let afterEdit = client.fetchCallCount
+        try store.softDelete("trip.md")
+        XCTAssertGreaterThan(client.fetchCallCount, afterEdit)
+        XCTAssertTrue(client.eventsByCalendar[calID]?.isEmpty == true)
     }
 
     @MainActor
@@ -276,7 +424,6 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertFalse(coordinator.isEnabled(for: view.id))
         XCTAssertNil(client.calendars[calID])
 
-        // Re-enable and disable with removeCalendar: false
         _ = try await coordinator.enable(view: view, items: [], groupID: nil, groupName: nil)
         let calID2 = try XCTUnwrap(coordinator.config(for: view.id)?.calendarIdentifier)
         coordinator.disable(viewID: view.id, removeCalendar: false)
@@ -292,26 +439,50 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let start = utc.date(from: DateComponents(year: 2026, month: 7, day: 10, hour: 14, minute: 30))!
         let end = utc.date(from: DateComponents(year: 2026, month: 7, day: 10, hour: 16, minute: 0))!
 
-        let allDay = makeItem(id: "date:trips/crete.md", path: "trips/crete.md", title: "Arrival, Crete; Day 1", kind: .date, start: start, end: start, isAllDay: true)
+        let allDay = makeItem(id: "date:trips/crete.md", path: "trips/crete.md", title: "Arrival, Crete; Day 1\rBonus", kind: .date, start: start, end: start, isAllDay: true)
         let timed = makeItem(id: "range:trips/dinner.md", path: "trips/dinner.md", title: "Dinner", kind: .dateRange, start: start, end: end, isAllDay: false)
 
-        let data = ICalendarExporter.export(
+        let data = try XCTUnwrap(ICalendarExporter.export(
             items: [allDay, timed],
-            viewTitle: "Summer Trip",
+            viewTitle: "Summer\rTrip",
             groupID: nil,
             now: start,
             calendar: utc
-        )
+        ))
         let text = try XCTUnwrap(String(data: data, encoding: .utf8))
 
         XCTAssertTrue(text.contains("BEGIN:VCALENDAR\r\n"))
         XCTAssertTrue(text.contains("END:VCALENDAR\r\n"))
         XCTAssertTrue(text.contains("DTSTART;VALUE=DATE:20260710\r\n"))
         XCTAssertTrue(text.contains("DTEND;VALUE=DATE:20260711\r\n"))
-        XCTAssertTrue(text.contains("SUMMARY:Arrival\\, Crete\\; Day 1\r\n"))
+        XCTAssertTrue(text.contains("SUMMARY:Arrival\\, Crete\\; Day 1\\nBonus\r\n"))
+        XCTAssertTrue(text.contains("X-WR-CALNAME:Summer\\nTrip\r\n"))
+        XCTAssertFalse(text.replacingOccurrences(of: "\r\n", with: "").contains("\r"))
         XCTAssertTrue(text.contains("DTSTART:20260710T143000Z\r\n"))
         XCTAssertTrue(text.contains("DTEND:20260710T160000Z\r\n"))
         XCTAssertTrue(text.contains("URL:spiti://note?"))
         XCTAssertEqual(ICalendarExporter.suggestedFilename(for: "Summer Trip"), "summer-trip.ics")
+    }
+
+    func testICalendarExporterUsesGregorianDatesEvenUnderNonGregorianCalendarAndReturnsNilWhenEmpty() throws {
+        var buddhist = Calendar(identifier: .buddhist)
+        buddhist.timeZone = TimeZone(secondsFromGMT: 0)!
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = TimeZone(secondsFromGMT: 0)!
+        let start = gregorian.date(from: DateComponents(year: 2026, month: 7, day: 10))!
+        let item = makeItem(id: "date:a.md", path: "a.md", title: "Trip", start: start, end: start, isAllDay: true)
+
+        let data = try XCTUnwrap(ICalendarExporter.export(
+            items: [item],
+            viewTitle: "Calendar",
+            groupID: nil,
+            now: start,
+            calendar: buddhist
+        ))
+        let text = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(text.contains("DTSTART;VALUE=DATE:20260710\r\n"))
+        XCTAssertTrue(text.contains("DTEND;VALUE=DATE:20260711\r\n"))
+
+        XCTAssertNil(ICalendarExporter.export(items: [], viewTitle: "Empty", groupID: nil, now: start))
     }
 }

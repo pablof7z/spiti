@@ -78,7 +78,8 @@ final class WorkspaceStore: ObservableObject {
         folder: NotesFolder? = nil,
         cacheNamespace: String? = nil,
         profileStore: UserProfileStore? = nil,
-        beforeSave: ((String) throws -> Void)? = nil
+        beforeSave: ((String) throws -> Void)? = nil,
+        appleCalendarClient: EventKitCalendarClient = EKEventStoreCalendarClient()
     ) throws {
         try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.complete])
@@ -102,7 +103,10 @@ final class WorkspaceStore: ObservableObject {
         let resolvedRecentSearches = RecentSearchesStore(rootDirectory: directory)
         self.recentSearchesStore = resolvedRecentSearches
         self.recentSearches = resolvedRecentSearches.entries
-        self.appleCalendarMirror = AppleCalendarMirrorCoordinator(rootDirectory: directory)
+        self.appleCalendarMirror = AppleCalendarMirrorCoordinator(
+            rootDirectory: directory,
+            client: appleCalendarClient
+        )
         self.folder = folder
         self.markdownFolderURL = markdownFolderURL
         self.cacheNamespace = cacheNamespace
@@ -856,6 +860,7 @@ final class WorkspaceStore: ObservableObject {
         sidebarRevisionTick += 1
         revisionTick += 1
         didSave?()
+        reconcileAppleCalendarMirrorsIfNeeded()
     }
 
     private func didFail(_ error: Error, path: String, draft: String) {
@@ -892,6 +897,7 @@ final class WorkspaceStore: ObservableObject {
         }
         revisionTick += 1
         didSave?()
+        reconcileAppleCalendarMirrorsIfNeeded()
     }
 
     func retrySave(_ rawPath: String) {
@@ -1264,6 +1270,7 @@ final class WorkspaceStore: ObservableObject {
         sidebarRevisionTick += 1
         revisionTick += 1
         didSave?()
+        reconcileAppleCalendarMirrorsIfNeeded()
         return WorkspaceMoveResult(primaryNewPath: primaryNewPath, pathMapping: pathMapping)
     }
 

@@ -21,7 +21,6 @@ struct PendingSubNote: Hashable {
 
 extension Notification.Name {
     static let spitiCreateNewNote = Notification.Name("app.pfer.spiti.createNewNote")
-    static let spitiOpenNotePath = Notification.Name("app.pfer.spiti.openNotePath")
 }
 
 struct WorkspaceRootView: View {
@@ -32,6 +31,30 @@ struct WorkspaceRootView: View {
     let activeGroupLocation: WorkspaceLocation
     let switchGroup: (JoinedGroupEntry) async throws -> Void
     let openSettings: () -> Void
+    @Binding var pendingDeepLink: SpitiNoteDeepLink?
+    var onDeepLinkNoteMissing: (() -> Void)? = nil
+
+    init(
+        store: WorkspaceStore,
+        sync: WorkspaceSyncCoordinator,
+        agentStore: AgentStore,
+        joinedGroups: [JoinedGroupEntry],
+        activeGroupLocation: WorkspaceLocation,
+        switchGroup: @escaping (JoinedGroupEntry) async throws -> Void,
+        openSettings: @escaping () -> Void,
+        pendingDeepLink: Binding<SpitiNoteDeepLink?> = .constant(nil),
+        onDeepLinkNoteMissing: (() -> Void)? = nil
+    ) {
+        self.store = store
+        self.sync = sync
+        self.agentStore = agentStore
+        self.joinedGroups = joinedGroups
+        self.activeGroupLocation = activeGroupLocation
+        self.switchGroup = switchGroup
+        self.openSettings = openSettings
+        self._pendingDeepLink = pendingDeepLink
+        self.onDeepLinkNoteMissing = onDeepLinkNoteMissing
+    }
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -239,15 +262,11 @@ struct WorkspaceRootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .spitiCreateNewNote)) { _ in
             createNewNote(inDirectory: activeNewNoteDirectory)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .spitiOpenNotePath)) { notification in
-            guard let rawPath = notification.userInfo?["path"] as? String,
-                  let normalized = WorkspacePath.normalize(rawPath) else { return }
-            if let existing = store.paths.first(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
-                showingTreeSheet = false
-                showingAgentSheet = false
-                showingQuickOpen = false
-                openEntry(existing)
-            }
+        .onAppear {
+            consumePendingDeepLink()
+        }
+        .onChange(of: pendingDeepLink) { _, _ in
+            consumePendingDeepLink()
         }
         .sheet(isPresented: $showingQuickOpen) {
             QuickOpenView(
@@ -444,6 +463,24 @@ struct WorkspaceRootView: View {
         guard let path = (sidebarSelection ?? .home).activeNotePath else { return nil }
         let dir = WorkspacePath.parentDirectory(of: path)
         return dir.isEmpty ? nil : dir
+    }
+
+    private func consumePendingDeepLink() {
+        guard let deepLink = pendingDeepLink else { return }
+        if let targetGroupID = deepLink.groupID, targetGroupID != store.groupID {
+            // Wait until the target group's WorkspaceRootView mounts.
+            return
+        }
+        pendingDeepLink = nil
+        guard let existing = store.paths.first(where: { $0.caseInsensitiveCompare(deepLink.path) == .orderedSame })
+        else {
+            onDeepLinkNoteMissing?()
+            return
+        }
+        showingTreeSheet = false
+        showingAgentSheet = false
+        showingQuickOpen = false
+        openEntry(existing)
     }
 
     private func openEntry(_ selectedPath: String) {

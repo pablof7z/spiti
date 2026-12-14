@@ -149,16 +149,21 @@ struct SavedViewDetailView: View {
 
                         let isMirrored = store.appleCalendarMirror.isEnabled(for: activeView.id)
                         let mirrorStatus = store.appleCalendarMirror.statusSubtitle(for: activeView.id)
-                        let exportItem: ICalendarExportItem? = (activeView.viewAs == .calendar)
-                            ? ICalendarExportItem(
+                        let exportItem: ICalendarExportItem? = {
+                            guard activeView.viewAs == .calendar,
+                                  let icsData = ICalendarExporter.export(
+                                      items: evaluation.calendarItems,
+                                      viewTitle: activeView.title,
+                                      groupID: store.groupID
+                                  )
+                            else {
+                                return nil
+                            }
+                            return ICalendarExportItem(
                                 filename: ICalendarExporter.suggestedFilename(for: activeView.title),
-                                data: ICalendarExporter.export(
-                                    items: evaluation.calendarItems,
-                                    viewTitle: activeView.title,
-                                    groupID: store.groupID
-                                )
+                                data: icsData
                             )
-                            : nil
+                        }()
                         ViewDisplayToolbarControls(
                             sort: $draftSort,
                             viewAs: $draftViewAs,

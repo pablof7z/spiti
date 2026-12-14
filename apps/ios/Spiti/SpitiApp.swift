@@ -193,6 +193,7 @@ struct SpitiApp: App {
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var loadState: AppLoadState = .loading
     @State private var incomingURL: URL?
+    @State private var pendingDeepLink: SpitiNoteDeepLink?
     @State private var folderError: String?
     @State private var groupRegistry = GroupRegistry()
     @State private var activeLocation: WorkspaceLocation = .legacyRoot
@@ -421,6 +422,7 @@ struct SpitiApp: App {
                 sync: sync,
                 agentStore: agentStore,
                 incomingURL: $incomingURL,
+                pendingDeepLink: $pendingDeepLink,
                 joinedGroups: groupRegistry.sortedGroups,
                 activeGroupLocation: activeLocation,
                 changeFolder: changeFolder,
@@ -1771,6 +1773,7 @@ private struct SpitiRoot: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @ObservedObject var agentStore: AgentStore
     @Binding var incomingURL: URL?
+    @Binding var pendingDeepLink: SpitiNoteDeepLink?
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     let changeFolder: (URL?) throws -> Void
@@ -1827,7 +1830,11 @@ private struct SpitiRoot: View {
                     joinedGroups: joinedGroups,
                     activeGroupLocation: activeGroupLocation,
                     switchGroup: switchGroup,
-                    openSettings: openSettings
+                    openSettings: openSettings,
+                    pendingDeepLink: $pendingDeepLink,
+                    onDeepLinkNoteMissing: {
+                        message = "That note is no longer in this workspace."
+                    }
                 )
             }
         }
@@ -1912,30 +1919,18 @@ private struct SpitiRoot: View {
                 message = "That household isn’t linked on this device."
                 return
             }
+            pendingDeepLink = deepLink
             Task {
                 do {
                     try await switchGroup(entry)
-                    openDeepLinkPath(deepLink.path)
                 } catch {
+                    pendingDeepLink = nil
                     message = error.localizedDescription
                 }
             }
             return
         }
-        openDeepLinkPath(deepLink.path)
-    }
-
-    private func openDeepLinkPath(_ path: String) {
-        let exists = sync.store.paths.contains { $0.caseInsensitiveCompare(path) == .orderedSame }
-        guard exists else {
-            message = "That note is no longer in this workspace."
-            return
-        }
-        NotificationCenter.default.post(
-            name: .spitiOpenNotePath,
-            object: nil,
-            userInfo: ["path": path]
-        )
+        pendingDeepLink = deepLink
     }
 
     private func handleExternalInviteURL(_ url: URL) {
