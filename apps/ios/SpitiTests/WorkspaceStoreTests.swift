@@ -483,6 +483,44 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(changes, 0, "Transient dotfile staging must not trigger FolderWatcher")
     }
 
+    func testConcurrentExternalEditDuringScheduledReconcileIsNotDropped() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let stateDir = root.appendingPathComponent("state", isDirectory: true)
+        let folderURL = root.appendingPathComponent("notes", isDirectory: true)
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+
+        try Data("# Initial A\n".utf8).write(to: folderURL.appendingPathComponent("a.md"))
+        try Data("# Initial B\n".utf8).write(to: folderURL.appendingPathComponent("b.md"))
+
+        let folder = try NotesFolder(url: folderURL, requiresSecurityAccess: false)
+        let store = try WorkspaceStore(
+            rootDirectory: stateDir,
+            folder: folder,
+            cacheNamespace: "concurrent-reconcile-\(UUID().uuidString)"
+        )
+        // Allow initial FolderWatcher setup to register descriptors before writing edits.
+        try await Task.sleep(for: .milliseconds(200))
+
+        // Trigger a background reconcile from one edit, then immediately write a second edit while it is in flight.
+        try Data("# Updated A\n".utf8).write(to: folderURL.appendingPathComponent("a.md"), options: .atomic)
+        store.scheduleReconcileFolder()
+        try Data("# Updated B\n".utf8).write(to: folderURL.appendingPathComponent("b.md"), options: .atomic)
+
+        let deadline = Date().addingTimeInterval(4.0)
+        while Date() < deadline {
+            if store.text(for: "a.md") == "# Updated A\n" && store.text(for: "b.md") == "# Updated B\n" {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        XCTAssertEqual(store.text(for: "a.md"), "# Updated A\n")
+        XCTAssertEqual(store.text(for: "b.md"), "# Updated B\n", "Concurrent external edit must not be dropped")
+    }
+
     func testSwitchingWorkspaceStoreToNewEmptyFolderPreservesNotesAndAssets() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

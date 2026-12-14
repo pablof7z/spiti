@@ -28,6 +28,9 @@
 | Do not re-introduce `BlockNoteEditor`, Outline Mode, or the `...` Properties menu item | Architecture (deleted in `92aa59c`) + `check-ios-guardrails.py` (`no-legacy-editor-or-outline`) + CI |
 | Keep Segmented editor state in `SegmentedEditorSession` and Markdown parsing behind `SegmentedDocumentCodec` | Architecture (`3529013`) + `check-ios-guardrails.py` (`single-codec-boundary`) + CI |
 | Parse/style hashtags only via `WorkspaceHashtags.spans(in:)` | `check-ios-guardrails.py` (`single-hashtag-parser`) + `SegmentedEditorTests` + CI |
+| Never call synchronous `reconcileFolder()`/`refreshFolder()` from live UI/coordinator code (use `scheduleReconcileFolder()` / `reconcileFolderAsync()`) | `check-ios-guardrails.py` (`no-sync-reconcile-on-main`) + CI `ios-guardrails` |
 | Keep `apps/ios/Spiti.xcodeproj/project.pbxproj` in sync with `apps/ios/project.yml` and `.swift` files | `check-ios-guardrails.py` (`pbxproj-in-sync`) + CI `ios-guardrails` |
+| Keep catalog decodes sublinear (no O(N²) `Catalog::load` in per-item/per-room loops), keep `reconcile_folder()` strictly idempotent across all file types, and yield `LocalNotes.store` mutex across chunks | `crates/notes-peer/tests/scaling_invariants.rs` (`perf_counters`) + CI `rust` (`cargo test --locked --workspace`) |
+| Never drop concurrent external edits during background folder reconciliation or trigger `FolderWatcher` on staging dotfiles | `SpitiTests/WorkspaceStoreTests.swift` |
 | Preserve Markdown round-trip, bullet/heading edits, lead notes, and hidden leaf todo tree items | `SpitiTests/SegmentedEditorTests.swift` |
-| Commit and push verified changes promptly; use a separate worktree for overlapping edits | Agent workflow discipline (judgment boundary; cannot be enforced by lint) |
+| Commit and push verified changes promptly; always leave main checkout on `master == origin/master` | `.agents/skills/speckit-ship-verify/SKILL.md` + agent workflow discipline |

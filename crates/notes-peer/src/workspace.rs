@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use loro::{LoroDoc, LoroMap, LoroValue, ValueOrContainer, VersionVector};
@@ -10,6 +13,52 @@ use crate::{
     group::{PeerAuthor, People},
     workspace_path::{AssetPath, SettingsPath, WorkspacePath},
 };
+
+#[doc(hidden)]
+pub mod perf_counters {
+    use super::*;
+
+    static CATALOG_LOADS: AtomicUsize = AtomicUsize::new(0);
+    static ASSETS_CATALOG_LOADS: AtomicUsize = AtomicUsize::new(0);
+    static SETTINGS_CATALOG_LOADS: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn inc_catalog_loads() {
+        CATALOG_LOADS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn inc_assets_catalog_loads() {
+        ASSETS_CATALOG_LOADS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn inc_settings_catalog_loads() {
+        SETTINGS_CATALOG_LOADS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    pub struct CatalogLoadCounts {
+        pub notes: usize,
+        pub assets: usize,
+        pub settings: usize,
+    }
+
+    pub fn snapshot() -> CatalogLoadCounts {
+        CatalogLoadCounts {
+            notes: CATALOG_LOADS.load(Ordering::Relaxed),
+            assets: ASSETS_CATALOG_LOADS.load(Ordering::Relaxed),
+            settings: SETTINGS_CATALOG_LOADS.load(Ordering::Relaxed),
+        }
+    }
+
+    impl CatalogLoadCounts {
+        pub fn since(self, earlier: Self) -> Self {
+            Self {
+                notes: self.notes.saturating_sub(earlier.notes),
+                assets: self.assets.saturating_sub(earlier.assets),
+                settings: self.settings.saturating_sub(earlier.settings),
+            }
+        }
+    }
+}
 
 pub fn remote_version_token(
     vv: &VersionVector,
@@ -107,6 +156,7 @@ impl Catalog {
     }
 
     pub fn load(document: &LoroDoc) -> Result<Self> {
+        perf_counters::inc_catalog_loads();
         let LoroValue::Map(paths) = document.get_map(PATHS).get_deep_value() else {
             bail!("invalid workspace catalog");
         };
@@ -244,6 +294,7 @@ impl AssetsCatalog {
     }
 
     pub fn load(document: &LoroDoc) -> Result<Self> {
+        perf_counters::inc_assets_catalog_loads();
         let LoroValue::Map(paths) = document.get_map(PATHS).get_deep_value() else {
             bail!("invalid assets catalog");
         };
@@ -361,6 +412,7 @@ impl SettingsCatalog {
     }
 
     pub fn load(document: &LoroDoc) -> Result<Self> {
+        perf_counters::inc_settings_catalog_loads();
         let LoroValue::Map(paths) = document.get_map(PATHS).get_deep_value() else {
             bail!("invalid settings catalog");
         };

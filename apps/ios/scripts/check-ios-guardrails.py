@@ -7,7 +7,8 @@ Enforces architectural and UX invariants learned from repeated corrections:
   3. no-legacy-editor-or-outline: BlockNoteEditor, Outline Mode, and note-properties menu were removed.
   4. single-codec-boundary: Segmented* views/sessions must go through SegmentedDocumentCodec, not MarkdownBlocks.parse.
   5. single-hashtag-parser: use WorkspaceHashtags.spans(in:) in WorkspaceIndex.swift instead of custom tag regexes.
-  6. pbxproj-in-sync: every Swift source file in Spiti/ and SpitiTests/ must match apps/ios/Spiti.xcodeproj/project.pbxproj.
+  6. no-sync-reconcile-on-main: use WorkspaceStore.scheduleReconcileFolder() / reconcileFolderAsync() instead of synchronous reconcileFolder()/refreshFolder() from live UI/coordinator paths.
+  7. pbxproj-in-sync: every Swift source file in Spiti/ and SpitiTests/ must match apps/ios/Spiti.xcodeproj/project.pbxproj.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -83,6 +84,12 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
             re.compile(r"\btagRegex\b|#\[A-Za-z0-9"),
             "Do not duplicate hashtag regexes; use WorkspaceHashtags.spans(in:) in apps/ios/Spiti/WorkspaceIndex.swift.",
             lambda p: p.name != "WorkspaceIndex.swift",
+        ),
+        (
+            "no-sync-reconcile-on-main",
+            re.compile(r"\.\s*(?:reconcileFolder|refreshFolder)\s*\("),
+            "Do not call synchronous reconcileFolder()/refreshFolder() from live UI or coordinator code; use WorkspaceStore.scheduleReconcileFolder() or reconcileFolderAsync() so folder reconciliation runs off @MainActor.",
+            lambda p: p.name != "WorkspaceStore.swift",
         ),
     ]
 

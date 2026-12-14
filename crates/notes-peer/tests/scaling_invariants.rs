@@ -1,0 +1,394 @@
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    sync::{Arc, Barrier, Mutex},
+    time::{Duration, Instant, SystemTime},
+};
+
+use anyhow::Result;
+use notes_peer::{
+    LocalNotes,
+    checkpoint::CheckpointStore,
+    workspace::{CATALOG_ROOM, Catalog, perf_counters},
+};
+use tempfile::tempdir;
+
+static COUNTER_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_counters() -> std::sync::MutexGuard<'static, ()> {
+    COUNTER_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn file_stat(path: &Path) -> Result<(u64, SystemTime, Vec<u8>)> {
+    let meta = fs::metadata(path)?;
+    let bytes = fs::read(path)?;
+    Ok((meta.len(), meta.modified()?, bytes))
+}
+
+/// Ensures note reconciliation (import, idle, bulk external edit, and bulk CRDT projection)
+/// scales sublinearly in `Catalog::load` calls instead of regressing to O(N^2).
+#[test]
+fn reconcile_notes_catalog_loads_scale_sublinearly() -> Result<()> {
+    let _guard = lock_counters();
+    let dir = tempdir()?;
+    let db = dir.path().join("workspace.sqlite");
+    let folder = dir.path().join("notes");
+    fs::create_dir_all(&folder)?;
+
+    const N: usize = 200;
+    for i in 0..N {
+        fs::write(
+            folder.join(format!("note-{i:04}.md")),
+            format!("# Note {i}\nInitial body {i}\n"),
+        )?;
+    }
+
+    // 1. Initial bulk import
+    let before = perf_counters::snapshot();
+    let local = LocalNotes::open_with_folder(
+        db.to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )?;
+    let import_loads = perf_counters::snapshot().since(before).notes;
+    assert!(
+        import_loads <= 25,
+        "O(N^2) regression: importing {N} notes triggered {import_loads} Catalog::load calls"
+    );
+
+    // 2. Idle reconcile
+    let before = perf_counters::snapshot();
+    let changed = local.reconcile_folder()?;
+    let idle_loads = perf_counters::snapshot().since(before).notes;
+    assert!(!changed, "idle reconcile should return false");
+    assert!(
+        idle_loads <= 25,
+        "O(N^2) regression: idle reconcile of {N} notes triggered {idle_loads} Catalog::load calls"
+    );
+
+    // 3. Bulk external edits on disk
+    for i in 0..N {
+        fs::write(
+            folder.join(format!("note-{i:04}.md")),
+            format!("# Note {i}\nEdited body {i}\n"),
+        )?;
+    }
+    let before = perf_counters::snapshot();
+    let changed = local.reconcile_folder()?;
+    let edit_loads = perf_counters::snapshot().since(before).notes;
+    assert!(changed);
+    assert!(
+        edit_loads <= 25,
+        "O(N^2) regression: bulk-editing {N} notes triggered {edit_loads} Catalog::load calls"
+    );
+
+    // 4. Bulk remote CRDT updates projected to disk (exercises persist_note_room path)
+    drop(local);
+    {
+        let mut store = CheckpointStore::open(&db)?;
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        for entry in catalog.entries() {
+            let room = format!("note/{}", entry.document);
+            let checkpoint = store.load(&room)?;
+            checkpoint
+                .document
+                .get_text("content")
+                .insert(0, "Remote prefix\n")?;
+            checkpoint.document.commit();
+            store.save(&room, &checkpoint)?;
+        }
+    }
+    let before = perf_counters::snapshot();
+    let local = LocalNotes::open_with_folder(
+        db.to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )?;
+    let project_loads = perf_counters::snapshot().since(before).notes;
+    assert!(
+        project_loads <= 25,
+        "O(N^2) regression: projecting {N} remote note updates triggered {project_loads} Catalog::load calls"
+    );
+    drop(local);
+    Ok(())
+}
+
+/// Ensures asset reconciliation (bulk import, idle, bulk delete) scales sublinearly
+/// in `AssetsCatalog::load` calls instead of reloading per asset.
+#[test]
+fn reconcile_assets_catalog_loads_scale_sublinearly() -> Result<()> {
+    let _guard = lock_counters();
+    let dir = tempdir()?;
+    let db = dir.path().join("workspace.sqlite");
+    let folder = dir.path().join("notes");
+    fs::create_dir_all(&folder)?;
+
+    const N: usize = 160;
+    for i in 0..N {
+        fs::write(
+            folder.join(format!("asset-{i:04}.bin")),
+            format!("payload-{i}"),
+        )?;
+    }
+
+    let before = perf_counters::snapshot();
+    let local = LocalNotes::open_with_folder(
+        db.to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )?;
+    let import_loads = perf_counters::snapshot().since(before).assets;
+    assert!(
+        import_loads <= 20,
+        "O(N^2) regression: importing {N} assets triggered {import_loads} AssetsCatalog::load calls"
+    );
+
+    let before = perf_counters::snapshot();
+    let changed = local.reconcile_folder()?;
+    let idle_loads = perf_counters::snapshot().since(before).assets;
+    assert!(!changed);
+    assert!(
+        idle_loads <= 20,
+        "O(N^2) regression: idle reconcile of {N} assets triggered {idle_loads} AssetsCatalog::load calls"
+    );
+
+    for i in 0..N {
+        fs::remove_file(folder.join(format!("asset-{i:04}.bin")))?;
+    }
+    let before = perf_counters::snapshot();
+    let changed = local.reconcile_folder()?;
+    let delete_loads = perf_counters::snapshot().since(before).assets;
+    assert!(changed);
+    assert!(
+        delete_loads <= 20,
+        "O(N^2) regression: deleting {N} assets triggered {delete_loads} AssetsCatalog::load calls"
+    );
+    Ok(())
+}
+
+/// Ensures settings reconciliation (bulk import, idle, bulk delete) scales sublinearly
+/// in `SettingsCatalog::load` calls instead of reloading per `.settings.json`.
+#[test]
+fn reconcile_settings_catalog_loads_scale_sublinearly() -> Result<()> {
+    let _guard = lock_counters();
+    let dir = tempdir()?;
+    let db = dir.path().join("workspace.sqlite");
+    let folder = dir.path().join("notes");
+    fs::create_dir_all(&folder)?;
+
+    const N: usize = 100;
+    for i in 0..N {
+        let sub = folder.join(format!("dir-{i:03}"));
+        fs::create_dir_all(&sub)?;
+        fs::write(
+            sub.join(".settings.json"),
+            format!(r#"{{"appearanceFont":"serif","index":{i}}}"#),
+        )?;
+    }
+
+    let before = perf_counters::snapshot();
+    let local = LocalNotes::open_with_folder(
+        db.to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )?;
+    let import_loads = perf_counters::snapshot().since(before).settings;
+    assert!(
+        import_loads <= 20,
+        "O(N^2) regression: importing {N} settings files triggered {import_loads} SettingsCatalog::load calls"
+    );
+
+    let before = perf_counters::snapshot();
+    let changed = local.reconcile_folder()?;
+    let idle_loads = perf_counters::snapshot().since(before).settings;
+    assert!(!changed);
+    assert!(
+        idle_loads <= 20,
+        "O(N^2) regression: idle reconcile of {N} settings files triggered {idle_loads} SettingsCatalog::load calls"
+    );
+
+    for i in 0..N {
+        fs::remove_file(folder.join(format!("dir-{i:03}/.settings.json")))?;
+    }
+    let before = perf_counters::snapshot();
+    let changed = local.reconcile_folder()?;
+    let delete_loads = perf_counters::snapshot().since(before).settings;
+    assert!(changed);
+    assert!(
+        delete_loads <= 20,
+        "O(N^2) regression: deleting {N} settings files triggered {delete_loads} SettingsCatalog::load calls"
+    );
+    Ok(())
+}
+
+/// Ensures interactive read APIs decode each catalog at most once regardless of workspace size.
+#[test]
+fn read_apis_decode_catalog_at_most_once() -> Result<()> {
+    let _guard = lock_counters();
+    let dir = tempdir()?;
+    let db = dir.path().join("workspace.sqlite");
+    let folder = dir.path().join("notes");
+    fs::create_dir_all(&folder)?;
+
+    for i in 0..100 {
+        fs::write(folder.join(format!("n-{i:03}.md")), format!("# Note {i}\n"))?;
+    }
+    for i in 0..30 {
+        fs::write(folder.join(format!("a-{i:03}.bin")), [i as u8; 8])?;
+    }
+    fs::write(
+        folder.join(".settings.json"),
+        r#"{"appearanceFont":"serif"}"#,
+    )?;
+
+    let local = LocalNotes::open_with_folder(
+        db.to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )?;
+
+    let before = perf_counters::snapshot();
+    let notes = local.notes()?;
+    let delta = perf_counters::snapshot().since(before);
+    assert_eq!(notes.len(), 100);
+    assert!(
+        delta.notes <= 1,
+        "notes() decoded catalog {} times",
+        delta.notes
+    );
+
+    let before = perf_counters::snapshot();
+    let assets = local.assets()?;
+    let delta = perf_counters::snapshot().since(before);
+    assert_eq!(assets.len(), 30);
+    assert!(
+        delta.assets <= 1,
+        "assets() decoded assets catalog {} times",
+        delta.assets
+    );
+
+    let before = perf_counters::snapshot();
+    let settings = local.path_settings()?;
+    let delta = perf_counters::snapshot().since(before);
+    assert_eq!(settings.len(), 1);
+    assert!(
+        delta.settings <= 1,
+        "path_settings() decoded settings catalog {} times",
+        delta.settings
+    );
+
+    let before = perf_counters::snapshot();
+    let _ = local.sync_snapshot();
+    let delta = perf_counters::snapshot().since(before);
+    assert!(
+        delta.notes == 0 && delta.assets == 0 && delta.settings == 0,
+        "sync_snapshot() should not decode catalogs synchronously: {delta:?}"
+    );
+    Ok(())
+}
+
+/// Ensures a second `reconcile_folder()` pass is strictly idempotent across notes, assets,
+/// and pretty/compact `.settings.json` files (never rewrites or touches disk, preventing watcher loops).
+#[test]
+fn reconcile_is_strictly_idempotent_across_all_file_types() -> Result<()> {
+    let _guard = lock_counters();
+    let dir = tempdir()?;
+    let db = dir.path().join("workspace.sqlite");
+    let folder = dir.path().join("notes");
+    fs::create_dir_all(folder.join("sub"))?;
+
+    let tracked_files = [
+        folder.join("README.md"),
+        folder.join("sub/note.md"),
+        folder.join("photo.bin"),
+        folder.join("empty.bin"),
+        folder.join(".settings.json"),
+        folder.join("sub/.settings.json"),
+    ];
+
+    fs::write(&tracked_files[0], "# Home\nWelcome.\n")?;
+    fs::write(&tracked_files[1], "# Nested\nDetails.\n")?;
+    fs::write(&tracked_files[2], b"\x89PNG\r\n\x1a\nbinary-payload")?;
+    fs::write(&tracked_files[3], b"")?;
+    fs::write(&tracked_files[4], r#"{"appearanceFont":"serif"}"#)?; // compact JSON
+    fs::write(
+        &tracked_files[5],
+        "{\n  \"appearanceFont\": \"mono\"\n}\n", // pretty JSON
+    )?;
+
+    let local = LocalNotes::open_with_folder(
+        db.to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )?;
+
+    let before_stats: BTreeMap<_, _> = tracked_files
+        .iter()
+        .map(|p| Ok((p.clone(), file_stat(p)?)))
+        .collect::<Result<_>>()?;
+
+    let second_changed = local.reconcile_folder()?;
+    assert!(
+        !second_changed,
+        "second reconcile_folder() must report changed=false across all file types"
+    );
+
+    for path in &tracked_files {
+        let after = file_stat(path)?;
+        assert_eq!(
+            after,
+            before_stats[path],
+            "second reconcile_folder() mutated or rewrote {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Ensures multi-phase `reconcile_folder()` (notes + assets + settings) yields `LocalNotes.store`
+/// across chunks so interactive calls are not blocked for the full pass.
+#[test]
+fn reconcile_folder_yields_store_mutex_across_all_phases() -> Result<()> {
+    let _guard = lock_counters();
+    let dir = tempdir()?;
+    let db = dir.path().join("workspace.sqlite");
+    let folder = dir.path().join("notes");
+    fs::create_dir_all(&folder)?;
+
+    for i in 0..200 {
+        fs::write(
+            folder.join(format!("note-{i:04}.md")),
+            format!("# Note {i}\n"),
+        )?;
+    }
+    for i in 0..128 {
+        fs::write(folder.join(format!("asset-{i:04}.bin")), [i as u8; 16])?;
+    }
+    for i in 0..80 {
+        let sub = folder.join(format!("s-{i:03}"));
+        fs::create_dir_all(&sub)?;
+        fs::write(sub.join(".settings.json"), format!(r#"{{"index":{i}}}"#))?;
+    }
+
+    let local = Arc::new(LocalNotes::open_with_folder(
+        db.to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )?);
+
+    let barrier = Arc::new(Barrier::new(2));
+    let bg_local = Arc::clone(&local);
+    let bg_barrier = Arc::clone(&barrier);
+    let bg = std::thread::spawn(move || {
+        bg_barrier.wait();
+        bg_local.reconcile_folder().expect("reconcile_folder")
+    });
+
+    barrier.wait();
+    std::thread::sleep(Duration::from_millis(2));
+    let probe_start = Instant::now();
+    let _ = local.group_id()?;
+    let probe_wait = probe_start.elapsed();
+
+    let changed = bg.join().expect("bg thread");
+    assert!(!changed);
+    assert!(
+        probe_wait < Duration::from_millis(500),
+        "concurrent group_id() waited {probe_wait:?} during multi-phase reconcile_folder()"
+    );
+    Ok(())
+}
