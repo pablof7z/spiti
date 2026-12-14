@@ -83,12 +83,13 @@ private final class SegmentedPillLayoutManager: NSLayoutManager {
 
         guard !blocks.isEmpty else { return }
         let traits = ownerTextView?.traitCollection
-        let fillColor: UIColor = {
-            let base = UIColor.secondarySystemFill.withAlphaComponent(0.45)
-            return traits.map { base.resolvedColor(with: $0) } ?? base
-        }()
+        let isDark = traits?.userInterfaceStyle == .dark
+        // Subtle surface just slightly lifted from the editor canvas (matching Obsidian & read mode).
+        let fillColor: UIColor = isDark
+            ? UIColor(white: 1.0, alpha: 0.045)
+            : UIColor(white: 0.0, alpha: 0.035)
         let borderColor: UIColor = {
-            let base = UIColor.separator
+            let base = UIColor.separator.withAlphaComponent(isDark ? 0.35 : 0.45)
             return traits.map { base.resolvedColor(with: $0) } ?? base
         }()
         let badgeColor: UIColor = {
@@ -129,7 +130,7 @@ private final class SegmentedPillLayoutManager: NSLayoutManager {
                 width: max(0, containerWidth - 4),
                 height: (maxY - minY) + 14
             )
-            let path = UIBezierPath(roundedRect: surfaceRect, cornerRadius: 10)
+            let path = UIBezierPath(roundedRect: surfaceRect, cornerRadius: 6)
             fillColor.setFill()
             path.fill()
             borderColor.setStroke()
@@ -1369,6 +1370,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
                       let codeTab = CodeBlockEditEngine.indentEdit(in: projection.source, selection: mapped, outdent: false) {
                 applyMarkdownEdit(codeTab)
             } else if text.count == 1, let ch = text.first,
+                      let fenceEdit = CodeBlockEditEngine.openingFenceTypingEdit(ch, in: projection.source, selection: mapped) {
+                typingBold = false
+                applyMarkdownEdit(fenceEdit)
+            } else if text.count == 1, let ch = text.first,
                       let closeEdit = CodeBlockEditEngine.closingDelimiterEdit(ch, in: projection.source, selection: mapped) {
                 applyMarkdownEdit(closeEdit)
             } else {
@@ -1794,6 +1799,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
             } else if external == nil, change.replacement == "\t",
                       let codeTab = CodeBlockEditEngine.indentEdit(in: projection.source, selection: mapped, outdent: false) {
                 applyMarkdownEdit(codeTab)
+            } else if external == nil, change.replacement.count == 1, let ch = change.replacement.first,
+                      let fenceEdit = CodeBlockEditEngine.openingFenceTypingEdit(ch, in: projection.source, selection: mapped) {
+                typingBold = false
+                applyMarkdownEdit(fenceEdit)
             } else if external == nil, change.replacement.count == 1, let ch = change.replacement.first,
                       let closeEdit = CodeBlockEditEngine.closingDelimiterEdit(ch, in: projection.source, selection: mapped) {
                 applyMarkdownEdit(closeEdit)

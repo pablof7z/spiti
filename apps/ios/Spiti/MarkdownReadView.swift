@@ -1587,40 +1587,21 @@ private struct MarkdownCodeBlockCard: View {
     let language: String?
     let code: String
     var fontSize: FontSizeSetting = .default
+    @Environment(\.colorScheme) private var colorScheme
     @State private var copied = false
 
+    private var surfaceFill: Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.045)
+            : Color.black.opacity(0.035)
+    }
+
+    private var borderStroke: Color {
+        Color(uiColor: .separator).opacity(colorScheme == .dark ? 0.35 : 0.45)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                if let language, !language.isEmpty {
-                    Text(language)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Button {
-                    UIPasteboard.general.string = code
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    copied = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
-                        copied = false
-                    }
-                } label: {
-                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                        .font(.caption)
-                        .foregroundStyle(copied ? .primary : .secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(copied ? "Copied code" : "Copy code")
-                .frame(minWidth: 44, minHeight: 44)
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 6)
-
-            Divider()
-
+        ZStack(alignment: .topTrailing) {
             ScrollView(.horizontal, showsIndicators: true) {
                 let monoUIFont = UIFont.monospacedSystemFont(
                     ofSize: AppearanceTypography.scaledPointSize(for: .callout, fontSize: fontSize),
@@ -1634,17 +1615,47 @@ private struct MarkdownCodeBlockCard: View {
                 )
                 Text(AttributedString(highlighted))
                     .textSelection(.enabled)
-                    .padding(12)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 12)
+                    .padding(.trailing, (language?.isEmpty == false ? 80 : 40))
+                    .padding(.vertical, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            HStack(spacing: 6) {
+                if let language, !language.isEmpty {
+                    Text(language)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                Button {
+                    UIPasteboard.general.string = code
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    copied = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        copied = false
+                    }
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.caption)
+                        .foregroundStyle(copied ? .primary : .secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(copied ? "Copied code" : "Copy code")
+            }
+            .padding(.top, 6)
+            .padding(.trailing, 8)
         }
         .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            surfaceFill,
+            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color(uiColor: .separator), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(borderStroke, lineWidth: 0.5)
         )
     }
 }

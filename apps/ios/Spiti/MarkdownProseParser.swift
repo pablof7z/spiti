@@ -1661,9 +1661,9 @@ enum MarkdownProseStyler {
                 replacements.append(.init(range: block.openingLineEndRange, text: "", isCodeFenceOpening: true, codeFenceGroupID: blockID))
                 replacements.append(.init(range: closeCollapse, text: "", isCodeFenceClosing: true, codeFenceGroupID: blockID))
             } else {
-                output.addAttribute(.foregroundColor, value: UIColor.tertiaryLabel, range: block.openingFenceRange)
+                output.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: block.openingFenceRange)
                 if let closeRange = block.closingFenceRange {
-                    output.addAttribute(.foregroundColor, value: UIColor.tertiaryLabel, range: closeRange)
+                    output.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: closeRange)
                 }
             }
 
@@ -1888,7 +1888,7 @@ enum MarkdownProseStyler {
                                     || trimmedLine.hasPrefix("> ```") || trimmedLine.hasPrefix("> ~~~")
                                 ))
                                 if isFenceLine {
-                                    output.addAttribute(.foregroundColor, value: UIColor.tertiaryLabel, range: lineRange)
+                                    output.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: lineRange)
                                 } else if lang != nil {
                                     var prefixLen = 0
                                     if rawLine.hasPrefix("> ") { prefixLen = 2 }

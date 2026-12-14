@@ -4,12 +4,50 @@ import Foundation
 /// fenced Markdown code blocks. Returns atomic `MarkdownEdit`s so every transformation
 /// is a single undoable step.
 enum CodeBlockEditEngine {
+    static let defaultIndentSpaces = 4
+    static let defaultIndentUnit = String(repeating: " ", count: defaultIndentSpaces)
+
     /// Returns the fenced code block containing `offset` (inclusive of EOF for unclosed blocks).
     static func enclosingBlock(
         at offset: Int,
         in source: String
     ) -> SegmentedDocumentCodec.FencedCodeBlockDescriptor? {
         SegmentedDocumentCodec.fencedCodeBlocks(in: source).first { $0.contains(offset: offset) }
+    }
+
+    /// Handles typing the 3rd backtick (`` ` ``) or tilde (`~`) at the start of a line (Obsidian style):
+    /// immediately inserts the closing fence on the next line while leaving the cursor at the end of
+    /// line 1 (` ```| `) so the user can optionally type a language tag and press Return.
+    static func openingFenceTypingEdit(
+        _ char: Character,
+        in source: String,
+        selection: NSRange
+    ) -> MarkdownEdit? {
+        guard (char == "`" || char == "~"), selection.length == 0 else { return nil }
+        let ns = source as NSString
+        guard selection.location >= 2, selection.location <= ns.length else { return nil }
+        // Do not auto-close if cursor is already inside an existing fenced code block.
+        if enclosingBlock(at: selection.location, in: source) != nil { return nil }
+
+        let lineRange = currentLineRange(in: ns, at: selection.location)
+        // Must be at the end of the line (no trailing text on this line).
+        guard selection.location == NSMaxRange(lineRange) else { return nil }
+        let lineText = ns.substring(with: lineRange)
+        let leadingSpaces = lineText.prefix(while: { $0 == " " }).count
+        guard leadingSpaces <= 3 else { return nil }
+        let rest = lineText.dropFirst(leadingSpaces)
+        let twoChars = String(repeating: String(char), count: 2)
+        guard rest == twoChars else { return nil }
+
+        let indent = String(repeating: " ", count: leadingSpaces)
+        let closingFence = String(repeating: String(char), count: 3)
+        let insertion = "\(char)\n\(indent)\(closingFence)"
+        // Place cursor right after the 3rd backtick/tilde on line 1 (` ```| `).
+        return MarkdownEdit(
+            range: selection,
+            replacement: insertion,
+            selection: NSRange(location: selection.location + 1, length: 0)
+        )
     }
 
     /// Handles pressing Return (`\n`) at `selection` in `source`.
@@ -141,10 +179,10 @@ enum CodeBlockEditEngine {
         let removeCount: Int
         if prefix.hasSuffix("\t") {
             removeCount = 1
-        } else if prefix.hasSuffix("  ") {
-            removeCount = 2
         } else {
-            return nil
+            let trailingSpaces = prefix.reversed().prefix(while: { $0 == " " }).count
+            guard trailingSpaces >= defaultIndentSpaces else { return nil }
+            removeCount = defaultIndentSpaces
         }
 
         let replaceRange = NSRange(location: selection.location - removeCount, length: removeCount)
@@ -204,15 +242,15 @@ enum CodeBlockEditEngine {
                 if line.hasPrefix("\t") {
                     transformed.append(String(line.dropFirst(1)))
                     removed = 1
-                } else if line.hasPrefix("  ") {
-                    transformed.append(String(line.dropFirst(2)))
-                    removed = 2
-                } else if line.hasPrefix(" ") {
-                    transformed.append(String(line.dropFirst(1)))
-                    removed = 1
                 } else {
-                    transformed.append(line)
-                    removed = 0
+                    let leadingSpaces = min(defaultIndentSpaces, line.prefix(while: { $0 == " " }).count)
+                    if leadingSpaces > 0 {
+                        transformed.append(String(line.dropFirst(leadingSpaces)))
+                        removed = leadingSpaces
+                    } else {
+                        transformed.append(line)
+                        removed = 0
+                    }
                 }
                 if idx == 0 { firstDelta = -removed }
                 totalDelta -= removed
@@ -242,7 +280,7 @@ enum CodeBlockEditEngine {
         return MarkdownEdit(range: spanRange, replacement: replacement, selection: newSelection)
     }
 
-    /// Handles Backspace on soft-indented whitespace (spaces-only prefix before cursor >= 2 spaces).
+    /// Handles Backspace on soft-indented whitespace (spaces-only prefix before cursor >= 2 spaces, snapping to 4-space tab stops).
     static func softIndentBackspaceEdit(in source: String, selection: NSRange) -> MarkdownEdit? {
         guard selection.length == 0, selection.location >= 2 else { return nil }
         let ns = source as NSString
@@ -256,7 +294,8 @@ enum CodeBlockEditEngine {
         let prefix = ns.substring(with: NSRange(location: lineRange.location, length: prefixLen))
         guard prefix.allSatisfy({ $0 == " " }) else { return nil }
 
-        let deleteCount = prefixLen.isMultiple(of: 2) ? 2 : 1
+        let remainder = prefixLen % defaultIndentSpaces
+        let deleteCount = remainder == 0 ? defaultIndentSpaces : remainder
         let deleteRange = NSRange(location: selection.location - deleteCount, length: deleteCount)
         return MarkdownEdit(
             range: deleteRange,
@@ -296,10 +335,10 @@ enum CodeBlockEditEngine {
             let body = ns.substring(with: block.bodyRange)
             for line in body.components(separatedBy: "\n") {
                 if line.hasPrefix("\t") { return "\t" }
-                if line.hasPrefix("  ") { return "  " }
+                if line.hasPrefix(defaultIndentUnit) { return defaultIndentUnit }
             }
         }
-        return "  "
+        return defaultIndentUnit
     }
 
     private static func isMatchedPair(_ open: Character, _ close: Character) -> Bool {

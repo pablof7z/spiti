@@ -38,59 +38,77 @@ final class CodeBlockEditEngineTests: XCTestCase {
         XCTAssertEqual(apply(edit, to: source), "```json\n\n```\n\nSome prose\n\n```swift\nlet x = 1\n```")
     }
 
+    func testInstantOpeningFenceAutoCloseOnThirdBacktickOrTilde() throws {
+        // Typing 3rd backtick at start of line immediately adds closing ``` and leaves cursor on line 1
+        let s1 = "hello world\n``"
+        let e1 = try XCTUnwrap(CodeBlockEditEngine.openingFenceTypingEdit("`", in: s1, selection: NSRange(location: (s1 as NSString).length, length: 0)))
+        XCTAssertEqual(apply(e1, to: s1), "hello world\n```\n```")
+        XCTAssertEqual(e1.selection, NSRange(location: 15, length: 0)) // right after ``` on line 1
+
+        // Typing 3rd tilde does the same
+        let s2 = "~~"
+        let e2 = try XCTUnwrap(CodeBlockEditEngine.openingFenceTypingEdit("~", in: s2, selection: NSRange(location: 2, length: 0)))
+        XCTAssertEqual(apply(e2, to: s2), "~~~\n~~~")
+        XCTAssertEqual(e2.selection, NSRange(location: 3, length: 0))
+
+        // Typing 4th backtick inside an already-open fence does NOT re-trigger
+        let s3 = "```\n```"
+        XCTAssertNil(CodeBlockEditEngine.openingFenceTypingEdit("`", in: s3, selection: NSRange(location: 3, length: 0)))
+    }
+
     func testSmartReturnIndentationAndPairSplit() throws {
-        // After `{` -> indent by 2 spaces
+        // After `{` -> indent by 4 spaces
         let s1 = "```json\n{\n```"
         let e1 = try XCTUnwrap(CodeBlockEditEngine.returnEdit(in: s1, selection: NSRange(location: 9, length: 0)))
-        XCTAssertEqual(apply(e1, to: s1), "```json\n{\n  \n```")
-        XCTAssertEqual(e1.selection, NSRange(location: 12, length: 0))
+        XCTAssertEqual(apply(e1, to: s1), "```json\n{\n    \n```")
+        XCTAssertEqual(e1.selection, NSRange(location: 14, length: 0))
 
-        // Nested `"here": {` -> indent by 4 spaces
-        let s2 = "```json\n{\n  \"here\": {\n```"
-        let e2 = try XCTUnwrap(CodeBlockEditEngine.returnEdit(in: s2, selection: NSRange(location: 21, length: 0)))
-        XCTAssertEqual(apply(e2, to: s2), "```json\n{\n  \"here\": {\n    \n```")
-        XCTAssertEqual(e2.selection, NSRange(location: 26, length: 0))
+        // Nested `"here": {` -> indent by 8 spaces
+        let s2 = "```json\n{\n    \"here\": {\n```"
+        let e2 = try XCTUnwrap(CodeBlockEditEngine.returnEdit(in: s2, selection: NSRange(location: 23, length: 0)))
+        XCTAssertEqual(apply(e2, to: s2), "```json\n{\n    \"here\": {\n        \n```")
+        XCTAssertEqual(e2.selection, NSRange(location: 32, length: 0))
 
         // Split `{|}` onto 3 aligned lines
-        let s3 = "```json\n  {}\n```"
-        let e3 = try XCTUnwrap(CodeBlockEditEngine.returnEdit(in: s3, selection: NSRange(location: 11, length: 0)))
-        XCTAssertEqual(apply(e3, to: s3), "```json\n  {\n    \n  }\n```")
-        XCTAssertEqual(e3.selection, NSRange(location: 16, length: 0))
+        let s3 = "```json\n    {}\n```"
+        let e3 = try XCTUnwrap(CodeBlockEditEngine.returnEdit(in: s3, selection: NSRange(location: 13, length: 0)))
+        XCTAssertEqual(apply(e3, to: s3), "```json\n    {\n        \n    }\n```")
+        XCTAssertEqual(e3.selection, NSRange(location: 22, length: 0))
 
         // Preserve existing indent on regular line
-        let s4 = "```json\n  \"a\": 1,\n```"
-        let e4 = try XCTUnwrap(CodeBlockEditEngine.returnEdit(in: s4, selection: NSRange(location: 17, length: 0)))
-        XCTAssertEqual(apply(e4, to: s4), "```json\n  \"a\": 1,\n  \n```")
+        let s4 = "```json\n    \"a\": 1,\n```"
+        let e4 = try XCTUnwrap(CodeBlockEditEngine.returnEdit(in: s4, selection: NSRange(location: 19, length: 0)))
+        XCTAssertEqual(apply(e4, to: s4), "```json\n    \"a\": 1,\n    \n```")
     }
 
     func testClosingDelimiterOutdent() throws {
-        let source = "```json\n{\n  \n```"
-        let edit = try XCTUnwrap(CodeBlockEditEngine.closingDelimiterEdit("}", in: source, selection: NSRange(location: 12, length: 0)))
+        let source = "```json\n{\n    \n```"
+        let edit = try XCTUnwrap(CodeBlockEditEngine.closingDelimiterEdit("}", in: source, selection: NSRange(location: 14, length: 0)))
         XCTAssertEqual(apply(edit, to: source), "```json\n{\n}\n```")
         XCTAssertEqual(edit.selection, NSRange(location: 11, length: 0))
     }
 
     func testTabAndShiftTabSingleAndMultiLine() throws {
         let source = "```json\n\"a\": 1,\n\"b\": 2\n```"
-        // Collapsed Tab
+        // Collapsed Tab -> 4 spaces
         let tab1 = try XCTUnwrap(CodeBlockEditEngine.indentEdit(in: source, selection: NSRange(location: 8, length: 0), outdent: false))
-        XCTAssertEqual(apply(tab1, to: source), "```json\n  \"a\": 1,\n\"b\": 2\n```")
+        XCTAssertEqual(apply(tab1, to: source), "```json\n    \"a\": 1,\n\"b\": 2\n```")
 
-        // Multi-line Tab
+        // Multi-line Tab -> 4 spaces per line
         let multi = try XCTUnwrap(CodeBlockEditEngine.indentEdit(in: source, selection: NSRange(location: 8, length: 14), outdent: false))
         let indented = apply(multi, to: source)
-        XCTAssertEqual(indented, "```json\n  \"a\": 1,\n  \"b\": 2\n```")
+        XCTAssertEqual(indented, "```json\n    \"a\": 1,\n    \"b\": 2\n```")
 
-        // Multi-line Shift-Tab
+        // Multi-line Shift-Tab -> removes 4 spaces per line
         let out = try XCTUnwrap(CodeBlockEditEngine.indentEdit(in: indented, selection: multi.selection, outdent: true))
         XCTAssertEqual(apply(out, to: indented), source)
     }
 
     func testSoftIndentBackspace() throws {
-        let source = "```json\n    \n```"
-        let edit = try XCTUnwrap(CodeBlockEditEngine.softIndentBackspaceEdit(in: source, selection: NSRange(location: 12, length: 0)))
-        XCTAssertEqual(apply(edit, to: source), "```json\n  \n```")
-        XCTAssertEqual(edit.selection, NSRange(location: 10, length: 0))
+        let source = "```json\n        \n```"
+        let edit = try XCTUnwrap(CodeBlockEditEngine.softIndentBackspaceEdit(in: source, selection: NSRange(location: 16, length: 0)))
+        XCTAssertEqual(apply(edit, to: source), "```json\n    \n```")
+        XCTAssertEqual(edit.selection, NSRange(location: 12, length: 0))
     }
 
     func testAdversarialRegressionsAutoCloseCRLFIndentAndClosingFence() throws {
