@@ -15,6 +15,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.CalendarViewLayout
@@ -398,8 +399,7 @@ class ViewsAndSearchUiTest {
 
         // Save search as shared view via Save -> Share with group switch
         composeRule.onNodeWithTag("search-save-view-button").performClick()
-        composeRule.onNodeWithTag("save-view-title-input").performTextClearance()
-        composeRule.onNodeWithTag("save-view-title-input").performTextInput("Packing Search")
+        composeRule.onNodeWithTag("save-view-title-input").performTextReplacement("Packing Search")
         composeRule.onNodeWithTag("save-view-share-switch").performScrollTo().performClick()
         composeRule.onNodeWithTag("save-view-confirm-button").performScrollTo().performClick()
 

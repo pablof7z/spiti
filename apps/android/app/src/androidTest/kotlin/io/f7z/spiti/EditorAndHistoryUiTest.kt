@@ -569,12 +569,12 @@ class EditorAndHistoryUiTest {
         composeRule.onNodeWithTag("change-full-note-card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("change-mode-diff").performClick()
 
-        composeRule.onNodeWithTag("restore-version-button").performScrollTo().assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("restore-version-button").assertIsEnabled().performClick()
         composeRule.onNodeWithTag("confirm-restore-button").performClick()
         assertEquals(v2, restoredMarkdown)
 
         // After restore callback flipped locked = true, detail view disables Restore with lock notice.
-        composeRule.onNodeWithTag("changes-locked-notice").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("restore-version-button").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("changes-locked-notice").assertIsDisplayed()
+        composeRule.onNodeWithTag("restore-version-button").assertIsNotEnabled()
     }
 }
