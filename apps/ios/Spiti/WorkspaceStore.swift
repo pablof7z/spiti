@@ -1518,8 +1518,25 @@ final class WorkspaceStore: ObservableObject {
         reconcileAppleCalendarMirrorsIfNeeded()
     }
 
+    private var pendingCalendarMirrorReconcileTask: Task<Void, Never>?
+    var appleCalendarMirrorDebounceMilliseconds: Int = 350
+
     func reconcileAppleCalendarMirrorsIfNeeded() {
         guard appleCalendarMirror.hasAnyEnabledMirror else { return }
+        pendingCalendarMirrorReconcileTask?.cancel()
+        if appleCalendarMirrorDebounceMilliseconds <= 0 {
+            performAppleCalendarMirrorReconcile()
+            return
+        }
+        let delayMs = appleCalendarMirrorDebounceMilliseconds
+        pendingCalendarMirrorReconcileTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled, let self, self.appleCalendarMirror.hasAnyEnabledMirror else { return }
+            self.performAppleCalendarMirrorReconcile()
+        }
+    }
+
+    private func performAppleCalendarMirrorReconcile() {
         let views = allSavedViews
         let gid = groupID
         let gname = groupName

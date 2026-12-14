@@ -368,6 +368,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let dir = try makeTempDir()
         let client = MockEventKitCalendarClient()
         let store = try WorkspaceStore(rootDirectory: dir, appleCalendarClient: client)
+        store.appleCalendarMirrorDebounceMilliseconds = 0
 
         let calendarView = makeCalendarView(id: "personal-cal", title: "My Cal")
         store.upsertPersonalSavedView(calendarView)
@@ -484,5 +485,44 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertTrue(text.contains("DTEND;VALUE=DATE:20260711\r\n"))
 
         XCTAssertNil(ICalendarExporter.export(items: [], viewTitle: "Empty", groupID: nil, now: start))
+    }
+
+    func testTimedSegmentUsesWallClockMinutesAcrossSpringForwardDST() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        // 2026-03-08 is US spring-forward day (02:00 -> 03:00, 23-hour day).
+        let start = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 9, minute: 0)))
+        let end = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 10, minute: 30)))
+        let item = makeItem(id: "range:dst.md", path: "dst.md", title: "Breakfast", start: start, end: end, isAllDay: false)
+
+        let segment = try XCTUnwrap(item.timedSegment(on: start, calendar: cal))
+        XCTAssertEqual(segment.startMinute, 9 * 60)
+        XCTAssertEqual(segment.endMinute, 10 * 60 + 30)
+    }
+
+    func testICalendarExporterFoldsLongLinesAndSanitizesUID() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let start = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 7, day: 10)))
+        let longPath = "projects/summer-vacation-2026/crete-itinerary/very-long-note-filename-exceeding-seventy-five-octets.md"
+        let item = makeItem(id: "date:\(longPath)", path: longPath, title: "Trip", start: start, end: start, isAllDay: true)
+        let groupID = UUID()
+
+        let data = try XCTUnwrap(ICalendarExporter.export(
+            items: [item],
+            viewTitle: "Calendar",
+            groupID: groupID,
+            now: start,
+            calendar: cal
+        ))
+        let text = try XCTUnwrap(String(data: data, encoding: .utf8))
+        for rawLine in text.components(separatedBy: "\r\n") where !rawLine.isEmpty {
+            XCTAssertLessThanOrEqual(rawLine.utf8.count, 75, "Line exceeded 75 octets: \(rawLine)")
+        }
+        let unfolded = text.replacingOccurrences(of: "\r\n ", with: "")
+        XCTAssertTrue(unfolded.contains("URL:spiti://note?"))
+        let uidLine = try XCTUnwrap(unfolded.components(separatedBy: "\r\n").first { $0.hasPrefix("UID:") })
+        XCTAssertFalse(uidLine.contains("/"))
+        XCTAssertFalse(uidLine.contains(" "))
     }
 }

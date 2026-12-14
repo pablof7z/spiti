@@ -420,13 +420,6 @@ struct CalendarEventCreationView: View {
 
     private func attemptSave() {
         saveErrorMessage = nil
-        if isPickingDestination,
-           !destinationQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let topMatch = filteredDestinations.first {
-            draft.destinationDirectory = topMatch.directory
-            isPickingDestination = false
-            destinationQuery = ""
-        }
         if let error = onSave(draft) {
             saveErrorMessage = error
         }

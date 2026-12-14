@@ -90,8 +90,15 @@ struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable {
 
         let clampedStart = max(startDate, dayStart)
         let clampedEnd = min(endDate, nextDayStart)
-        let startMin = max(0, min(1440, Int(clampedStart.timeIntervalSince(dayStart) / 60)))
-        var endMin = max(startMin, min(1440, Int(clampedEnd.timeIntervalSince(dayStart) / 60)))
+        let startComps = calendar.dateComponents([.hour, .minute], from: clampedStart)
+        let startMin = max(0, min(1440, (startComps.hour ?? 0) * 60 + (startComps.minute ?? 0)))
+        var endMin: Int
+        if clampedEnd >= nextDayStart {
+            endMin = 1440
+        } else {
+            let endComps = calendar.dateComponents([.hour, .minute], from: clampedEnd)
+            endMin = max(startMin, min(1440, (endComps.hour ?? 0) * 60 + (endComps.minute ?? 0)))
+        }
         if endMin == startMin {
             endMin = min(1440, startMin + 30)
         }
@@ -111,8 +118,9 @@ struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable {
         if segment.startMinute == 0 && segment.endMinute == 1440 {
             return "All day"
         }
-        let dayStart = calendar.startOfDay(for: day)
-        guard let segStart = calendar.date(byAdding: .minute, value: segment.startMinute, to: dayStart) else {
+        let hour = min(23, max(0, segment.startMinute / 60))
+        let minute = min(59, max(0, segment.startMinute % 60))
+        guard let segStart = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day) else {
             return nil
         }
         return segStart.formatted(date: .omitted, time: .shortened)
@@ -598,10 +606,7 @@ enum CalendarDateGrid {
         case .agenda:
             return focusedDate.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().year())
         case .month:
-            let formatter = DateFormatter()
-            formatter.calendar = calendar
-            formatter.setLocalizedDateFormatFromTemplate("yMMMM")
-            return formatter.string(from: focusedDate)
+            return focusedDate.formatted(.dateTime.year().month(.wide))
         case .week:
             let days = weekDays(containing: focusedDate, calendar: calendar)
             guard let first = days.first, let last = days.last else {

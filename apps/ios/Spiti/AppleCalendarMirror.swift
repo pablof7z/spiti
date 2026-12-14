@@ -81,6 +81,8 @@ struct AppleCalendarMirrorConfig: Codable, Equatable, Identifiable, Sendable {
     var calendarTitle: String
     var lastSyncedAt: Date?
     var lastError: String?
+    var minSyncedDate: Date? = nil
+    var maxSyncedDate: Date? = nil
 
     var id: String { viewID }
 }
@@ -130,7 +132,6 @@ final class AppleCalendarMirrorStore {
     @discardableResult
     private func persistIfChanged(_ updated: AppleCalendarMirrorSnapshot) -> Bool {
         guard updated != snapshot else { return false }
-        snapshot = updated
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -142,6 +143,7 @@ final class AppleCalendarMirrorStore {
                 attributes: [.protectionKey: FileProtectionType.complete]
             )
             try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+            snapshot = updated
             return true
         } catch {
             return false
@@ -554,6 +556,13 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
         configsByViewID = store.remove(viewID: viewID)
     }
 
+    func disableAll(removeCalendars: Bool) {
+        let viewIDs = Array(configsByViewID.keys)
+        for viewID in viewIDs {
+            disable(viewID: viewID, removeCalendar: removeCalendars)
+        }
+    }
+
     @discardableResult
     func reconcile(
         view: SavedView,
@@ -609,11 +618,29 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
 
             var windowStart = calendar.date(byAdding: .year, value: -2, to: now) ?? now.addingTimeInterval(-63_072_000)
             var windowEnd = calendar.date(byAdding: .year, value: 5, to: now) ?? now.addingTimeInterval(157_680_000)
+            if let prevMin = config.minSyncedDate, prevMin < windowStart {
+                windowStart = prevMin
+            }
+            if let prevMax = config.maxSyncedDate, prevMax > windowEnd {
+                windowEnd = prevMax
+            }
+            var nextMinSynced: Date?
+            var nextMaxSynced: Date?
             for item in items {
                 let itemFloor = item.startDate.addingTimeInterval(-86_400)
                 let itemCeil = item.endDate.addingTimeInterval(86_400)
                 if itemFloor < windowStart { windowStart = itemFloor }
                 if itemCeil > windowEnd { windowEnd = itemCeil }
+                if let currentMin = nextMinSynced {
+                    if itemFloor < currentMin { nextMinSynced = itemFloor }
+                } else {
+                    nextMinSynced = itemFloor
+                }
+                if let currentMax = nextMaxSynced {
+                    if itemCeil > currentMax { nextMaxSynced = itemCeil }
+                } else {
+                    nextMaxSynced = itemCeil
+                }
             }
 
             let existingEvents = client.fetchEvents(
@@ -680,6 +707,8 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
 
             config.lastSyncedAt = now
             config.lastError = nil
+            config.minSyncedDate = nextMinSynced
+            config.maxSyncedDate = nextMaxSynced
             configsByViewID = store.upsert(config)
             return stats
         } catch {
@@ -793,7 +822,8 @@ enum ICalendarExporter {
                 summary = item.title
             }
             let uidSeed = "\(groupID?.uuidString.lowercased() ?? "local")-\(item.id)"
-            let uid = uidSeed.replacingOccurrences(of: " ", with: "_") + "@spiti.app"
+            let safeSeed = sanitizeUIDComponent(uidSeed)
+            let uid = "\(safeSeed)@spiti.app"
             let deepLink = SpitiNoteDeepLink(groupID: groupID, path: item.pagePath, itemID: item.id)?.url
 
             lines.append("BEGIN:VEVENT")
@@ -821,8 +851,44 @@ enum ICalendarExporter {
         }
 
         lines.append("END:VCALENDAR")
-        let payload = lines.joined(separator: "\r\n") + "\r\n"
+        let folded = lines.map(foldLine)
+        let payload = folded.joined(separator: "\r\n") + "\r\n"
         return Data(payload.utf8)
+    }
+
+    private static func sanitizeUIDComponent(_ raw: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._"))
+        var out = ""
+        out.reserveCapacity(raw.count)
+        for scalar in raw.unicodeScalars {
+            if allowed.contains(scalar) {
+                out.unicodeScalars.append(scalar)
+            } else {
+                out.append(String(format: "_%02X", scalar.value & 0xFF))
+            }
+        }
+        return out.isEmpty ? "item" : out
+    }
+
+    /// RFC 5545 §3.1: content lines SHOULD NOT exceed 75 octets excluding CRLF.
+    /// Fold on UTF-8 character boundaries using CRLF + single space.
+    private static func foldLine(_ line: String) -> String {
+        guard line.utf8.count > 75 else { return line }
+        var result = ""
+        var currentBytes = 0
+        var isFirstLine = true
+        for ch in line {
+            let chBytes = ch.utf8.count
+            let limit = isFirstLine ? 75 : 74 // continuation lines start with 1-byte space
+            if currentBytes > 0 && currentBytes + chBytes > limit {
+                result.append("\r\n ")
+                currentBytes = 0
+                isFirstLine = false
+            }
+            result.append(ch)
+            currentBytes += chBytes
+        }
+        return result
     }
 
     static func suggestedFilename(for viewTitle: String) -> String {
@@ -865,11 +931,21 @@ enum ICalendarExporter {
 
 struct ICalendarExportItem: Transferable {
     let filename: String
-    let data: Data
+    private let makeData: @Sendable () -> Data
+
+    init(filename: String, data: Data) {
+        self.filename = filename
+        self.makeData = { data }
+    }
+
+    init(filename: String, makeData: @escaping @Sendable () -> Data) {
+        self.filename = filename
+        self.makeData = makeData
+    }
 
     static var transferRepresentation: some TransferRepresentation {
         DataRepresentation(exportedContentType: .calendarEvent) { item in
-            item.data
+            item.makeData()
         }
         .suggestedFileName { item in
             item.filename
