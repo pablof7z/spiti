@@ -35,6 +35,8 @@ impl PeerNetwork {
                 .relay_mode(RelayMode::Disabled),
             Self::Public => public_endpoint_builder(),
         };
+        #[cfg(target_os = "android")]
+        let builder = builder.ca_tls_config(iroh::tls::CaTlsConfig::embedded());
         Ok(builder
             .secret_key(key)
             .alpns(vec![alpn.to_vec()])

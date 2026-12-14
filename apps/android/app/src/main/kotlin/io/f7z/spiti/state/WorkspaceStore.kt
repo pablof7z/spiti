@@ -1730,7 +1730,11 @@ class WorkspaceStore(
         }
     }
 
-    fun toggleChecklistItem(rawPath: String, itemId: String) {
+    fun toggleChecklistItem(
+        rawPath: String,
+        persistedDocument: SegmentedDocument? = null,
+        itemId: String,
+    ) {
         val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return
         val currentText = _uiState.value.notesMap[path] ?: return
         val doc = NoteDocument(currentText)
@@ -1738,7 +1742,7 @@ class WorkspaceStore(
             setError("This note is locked.")
             return
         }
-        val segmented = SegmentedDocumentCodec.parse(doc.body)
+        val segmented = persistedDocument ?: SegmentedDocumentCodec.parse(doc.body)
         val updatedBody = SegmentedDocumentCodec.toggleAndSortChecklist(
             inBody = doc.body,
             persistedDocument = segmented,

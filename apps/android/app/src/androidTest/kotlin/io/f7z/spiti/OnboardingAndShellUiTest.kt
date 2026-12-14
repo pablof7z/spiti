@@ -62,7 +62,7 @@ class OnboardingAndShellUiTest {
         openSidebarIfCompact()
         composeRule.onNodeWithTag("sidebar-group-switcher").assertIsDisplayed()
         composeRule.onNode(
-            hasAnyDescendant(hasText("Casa Athens")) and androidx.compose.ui.test.hasTestTag("sidebar-group-switcher")
+            hasText("Casa Athens") and androidx.compose.ui.test.hasTestTag("sidebar-group-switcher")
         ).assertIsDisplayed()
         composeRule.onNodeWithTag("sidebar-home").assertIsDisplayed()
         composeRule.onNodeWithTag("sidebar-agent").assertIsDisplayed()
@@ -130,6 +130,7 @@ class OnboardingAndShellUiTest {
         composeRule.waitUntil(10_000) {
             composeRule.onAllNodesWithText("Pablo F.").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.onNodeWithContentDescription("Back").performClick()
 
         // Open Groups -> Active Group -> Members -> Generate Invite QR
         composeRule.onNodeWithTag("settings-groups-row").performClick()
