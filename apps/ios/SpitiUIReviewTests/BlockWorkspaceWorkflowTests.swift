@@ -226,7 +226,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertFalse(before.contains("contacts/pantelis.md"))
 
         editor.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.92)).tap()
-        app.typeText(" confirmed\n\nNext steps")
+        app.typeText(" confirmed\n\n")
         XCTAssertTrue((editor.value as? String ?? "").contains("Pantelis confirmed"), app.debugDescription)
 
         let headingStyle = app.buttons["Heading Style"].firstMatch
@@ -236,15 +236,12 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(heading.waitForExistence(timeout: 5), app.debugDescription)
         heading.tap()
 
-        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.92)).tap()
-        for _ in "Next steps" {
-            app.typeKey(.leftArrow, modifierFlags: .shift)
-        }
         let bold = app.buttons["Bold"].firstMatch
         XCTAssertTrue(bold.waitForExistence(timeout: 5), app.debugDescription)
         bold.tap()
+        app.typeText("Packing")
         let after = try XCTUnwrap(editor.value as? String)
-        XCTAssertTrue(after.hasSuffix("Next steps"), after)
+        XCTAssertTrue(after.hasSuffix("Packing"), after)
         XCTAssertFalse(after.contains("###"))
         XCTAssertFalse(after.contains("**"))
         capture("Markdown headings, bold and link labels while editing", in: app)
@@ -256,7 +253,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.terminate()
         app.launch()
 
-        XCTAssertTrue(app.staticTexts["Next steps"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Packing"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         capture("Markdown after reopening", in: app)
 
         openPageSettings(app, from: actions)
@@ -270,7 +267,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(fullNote.waitForExistence(timeout: 5), app.debugDescription)
         fullNote.tap()
 
-        let savedSource = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "### **Next steps**")).firstMatch
+        let savedSource = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "### **Packing**")).firstMatch
         XCTAssertTrue(savedSource.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(savedSource.label.contains("## Moving day"))
         XCTAssertTrue(savedSource.label.contains("Check the **keys**."))
