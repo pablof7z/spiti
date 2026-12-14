@@ -113,6 +113,86 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testKeyboardFormattingRemainsReachableWhileEditing() throws {
+        #if targetEnvironment(macCatalyst)
+        throw XCTSkip("Exercises the iOS software keyboard")
+        #else
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "checklist-quick-add"
+        app.launch()
+
+        let keyboard = app.keyboards.firstMatch
+        let todo = app.textFields.matching(NSPredicate(format: "value == %@", "Check the weather")).firstMatch
+        XCTAssertTrue(todo.waitForExistence(timeout: 10))
+        todo.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Done"].exists)
+        XCTAssertFalse(app.buttons["Insert Photo"].exists)
+        capture("Reading mode checklist keyboard", in: app)
+
+        let menu = app.buttons["note-actions"]
+        menu.tap()
+        app.buttons["Edit"].tap()
+        let proseHeading = app.buttons["Heading Style"]
+        XCTAssertTrue(proseHeading.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(proseHeading.isHittable)
+        XCTAssertTrue(app.buttons["Bold"].isHittable)
+        let finishEditing = app.buttons["note-edit-toggle"]
+        XCTAssertTrue(finishEditing.isHittable)
+        let keyboardDone = app.buttons.matching(NSPredicate(
+            format: "label == %@ AND identifier != %@", "Done", "note-edit-toggle"
+        ))
+        XCTAssertEqual(keyboardDone.count, 0)
+        capture("Prose keyboard before scroll", in: app)
+
+        func swipeLeftOnToolbar(at row: XCUIElement) {
+            let toolbarY = row.frame.midY - app.frame.minY
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let start = origin.withOffset(CGVector(dx: app.frame.width * 0.8, dy: toolbarY))
+            let end = origin.withOffset(CGVector(dx: app.frame.width * 0.25, dy: toolbarY))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+
+        let photo = app.buttons["Insert Photo"]
+        if app.frame.width < 390 {
+            let initialX = proseHeading.frame.midX
+            swipeLeftOnToolbar(at: proseHeading)
+            XCTAssertLessThan(proseHeading.frame.midX, initialX)
+        }
+        XCTAssertTrue(photo.isHittable)
+        XCTAssertTrue(keyboard.exists)
+        capture("Prose keyboard after scroll", in: app)
+
+        let title = app.descendants(matching: .any)["segmented-note-title"].firstMatch
+        title.tap()
+        let textStyle = app.buttons["Text Style"]
+        XCTAssertTrue(textStyle.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(textStyle.isHittable)
+        XCTAssertEqual(keyboardDone.count, 0)
+        capture("Title keyboard", in: app)
+        if app.frame.width < 390 {
+            swipeLeftOnToolbar(at: textStyle)
+        }
+        XCTAssertTrue(photo.isHittable)
+        XCTAssertTrue(keyboard.exists)
+        capture("Title keyboard after scroll", in: app)
+
+        finishEditing.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        menu.tap()
+        app.buttons["Edit"].tap()
+        todo.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertTrue(textStyle.isHittable)
+        XCTAssertTrue(app.buttons["Checklist"].isHittable)
+        XCTAssertEqual(keyboardDone.count, 0)
+        capture("Editing mode checklist keyboard", in: app)
+        #endif
+    }
+
+    @MainActor
     func testReadOnlyDefaultChecklistEditingAndLockedByMetadata() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
