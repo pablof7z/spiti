@@ -233,7 +233,8 @@ sealed class FilterField {
         }
 
     companion object {
-        val standardFields: List<FilterField> = listOf(
+        val standardFields: List<FilterField>
+            get() = listOf(
             Type, Status, Assigned, Path, Tags, Due, Date, CreatedAt, UpdatedAt, Text
         )
 

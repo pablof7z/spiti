@@ -50,7 +50,8 @@ sealed class FontSetting {
 
     companion object {
         const val MAX_RAW_UTF8_BYTES = 128
-        val presets: List<FontSetting> = listOf(Default, Serif, Mono)
+        val presets: List<FontSetting>
+            get() = listOf(Default, Serif, Mono)
 
         fun parse(rawValue: String): FontSetting? {
             val trimmed = rawValue.trim()
