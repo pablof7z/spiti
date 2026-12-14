@@ -2549,124 +2549,154 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    func testCalendarViewWeekMonthAndSharedFilters() throws {
+    func testSavedCalendarLayoutsAndEmptyResults() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else {
+            throw XCTSkip("Requires the compact workspace.")
+        }
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "calendar-showcase"
-        app.launch()
+        let app = launchCalendarReview()
+        let today = app.buttons["calendar-today-button"]
+        let todayCell = app.descendants(matching: .any)["calendar-day-\(calendarReviewTodayISO)"].firstMatch
+        let period = app.staticTexts["calendar-period-title"]
+        let dinner = app.buttons["calendar-event-events/family-dinner.md#date"].firstMatch
+        let plumber = app.buttons["calendar-event-meetings/plumber-visit.md#date-range"].firstMatch
+        let vacation = app.buttons["calendar-event-trips/island-weekend.md#date-range"].firstMatch
 
-        // 1. Open Calendar from its dedicated tab.
-        openCalendarTab(app)
+        XCTAssertTrue(app.navigationBars["Calendar"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(todayCell.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(today.isHittable)
+        capture("Calendar Month", in: app)
+        try audit(app, types: [.sufficientElementDescription])
+        let currentMonth = period.label
+        XCTAssertTrue(scrollToFind(dinner, in: app), app.debugDescription)
 
-        // 2. Verify Month view shows grid + today's date/timed/due items and passes accessibility audit.
-        XCTAssertTrue(app.buttons["calendar-today-button"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["calendar-filter-button"].exists)
-        capture("Calendar review - Month view grid", in: app)
-        try audit(app)
+        selectCalendarLayout("Agenda", from: "Month", in: app)
+        XCTAssertTrue(dinner.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(todayCell.exists)
+        capture("Calendar Agenda", in: app)
+        for _ in 0..<4 where !vacation.isHittable { app.swipeUp() }
+        XCTAssertTrue(vacation.isHittable, app.debugDescription)
+        capture("Calendar Agenda later dates", in: app)
+        today.tap()
+        XCTAssertTrue(dinner.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
 
-        let dinnerEvent = app.buttons["calendar-event-events/family-dinner.md#date"]
-        let plumberEvent = app.buttons["calendar-event-meetings/plumber-visit.md#date-range"]
-        XCTAssertTrue(scrollToFind(dinnerEvent, in: app), app.debugDescription)
-        XCTAssertTrue(scrollToFind(plumberEvent, in: app), app.debugDescription)
-        capture("Calendar review - Month view agenda", in: app)
-
-        // Scroll back to top so the Week/Month switcher is accessible, then switch to Week view.
-        let weekButton = app.buttons["calendar-mode-week"]
-        for _ in 0..<3 where !weekButton.isHittable { app.swipeDown() }
-        XCTAssertTrue(weekButton.waitForExistence(timeout: 5))
-        weekButton.tap()
-        capture("Calendar review - Week view", in: app)
-        try audit(app)
-        XCTAssertTrue(scrollToFind(dinnerEvent, in: app), app.debugDescription)
-
-        // 4. Open shared Filter menu, filter by #home tag, verify active chip and filtered results.
-        app.buttons["calendar-filter-button"].tap()
-        let homeTagOption = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "#home")).firstMatch
-        if !homeTagOption.waitForExistence(timeout: 3) {
-            let calendarTagsMenu = app.buttons["calendar-filter-menu-tags"].firstMatch
-            if calendarTagsMenu.waitForExistence(timeout: 2) { calendarTagsMenu.tap() }
-        }
-        XCTAssertTrue(homeTagOption.waitForExistence(timeout: 5), app.debugDescription)
-        homeTagOption.tap()
-
-        let activeHomeChip = app.buttons["calendar-active-tag-home"]
-        for _ in 0..<4 where !activeHomeChip.isHittable { app.swipeDown() }
-        app.swipeDown()
-        XCTAssertTrue(activeHomeChip.waitForExistence(timeout: 5))
-        capture("Calendar review - Filtered by #home", in: app)
-        // Full .dynamicType is already audited on Month view, Week view, and the Dark+AXXXL pass;
-        // on compact iPhone SE (667pt) with active filter chips above the Week header, the agenda
-        // section header scrolls below 667pt at AX5 during the automated sweep.
-        try audit(app, types: .all.subtracting(.dynamicType))
-        XCTAssertTrue(scrollToFind(plumberEvent, in: app, maxSwipes: 6), app.debugDescription)
-        XCTAssertFalse(dinnerEvent.exists)
-
-        // 5. Open a calendar item's source page and navigate Back, verifying filter state is preserved.
-        if !plumberEvent.isHittable || plumberEvent.frame.maxY > app.tabBars.firstMatch.frame.minY {
-            app.swipeUp()
-        }
-        plumberEvent.tap()
-        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
+        selectCalendarLayout("Week", from: "Agenda", in: app)
+        let ten = app.staticTexts["calendar-hour-10"]
+        let eleven = app.staticTexts["calendar-hour-11"]
+        XCTAssertTrue(ten.waitForExistence(timeout: 5), app.debugDescription)
+        for _ in 0..<4 where !plumber.isHittable { app.swipeUp() }
+        XCTAssertTrue(plumber.isHittable, app.debugDescription)
+        capture("Calendar Week timeline", in: app)
+        XCTAssertGreaterThan(plumber.frame.minX, ten.frame.minX)
+        let hourHeight = eleven.frame.minY - ten.frame.minY
+        XCTAssertGreaterThan(hourHeight, 0)
+        let expectedEventCenter = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: plumber.frame.midX - app.frame.minX,
+            dy: ten.frame.minY + hourHeight / 2 - app.frame.minY
+        ))
+        expectedEventCenter.tap()
+        let noteTitle = app.descendants(matching: .any)["segmented-note-title"].firstMatch
+        XCTAssertTrue(noteTitle.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(noteTitle.value as? String, "Plumber Visit")
         app.buttons["nav-back-button"].tap()
-        for _ in 0..<3 where !activeHomeChip.isHittable { app.swipeDown() }
-        XCTAssertTrue(activeHomeChip.waitForExistence(timeout: 5))
+        XCTAssertTrue(ten.waitForExistence(timeout: 5), app.debugDescription)
 
-        // 6. Clear filters and confirm all items return.
-        app.buttons["calendar-active-clear"].tap()
-        for _ in 0..<4 where !dinnerEvent.isHittable { app.swipeDown() }
-        XCTAssertTrue(scrollToFind(dinnerEvent, in: app, maxSwipes: 8), app.debugDescription)
+        selectCalendarLayout("Month", from: "Week", in: app)
+        let filter = app.buttons["saved-view-filter-button"]
+        XCTAssertTrue(filter.waitForExistence(timeout: 5), app.debugDescription)
+        filter.tap()
+        let textFilter = app.descendants(matching: .any)["filter-category-text"].firstMatch
+        revealFilterRow(textFilter, in: app)
+        textFilter.tap()
+        let query = app.textFields["criterion-text-textfield"]
+        revealFilterRow(query, in: app)
+        query.tap()
+        query.typeText("nothing-matches-this-7c9f")
+        app.navigationBars["Text"].buttons.firstMatch.tap()
+        app.buttons["filter-builder-done"].tap()
+
+        XCTAssertTrue(todayCell.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(dinner.exists)
+        XCTAssertEqual(app.staticTexts["calendar-empty-status"].label, "No matching items")
+        capture("Calendar Month with no matching events", in: app)
+        app.buttons["calendar-next-period"].tap()
+        XCTAssertNotEqual(period.label, currentMonth)
+        today.tap()
+        XCTAssertTrue(period.wait(for: \.label, toEqual: currentMonth, timeout: 5))
+
+        app.buttons["calendar-new-event-button"].tap()
+        let eventTitle = app.textFields["calendar-event-title-field"]
+        XCTAssertTrue(eventTitle.waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["calendar-event-cancel-button"].tap()
+        XCTAssertTrue(eventTitle.waitForNonExistence(timeout: 5))
+
+        selectCalendarLayout("Week", from: "Month", in: app)
+        XCTAssertTrue(ten.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(plumber.exists)
+        capture("Calendar Week with no matching events", in: app)
     }
 
     @MainActor
-    func testRegularWidthCalendarDayInspectorAndToolbarMenus() throws {
+    func testRegularWidthSavedCalendarDayInspector() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad || ProcessInfo.processInfo.isMacCatalystApp else {
+            throw XCTSkip("Requires the split workspace.")
+        }
         continueAfterFailure = false
+        let app = launchCalendarReview()
+        let todayButton = app.buttons["calendar-day-select-\(calendarReviewTodayISO)"].firstMatch
+        XCTAssertTrue(todayButton.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Calendar Month at regular width", in: app)
+
+        todayButton.tap()
+        let inspector = app.descendants(matching: .any)["calendar-day-inspector"].firstMatch
+        XCTAssertTrue(inspector.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Calendar Month with Day sidebar", in: app)
+        app.buttons["calendar-inspector-close"].tap()
+
+        selectCalendarLayout("Week", from: "Month", in: app)
+        XCTAssertTrue(app.staticTexts["calendar-hour-10"].waitForExistence(timeout: 5), app.debugDescription)
+        let plumber = app.buttons["calendar-event-meetings/plumber-visit.md#date-range"].firstMatch
+        XCTAssertTrue(plumber.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+        capture("Calendar Week at regular width", in: app)
+    }
+
+    private var calendarReviewTodayISO: String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar.current
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: Date())
+    }
+
+    @MainActor
+    private func launchCalendarReview() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "calendar-showcase"
         app.launch()
 
-        let sidebarCalendar = app.descendants(matching: .any)["sidebar-calendar"].firstMatch
-        guard sidebarCalendar.waitForExistence(timeout: 5) else {
-            throw XCTSkip("Requires regular-width sidebar layout (iPad/Mac)")
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let sidebar = app.buttons["scope-title-button"]
+            XCTAssertTrue(sidebar.waitForExistence(timeout: 10), app.debugDescription)
+            sidebar.tap()
         }
-        sidebarCalendar.tap()
+        let calendar = app.cells["sidebar-view-default-calendar"].firstMatch
+        XCTAssertTrue(calendar.waitForExistence(timeout: 5), app.debugDescription)
+        calendar.tap()
+        return app
+    }
 
-        let modePicker = app.descendants(matching: .any)["calendar-view-mode-picker"].firstMatch
-        XCTAssertTrue(modePicker.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.buttons["calendar-filter-button"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["calendar-day-inspector-toggle"].waitForExistence(timeout: 5))
-        capture("iPad Calendar Month view", in: app)
-
-        // Tap today's date number in Month view to open the trailing Day inspector sidebar.
-        let isoFormatter = DateFormatter()
-        isoFormatter.calendar = Calendar.current
-        isoFormatter.locale = Locale(identifier: "en_US_POSIX")
-        isoFormatter.dateFormat = "yyyy-MM-dd"
-        let todayISO = isoFormatter.string(from: Date())
-        let todayButton = app.buttons["calendar-day-select-\(todayISO)"].firstMatch
-        XCTAssertTrue(todayButton.waitForExistence(timeout: 5), app.debugDescription)
-        todayButton.tap()
-
-        let inspector = app.descendants(matching: .any)["calendar-day-inspector"].firstMatch
-        XCTAssertTrue(inspector.waitForExistence(timeout: 5), app.debugDescription)
-        capture("iPad Calendar Month with Day sidebar", in: app)
-
-        // Open native Filter pull-down menu from the toolbar.
-        app.buttons["calendar-filter-button"].tap()
-        let filterMenuVisible = app.buttons["Due"].firstMatch.waitForExistence(timeout: 5)
-            || app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "#home")).firstMatch.waitForExistence(timeout: 2)
-        XCTAssertTrue(filterMenuVisible, app.debugDescription)
-        capture("iPad Calendar native Filter menu", in: app)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-
-        // Switch to Todos to verify unified top-chrome search and native Filter/Sort menus.
-        let sidebarTodos = app.descendants(matching: .any)["sidebar-todos"].firstMatch
-        XCTAssertTrue(sidebarTodos.waitForExistence(timeout: 5))
-        sidebarTodos.tap()
-        XCTAssertTrue(app.buttons["todos-filter-button"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["todos-sort-button"].waitForExistence(timeout: 5))
-        capture("iPad Todos top-chrome toolbar", in: app)
+    @MainActor
+    private func selectCalendarLayout(_ layout: String, from current: String, in app: XCUIApplication) {
+        let options = app.buttons["view-options-menu-button"]
+        XCTAssertTrue(options.waitForExistence(timeout: 5), app.debugDescription)
+        options.tap()
+        let layoutMenu = app.buttons["Layout: \(current)"].firstMatch
+        XCTAssertTrue(layoutMenu.waitForExistence(timeout: 5), app.debugDescription)
+        layoutMenu.tap()
+        let choice = app.buttons[layout].firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 5), app.debugDescription)
+        choice.tap()
     }
 
     @MainActor

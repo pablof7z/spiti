@@ -34,6 +34,8 @@ struct SavedViewDetailView: View {
     @State private var appleCalendarNeedsSettings = false
     @State private var showingDisableAppleCalendarDialog = false
     @State private var calendarNewEventTrigger = 0
+    @State private var calendarRenameTitle = ""
+    @State private var isRenamingCalendar = false
     @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -111,8 +113,14 @@ struct SavedViewDetailView: View {
                 }
                 resultsContent(activeView: activeView, evaluation: evaluation, resolved: resolved)
             }
-            .navigationTitle("")
+            .navigationTitle(activeView.viewAs == .calendar
+                ? [activeView.emojiIcon, activeView.title].compactMap { $0 }.joined(separator: " ")
+                : "")
+            #if targetEnvironment(macCatalyst)
             .navigationBarTitleDisplayMode(.inline)
+            #else
+            .navigationBarTitleDisplayMode(activeView.viewAs == .calendar ? .large : .inline)
+            #endif
             #if targetEnvironment(macCatalyst)
             .searchable(text: $inlineSearchQuery, placement: .toolbar, prompt: "Search")
             .searchToolbarBehavior(.minimize)
@@ -186,6 +194,11 @@ struct SavedViewDetailView: View {
                             showUnreadIndicator: $draftShowUnread,
                             showFilterPillsToggle: !draftFilter.isEmpty,
                             isShowingFilterPills: $isShowingFilterPills,
+                            onRenameCalendar: activeView.viewAs == .calendar ? {
+                                calendarRenameTitle = activeView.title
+                                isRenamingCalendar = true
+                            } : nil,
+                            onEditCalendarIcon: activeView.viewAs == .calendar ? { showsIconEditor = true } : nil,
                             isAppleCalendarMirrored: isMirrored,
                             appleCalendarStatus: mirrorStatus,
                             onToggleAppleCalendarMirror: activeView.viewAs == .calendar ? {
@@ -200,10 +213,17 @@ struct SavedViewDetailView: View {
                     }
                     if dirty {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Save") {
+                            Button {
                                 guard let updated = liveDraftView else { return }
                                 try? save(updated)
+                            } label: {
+                                if activeView.viewAs == .calendar && horizontalSizeClass == .compact {
+                                    Image(systemName: "checkmark")
+                                } else {
+                                    Text("Save")
+                                }
                             }
+                            .accessibilityLabel("Save")
                             .buttonStyle(.borderedProminent)
                             .tint(Color.spitiAccent)
                             .fontWeight(.semibold)
@@ -268,6 +288,14 @@ struct SavedViewDetailView: View {
                 }
                 .onDisappear {
                     stickyRetention.clear()
+                }
+                .alert("Rename View", isPresented: $isRenamingCalendar) {
+                    TextField("Title", text: $calendarRenameTitle)
+                    Button("Cancel", role: .cancel) {}
+                    Button("Rename") {
+                        draftTitle = calendarRenameTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    .disabled(calendarRenameTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .confirmationDialog(
                     "Stop showing “\(activeView.title)” in Apple Calendar?",
@@ -352,23 +380,12 @@ struct SavedViewDetailView: View {
             CalendarView(
                 store: store,
                 sync: sync,
-                activeScope: .home,
-                onOpenPage: onOpenPage,
-                onJumpToHome: onJumpToHome,
-                onOpenTreeSheet: nil,
-                customTitle: activeView.title,
-                overrideItems: resolved.calendarItems,
+                items: resolved.calendarItems,
                 nonMatchingItemIDs: resolved.nonMatchingCalendarItemIDs,
-                initialCalendarLayout: activeView.calendarLayout,
-                embeddedInSavedView: true,
-                editableTitle: editableTitle,
-                newEventTrigger: calendarNewEventTrigger,
-                onViewModeChanged: { mode in
-                    let mapped: CalendarViewLayout = (mode == .week) ? .week : .month
-                    if draftCalendarLayout != mapped {
-                        draftCalendarLayout = mapped
-                    }
-                }
+                hasFilters: !activeView.filter.isEmpty || !inlineSearchQuery.isEmpty,
+                layout: $draftCalendarLayout,
+                onOpenPage: onOpenPage,
+                newEventTrigger: calendarNewEventTrigger
             )
             .id(activeView.id)
         case .contacts:
