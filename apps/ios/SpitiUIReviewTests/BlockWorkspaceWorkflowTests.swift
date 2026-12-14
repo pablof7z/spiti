@@ -782,12 +782,14 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         func enterDays(_ value: String) {
             revealFilterRow(days, in: app)
-            days.tap()
+            days.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.5)).tap()
             let current = days.value as? String ?? ""
             days.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count) + value)
             XCTAssertEqual(days.value as? String, value, app.debugDescription)
-            let done = app.buttons["criterion-date-window-keyboard-done"]
-            if done.waitForExistence(timeout: 2), done.isHittable { done.tap() }
+            capture("Entering \(value) days on the number pad", in: app)
+            let done = app.buttons["criterion-date-window-keyboard-done"].firstMatch
+            XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+            done.tap()
         }
 
         revealFilterRow(past, in: app)
