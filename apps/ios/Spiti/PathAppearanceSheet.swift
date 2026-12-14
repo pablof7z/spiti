@@ -2,12 +2,27 @@ import SwiftUI
 import UIKit
 
 /// Path Settings sheet opened from `... > Settings` or sidebar context menu `Settings`.
-struct PathAppearanceSheet: View {
+struct PathAppearanceSheet<AdditionalRows: View>: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
     let defaultScope: SettingsWriteScope
+    let additionalRows: () -> AdditionalRows
     @Environment(\.dismiss) private var dismiss
+
+    init(
+        store: WorkspaceStore,
+        sync: WorkspaceSyncCoordinator,
+        target: SettingsPathTarget,
+        defaultScope: SettingsWriteScope,
+        @ViewBuilder additionalRows: @escaping () -> AdditionalRows = { EmptyView() }
+    ) {
+        self.store = store
+        self.sync = sync
+        self.target = target
+        self.defaultScope = defaultScope
+        self.additionalRows = additionalRows
+    }
 
     var body: some View {
         NavigationStack {
@@ -28,6 +43,7 @@ struct PathAppearanceSheet: View {
                         }
                     }
                     .accessibilityIdentifier("path-settings-appearance-row")
+                    additionalRows()
                 }
             }
             .listStyle(.insetGrouped)
@@ -41,6 +57,7 @@ struct PathAppearanceSheet: View {
                         Image(systemName: "xmark")
                     }
                     .accessibilityLabel("Close")
+                    .accessibilityIdentifier("path-settings-close")
                 }
             }
         }

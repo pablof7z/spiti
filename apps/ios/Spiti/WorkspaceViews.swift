@@ -715,10 +715,10 @@ struct WorkspaceDocumentScreen: View {
     @State private var isEditorFocused = false
     @State private var showsProperties = false
     @State private var showsIconEditor = false
-    @State private var showsChanges = false
-    @State private var showsAppearance = false
+    @State private var showsPageSettings = false
     @State private var confirmsDelete = false
     @State private var noteActionIssue: String?
+    @State private var pageLockIssue: String?
     @State private var lockToggleTrigger = 0
     @State private var saveErrorTrigger = 0
     @State private var saveRecoveredTrigger = 0
@@ -1041,36 +1041,10 @@ struct WorkspaceDocumentScreen: View {
                             } label: {
                                 Label(document.isPinned ? "Unpin" : "Pin", systemImage: document.isPinned ? "pin.slash" : "pin")
                             }
-                            if !isLocked || document.canBeUnlocked(by: store.roster, displayName: store.displayName) {
-                                Button {
-                                    performNoteAction {
-                                        editorFlushHandle.flush?()
-                                        let nextLocked = !isLocked
-                                        let locker = nextLocked ? store.currentMemberReference : nil
-                                        try saveMetadata(NoteDocument(currentSource).settingLocked(nextLocked, by: locker), at: path)
-                                        if nextLocked && !isContact {
-                                            showsProperties = false
-                                        }
-                                        if nextLocked {
-                                            isEditing = false
-                                        }
-                                        lockToggleTrigger += 1
-                                    }
-                                } label: {
-                                    Label(isLocked ? "Unlock" : "Lock", systemImage: isLocked ? "lock.open" : "lock")
-                                }
-                                .accessibilityIdentifier("note-lock-toggle")
-                            }
-                            if hasSavedDocument && store.supportsChangeHistory {
-                                Button { showsChanges = true } label: {
-                                    Label("Changes", systemImage: "clock.arrow.circlepath")
-                                }
-                                .accessibilityIdentifier("note-changes")
-                            }
-                            Button { showsAppearance = true } label: {
+                            Button { showsPageSettings = true } label: {
                                 Label("Settings", systemImage: "gearshape")
                             }
-                            .accessibilityIdentifier("note-appearance-action")
+                            .accessibilityIdentifier("note-settings-action")
                             if hasSavedDocument && !isLocked {
                                 Divider()
                                 Button(role: .destructive) { confirmsDelete = true } label: {
@@ -1091,26 +1065,9 @@ struct WorkspaceDocumentScreen: View {
                 try saveMetadata(NotePropertiesView.Change.setIcon(icon).applying(to: currentSource), at: activePath)
             }
         }
-        .sheet(isPresented: $showsChanges) {
+        .sheet(isPresented: $showsPageSettings) {
             if let activePath {
-                NoteChangesSheet(
-                    store: store,
-                    path: activePath,
-                    noteTitle: titleText,
-                    isLocked: isLocked
-                ) { restored in
-                    try store.restoreVersion(of: activePath, markdown: restored)
-                }
-            }
-        }
-        .sheet(isPresented: $showsAppearance) {
-            if let activePath {
-                PathAppearanceSheet(
-                    store: store,
-                    sync: sync,
-                    target: LayeredSettingsResolver.target(forNotePath: activePath, title: titleText),
-                    defaultScope: .everyoneInGroup
-                )
+                pageSettings(for: activePath, title: titleText)
             }
         }
         .confirmationDialog("Delete this note?", isPresented: $confirmsDelete, titleVisibility: .visible) {
@@ -1347,6 +1304,70 @@ struct WorkspaceDocumentScreen: View {
         let updatedSource = doc.replacingBody(with: result.markdown)
         if updatedSource != store.text(for: targetPath) {
             store.edit(targetPath, text: updatedSource)
+        }
+    }
+
+    private func pageSettings(for path: String, title: String) -> some View {
+        PathAppearanceSheet(
+            store: store,
+            sync: sync,
+            target: LayeredSettingsResolver.target(forNotePath: path, title: title),
+            defaultScope: .everyoneInGroup
+        ) {
+            let document = NoteDocument(store.text(for: path))
+            if document.canBeUnlocked(by: store.roster, displayName: store.displayName) {
+                Button {
+                    togglePageLock(at: path)
+                } label: {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemImage: document.isLocked ? "lock.open" : "lock", color: .orange, size: 26)
+                        Text(document.isLocked ? "Unlock" : "Lock")
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .accessibilityIdentifier("note-lock-toggle")
+            }
+            if store.exists(path) && store.supportsChangeHistory {
+                NavigationLink {
+                    NoteChangesView(store: store, path: path, noteTitle: title) { restored in
+                        try store.restoreVersion(of: path, markdown: restored)
+                        showsPageSettings = false
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemImage: "clock.arrow.circlepath", color: .blue, size: 26)
+                        Text("Changes")
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .accessibilityIdentifier("note-changes")
+            }
+        }
+        .alert("Couldn’t change note", isPresented: Binding(
+            get: { pageLockIssue != nil },
+            set: { if !$0 { pageLockIssue = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(pageLockIssue ?? "")
+        }
+    }
+
+    private func togglePageLock(at path: String) {
+        editorFlushHandle.flush?()
+        let document = NoteDocument(store.text(for: path))
+        guard document.canBeUnlocked(by: store.roster, displayName: store.displayName) else { return }
+        let nextLocked = !document.isLocked
+        let locker = nextLocked ? store.currentMemberReference : nil
+        do {
+            try saveMetadata(document.settingLocked(nextLocked, by: locker), at: path)
+            if nextLocked {
+                if !document.isContact { showsProperties = false }
+                isEditing = false
+            }
+            lockToggleTrigger += 1
+        } catch {
+            pageLockIssue = error.localizedDescription
         }
     }
 

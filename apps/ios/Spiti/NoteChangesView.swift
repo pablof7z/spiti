@@ -23,14 +23,12 @@ enum DiffPalette {
     }
 }
 
-struct NoteChangesSheet: View {
+struct NoteChangesView: View {
     @ObservedObject var store: WorkspaceStore
     let path: String
     let noteTitle: String
-    let isLocked: Bool
     let onRestore: (String) throws -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var changes: [NoteChangeEntry] = []
 
     private var dayGroups: [NoteChangeDayGroup] {
@@ -38,40 +36,32 @@ struct NoteChangesSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if changes.isEmpty {
-                    ContentUnavailableView(
-                        "No Changes Yet",
-                        systemImage: "clock.arrow.circlepath",
-                        description: Text("Saved edits to this note will appear here.")
-                    )
-                } else {
-                    List {
-                        ForEach(dayGroups) { group in
-                            Section {
-                                ForEach(group.changes) { change in
-                                    changeLink(for: change)
-                                }
-                            } header: {
-                                Text(group.title)
-                                    .foregroundStyle(HighContrastTint.secondaryText)
+        Group {
+            if changes.isEmpty {
+                ContentUnavailableView(
+                    "No Changes Yet",
+                    systemImage: "clock.arrow.circlepath",
+                    description: Text("Saved edits to this note will appear here.")
+                )
+            } else {
+                List {
+                    ForEach(dayGroups) { group in
+                        Section {
+                            ForEach(group.changes) { change in
+                                changeLink(for: change)
                             }
+                        } header: {
+                            Text(group.title)
+                                .foregroundStyle(HighContrastTint.secondaryText)
                         }
                     }
-                    .listStyle(.insetGrouped)
-                    .accessibilityIdentifier("note-changes-list")
                 }
-            }
-            .navigationTitle("Changes")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .accessibilityIdentifier("changes-done-button")
-                }
+                .listStyle(.insetGrouped)
+                .accessibilityIdentifier("note-changes-list")
             }
         }
+        .navigationTitle("Changes")
+        .navigationBarTitleDisplayMode(.large)
         .onAppear {
             loadChanges()
         }
@@ -88,11 +78,8 @@ struct NoteChangesSheet: View {
                 change: change,
                 authorAvatarData: avatar,
                 noteTitle: noteTitle,
-                isLocked: isLocked,
-                onRestore: { markdown in
-                    try onRestore(markdown)
-                    dismiss()
-                }
+                isLocked: NoteDocument(store.text(for: path)).isLocked,
+                onRestore: onRestore
             )
         } label: {
             NoteChangeRow(change: change, authorAvatarData: avatar)
