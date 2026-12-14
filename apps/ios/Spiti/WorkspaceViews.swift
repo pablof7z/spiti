@@ -213,7 +213,12 @@ struct WorkspaceRootView: View {
             showingAgentSheet = false
             let previousAgentEntries = sidebarHistory.prefix(sidebarHistoryIndex + 1).filter { $0 == .agent }
             sidebarHistory.removeAll { $0 == .agent }
-            sidebarHistoryIndex = max(0, sidebarHistoryIndex - previousAgentEntries.count)
+            if sidebarHistory.isEmpty {
+                sidebarHistory = [.home]
+                sidebarHistoryIndex = 0
+            } else {
+                sidebarHistoryIndex = min(sidebarHistory.count - 1, max(0, sidebarHistoryIndex - previousAgentEntries.count))
+            }
             if sidebarSelection == .agent {
                 navigateSidebar(to: .home)
             }
@@ -410,14 +415,14 @@ struct WorkspaceRootView: View {
         case .note(let path):
             WorkspaceDocumentScreen(
                 path: path,
-                isRoot: true,
+                isRoot: path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame,
                 autoFocus: pendingAutoFocusPath == path,
                 showsBackButton: false,
                 showsRootUtilities: false,
                 store: store,
                 sync: sync,
                 onNavigate: { compactNavPath.append($0) },
-                onNavigateBack: {},
+                onNavigateBack: { navigateSidebar(to: .home) },
                 onJumpToHierarchy: handleJumpToHierarchy,
                 onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
                 onOpenTreeSheet: { showingTreeSheet = true },
@@ -496,7 +501,6 @@ struct WorkspaceRootView: View {
 
     private func openEntry(_ selectedPath: String) {
         pendingAutoFocusPath = nil
-        store.quickOpenHistory.recordOpen(path: selectedPath)
         splitDetailNavPath = []
         compactNavPath = []
         if selectedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
@@ -508,7 +512,6 @@ struct WorkspaceRootView: View {
 
     private func openCreatedEntry(_ createdPath: String) {
         pendingAutoFocusPath = createdPath
-        store.quickOpenHistory.recordOpen(path: createdPath)
         splitDetailNavPath = []
         compactNavPath = []
         if createdPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
@@ -923,7 +926,7 @@ struct WorkspaceDocumentScreen: View {
                 } else if isRoot && (store.folderUnavailable || sync.status == .approvalRequired) {
                     Label(store.folderUnavailable
                           ? "Notes folder unavailable. Reconnect it or choose a folder in Settings."
-                          : "Sharing paused. Unlink this \(deviceLabel) in Settings to join again.",
+                          : "Sharing paused. Leave this group in Settings to join again.",
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.footnote)
                         .foregroundStyle(.primary)

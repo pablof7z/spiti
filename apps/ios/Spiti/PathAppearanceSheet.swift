@@ -83,8 +83,8 @@ struct PathAppearanceContentView: View {
         self.sync = sync
         self.target = target
         self.defaultScope = defaultScope
-        let forcePersonal = (!sync.isLinked && store.folder == nil)
-        _onlyForMe = State(initialValue: forcePersonal || defaultScope == .onlyForMe)
+        let canEditSharedInitial = sync.isLinked ? sync.canRenameGroup : (store.folder != nil)
+        _onlyForMe = State(initialValue: !canEditSharedInitial || defaultScope == .onlyForMe)
     }
 
     private var canEditShared: Bool {
@@ -95,7 +95,7 @@ struct PathAppearanceContentView: View {
     }
 
     private var scope: SettingsWriteScope {
-        onlyForMe ? .onlyForMe : .everyoneInGroup
+        (onlyForMe || !canEditShared) ? .onlyForMe : .everyoneInGroup
     }
 
     private var resolved: ResolvedAppearance {

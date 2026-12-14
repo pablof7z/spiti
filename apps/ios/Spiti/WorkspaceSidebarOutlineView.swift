@@ -2485,11 +2485,15 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     UIAction(title: "New note in \(node.title)", image: UIImage(systemName: "plus")) { _ in
                         self?.onCreateNote?(node.childDirectory)
                     },
-                    UIAction(title: "Settings", image: UIImage(systemName: "gearshape")) { _ in
-                        self?.onOpenAppearance?(node.notePath, node.title)
-                    },
                 ])
-                if WorkspaceSidebarTree.canMove(node: node, toDirectory: "") {
+                if self?.onOpenAppearance != nil {
+                    actions.append(
+                        UIAction(title: "Settings", image: UIImage(systemName: "gearshape")) { _ in
+                            self?.onOpenAppearance?(node.notePath, node.title)
+                        }
+                    )
+                }
+                if self?.mode == .fullSidebar, WorkspaceSidebarTree.canMove(node: node, toDirectory: "") {
                     actions.append(
                         UIAction(
                             title: "Move to Top Level",

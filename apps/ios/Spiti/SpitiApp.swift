@@ -422,6 +422,7 @@ struct SpitiApp: App {
             SpitiRoot(
                 sync: sync,
                 agentStore: agentStore,
+                storageDirectory: storageDirectory,
                 incomingURL: $incomingURL,
                 pendingDeepLink: $pendingDeepLink,
                 joinedGroups: groupRegistry.sortedGroups,
@@ -433,7 +434,8 @@ struct SpitiApp: App {
                 create: { name, displayName in
                     try createGroup(name: name, displayName: displayName)
                 },
-                openSettings: openSettings
+                openSettings: openSettings,
+                closeSettings: closeSettings
             )
             .id(ObjectIdentifier(sync))
             .sheet(isPresented: $showingSettings) {
@@ -1569,15 +1571,22 @@ struct SpitiApp: App {
         }
     }
 
-    private func cleanupRemovedGroup(groupID: UUID, store: WorkspaceStore) {
+    private func cleanupRemovedGroup(groupID: UUID, location: WorkspaceLocation, store: WorkspaceStore) {
         store.prunePersonalSettings(forGroupID: groupID)
+        AgentPreferences.clear(for: groupID)
+        if case .workspace = location {
+            let dir = location.directory(in: storageDirectory)
+            let mirror = AppleCalendarMirrorCoordinator(rootDirectory: dir)
+            mirror.disableAll(removeCalendars: true)
+            try? FileManager.default.removeItem(at: dir)
+        }
     }
 
     private func leaveGroup(_ entry: JoinedGroupEntry, current: WorkspaceSyncCoordinator) async throws {
         if entry.location == activeLocation {
             let hadFallback = groupRegistry.fallbackEntry(excluding: activeLocation) != nil
             try await unlink(current)
-            cleanupRemovedGroup(groupID: entry.groupID, store: current.store)
+            cleanupRemovedGroup(groupID: entry.groupID, location: entry.location, store: current.store)
             if !hadFallback {
                 closeSettings()
             }
@@ -1587,26 +1596,20 @@ struct SpitiApp: App {
         nextRegistry.remove(location: entry.location)
         try persistRegistry(nextRegistry)
         setBookmark(nil, for: entry.location)
-        cleanupRemovedGroup(groupID: entry.groupID, store: current.store)
+        cleanupRemovedGroup(groupID: entry.groupID, location: entry.location, store: current.store)
     }
 
     private func unlink(_ current: WorkspaceSyncCoordinator) async throws {
         let unlinkingLocation = activeLocation
         let unlinkingGroupID = current.store.groupID ?? groupRegistry.entry(forLocation: unlinkingLocation)?.groupID
-        let backupID = UUID()
-        let backupLocation = WorkspaceLocation.workspace(backupID)
-        let backupStore = try WorkspaceStore(
-            rootDirectory: backupLocation.directory(in: storageDirectory),
-            cacheNamespace: backupLocation.storageIdentifier,
-            profileStore: profileStore
-        )
+        current.store.appleCalendarMirror.disableAll(removeCalendars: true)
         await current.stopSharing()
         do {
-            try current.store.copyNotesForOfflineUse(to: backupStore)
             var nextRegistry = groupRegistry
             nextRegistry.remove(location: unlinkingLocation)
             if let unlinkingGroupID {
                 current.store.prunePersonalSettings(forGroupID: unlinkingGroupID)
+                AgentPreferences.clear(for: unlinkingGroupID)
             }
 
             if let fallback = nextRegistry.fallbackEntry(excluding: unlinkingLocation) {
@@ -1633,11 +1636,22 @@ struct SpitiApp: App {
                     location: fallback.location
                 )
             } else {
+                let backupID = UUID()
+                let backupLocation = WorkspaceLocation.workspace(backupID)
+                let backupStore = try WorkspaceStore(
+                    rootDirectory: backupLocation.directory(in: storageDirectory),
+                    cacheNamespace: backupLocation.storageIdentifier,
+                    profileStore: profileStore
+                )
+                try current.store.copyNotesForOfflineUse(to: backupStore)
                 try persistRegistry(nextRegistry)
                 try activeWorkspace(
                     makeCoordinator(store: backupStore, location: backupLocation),
                     location: backupLocation
                 )
+            }
+            if case .workspace = unlinkingLocation {
+                try? FileManager.default.removeItem(at: unlinkingLocation.directory(in: storageDirectory))
             }
         } catch {
             current.setActive(phase == .active)
@@ -1788,8 +1802,14 @@ struct SpitiApp: App {
 }
 
 private struct SpitiRoot: View {
+    private struct RootAlert {
+        let title: String
+        let message: String
+    }
+
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @ObservedObject var agentStore: AgentStore
+    let storageDirectory: URL
     @Binding var incomingURL: URL?
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
     let joinedGroups: [JoinedGroupEntry]
@@ -1800,8 +1820,9 @@ private struct SpitiRoot: View {
     let pair: (DevicePairingLink) async throws -> Int
     let create: (String, String) throws -> Void
     let openSettings: () -> Void
+    let closeSettings: () -> Void
     @State private var joining = false
-    @State private var message: String?
+    @State private var alertState: RootAlert?
     @State private var pendingExternalJoin: (invite: NotesInvite, groupName: String)?
     @State private var pendingExternalSwitch: JoinedGroupEntry?
 
@@ -1818,11 +1839,12 @@ private struct SpitiRoot: View {
             return
         }
         #endif
-        let cacheDir = activeGroupLocation.directory(in: URL.applicationSupportDirectory.appendingPathComponent("Spiti", isDirectory: true))
+        let cacheDir = activeGroupLocation.directory(in: storageDirectory)
+        let isLocalFolderOnly = !sync.isLinked && sync.store.folder != nil
         agentStore.configure(
             groupID: groupID,
             peer: sync.store.notes,
-            isLocalFolderOnly: false,
+            isLocalFolderOnly: isLocalFolderOnly,
             cacheDirectory: cacheDir
         )
     }
@@ -1835,7 +1857,10 @@ private struct SpitiRoot: View {
                     joining: joining,
                     acceptInvite: accept,
                     onInvalidPaste: {
-                        message = "Clipboard doesn’t contain a Spiti+ invite link."
+                        alertState = RootAlert(
+                            title: "Spiti+ Invite",
+                            message: "Clipboard doesn’t contain a Spiti+ invite link."
+                        )
                     },
                     createGroup: create,
                     openLocalFolder: DevicePlatform.isMac ? openLocalFolder : nil
@@ -1851,7 +1876,10 @@ private struct SpitiRoot: View {
                     openSettings: openSettings,
                     pendingDeepLink: $pendingDeepLink,
                     onDeepLinkNoteMissing: {
-                        message = "That note is no longer in this workspace."
+                        alertState = RootAlert(
+                            title: "Note Unavailable",
+                            message: "That note is no longer in this workspace."
+                        )
                     }
                 )
             }
@@ -1868,12 +1896,12 @@ private struct SpitiRoot: View {
             }
             handleExternalInviteURL(url)
         }
-        .alert("Spiti+ invite", isPresented: Binding(
-            get: { message != nil }, set: { if !$0 { message = nil } }
+        .alert(alertState?.title ?? "Spiti+", isPresented: Binding(
+            get: { alertState != nil }, set: { if !$0 { alertState = nil } }
         )) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(message ?? "")
+            Text(alertState?.message ?? "")
         }
         .alert(
             "Join “\(pendingExternalJoin?.groupName ?? "Group")”?",
@@ -1908,7 +1936,7 @@ private struct SpitiRoot: View {
                         do {
                             try await switchGroup(entry)
                         } catch {
-                            message = error.localizedDescription
+                            alertState = RootAlert(title: "Couldn’t Switch Group", message: error.localizedDescription)
                         }
                     }
                 }
@@ -1925,27 +1953,50 @@ private struct SpitiRoot: View {
         do {
             try changeFolder(result.get())
         } catch {
-            message = (error as? NotesFolderError)?.errorDescription
-                ?? NotesFolderError.unavailable.errorDescription
+            alertState = RootAlert(
+                title: "Notes Folder",
+                message: (error as? NotesFolderError)?.errorDescription
+                    ?? NotesFolderError.unavailable.errorDescription
+                    ?? "Notes folder unavailable."
+            )
         }
     }
 
     private func handleNoteDeepLink(_ deepLink: SpitiNoteDeepLink) {
+        guard !needsOnboarding else {
+            alertState = RootAlert(
+                title: "Note Unavailable",
+                message: "Join or open a household workspace before opening a note link."
+            )
+            return
+        }
+        closeSettings()
         let currentGroupID = sync.store.groupID
-        if let targetGroupID = deepLink.groupID, targetGroupID != currentGroupID {
-            guard let entry = joinedGroups.first(where: { $0.groupID == targetGroupID }) else {
-                message = "That household isn’t linked on this device."
+        if let targetGroupID = deepLink.groupID {
+            if targetGroupID != currentGroupID {
+                guard let entry = joinedGroups.first(where: { $0.groupID == targetGroupID }) else {
+                    alertState = RootAlert(
+                        title: "Group Not Linked",
+                        message: "That household isn’t linked on this device."
+                    )
+                    return
+                }
+                pendingDeepLink = deepLink
+                Task {
+                    do {
+                        try await switchGroup(entry)
+                    } catch {
+                        pendingDeepLink = nil
+                        alertState = RootAlert(title: "Couldn’t Open Note", message: error.localizedDescription)
+                    }
+                }
                 return
             }
-            pendingDeepLink = deepLink
-            Task {
-                do {
-                    try await switchGroup(entry)
-                } catch {
-                    pendingDeepLink = nil
-                    message = error.localizedDescription
-                }
-            }
+        } else if currentGroupID != nil {
+            alertState = RootAlert(
+                title: "Note Unavailable",
+                message: "That link points to a local workspace that isn’t currently open."
+            )
             return
         }
         pendingDeepLink = deepLink
@@ -1958,7 +2009,7 @@ private struct SpitiRoot: View {
             return
         }
         guard sync.sharingEnabled, let invite = NotesInvite(url: url) else {
-            message = "This code or link isn’t a Spiti+ invite."
+            alertState = RootAlert(title: "Spiti+ Invite", message: "This code or link isn’t a Spiti+ invite.")
             return
         }
         if !sync.isLinked && joinedGroups.isEmpty {
@@ -1970,7 +2021,7 @@ private struct SpitiRoot: View {
            let groupID = UUID(uuidString: info.groupId),
            let existing = joinedGroups.first(where: { $0.groupID == groupID }) {
             if existing.location == activeGroupLocation {
-                message = "You’re already in “\(existing.name)”."
+                alertState = RootAlert(title: "Spiti+ Invite", message: "You’re already in “\(existing.name)”.")
             } else {
                 pendingExternalSwitch = existing
             }
@@ -1987,7 +2038,7 @@ private struct SpitiRoot: View {
             return true
         }
         guard sync.sharingEnabled, let invite = NotesInvite(url: url) else {
-            message = "This code or link isn’t a Spiti+ invite."
+            alertState = RootAlert(title: "Spiti+ Invite", message: "This code or link isn’t a Spiti+ invite.")
             return false
         }
         performJoin(invite)
@@ -2002,12 +2053,18 @@ private struct SpitiRoot: View {
             do {
                 let added = try await pair(link)
                 if added == 0 {
-                    message = "This device is already linked to all of those groups."
+                    alertState = RootAlert(
+                        title: "Link Device",
+                        message: "This device is already linked to all of those groups."
+                    )
                 }
             } catch let switchError as GroupSwitchError {
-                message = switchError.errorDescription
+                alertState = RootAlert(title: "Link Device", message: switchError.errorDescription ?? "Couldn’t link device.")
             } catch {
-                message = "Couldn’t link with that device. Keep Add a Device open on your other device and try again."
+                alertState = RootAlert(
+                    title: "Link Device",
+                    message: "Couldn’t link with that device. Keep Add a Device open on your other device and try again."
+                )
             }
         }
     }
@@ -2020,13 +2077,19 @@ private struct SpitiRoot: View {
             do {
                 try await join(invite)
             } catch WorkspaceError.InvalidInvite {
-                message = "This invite is for a different workspace."
+                alertState = RootAlert(title: "Spiti+ Invite", message: "This invite is for a different workspace.")
             } catch WorkspaceError.ApprovalRequired {
-                message = "This invite may have been removed from the group. Try again when a group member is online."
+                alertState = RootAlert(
+                    title: "Spiti+ Invite",
+                    message: "This invite may have been removed from the group. Try again when a group member is online."
+                )
             } catch let switchError as GroupSwitchError {
-                message = switchError.errorDescription
+                alertState = RootAlert(title: "Spiti+ Invite", message: switchError.errorDescription ?? "Couldn’t join group.")
             } catch {
-                message = "Couldn’t reach a peer in this group. Try again when a member has Spiti+ open."
+                alertState = RootAlert(
+                    title: "Spiti+ Invite",
+                    message: "Couldn’t reach anyone in this group. Try again when a member has Spiti+ open."
+                )
             }
         }
     }

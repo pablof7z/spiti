@@ -305,11 +305,19 @@ private struct AddDevicePairingView: View {
                 avatarData: avatarData,
                 localFixture: localFixture
             )
+            if Task.isCancelled {
+                started.cancel()
+                return
+            }
             host = started
             let link = try DevicePairingLink(token: started.pairingToken())
             pairingURL = link.link
 
-            let deviceName = try await started.waitForPairing()
+            let deviceName = try await withTaskCancellationHandler {
+                try await started.waitForPairing()
+            } onCancel: {
+                started.cancel()
+            }
             try? sync.store.reload()
             pairedDeviceName = deviceName
             UINotificationFeedbackGenerator().notificationOccurred(.success)

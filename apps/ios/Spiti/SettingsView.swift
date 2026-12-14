@@ -45,7 +45,7 @@ struct SettingsView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dismiss) private var dismiss
-    @State private var selection: SettingsDestination? = .groups
+    @State private var selection: SettingsDestination?
 
     private var usesSplitLayout: Bool {
         DevicePlatform.isMac || horizontalSizeClass == .regular
@@ -161,7 +161,7 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
         } detail: {
             NavigationStack {
-                detailContent(for: selection ?? .groups)
+                detailContent(for: selection ?? (sync.sharingEnabled ? .groups : .appearance))
                     .toolbar {
                         if !DevicePlatform.isMac {
                             ToolbarItem(placement: .topBarTrailing) {
@@ -603,7 +603,7 @@ struct GroupsListView: View {
                 groupActionError = switchError.errorDescription
             } catch {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
-                groupActionError = "Couldn’t reach a peer in this group. Try again when a member has Spiti+ open."
+                groupActionError = "Couldn’t reach anyone in this group. Try again when a member has Spiti+ open."
             }
         }
         return true
@@ -1810,18 +1810,23 @@ struct AppearanceSettingsView: View {
             if !activePathOverrideScopes.isEmpty {
                 Section("Overrides") {
                     ForEach(activePathOverrideScopes) { entry in
+                        let hasShared = entry.resolved.bodyFont.explicitShared != nil
+                            || entry.resolved.headingFont.explicitShared != nil
+                            || entry.resolved.fontSize.explicitShared != nil
+                        let hasPersonal = entry.resolved.bodyFont.explicitPersonal != nil
+                            || entry.resolved.headingFont.explicitPersonal != nil
+                            || entry.resolved.fontSize.explicitPersonal != nil
+                        let isDir = isScopePathDirectory(entry.scopePath)
                         NavigationLink {
                             PathAppearanceContentView(
                                 store: store,
                                 sync: sync,
                                 target: SettingsPathTarget(
                                     scopePath: entry.scopePath,
-                                    isDirectory: entry.scopePath == "/" || store.sharedPathSettings.keys.contains {
-                                        LayeredSettingsResolver.normalizePath($0).lowercased() == entry.scopePath.lowercased()
-                                    },
+                                    isDirectory: isDir,
                                     displayTitle: entry.scopePath == "/" ? (store.groupName ?? "Group") : entry.scopePath
                                 ),
-                                defaultScope: .everyoneInGroup
+                                defaultScope: (hasPersonal && !hasShared) ? .onlyForMe : .everyoneInGroup
                             )
                         } label: {
                             HStack(spacing: 12) {
@@ -1848,6 +1853,18 @@ struct AppearanceSettingsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("Appearance")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func isScopePathDirectory(_ scopePath: String) -> Bool {
+        if scopePath == "/" { return true }
+        let normalized = LayeredSettingsResolver.normalizePath(scopePath).lowercased()
+        if store.sharedPathSettings.keys.contains(where: {
+            LayeredSettingsResolver.normalizePath($0).lowercased() == normalized
+        }) {
+            return true
+        }
+        let dirPrefix = normalized.dropFirst() + "/"
+        return store.paths.contains { $0.lowercased().hasPrefix(dirPrefix) }
     }
 
     private func overrideSummary(for resolved: ResolvedAppearance) -> String {

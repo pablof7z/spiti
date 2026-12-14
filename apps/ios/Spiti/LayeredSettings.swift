@@ -314,23 +314,6 @@ struct SettingsNode: Equatable, Sendable {
         appearanceFont != nil || appearanceHeadingFont != nil || appearanceFontSize != nil
     }
 
-    var autoHideProperties: [String]? {
-        get {
-            guard case .array(let items) = raw["auto_hide_properties"] else { return nil }
-            return items.compactMap {
-                if case .string(let value) = $0 { return value }
-                return nil
-            }
-        }
-        set {
-            if let newValue {
-                raw["auto_hide_properties"] = .array(newValue.map { .string($0) })
-            } else {
-                raw.removeValue(forKey: "auto_hide_properties")
-            }
-        }
-    }
-
     var savedViewsSeeded: Bool {
         get {
             if case .bool(let flag) = raw["saved_views_seeded"] {

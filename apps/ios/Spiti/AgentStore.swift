@@ -41,6 +41,11 @@ enum AgentPreferences {
             defaults.set(trimmed, forKey: key(for: groupID))
         }
     }
+
+    static func clear(for groupID: UUID, defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: disabledKey(for: groupID))
+        defaults.removeObject(forKey: key(for: groupID))
+    }
 }
 
 @MainActor
@@ -100,7 +105,7 @@ final class AgentStore: ObservableObject {
     ) {
         self.groupID = groupID
         self.isLocalFolderOnly = isLocalFolderOnly
-        self.isEnabled = !isLocalFolderOnly && groupID != nil
+        self.isEnabled = !isLocalFolderOnly && groupID.map { AgentPreferences.isEnabled(for: $0) } ?? false
         self.backend = backend
         self.cacheURL = cacheURL
         if isLocalFolderOnly {
@@ -384,6 +389,7 @@ final class AgentStore: ObservableObject {
         guard let groupID, let backend = activeBackend else { return }
         stopStream(for: sessionID)
         let streamToken = UUID()
+        let streamConnectionID = connectionID
         streamTokenBySession[sessionID] = streamToken
         streamingSessionIDs.insert(sessionID)
         let afterSeq = lastEventSeqBySession[sessionID] ?? 0
@@ -394,7 +400,7 @@ final class AgentStore: ObservableObject {
             var streamError: Error?
             do {
                 for try await event in backend.streamEvents(groupID: groupID, sessionID: sessionID, afterSeq: afterSeq) {
-                    if Task.isCancelled { break }
+                    if Task.isCancelled || self.connectionID != streamConnectionID { break }
                     self.isOffline = false
                     self.apply(event: event, to: sessionID)
                     switch event {
@@ -405,7 +411,7 @@ final class AgentStore: ObservableObject {
                     }
                 }
             } catch {
-                if !Task.isCancelled {
+                if !Task.isCancelled && self.connectionID == streamConnectionID {
                     streamError = error
                 }
             }
@@ -417,7 +423,7 @@ final class AgentStore: ObservableObject {
 
             // If the stream dropped or closed before a terminal event, reconcile with the
             // session endpoint instead of immediately claiming the device is offline.
-            if !Task.isCancelled && !streamEndedWithTerminalEvent {
+            if !Task.isCancelled && self.connectionID == streamConnectionID && !streamEndedWithTerminalEvent {
                 if let clientErr = streamError as? AgentClientError {
                     switch clientErr {
                     case .unauthorized, .paused, .groupNotConfigured, .unconfigured:
@@ -429,7 +435,7 @@ final class AgentStore: ObservableObject {
                 }
                 do {
                     let detail = try await backend.fetchSessionDetail(groupID: groupID, sessionID: sessionID)
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, self.connectionID == streamConnectionID else { return }
                     self.upsertSession(detail.session)
                     if !detail.transcript.isEmpty {
                         self.transcripts[sessionID] = detail.transcript
@@ -438,8 +444,10 @@ final class AgentStore: ObservableObject {
                     self.isOffline = false
                     self.saveCache()
                 } catch let err as AgentClientError {
+                    guard self.connectionID == streamConnectionID else { return }
                     self.handleClientError(err)
                 } catch is URLError {
+                    guard !Task.isCancelled, self.connectionID == streamConnectionID else { return }
                     self.isOffline = true
                 } catch {
                     // Non-network error during reconciliation; do not falsely mark offline.
@@ -603,8 +611,12 @@ final class AgentStore: ObservableObject {
         let payload = AgentCachePayload(groupID: groupID, sessions: sessions, transcripts: transcripts)
         cacheWriteQueue.async {
             guard let data = try? JSONEncoder().encode(payload) else { return }
-            try? FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: cacheURL, options: .atomic)
+            try? FileManager.default.createDirectory(
+                at: cacheURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true,
+                attributes: [.protectionKey: FileProtectionType.complete]
+            )
+            try? data.write(to: cacheURL, options: [.atomic, .completeFileProtection])
         }
     }
 }
