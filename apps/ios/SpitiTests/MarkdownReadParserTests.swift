@@ -617,6 +617,150 @@ final class MarkdownReadParserTests: XCTestCase {
         return collectionView
     }
 
+    func testPreservesExtraBlankLinesBetweenBlocks() {
+        let singleBlank = """
+        - [[Workout.md]]
+
+        ## Recently active tools
+        """
+        let singleBlocks = MarkdownProseParser.parseReadBlocks(singleBlank)
+        XCTAssertEqual(singleBlocks.count, 2)
+        if case .unorderedList = singleBlocks[0] {} else { XCTFail("Expected unorderedList") }
+        if case .heading = singleBlocks[1] {} else { XCTFail("Expected heading") }
+
+        let fiveBlanks = """
+        - [[Workout.md]]
+
+
+
+
+
+        ## Recently active tools
+        """
+        let fiveBlocks = MarkdownProseParser.parseReadBlocks(fiveBlanks)
+        XCTAssertEqual(fiveBlocks.count, 3)
+        if case .unorderedList = fiveBlocks[0] {} else { XCTFail("Expected unorderedList") }
+        if case .blankLines(_, let count) = fiveBlocks[1] {
+            XCTAssertEqual(count, 4, "5 blank lines between blocks = 1 standard separator + 4 extra blank lines")
+        } else {
+            XCTFail("Expected .blankLines block between list and heading")
+        }
+        if case .heading = fiveBlocks[2] {} else { XCTFail("Expected heading") }
+    }
+
+    func testPreservesExtraBlankLinesBetweenParagraphsAndInsideBlockquotes() {
+        let md = """
+        First paragraph
+
+
+        Second paragraph
+
+        > Quote one
+        >
+        >
+        >
+        > Quote two
+        """
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        XCTAssertEqual(blocks.count, 4)
+        if case .paragraph = blocks[0] {} else { XCTFail("Expected first paragraph") }
+        if case .blankLines(_, let count) = blocks[1] {
+            XCTAssertEqual(count, 1)
+        } else {
+            XCTFail("Expected 1 extra blank line between paragraphs")
+        }
+        if case .paragraph = blocks[2] {} else { XCTFail("Expected second paragraph") }
+        guard case .blockquote(_, let children) = blocks[3] else {
+            return XCTFail("Expected blockquote")
+        }
+        XCTAssertEqual(children.count, 3)
+        if case .blankLines(_, let quoteCount) = children[1] {
+            XCTAssertEqual(quoteCount, 2)
+        } else {
+            XCTFail("Expected 2 extra blank lines inside blockquote")
+        }
+    }
+
+    func testPreservesExtraBlankLinesBetweenListItemsAndSplitsLinkListRuns() {
+        let md = """
+        - [[Mosaico]]
+        - [[Pod0]]
+
+
+
+        - [[Infrastructure]]
+        - [[Maccy]]
+        """
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        guard case .unorderedList(_, let items) = blocks.first else {
+            return XCTFail("Expected unorderedList")
+        }
+        XCTAssertEqual(items.count, 4)
+        XCTAssertEqual(items[0].extraLeadingBlankLines, 0)
+        XCTAssertEqual(items[1].extraLeadingBlankLines, 0)
+        XCTAssertEqual(items[2].extraLeadingBlankLines, 2)
+        XCTAssertEqual(items[3].extraLeadingBlankLines, 0)
+
+        let runs = MarkdownReadView.partitionUnorderedList(items, resolveLinkedEntry: { _ in nil })
+        XCTAssertEqual(runs.count, 3)
+        if case .linkList(let firstGroup) = runs[0] {
+            XCTAssertEqual(firstGroup.count, 2)
+        } else {
+            XCTFail("Expected first linkList run")
+        }
+        XCTAssertEqual(runs[1], .blankLines(2))
+        if case .linkList(let secondGroup) = runs[2] {
+            XCTAssertEqual(secondGroup.count, 2)
+        } else {
+            XCTFail("Expected second linkList run")
+        }
+    }
+
+    func testReadViewRendersTallerWhenExtraBlankLinesArePresent() {
+        let compactMarkdown = """
+        - [[Workout.md]]
+
+        ## Recently active tools
+
+        - [[Infrastructure]]
+        """
+        let spacedMarkdown = """
+        - [[Workout.md]]
+
+
+
+
+
+        ## Recently active tools
+
+        - [[Infrastructure]]
+        """
+
+        let compactHeight = measureReadViewHeight(markdown: compactMarkdown)
+        let spacedHeight = measureReadViewHeight(markdown: spacedMarkdown)
+        XCTAssertGreaterThan(
+            spacedHeight - compactHeight, 60,
+            "4 extra blank lines should visibly increase rendered height (compact=\(compactHeight), spaced=\(spacedHeight))"
+        )
+    }
+
+    private func measureReadViewHeight(markdown: String) -> CGFloat {
+        let view = MarkdownReadView(
+            markdown: markdown,
+            accentColor: .blue,
+            appearance: .default,
+            workspaceRevisionTick: 0,
+            liveMarkers: [],
+            liveHighlights: [],
+            resolveLinkedEntry: { _ in nil },
+            onOpenLink: { _ in },
+            onOpenTag: { _ in }
+        )
+        let host = UIHostingController(rootView: view)
+        let fitting = host.sizeThatFits(in: CGSize(width: 390, height: CGFloat.greatestFiniteMagnitude))
+        return fitting.height
+    }
+
     private func titleLabelMinX(
         in root: UIView,
         matching text: String,

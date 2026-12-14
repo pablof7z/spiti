@@ -39,6 +39,15 @@ struct MarkdownReadView: View {
         return participants
     }
 
+    private var blankLineHeight: CGFloat {
+        let bodyFont = AppearanceTypography.uiFont(
+            for: appearance.bodyFont,
+            textStyle: .body,
+            fontSize: appearance.fontSize
+        )
+        return ceil(bodyFont.lineHeight + 4)
+    }
+
     var body: some View {
         let _ = workspaceRevisionTick
         VStack(alignment: .leading, spacing: 10) {
@@ -46,9 +55,7 @@ struct MarkdownReadView: View {
                 livePresenceBar
             }
 
-            ForEach(blocks) { block in
-                renderBlock(block)
-            }
+            renderBlockList(blocks, spacing: 10)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -103,6 +110,22 @@ struct MarkdownReadView: View {
         }
     }
 
+    @ViewBuilder
+    private func renderBlockList(_ blocks: [MarkdownReadBlock], spacing: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+                renderBlock(block)
+                    .padding(.top, topSpacing(for: block, at: index, defaultSpacing: spacing))
+            }
+        }
+    }
+
+    private func topSpacing(for block: MarkdownReadBlock, at index: Int, defaultSpacing: CGFloat) -> CGFloat {
+        guard index > 0 else { return 0 }
+        if case .blankLines = block { return 0 }
+        return defaultSpacing
+    }
+
     private func renderBlock(_ block: MarkdownReadBlock) -> AnyView {
         switch block {
         case .heading(_, let level, let inlines):
@@ -153,13 +176,9 @@ struct MarkdownReadView: View {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
                         .fill(Color(uiColor: .separator))
                         .frame(width: 3)
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(children) { child in
-                            renderBlock(child)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    renderBlockList(children, spacing: 6)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.vertical, 2)
             )
@@ -171,8 +190,8 @@ struct MarkdownReadView: View {
                 resolveEntryIconImage: resolveEntryIconImage
             )
             return AnyView(
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(runs.enumerated()), id: \.offset) { _, run in
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(runs.enumerated()), id: \.offset) { index, run in
                         switch run {
                         case .linkList(let linkItems):
                             MarkdownLinkListContainer(
@@ -181,12 +200,18 @@ struct MarkdownReadView: View {
                                 onOpenLink: onOpenLink,
                                 onRemove: onRemoveBullet == nil ? nil : { confirmsBulletRemoval = $0 }
                             )
+                            .padding(.top, index > 0 ? 6 : 0)
                         case .bullets(let bulletItems):
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(bulletItems) { item in
                                     bulletRow(item)
                                 }
                             }
+                            .padding(.top, index > 0 ? 6 : 0)
+                        case .blankLines(let count):
+                            Color.clear
+                                .frame(height: CGFloat(count) * blankLineHeight)
+                                .accessibilityHidden(true)
                         }
                     }
                 }
@@ -200,13 +225,10 @@ struct MarkdownReadView: View {
                             Text("\(startIndex + idx).")
                                 .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize).monospacedDigit())
                                 .foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 4) {
-                                ForEach(item.blocks) { child in
-                                    renderBlock(child)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            renderBlockList(item.blocks, spacing: 4)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .padding(.top, idx > 0 && item.extraLeadingBlankLines > 0 ? CGFloat(item.extraLeadingBlankLines) * blankLineHeight : 0)
                     }
                 }
             )
@@ -233,6 +255,13 @@ struct MarkdownReadView: View {
                     .font(AppearanceTypography.monospacedSwiftUIFont(textStyle: .callout, fontSize: appearance.fontSize))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
+            )
+
+        case .blankLines(_, let count):
+            return AnyView(
+                Color.clear
+                    .frame(height: CGFloat(count) * blankLineHeight)
+                    .accessibilityHidden(true)
             )
         }
     }
@@ -306,9 +335,7 @@ struct MarkdownReadView: View {
                 .foregroundStyle(.primary)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(item.blocks) { child in
-                    renderBlock(child)
-                }
+                renderBlockList(item.blocks, spacing: 4)
                 if let preview = standaloneBulletPreview(for: item) {
                     Text(preview)
                         .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .subheadline, fontSize: appearance.fontSize))
@@ -356,9 +383,48 @@ struct MarkdownReadView: View {
     enum UnorderedListRun: Equatable {
         case linkList([LinkListItem])
         case bullets([MarkdownReadListItem])
+        case blankLines(Int)
     }
 
     static func partitionUnorderedList(
+        _ items: [MarkdownReadListItem],
+        resolveLinkedEntry: (String) -> WorkspaceEntrySummary?,
+        resolveEntryIconImage: (WorkspaceEntrySummary) -> UIImage? = { _ in nil }
+    ) -> [UnorderedListRun] {
+        guard !items.isEmpty else { return [] }
+
+        var groups: [(extraLeadingBlankLines: Int, items: [MarkdownReadListItem])] = []
+        var currentGroup: [MarkdownReadListItem] = []
+        var currentLeadingBlankLines = 0
+        for (index, item) in items.enumerated() {
+            if index > 0 && item.extraLeadingBlankLines > 0 {
+                if !currentGroup.isEmpty {
+                    groups.append((currentLeadingBlankLines, currentGroup))
+                    currentGroup = []
+                }
+                currentLeadingBlankLines = item.extraLeadingBlankLines
+            }
+            currentGroup.append(item)
+        }
+        if !currentGroup.isEmpty {
+            groups.append((currentLeadingBlankLines, currentGroup))
+        }
+
+        var runs: [UnorderedListRun] = []
+        for group in groups {
+            if group.extraLeadingBlankLines > 0 {
+                runs.append(.blankLines(group.extraLeadingBlankLines))
+            }
+            runs.append(contentsOf: partitionContiguousUnorderedList(
+                group.items,
+                resolveLinkedEntry: resolveLinkedEntry,
+                resolveEntryIconImage: resolveEntryIconImage
+            ))
+        }
+        return runs
+    }
+
+    private static func partitionContiguousUnorderedList(
         _ items: [MarkdownReadListItem],
         resolveLinkedEntry: (String) -> WorkspaceEntrySummary?,
         resolveEntryIconImage: (WorkspaceEntrySummary) -> UIImage? = { _ in nil }
