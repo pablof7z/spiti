@@ -349,8 +349,6 @@ struct ContactsTabView: View {
     private var emptyContacts: some View {
         ContentUnavailableView {
             Label("No Contacts", systemImage: "person.crop.circle")
-        } description: {
-            Text("Keep household contractors, doctors, teachers, and family in Markdown files with frontmatter type: contact.")
         } actions: {
             Button("Add Contact") {
                 showingNewContact = true

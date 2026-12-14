@@ -676,6 +676,67 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testContactPropertiesOmitImplementationCopy() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "unified-home-showcase"
+        app.launch()
+
+        openSidebarView("contacts", in: app)
+        let contact = app.buttons["contact-row-contacts/maria-garcia.md"]
+        XCTAssertTrue(contact.waitForExistence(timeout: 5), app.debugDescription)
+        contact.tap()
+        XCTAssertTrue(app.buttons["property-call-phone"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Created by"].exists)
+        XCTAssertTrue(app.staticTexts["Pablo"].exists)
+        capture("Contact properties", in: app)
+        XCTAssertFalse(app.staticTexts["Other frontmatter properties are preserved in the file."].exists)
+    }
+
+    @MainActor
+    func testEmptyContactsAndCalendarShowActionsWithoutImplementationCopy() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "checklist-quick-add"
+        app.launch()
+
+        openSidebarView("contacts", in: app)
+        let addContact = app.buttons["empty-add-contact"]
+        XCTAssertTrue(addContact.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["empty-import-contact"].exists)
+        capture("Empty Contacts", in: app)
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "frontmatter")).firstMatch.exists)
+        addContact.tap()
+        XCTAssertTrue(app.navigationBars["New Contact"].waitForExistence(timeout: 5))
+        app.navigationBars["New Contact"].buttons["Cancel"].tap()
+
+        openSidebarView("calendar", in: app)
+        let newEvent = app.buttons["calendar-empty-new-event"]
+        XCTAssertTrue(newEvent.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["calendar-empty-open-home"].exists)
+        capture("Empty Calendar", in: app)
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "date-range")).firstMatch.exists)
+        newEvent.tap()
+        let eventTitle = app.textFields.matching(identifier: "calendar-event-creation-sheet").firstMatch
+        XCTAssertTrue(eventTitle.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(eventTitle.placeholderValue, "New Event")
+    }
+
+    @MainActor
+    private func openSidebarView(_ name: String, in app: XCUIApplication) {
+        if app.frame.width < 600 {
+            let drawer = app.buttons["scope-title-button"]
+            XCTAssertTrue(drawer.waitForExistence(timeout: 10))
+            drawer.tap()
+        }
+        let view = app.cells["sidebar-view-default-\(name)"]
+        XCTAssertTrue(view.waitForExistence(timeout: 5), app.debugDescription)
+        view.tap()
+    }
+
+    @MainActor
     func testPinSetIconAndDeleteNoteFromActionsMenu() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

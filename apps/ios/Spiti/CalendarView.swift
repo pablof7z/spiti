@@ -1916,7 +1916,7 @@ struct CalendarView: View {
         do {
             markdown = try draft.buildMarkdown(calendar: calendar)
         } catch {
-            return "Could not format event frontmatter."
+            return "Couldn’t save the event. Try again."
         }
 
         let titleForSlug = WorkspacePath.normalize("\(WorkspacePath.slugify(trimmedTitle)).md") != nil
@@ -1928,7 +1928,7 @@ struct CalendarView: View {
             body: markdown
         )
         guard store.exists(createdPath), !store.didFailSave(createdPath) else {
-            return "Could not save event note. Please try again."
+            return "Couldn’t save the event. Try again."
         }
 
         jumpToDate(draft.startDate, calendar: calendar)
