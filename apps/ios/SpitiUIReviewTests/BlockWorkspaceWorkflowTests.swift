@@ -334,8 +334,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertEqual(title.value as? String, "Passport renewal")
         XCTAssertTrue(title.isEnabled)
         XCTAssertTrue(done.isHittable)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         capture("New linked note open in edit mode", in: app)
+        app.otherElements["note-body-canvas"].firstMatch.tap()
+        let childEditor = app.textViews.firstMatch
+        XCTAssertTrue(childEditor.waitForExistence(timeout: 5))
+        childEditor.typeText("Gather the documents")
         done.tap()
         XCTAssertTrue(done.waitForNonExistence(timeout: 5))
         back.tap()
@@ -344,6 +347,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         linkedRow.tap()
         XCTAssertTrue(back.waitForExistence(timeout: 5))
         XCTAssertFalse(done.exists)
+        XCTAssertTrue(app.staticTexts["Gather the documents"].waitForExistence(timeout: 5))
     }
 
     @MainActor
