@@ -88,31 +88,27 @@ struct SavedViewDetailView: View {
             )
             let dirty = isDirty(comparedTo: original)
 
-            Group {
+            VStack(spacing: 0) {
                 if isShowingFilterPills && !draftFilter.isEmpty && activeView.viewAs != .notes {
-                    VStack(spacing: 0) {
-                        HStack(alignment: .top, spacing: 8) {
-                            ActiveFilterPillsBar(
-                                store: store,
-                                filter: $draftFilter,
-                                openCompactCriterion: { compactFilterEditor = .criterion($0) }
-                            )
-                            Spacer(minLength: 4)
-                            Button("Done") {
-                                isShowingFilterPills = false
-                            }
-                            .font(.subheadline)
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
+                    HStack(alignment: .top, spacing: 8) {
+                        ActiveFilterPillsBar(
+                            store: store,
+                            filter: $draftFilter,
+                            openCompactCriterion: { compactFilterEditor = .criterion($0) }
+                        )
+                        Spacer(minLength: 4)
+                        Button("Done") {
+                            isShowingFilterPills = false
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        Divider()
-                        resultsContent(activeView: activeView, evaluation: evaluation, resolved: resolved)
+                        .font(.subheadline)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
                     }
-                } else {
-                    resultsContent(activeView: activeView, evaluation: evaluation, resolved: resolved)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    Divider()
                 }
+                resultsContent(activeView: activeView, evaluation: evaluation, resolved: resolved)
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)

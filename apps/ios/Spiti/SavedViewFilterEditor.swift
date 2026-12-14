@@ -612,6 +612,7 @@ struct FilterCriterionEditorView: View {
     var onFilterChanged: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var ruleID: String
     @State private var isNegated: Bool
     @State private var searchText = ""
@@ -1159,8 +1160,16 @@ struct FilterCriterionEditorView: View {
 
     private func optionSwitch(title: String, token: String, leadingIcon: String) -> some View {
         Toggle(isOn: selection(for: token)) {
-            Label(title, systemImage: leadingIcon)
-                .foregroundStyle(.primary, .secondary)
+            if typeSize.isAccessibilitySize {
+                Text(title)
+            } else {
+                Label {
+                    Text(title)
+                } icon: {
+                    Image(systemName: leadingIcon)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
         .toggleStyle(.switch)
         .tint(Color.spitiAccent)
