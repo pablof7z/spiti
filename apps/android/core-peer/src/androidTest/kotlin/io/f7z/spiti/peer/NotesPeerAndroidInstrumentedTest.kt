@@ -47,9 +47,9 @@ class NotesPeerAndroidInstrumentedTest {
             val assetBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
             alice.saveAsset("assets/20261214-deadbeef.jpg", assetBytes)
 
-            val inviteToken = alice.issueInvite("Bob")
             alice.startSync()
             alice.startPresence()
+            val inviteToken = alice.issueInvite("Bob")
 
             val bob = LocalNotes.open(bobDb.absolutePath)
             bob.enroll(inviteToken, localFixture = true)

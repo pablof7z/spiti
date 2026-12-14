@@ -950,7 +950,7 @@ private fun NoteReaderPane(
                             locked = doc.isLocked,
                             sourcePath = notePath,
                             state = state,
-                            onToggle = { itemId -> store.toggleChecklistItem(notePath, segmented, itemId) },
+                            onToggle = { itemId -> store.toggleChecklistItem(notePath, itemId, segmented) },
                             onOpenNote = { target -> store.openNote(target) },
                         )
                     }

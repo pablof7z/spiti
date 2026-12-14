@@ -15,6 +15,7 @@ import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.RosterLookup
 import io.f7z.spiti.domain.markdown.RosterMember
+import io.f7z.spiti.domain.markdown.SegmentedDocument
 import io.f7z.spiti.domain.markdown.SegmentedDocumentCodec
 import io.f7z.spiti.domain.views.AppearanceSettings
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
@@ -1732,8 +1733,8 @@ class WorkspaceStore(
 
     fun toggleChecklistItem(
         rawPath: String,
-        persistedDocument: SegmentedDocument? = null,
         itemId: String,
+        persistedDocument: SegmentedDocument? = null,
     ) {
         val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return
         val currentText = _uiState.value.notesMap[path] ?: return
