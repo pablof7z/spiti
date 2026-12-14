@@ -852,7 +852,8 @@ class WorkspaceStore(
                 }
                 onSuccess()
             } catch (t: Throwable) {
-                setError(t.message ?: "Couldn't create the group. Try again.")
+                android.util.Log.e("WorkspaceStore", "createGroup failed: ${t::class.java.name}", t)
+                setError(t.message ?: "Couldn't create the group (${t::class.java.simpleName}). Try again.")
             } finally {
                 _uiState.update { it.copy(isBusy = false) }
             }

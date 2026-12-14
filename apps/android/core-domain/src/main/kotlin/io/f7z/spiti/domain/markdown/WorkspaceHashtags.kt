@@ -22,9 +22,9 @@ data class PageHashtagMetadata(
  * blocks per `MarkdownBlocks` / `WorkspacePageFilterMetadata` (Todos, Calendar, prose).
  */
 object WorkspaceHashtags {
+    // Combine \s with \p{Z} so Unicode spaces (\u00A0, \u2009, \u3000) work on both JVM and Android ART.
     private val hashtagPattern: Pattern = Pattern.compile(
-        "(^|[\\s(\\[{,:;])(#([\\p{L}\\p{N}][^\\s]*))",
-        Pattern.UNICODE_CHARACTER_CLASS,
+        "(^|[\\s\\p{Z}(\\[{,:;])(#([\\p{L}\\p{N}][^\\s\\p{Z}]*))",
     )
     private val enclosingDelimiters = mapOf("(" to ")", "[" to "]", "{" to "}")
     private val codeSpanPattern: Pattern = Pattern.compile("`[^`\\r\\n]+`")

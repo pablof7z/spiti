@@ -2410,8 +2410,7 @@ class NoteMarkdown(val source: String) {
             Pattern.CASE_INSENSITIVE,
         )
         private val QUERY_PATTERN: Pattern = Pattern.compile(
-            """(?:^|[\s(\[{])(@([\p{L}\p{M}\p{N}_.’'\-]*))$""",
-            Pattern.UNICODE_CHARACTER_CLASS,
+            """(?:^|[\s\p{Z}(\[{])(@([\p{L}\p{M}\p{N}_.’'\-]*))$""",
         )
         private val INLINE_CODE_PATTERN: Pattern = Pattern.compile("""(`+)([^`\r\n]+)\1""")
         private val FENCE_PATTERN: Pattern = Pattern.compile("""^[ \t]{0,3}(`{3,}|~{3,})""")

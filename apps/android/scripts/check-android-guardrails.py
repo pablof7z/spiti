@@ -99,6 +99,18 @@ def check_no_secret_logging(errors: list[str]) -> None:
                 )
 
 
+def check_no_unicode_character_class_flag(errors: list[str]) -> None:
+    for kt in iter_kotlin_files(ANDROID_ROOT):
+        if "test" in kt.parts or "androidTest" in kt.parts:
+            continue
+        text = kt.read_text(encoding="utf-8")
+        if "UNICODE_CHARACTER_CLASS" in text:
+            errors.append(
+                f"[art-regex-compat] {kt.relative_to(REPO_ROOT)} uses Pattern.UNICODE_CHARACTER_CLASS, "
+                "which throws IllegalArgumentException on Android ART; use explicit \\p{Z}/\\p{L}/\\p{N} classes instead"
+            )
+
+
 def main() -> int:
     errors: list[str] = []
     check_manifest_backup(errors)
@@ -107,6 +119,7 @@ def main() -> int:
     check_jnilibs_only_notes_peer(errors)
     check_sync_coordinator_interrupts(errors)
     check_no_secret_logging(errors)
+    check_no_unicode_character_class_flag(errors)
 
     if errors:
         print("Android guardrails FAILED:", file=sys.stderr)
