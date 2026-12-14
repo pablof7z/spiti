@@ -50,23 +50,29 @@ def exercise_search(cli, socket, group, root):
     bob = "d62821f9-0ccd-4a80-9b14-0e61ed0a76b3"
     zone = "Asia/Tokyo"
     today = dt.datetime.now(ZoneInfo(zone)).date()
-    yesterday = today - dt.timedelta(days=1)
-    upcoming = today + dt.timedelta(days=7)
+    recent = today - dt.timedelta(days=3)
+    upcoming = today + dt.timedelta(days=11)
     prefix = "projects/move"
     entries = {
         f"{prefix}/movers.md": (
-            f'---\ncreated_at: {yesterday}\nAssigned to: "[@Alice](household-member:{alice})"\n---\n'
+            f'---\ncreated_at: {recent}\nAssigned to: "[@Alice](household-member:{alice})"\n---\n'
             "# Movers\n\n- [ ] Call moving company #option1\n- [x] Already booked #option1\n"
             "- [ ] Excluded task #option1 #option3\n"
         ),
         f"{prefix}/utilities.md": (
             f"---\ndue: {upcoming}\n---\n# Utilities\n\n- [ ] Transfer electricity #option2\n"
         ),
+        f"{prefix}/overdue.md": (
+            f"---\ndue: {today - dt.timedelta(days=1)}\n---\n# Overdue\n\n- [ ] Past due #option2\n"
+        ),
+        f"{prefix}/later.md": (
+            f"---\ndue: {today + dt.timedelta(days=12)}\n---\n# Later\n\n- [ ] Outside window #option2\n"
+        ),
         f"{prefix}/bob.md": (
-            f'---\ncreated_at: {yesterday}\nAssigned to: "[@Bob](household-member:{bob})"\n---\n'
+            f'---\ncreated_at: {recent}\nAssigned to: "[@Bob](household-member:{bob})"\n---\n'
             "# Bob\n\n- [ ] Bob's task #option1\n"
         ),
-        "projects/move-other/outside.md": f"---\ncreated_at: {yesterday}\n---\n# Outside\n\n- [ ] Wrong path #option1\n",
+        "projects/move-other/outside.md": f"---\ncreated_at: {recent}\n---\n# Outside\n\n- [ ] Wrong path #option1\n",
         "contacts/plumber.md": "---\ntype: contact\n---\n# Niki Plumber\n",
     }
     manifest = root / "edits.json"
@@ -105,8 +111,11 @@ def exercise_search(cli, socket, group, root):
             ["assigned", "in", ["me", "unassigned"]],
             ["path", "under", "/" + prefix],
             {"any": [
-                ["created_at", ">=", "today-7"],
-                ["due", "=", "next7Days"],
+                ["created_at", ">=", [3, "days", "ago"]],
+                {"all": [
+                    ["due", ">=", [0, "days", "in the future"]],
+                    ["due", "<=", [11, "days", "in the future"]],
+                ]},
             ]},
             ["tags", "in", ["#option1", "#option2"]],
             ["tags", "not in", ["#option3"]],
@@ -122,10 +131,18 @@ def exercise_search(cli, socket, group, root):
         ], result
         assert len(result["todoGroups"][1]["items"]) == 1, result
 
+    cutoff = {"viewAs": "todos", "where": ["due", "<=", [11, "days", "in the future"]]}
+    before_cutoff = search(["--view", "-", "--time-zone", zone], json.dumps(cutoff))
+    assert {page["path"] for page in before_cutoff["todoGroups"]} == {
+        f"{prefix}/overdue.md", f"{prefix}/utilities.md"
+    }, before_cutoff
+
     for invalid, message in [
         (view, "Unknown query field 'filter'"),
         ({"viewAs": "todos", "wher": {"all": []}}, "Unknown query field"),
-        ({"where": ["due", ">=", "today+nope"]}, "Expected a date"),
+        ({"where": ["due", "=", "next7Days"]}, "Expected a date"),
+        ({"where": ["due", ">=", [7, "days", "forwards"]]}, "Expected a relative date direction"),
+        ({"where": ["due", ">=", [7, "months", "ago"]]}, "for a relative date"),
         ({"where": ["tags", "contains", "option1"]}, "Operator contains does not apply"),
         ({"where": ["assigned", "in", []]}, "Expected a non-empty list"),
     ]:

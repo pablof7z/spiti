@@ -17,7 +17,7 @@ pub(crate) const USAGE: &str = r#"Usage:
   spiti [--socket PATH] --group GROUP search --view FILE|- [--text TEXT] [--as-member UUID] [--time-zone IANA_ZONE]
 
 Query JSON can use viewAs, sort, and where. For example:
-  {"viewAs":"todos","sort":"due","where":{"all":[["status","!=","done"],["due","=","next7Days"]]}}
+  {"viewAs":"todos","sort":"due","where":{"all":[["status","!=","done"],["due","<=",[7,"days","in the future"]]]}}
 Use all and any to combine rules."#;
 
 pub(crate) async fn search(socket: &Path, selector: &str, args: &[String]) -> Result<()> {

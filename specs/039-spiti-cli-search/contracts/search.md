@@ -24,15 +24,18 @@ A filter rule is `[field, operator, value]`. Combine rules with `all` and `any`,
       ["tags", "in", ["#option1", "#option2"]],
       ["tags", "not in", ["#blocked"]],
       {"any": [
-        ["created_at", "=", "past7Days"],
-        ["due", "=", "next7Days"]
+        ["created_at", ">=", [7, "days", "ago"]],
+        {"all": [
+          ["due", ">=", [0, "days", "in the future"]],
+          ["due", "<=", [7, "days", "in the future"]]
+        ]}
       ]}
     ]
   }
 }
 ```
 
-Use `=` and `!=` for equality, `in` and `not in` for lists, `under` for path prefixes, and `contains` for substring matches. Date comparisons accept `<`, `<=`, `>`, and `>=`. Use a date such as `2026-12-14`, a relative date such as `today-7`, or a preset such as `next7Days` with `=` or `!=`. Named frontmatter fields take the form `property:Priority`.
+Use `=` and `!=` for equality, `in` and `not in` for lists, `under` for path prefixes, and `contains` for substring matches. Date comparisons accept `<`, `<=`, `>`, and `>=`. Use an ISO date such as `"2026-12-14"` or a relative date such as `[7, "days", "ago"]` or `[14, "days", "in the future"]`. The amount is any non-negative whole number of calendar days in the search time zone. `[0, "days", "in the future"]` means today. A due cutoff by itself includes overdue items. Add a lower bound to search an upcoming window. Named frontmatter fields take the form `property:Priority`.
 
 The app saves personal and shared views using this query schema alongside optional metadata such as `id` and `title`. Updated app versions read existing saved views and use this schema when writing them again.
 
