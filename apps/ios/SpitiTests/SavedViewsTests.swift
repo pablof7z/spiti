@@ -194,6 +194,28 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(store.householdSavedViews, [])
     }
 
+    func testUpdatingSharedViewOnlyMigratesTheEditedRecord() throws {
+        var root = try XCTUnwrap(SettingsNode.fromJSON("""
+        {"saved_views":{
+          "first":{"id":"first","title":"First","sort":{"field":"due","direction":"ascending"}},
+          "second":{"id":"second","title":"Second","sort":{"field":"due","direction":"ascending"}}
+        }}
+        """))
+        var views = try XCTUnwrap(root.savedViewsMap)
+        views["first"]?.title = "Renamed"
+        root.savedViewsMap = views
+
+        guard case .object(let rows) = root.raw["saved_views"],
+              case .object(let first) = rows["first"],
+              case .object(let second) = rows["second"] else {
+            return XCTFail("Missing stored view records")
+        }
+        XCTAssertEqual(first["sort"], .string("due"))
+        XCTAssertEqual(first["title"], .string("Renamed"))
+        XCTAssertEqual(second["sort"], .object(["field": .string("due"), "direction": .string("ascending")]))
+        XCTAssertEqual(root.savedViewsMap?["second"]?.title, "Second")
+    }
+
     func testPersonalViewsStoreRoundTripAndIsolation() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

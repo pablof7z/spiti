@@ -347,12 +347,23 @@ struct SettingsNode: Equatable, Sendable {
                 raw.removeValue(forKey: "saved_views")
                 return
             }
+            let previousViews = savedViewsMap ?? [:]
+            let previousRows: [String: SettingsJSONValue]
+            if case .object(let rows) = raw["saved_views"] {
+                previousRows = rows
+            } else {
+                previousRows = [:]
+            }
             var dict: [String: SettingsJSONValue] = [:]
             let encoder = JSONEncoder()
             let decoder = JSONDecoder()
             for (id, item) in newValue {
                 var householdItem = item
                 householdItem.scope = .household
+                if previousViews[id] == householdItem, let unchanged = previousRows[id] {
+                    dict[id] = unchanged
+                    continue
+                }
                 if let data = try? encoder.encode(householdItem),
                    let jsonVal = try? decoder.decode(SettingsJSONValue.self, from: data) {
                     dict[id] = jsonVal

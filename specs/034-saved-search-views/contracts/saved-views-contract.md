@@ -16,15 +16,13 @@ Root `.settings.json` (read key `"/"` in `WorkspaceStore.sharedPathSettings`, wr
       "icon": "checklist",
       "scope": "household",
       "isPinned": true,
-      "filter": {
-        "id": "root",
-        "match": "all",
-        "children": [
-          { "rule": { "id": "r1", "field": "type", "op": "equals", "value": { "string": "todo" } } },
-          { "rule": { "id": "r2", "field": "status", "op": "notEquals", "value": { "string": "done" } } }
+      "where": {
+        "all": [
+          ["type", "=", "todo"],
+          ["status", "!=", "done"]
         ]
       },
-      "sort": { "field": "updatedAt", "direction": "descending" },
+      "sort": "-updatedAt",
       "viewAs": "todos",
       "todoLayout": "nested",
       "showMatchingCount": true,
@@ -34,6 +32,8 @@ Root `.settings.json` (read key `"/"` in `WorkspaceStore.sharedPathSettings`, wr
   }
 }
 ```
+
+The query fields follow the [same schema as CLI search](../../039-spiti-cli-search/contracts/search.md). Updated readers migrate older stored views as they are saved again.
 
 ## 2. Local Personal Views Storage Contract (`<rootDirectory>/personal-views.json`)
 

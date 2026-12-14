@@ -12,6 +12,14 @@ use uuid::Uuid;
 
 use super::{MAX_STDIN_BYTES, print_json, read_text, resolve_group, rpc};
 
+pub(crate) const USAGE: &str = r#"Usage:
+  spiti [--socket PATH] --group GROUP search --text TEXT
+  spiti [--socket PATH] --group GROUP search --view FILE|- [--text TEXT] [--as-member UUID] [--time-zone IANA_ZONE]
+
+Query JSON can use viewAs, sort, and where. For example:
+  {"viewAs":"todos","sort":"due","where":{"all":[["status","!=","done"],["due","=","next7Days"]]}}
+Use all and any to combine rules."#;
+
 pub(crate) async fn search(socket: &Path, selector: &str, args: &[String]) -> Result<()> {
     let mut view = None;
     let mut text = None;
@@ -94,7 +102,7 @@ fn read_view(path: &str) -> Result<Value> {
     } else {
         read_text(Path::new(path), MAX_STDIN_BYTES)?
     };
-    let view: Value = serde_json::from_str(&text).context("invalid Saved View JSON")?;
-    ensure!(view.is_object(), "view must be a Saved View JSON object");
+    let view: Value = serde_json::from_str(&text).context("invalid search query JSON")?;
+    ensure!(view.is_object(), "view must be a JSON object");
     Ok(view)
 }

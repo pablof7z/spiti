@@ -2,7 +2,6 @@
 import argparse
 import datetime as dt
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,8 +10,8 @@ import time
 from zoneinfo import ZoneInfo
 
 
-def run(argv, *, env=None, data=None, check=True):
-    return subprocess.run(argv, env=env, input=data, text=True, capture_output=True,
+def run(argv, *, data=None, check=True):
+    return subprocess.run(argv, input=data, text=True, capture_output=True,
                           check=check, timeout=30)
 
 
@@ -22,19 +21,17 @@ def rule(rule_id, field, operator, kind, value):
     }}}
 
 
-def exercise(cli, daemon, engine):
+def exercise(cli, engine):
     with tempfile.TemporaryDirectory(prefix="spiti-query-", dir="/tmp") as temp:
         root = Path(temp)
         local_cli = root / "spiti"
         shutil.copy2(cli, local_cli)
         shutil.copy2(engine, root / "spiti-search-engine")
         state = root / "state"
-        notes = root / "notes"
         socket = root / "peer.sock"
-        notes.mkdir()
-        group = run([local_cli, "group", "create", "Search fixture", "--display-name", "CLI fixture"],
-                    env=dict(os.environ, SPITI_STATE_DIR=str(state))).stdout.strip()
-        with subprocess.Popen([daemon, "serve", next(state.iterdir()), notes, "--control-socket", socket],
+        fixture = [local_cli, "--state-dir", state, "--socket", socket]
+        group = run(fixture + ["group", "create", "Search fixture", "--display-name", "CLI fixture"]).stdout.strip()
+        with subprocess.Popen(fixture + ["daemon"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as peer:
             try:
                 deadline = time.monotonic() + 10
@@ -54,7 +51,7 @@ def exercise_search(cli, socket, group, root):
     zone = "Asia/Tokyo"
     today = dt.datetime.now(ZoneInfo(zone)).date()
     yesterday = today - dt.timedelta(days=1)
-    upcoming = today + dt.timedelta(days=9)
+    upcoming = today + dt.timedelta(days=7)
     prefix = "projects/move"
     entries = {
         f"{prefix}/movers.md": (
@@ -100,14 +97,40 @@ def exercise_search(cli, socket, group, root):
     def search(args, query=None):
         return json.loads(run(command + ["search", *args], data=query).stdout)
 
+    query = {
+        "viewAs": "todos",
+        "sort": "-due",
+        "where": {"all": [
+            ["status", "not in", ["done"]],
+            ["assigned", "in", ["me", "unassigned"]],
+            ["path", "under", "/" + prefix],
+            {"any": [
+                ["created_at", ">=", "today-7"],
+                ["due", "=", "next7Days"],
+            ]},
+            ["tags", "in", ["#option1", "#option2"]],
+            ["tags", "not in", ["#option3"]],
+        ]},
+    }
+
     for member, own in [(alice, "movers"), (bob, "bob")]:
-        result = search(["--view", "-", "--as-member", member, "--time-zone", zone], json.dumps(view))
+        result = search(["--view", "-", "--as-member", member, "--time-zone", zone], json.dumps(query))
         assert result["group_id"] == group, result
         assert result["matchingCount"] == 2, result
         assert [page["path"] for page in result["todoGroups"]] == [
             f"{prefix}/utilities.md", f"{prefix}/{own}.md"
         ], result
         assert len(result["todoGroups"][1]["items"]) == 1, result
+
+    for invalid, message in [
+        (view, "Unknown query field 'filter'"),
+        ({"viewAs": "todos", "wher": {"all": []}}, "Unknown query field"),
+        ({"where": ["due", ">=", "today+nope"]}, "Expected a date"),
+        ({"where": ["tags", "contains", "option1"]}, "Operator contains does not apply"),
+        ({"where": ["assigned", "in", []]}, "Expected a non-empty list"),
+    ]:
+        rejected = run(command + ["search", "--view", "-"], data=json.dumps(invalid), check=False)
+        assert rejected.returncode != 0 and not rejected.stdout and message in rejected.stderr, rejected
 
     contacts = search(["--view", "-", "--text", "Niki"], json.dumps(
         {"id": "contacts", "title": "Contacts", "viewAs": "contacts"}
@@ -129,7 +152,6 @@ def exercise_search(cli, socket, group, root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spiti", type=lambda p: Path(p).resolve())
-    parser.add_argument("notes_kind2", type=lambda p: Path(p).resolve())
     parser.add_argument("engine", type=lambda p: Path(p).resolve())
     options = parser.parse_args()
-    exercise(options.spiti, options.notes_kind2, options.engine)
+    exercise(options.spiti, options.engine)
