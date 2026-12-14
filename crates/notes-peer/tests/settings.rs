@@ -229,3 +229,37 @@ fn peer_sync_converges_settings_and_handles_create_then_tombstone_without_approv
         );
     });
 }
+
+#[test]
+fn compact_external_settings_json_does_not_rewrite_on_second_reconcile() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("workspace.sqlite");
+    let folder = dir.path().join("notes");
+    std::fs::create_dir_all(&folder).unwrap();
+
+    let compact = r#"{"appearanceFont":"serif"}"#;
+    let settings_file = folder.join(".settings.json");
+    std::fs::write(&settings_file, compact).unwrap();
+
+    let local = LocalNotes::open_with_folder(
+        db.to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+
+    // Second reconcile must not rewrite the user's compact JSON file on disk.
+    let second_changed = local.reconcile_folder().unwrap();
+    assert!(
+        !second_changed,
+        "compact external .settings.json should not self-rewrite on second reconcile"
+    );
+    assert_eq!(std::fs::read_to_string(&settings_file).unwrap(), compact);
+
+    // A genuine in-app / CRDT update still projects to disk.
+    local
+        .set_path_settings("/".into(), Some(r#"{"appearanceFont":"mono"}"#.into()))
+        .unwrap();
+    assert!(std::fs::read_to_string(&settings_file)
+        .unwrap()
+        .contains("\"mono\""));
+}

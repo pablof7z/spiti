@@ -122,6 +122,7 @@ pub struct PeerInviteInfo {
 #[derive(uniffi::Object)]
 pub struct LocalNotes {
     store: Arc<Mutex<CheckpointStore>>,
+    reconcile_lock: Mutex<()>,
     peer: GroupMobile,
     folder: Option<Arc<MarkdownRoot>>,
 }
@@ -176,14 +177,42 @@ impl LocalNotes {
     }
 
     pub fn reconcile_folder(&self) -> Result<bool, WorkspaceError> {
+        const RECONCILE_CHUNK_SIZE: usize = 64;
         let Some(folder) = &self.folder else {
             return Ok(false);
         };
-        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-        let mut projection = FolderProjection::new(&mut store, folder);
-        projection
-            .reconcile_notes()
-            .map_err(|_| WorkspaceError::Save)
+        let _reconcile_guard = self
+            .reconcile_lock
+            .lock()
+            .map_err(|_| WorkspaceError::Save)?;
+        let (mut changed, paths) = {
+            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+            FolderProjection::new(&mut store, folder)
+                .prepare_reconcile_notes()
+                .map_err(|_| WorkspaceError::Save)?
+        };
+        for chunk in paths.chunks(RECONCILE_CHUNK_SIZE) {
+            std::thread::yield_now();
+            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+            changed |= FolderProjection::new(&mut store, folder)
+                .reconcile_note_batch(chunk)
+                .map_err(|_| WorkspaceError::Save)?;
+        }
+        {
+            std::thread::yield_now();
+            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+            changed |= FolderProjection::new(&mut store, folder)
+                .reconcile_assets()
+                .map_err(|_| WorkspaceError::Save)?;
+        }
+        {
+            std::thread::yield_now();
+            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+            changed |= FolderProjection::new(&mut store, folder)
+                .reconcile_settings()
+                .map_err(|_| WorkspaceError::Save)?;
+        }
+        Ok(changed)
     }
 
     pub fn group_id(&self) -> Result<Option<String>, WorkspaceError> {
@@ -762,6 +791,7 @@ impl LocalNotes {
         };
         Ok(Self {
             store,
+            reconcile_lock: Mutex::new(()),
             peer,
             folder,
         })

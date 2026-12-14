@@ -458,6 +458,31 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(missed.isEmpty, "Missed atomic creations in subdirs: \(missed)")
     }
 
+    func testFolderWatcherIgnoresTransientStagingDotfiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try Data("# Hello\n".utf8).write(to: root.appendingPathComponent("README.md"))
+
+        var changes = 0
+        let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.02, pollInterval: 0.05) {
+            changes += 1
+        }
+        watcher.start()
+        defer { watcher.stop() }
+
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertEqual(changes, 0)
+
+        let staged = root.appendingPathComponent(".household-write-\(UUID().uuidString)")
+        try Data("staged".utf8).write(to: staged)
+        try FileManager.default.removeItem(at: staged)
+
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(changes, 0, "Transient dotfile staging must not trigger FolderWatcher")
+    }
+
     func testSwitchingWorkspaceStoreToNewEmptyFolderPreservesNotesAndAssets() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

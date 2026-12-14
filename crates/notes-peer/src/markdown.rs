@@ -322,6 +322,9 @@ fn project_bytes_file(
     let displaced = fingerprint_bytes(parent, &sibling, max_bytes)?;
 
     if current == Some(desired) {
+        if displaced.is_none() {
+            return Ok(ProjectionOutcome::Complete);
+        }
         let fd = fs::openat(
             parent,
             name,

@@ -303,7 +303,7 @@ struct SpitiApp: App {
                 }
                 #endif
                 if case .ready(let sync) = loadState {
-                    if phase == .active { sync.store.refreshFolder() }
+                    if phase == .active { sync.store.scheduleReconcileFolder() }
                     sync.setActive(phase == .active)
                 }
             }

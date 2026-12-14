@@ -76,7 +76,7 @@ final class FolderWatcher: @unchecked Sendable {
     init(
         rootURL: URL,
         debounceInterval: TimeInterval = 0.15,
-        pollInterval: TimeInterval = 1.0,
+        pollInterval: TimeInterval = 3.0,
         onChange: @escaping @MainActor @Sendable () -> Void
     ) {
         self.rootURL = rootURL.standardizedFileURL
@@ -113,6 +113,15 @@ final class FolderWatcher: @unchecked Sendable {
             } else if self.pollTimer == nil {
                 self.startPollTimer()
             }
+        }
+    }
+
+    func recordCurrentSnapshot() {
+        queue.async { [weak self] in
+            guard let self, !self.isStopped else { return }
+            let scan = self.scanFolder()
+            self.lastSnapshot = scan.snapshot
+            self.syncWatchers(desiredPaths: scan.watchPaths)
         }
     }
 
@@ -195,7 +204,7 @@ final class FolderWatcher: @unchecked Sendable {
             let rootValues = try? rootURL.resourceValues(forKeys: keys)
             entries[rootPath] = EntrySignature(
                 isDirectory: true,
-                modificationTime: rootValues?.contentModificationDate?.timeIntervalSinceReferenceDate,
+                modificationTime: nil,
                 fileSize: nil,
                 resourceIdentifier: rootValues?.fileResourceIdentifier as? NSObject
             )
@@ -228,7 +237,7 @@ final class FolderWatcher: @unchecked Sendable {
                     directorySet.insert(path)
                     entries[path] = EntrySignature(
                         isDirectory: true,
-                        modificationTime: values.contentModificationDate?.timeIntervalSinceReferenceDate,
+                        modificationTime: nil,
                         fileSize: nil,
                         resourceIdentifier: values.fileResourceIdentifier as? NSObject
                     )
@@ -299,9 +308,12 @@ final class FolderWatcher: @unchecked Sendable {
             guard let self, !self.isStopped else { return }
             self.debounceWorkItem = nil
             let scan = self.scanFolder()
+            let changed = scan.snapshot != self.lastSnapshot
             self.lastSnapshot = scan.snapshot
             self.syncWatchers(desiredPaths: scan.watchPaths)
-            self.notifyChange()
+            if changed {
+                self.notifyChange()
+            }
         }
         debounceWorkItem = work
         queue.asyncAfter(deadline: .now() + debounceInterval, execute: work)

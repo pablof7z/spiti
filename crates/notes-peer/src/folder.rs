@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -12,11 +12,50 @@ use crate::{
     group::{PEOPLE_ROOM, People, PeopleFile},
     markdown::{MarkdownRoot, ProjectionOutcome},
     workspace::{
-        ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
-        apply_settings_json, merge_settings_json, read_settings_json,
+        ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, CatalogEntry, SETTINGS_ROOM,
+        SettingsCatalog, apply_settings_json, merge_settings_json, read_settings_json,
     },
     workspace_path::{AssetPath, SettingsPath, WorkspacePath},
 };
+
+struct CatalogCache {
+    doc: RoomCheckpoint,
+    catalog: Catalog,
+    claims: BTreeMap<String, Vec<CatalogEntry>>,
+}
+
+impl CatalogCache {
+    fn load(store: &CheckpointStore) -> Result<Self> {
+        let doc = store.load(CATALOG_ROOM)?;
+        let catalog = Catalog::load(&doc.document)?;
+        let claims = catalog.claims();
+        Ok(Self {
+            doc,
+            catalog,
+            claims,
+        })
+    }
+
+    fn record_insert(&mut self, id: Uuid, path: WorkspacePath) {
+        let key = path.comparison_key();
+        self.catalog.record_insert(id, path.clone());
+        self.claims
+            .entry(key)
+            .or_default()
+            .push(CatalogEntry { document: id, path });
+    }
+
+    fn record_delete(&mut self, id: Uuid, path: &WorkspacePath) {
+        let key = path.comparison_key();
+        self.catalog.record_delete(id);
+        if let Some(group) = self.claims.get_mut(&key) {
+            group.retain(|entry| entry.document != id);
+            if group.is_empty() {
+                self.claims.remove(&key);
+            }
+        }
+    }
+}
 
 pub struct FolderProjection<'a> {
     store: &'a mut CheckpointStore,
@@ -45,6 +84,14 @@ impl<'a> FolderProjection<'a> {
     /// Reconciles all Markdown notes between disk and CRDT storage.
     /// Returns `true` if any CRDT room or disk file changed, `false` if already in sync.
     pub fn reconcile_notes(&mut self) -> Result<bool> {
+        let (mut changed, paths) = self.prepare_reconcile_notes()?;
+        changed |= self.reconcile_note_batch(&paths)?;
+        changed |= self.reconcile_assets()?;
+        changed |= self.reconcile_settings()?;
+        Ok(changed)
+    }
+
+    pub(crate) fn prepare_reconcile_notes(&mut self) -> Result<(bool, Vec<String>)> {
         let mut changed = false;
         let current_folder = self.files.folder_identity()?;
         match self.store.setting("projected-folder-id")? {
@@ -123,16 +170,22 @@ impl<'a> FolderProjection<'a> {
                 paths.insert(entry.path.as_str().to_owned());
             }
         }
+        Ok((changed, paths.into_iter().collect()))
+    }
+
+    pub(crate) fn reconcile_note_batch(&mut self, paths: &[String]) -> Result<bool> {
+        let mut changed = false;
+        let mut cache: Option<CatalogCache> = None;
         for path in paths {
-            match self.reconcile_external(&WorkspacePath::parse(&path)?) {
+            let parsed = WorkspacePath::parse(path)?;
+            match self.reconcile_external_with_cache(&parsed, &mut cache) {
                 Ok(did_change) => changed |= did_change,
                 Err(_) => {
+                    cache = None;
                     eprintln!("Markdown reconciliation deferred");
                 }
             }
         }
-        changed |= self.reconcile_assets()?;
-        changed |= self.reconcile_settings()?;
         Ok(changed)
     }
 
@@ -229,13 +282,21 @@ impl<'a> FolderProjection<'a> {
         }
 
         catalog_doc = self.store.load(ASSETS_ROOM)?;
-        let catalog = AssetsCatalog::load(&catalog_doc.document)?;
-        let mut paths = self.files.list_assets()?;
-        paths.extend(
-            catalog
-                .entries()
-                .map(|entry| entry.path.as_str().to_owned()),
-        );
+        let mut catalog = AssetsCatalog::load(&catalog_doc.document)?;
+        let mut claims = catalog.claims();
+        let disk_paths = self.files.list_assets()?;
+        let mut disk_keys = BTreeSet::new();
+        for path in &disk_paths {
+            if let Ok(parsed) = AssetPath::parse(path) {
+                disk_keys.insert(parsed.comparison_key());
+            }
+        }
+        let mut paths = disk_paths;
+        for entry in catalog.entries() {
+            if !disk_keys.contains(&entry.path.comparison_key()) {
+                paths.insert(entry.path.as_str().to_owned());
+            }
+        }
 
         for raw_path in paths {
             let Ok(path) = AssetPath::parse(&raw_path) else {
@@ -245,15 +306,14 @@ impl<'a> FolderProjection<'a> {
                 Ok(bytes) => bytes,
                 Err(_) => continue,
             };
-            let current_catalog = AssetsCatalog::load(&catalog_doc.document)?;
-            let existing = current_catalog
-                .entries()
-                .find(|e| e.path.comparison_key() == path.comparison_key());
+            let key = path.comparison_key();
+            let existing = claims.get(&key).and_then(|group| group.first()).cloned();
+            let mut catalog_mutated = false;
 
             match (disk, existing) {
                 (Some(disk_bytes), None) => {
                     let id = Uuid::new_v4();
-                    current_catalog.insert(&catalog_doc.document, id, &path)?;
+                    catalog.insert(&catalog_doc.document, id, &path)?;
                     let room = format!("asset/{id}");
                     let checkpoint = self.store.load(&room)?;
                     checkpoint
@@ -274,6 +334,7 @@ impl<'a> FolderProjection<'a> {
                         &[(room.as_str(), &checkpoint), (ASSETS_ROOM, &catalog_doc)],
                         Some(&job),
                     )?;
+                    catalog_mutated = true;
                     changed = true;
                 }
                 (Some(disk_bytes), Some(entry)) => {
@@ -373,12 +434,12 @@ impl<'a> FolderProjection<'a> {
                         if expected_hash == Some(remote_hash) {
                             // Previously projected to disk, now deleted on disk -> tombstone ALL
                             // active asset entries claiming this path so none resurrect it.
-                            let matching: Vec<_> = current_catalog
-                                .entries()
-                                .filter(|e| e.path.comparison_key() == path.comparison_key())
-                                .collect();
+                            let matching: Vec<_> = claims
+                                .get(&key)
+                                .cloned()
+                                .unwrap_or_default();
                             for item in matching {
-                                current_catalog.tombstone(&catalog_doc.document, item.document)?;
+                                catalog.tombstone(&catalog_doc.document, item.document)?;
                                 let item_room = format!("asset/{}", item.document);
                                 let item_job = FileProjection {
                                     room: item_room.clone(),
@@ -397,6 +458,7 @@ impl<'a> FolderProjection<'a> {
                                     Some(&item_job),
                                 )?;
                             }
+                            catalog_mutated = true;
                             changed = true;
                         } else {
                             // Remote asset not yet on disk -> project to disk
@@ -421,7 +483,11 @@ impl<'a> FolderProjection<'a> {
                 }
                 (None, None) => {}
             }
-            catalog_doc = self.store.load(ASSETS_ROOM)?;
+            if catalog_mutated {
+                catalog_doc = self.store.load(ASSETS_ROOM)?;
+                catalog = AssetsCatalog::load(&catalog_doc.document)?;
+                claims = catalog.claims();
+            }
         }
 
         Ok(changed)
@@ -578,7 +644,8 @@ impl<'a> FolderProjection<'a> {
 
         // 3. Reconcile disk `.settings.json` files with live `SETTINGS_ROOM` entries.
         catalog_doc = self.store.load(SETTINGS_ROOM)?;
-        let catalog = SettingsCatalog::load(&catalog_doc.document)?;
+        let mut catalog = SettingsCatalog::load(&catalog_doc.document)?;
+        let mut settings_claims = catalog.claims();
         let disk_paths = self.files.list_settings()?;
         let mut disk_keys = BTreeSet::new();
         for path in &disk_paths {
@@ -598,11 +665,12 @@ impl<'a> FolderProjection<'a> {
                 continue;
             };
             let key = path.comparison_key();
-            let active_entry = SettingsCatalog::load(&self.store.load(SETTINGS_ROOM)?.document)?
-                .entries()
-                .filter(|entry| entry.path.comparison_key() == key)
-                .min_by_key(|entry| entry.document);
+            let active_entry = settings_claims
+                .get(&key)
+                .and_then(|group| group.iter().min_by_key(|entry| entry.document))
+                .cloned();
             let disk_text = self.files.read_settings(&path)?;
+            let mut settings_catalog_mutated = false;
 
             match (active_entry, disk_text) {
                 (None, Some(text)) => {
@@ -624,13 +692,14 @@ impl<'a> FolderProjection<'a> {
                         path: path.as_str().to_owned(),
                         job: Uuid::new_v4(),
                         expected: Some(blake3::hash(text.as_bytes()).to_hex().to_string()),
-                        expected_version: Vec::new(),
+                        expected_version: checkpoint.document.oplog_vv().encode(),
                         pending: false,
                     };
                     self.store.save_with_projection(
                         &[(room.as_str(), &checkpoint), (SETTINGS_ROOM, &cat_doc)],
                         Some(&job),
                     )?;
+                    settings_catalog_mutated = true;
                     changed = true;
                 }
                 (Some(entry), None) => {
@@ -654,6 +723,7 @@ impl<'a> FolderProjection<'a> {
                             &[(SETTINGS_ROOM, &cat_doc)],
                             cleared.as_ref(),
                         )?;
+                        settings_catalog_mutated = true;
                         changed = true;
                     } else if self.store.contains(&room)? {
                         // Synced from peer, not yet projected to disk -> write `.settings.json`.
@@ -690,6 +760,7 @@ impl<'a> FolderProjection<'a> {
                                 &[(SETTINGS_ROOM, &cat_doc)],
                                 cleared.as_ref(),
                             )?;
+                            settings_catalog_mutated = true;
                             changed = true;
                         } else {
                             let checkpoint = self.store.load(&room)?;
@@ -699,7 +770,7 @@ impl<'a> FolderProjection<'a> {
                                 path: entry.path.as_str().to_owned(),
                                 job: projection.map(|j| j.job).unwrap_or_else(Uuid::new_v4),
                                 expected: Some(disk_hex),
-                                expected_version: Vec::new(),
+                                expected_version: checkpoint.document.oplog_vv().encode(),
                                 pending: false,
                             };
                             self.store
@@ -707,8 +778,15 @@ impl<'a> FolderProjection<'a> {
                             changed = true;
                         }
                     } else if self.store.contains(&room)? {
-                        // Disk unchanged since last projection -> project if CRDT content changed.
+                        // Disk unchanged since last projection -> project only if CRDT content changed.
                         let checkpoint = self.store.load(&room)?;
+                        let current_version = checkpoint.document.oplog_vv().encode();
+                        if projection
+                            .as_ref()
+                            .is_some_and(|j| !j.expected_version.is_empty() && j.expected_version == current_version)
+                        {
+                            continue;
+                        }
                         let map = read_settings_json(&checkpoint.document)?;
                         if map.is_empty() {
                             continue;
@@ -722,6 +800,11 @@ impl<'a> FolderProjection<'a> {
                     }
                 }
                 (None, None) => {}
+            }
+            if settings_catalog_mutated {
+                catalog_doc = self.store.load(SETTINGS_ROOM)?;
+                catalog = SettingsCatalog::load(&catalog_doc.document)?;
+                settings_claims = catalog.claims();
             }
         }
         Ok(changed)
@@ -761,12 +844,17 @@ impl<'a> FolderProjection<'a> {
             }
         };
         let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
+        let expected_version = if self.store.contains(room)? {
+            self.store.load(room)?.document.oplog_vv().encode()
+        } else {
+            Vec::new()
+        };
         let job = FileProjection {
             room: room.to_owned(),
             path: path.as_str().to_owned(),
             job: final_job_id,
             expected: Some(hash),
-            expected_version: Vec::new(),
+            expected_version,
             pending: false,
         };
         self.store.save_with_projection(&[], Some(&job))
@@ -834,19 +922,30 @@ impl<'a> FolderProjection<'a> {
     /// last projected there, so their edits branch from that version.
     /// Returns `true` if any CRDT state or disk file changed.
     pub fn reconcile_external(&mut self, path: &WorkspacePath) -> Result<bool> {
+        let mut cache = None;
+        self.reconcile_external_with_cache(path, &mut cache)
+    }
+
+    fn reconcile_external_with_cache(
+        &mut self,
+        path: &WorkspacePath,
+        cache: &mut Option<CatalogCache>,
+    ) -> Result<bool> {
         let contents = self.files.read(path)?;
-        let catalog_doc = self.store.load(CATALOG_ROOM)?;
-        let catalog = Catalog::load(&catalog_doc.document)?;
-        let claims = catalog.claims();
-        let claims = claims
+        if cache.is_none() {
+            *cache = Some(CatalogCache::load(self.store)?);
+        }
+        let cache = cache.as_mut().expect("catalog cache loaded");
+        let claims = cache
+            .claims
             .get(&path.comparison_key())
             .map(Vec::as_slice)
             .unwrap_or_default();
         ensure!(claims.len() <= 1, "conflicting workspace paths");
-        let Some(entry) = claims.first() else {
+        let Some(entry) = claims.first().cloned() else {
             if let Some(text) = contents {
                 let id = Uuid::new_v4();
-                catalog.insert(&catalog_doc.document, id, path)?;
+                cache.catalog.insert(&cache.doc.document, id, path)?;
                 let room = format!("note/{id}");
                 let checkpoint = self.store.load(&room)?;
                 let note_map = checkpoint.document.get_map("note");
@@ -863,9 +962,10 @@ impl<'a> FolderProjection<'a> {
                     pending: false,
                 };
                 self.store.save_with_projection(
-                    &[(CATALOG_ROOM, &catalog_doc), (&room, &checkpoint)],
+                    &[(CATALOG_ROOM, &cache.doc), (&room, &checkpoint)],
                     Some(&projection),
                 )?;
+                cache.record_insert(id, path.clone());
                 return Ok(true);
             }
             return Ok(false);
@@ -918,8 +1018,8 @@ impl<'a> FolderProjection<'a> {
                     .insert(0, &merged_text)?;
                 new_checkpoint.document.commit();
 
-                catalog.delete(&catalog_doc.document, entry.document)?;
-                catalog.insert(&catalog_doc.document, new_id, path)?;
+                cache.catalog.delete(&cache.doc.document, entry.document)?;
+                cache.catalog.insert(&cache.doc.document, new_id, path)?;
 
                 if let Some(mut old_job) = projection {
                     old_job.expected = None;
@@ -936,9 +1036,11 @@ impl<'a> FolderProjection<'a> {
                     pending: merged_text != disk_text,
                 };
                 self.store.save_with_projection(
-                    &[(CATALOG_ROOM, &catalog_doc), (&new_room, &new_checkpoint)],
+                    &[(CATALOG_ROOM, &cache.doc), (&new_room, &new_checkpoint)],
                     Some(&new_job),
                 )?;
+                cache.record_delete(entry.document, &entry.path);
+                cache.record_insert(new_id, path.clone());
                 if merged_text != disk_text {
                     self.finish_projection(new_job, &new_checkpoint)?;
                 }
@@ -948,18 +1050,19 @@ impl<'a> FolderProjection<'a> {
         let Some(mut text) = contents else {
             if let Some(mut job) = projection {
                 if job.expected.is_some() {
-                    catalog.delete(&catalog_doc.document, entry.document)?;
+                    cache.catalog.delete(&cache.doc.document, entry.document)?;
                     job.expected = None;
                     job.pending = false;
                     self.store
-                        .save_with_projection(&[(CATALOG_ROOM, &catalog_doc)], Some(&job))?;
+                        .save_with_projection(&[(CATALOG_ROOM, &cache.doc)], Some(&job))?;
+                    cache.record_delete(entry.document, &entry.path);
                     return Ok(true);
                 } else if job.pending {
                     self.finish_projection(job, &checkpoint)?;
                     return Ok(true);
                 }
             } else if !checkpoint.document.oplog_vv().is_empty() {
-                self.persist_room(&room, &checkpoint)?;
+                self.persist_note_room(&room, &entry.path, &checkpoint)?;
                 return Ok(true);
             }
             return Ok(false);
@@ -973,7 +1076,7 @@ impl<'a> FolderProjection<'a> {
                     return Ok(true);
                 }
                 if previous.expected_version != checkpoint.document.oplog_vv().encode() {
-                    self.persist_room(&room, &checkpoint)?;
+                    self.persist_note_room(&room, &entry.path, &checkpoint)?;
                     return Ok(true);
                 }
                 return Ok(false);
@@ -1192,21 +1295,12 @@ impl<'a> FolderProjection<'a> {
             }
         }
     }
-}
-
-impl RoomStore for FolderProjection<'_> {
-    fn load_room(&mut self, room: &str) -> Result<RoomCheckpoint> {
-        let checkpoint = self.store.load(room)?;
-        if let Some(job) = self.store.projection(room)?.filter(|job| job.pending) {
-            self.finish_projection(job, &checkpoint)?;
-        }
-        Ok(checkpoint)
-    }
-
-    fn persist_room(&mut self, room: &str, checkpoint: &RoomCheckpoint) -> Result<()> {
-        let Some(path) = self.note_path(room)? else {
-            return self.store.save(room, checkpoint);
-        };
+    fn persist_note_room(
+        &mut self,
+        room: &str,
+        path: &WorkspacePath,
+        checkpoint: &RoomCheckpoint,
+    ) -> Result<()> {
         let previous = self.store.projection(room)?;
         ensure!(
             previous.as_ref().is_none_or(|job| !job.pending),
@@ -1226,6 +1320,23 @@ impl RoomStore for FolderProjection<'_> {
         self.store
             .save_with_projection(&[(room, checkpoint)], Some(&job))?;
         self.finish_projection(job, checkpoint)
+    }
+}
+
+impl RoomStore for FolderProjection<'_> {
+    fn load_room(&mut self, room: &str) -> Result<RoomCheckpoint> {
+        let checkpoint = self.store.load(room)?;
+        if let Some(job) = self.store.projection(room)?.filter(|job| job.pending) {
+            self.finish_projection(job, &checkpoint)?;
+        }
+        Ok(checkpoint)
+    }
+
+    fn persist_room(&mut self, room: &str, checkpoint: &RoomCheckpoint) -> Result<()> {
+        let Some(path) = self.note_path(room)? else {
+            return self.store.save(room, checkpoint);
+        };
+        self.persist_note_room(room, &path, checkpoint)
     }
 }
 

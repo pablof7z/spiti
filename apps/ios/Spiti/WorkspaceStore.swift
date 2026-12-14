@@ -51,6 +51,10 @@ final class WorkspaceStore: ObservableObject {
     private(set) var isAppActive: Bool = true
     private let beforeSave: ((String) throws -> Void)?
     private var folderWatcher: FolderWatcher?
+    private var reconcileTask: Task<Void, Never>?
+    private var hasPendingReconcile = false
+    private var pendingReconcileForceReload = false
+    private var pendingReconcileNotifyExternalEdit = false
     private var markdown: [String: String] = [:]
     private var modifiedAtByPath: [String: Date] = [:]
     private var cachedAssets: [String: Data] = [:]
@@ -126,13 +130,14 @@ final class WorkspaceStore: ObservableObject {
         self.avatarData = migratedProfile.avatarData
         try reload()
         let watcher = FolderWatcher(rootURL: markdownFolderURL) { [weak self] in
-            self?.reconcileFolder()
+            self?.scheduleReconcileFolder()
         }
         self.folderWatcher = watcher
         watcher.start()
     }
 
     deinit {
+        reconcileTask?.cancel()
         folderWatcher?.stop()
     }
 
@@ -456,6 +461,70 @@ final class WorkspaceStore: ObservableObject {
         reconcileFolder(forceReload: false, notifyExternalEdit: true)
     }
 
+    func scheduleReconcileFolder(forceReload: Bool = false, notifyExternalEdit: Bool = true) {
+        if reconcileTask != nil {
+            hasPendingReconcile = true
+            pendingReconcileForceReload = pendingReconcileForceReload || forceReload
+            pendingReconcileNotifyExternalEdit = pendingReconcileNotifyExternalEdit || notifyExternalEdit
+            return
+        }
+        reconcileTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.drainReconcileFolder(
+                initialForceReload: forceReload,
+                initialNotifyExternalEdit: notifyExternalEdit
+            )
+            self.reconcileTask = nil
+        }
+    }
+
+    func reconcileFolderAsync(forceReload: Bool = false, notifyExternalEdit: Bool = true) async {
+        scheduleReconcileFolder(forceReload: forceReload, notifyExternalEdit: notifyExternalEdit)
+        await reconcileTask?.value
+    }
+
+    private func drainReconcileFolder(
+        initialForceReload: Bool,
+        initialNotifyExternalEdit: Bool
+    ) async {
+        var nextForceReload = initialForceReload
+        var nextNotifyExternalEdit = initialNotifyExternalEdit
+        while !Task.isCancelled {
+            let forceReload = nextForceReload
+            let notifyExternalEdit = nextNotifyExternalEdit
+            do {
+                if let folder {
+                    try folder.validateAccessible()
+                }
+                let localNotes = notes
+                let changed = try await Task.detached(priority: .utility) {
+                    try localNotes.reconcileFolder()
+                }.value
+                guard !Task.isCancelled else { return }
+                folderUnavailable = false
+                if changed {
+                    folderWatcher?.recordCurrentSnapshot()
+                }
+                if changed || forceReload {
+                    try reload()
+                }
+                if changed && notifyExternalEdit {
+                    didReconcileExternalEdit?()
+                }
+            } catch {
+                if folder != nil {
+                    folderUnavailable = true
+                }
+            }
+            guard hasPendingReconcile else { break }
+            hasPendingReconcile = false
+            nextForceReload = pendingReconcileForceReload
+            nextNotifyExternalEdit = pendingReconcileNotifyExternalEdit
+            pendingReconcileForceReload = false
+            pendingReconcileNotifyExternalEdit = false
+        }
+    }
+
     func reconcileFolder(forceReload: Bool = false, notifyExternalEdit: Bool = true) {
         do {
             if let folder {
@@ -463,6 +532,9 @@ final class WorkspaceStore: ObservableObject {
             }
             let changed = try notes.reconcileFolder()
             folderUnavailable = false
+            if changed {
+                folderWatcher?.recordCurrentSnapshot()
+            }
             if changed || forceReload {
                 try reload()
             }

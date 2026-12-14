@@ -488,7 +488,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 let snapshot = notes.syncSnapshot()
                 if snapshot.dataRevision != lastDataRevision {
                     lastDataRevision = snapshot.dataRevision
-                    self.store.reconcileFolder(forceReload: true, notifyExternalEdit: false)
+                    await self.store.reconcileFolderAsync(forceReload: true, notifyExternalEdit: false)
                     self.refreshActivity()
                 }
                 if self.applySyncSnapshot(snapshot) {

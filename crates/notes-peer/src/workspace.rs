@@ -62,6 +62,47 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    pub fn contains_active(document: &LoroDoc, id: Uuid) -> bool {
+        contains_active_id(document, id)
+    }
+
+    pub(crate) fn note_download_counts(
+        document: &LoroDoc,
+        store: &CheckpointStore,
+    ) -> Result<(u64, u64)> {
+        let LoroValue::Map(paths) = document.get_map(PATHS).get_deep_value() else {
+            bail!("invalid workspace catalog");
+        };
+        let LoroValue::Map(tombstones) = document.get_map(TOMBSTONES).get_deep_value() else {
+            bail!("invalid workspace tombstones");
+        };
+        let mut received = 0u64;
+        let mut total = 0u64;
+        for (key, value) in paths.iter() {
+            let _ = canonical_id(key)?;
+            let LoroValue::String(_) = value else {
+                bail!("invalid catalog entry");
+            };
+            if let Some(tombstone) = tombstones.get(key) {
+                ensure!(matches!(tombstone, LoroValue::Bool(true)), "invalid tombstone");
+                continue;
+            }
+            total += 1;
+            if store.has_document(&format!("note/{key}"))? {
+                received += 1;
+            }
+        }
+        Ok((received, total))
+    }
+
+    pub(crate) fn record_insert(&mut self, id: Uuid, path: WorkspacePath) {
+        self.paths.insert(id, path);
+    }
+
+    pub(crate) fn record_delete(&mut self, id: Uuid) {
+        self.tombstones.insert(id);
+    }
+
     pub fn load(document: &LoroDoc) -> Result<Self> {
         let LoroValue::Map(paths) = document.get_map(PATHS).get_deep_value() else {
             bail!("invalid workspace catalog");
@@ -184,6 +225,10 @@ pub struct AssetsCatalog {
 }
 
 impl AssetsCatalog {
+    pub fn contains_active(document: &LoroDoc, id: Uuid) -> bool {
+        contains_active_id(document, id)
+    }
+
     pub fn load(document: &LoroDoc) -> Result<Self> {
         let LoroValue::Map(paths) = document.get_map(PATHS).get_deep_value() else {
             bail!("invalid assets catalog");
@@ -289,6 +334,10 @@ pub struct SettingsCatalog {
 }
 
 impl SettingsCatalog {
+    pub fn contains_active(document: &LoroDoc, id: Uuid) -> bool {
+        contains_active_id(document, id)
+    }
+
     pub fn load(document: &LoroDoc) -> Result<Self> {
         let LoroValue::Map(paths) = document.get_map(PATHS).get_deep_value() else {
             bail!("invalid settings catalog");
@@ -380,6 +429,21 @@ impl SettingsCatalog {
         }
         claims
     }
+}
+
+fn contains_active_id(document: &LoroDoc, id: Uuid) -> bool {
+    let key = id.to_string();
+    let has_path = matches!(
+        document.get_map(PATHS).get(&key),
+        Some(loro::ValueOrContainer::Value(LoroValue::String(_)))
+    );
+    if !has_path {
+        return false;
+    }
+    !matches!(
+        document.get_map(TOMBSTONES).get(&key),
+        Some(loro::ValueOrContainer::Value(LoroValue::Bool(true)))
+    )
 }
 
 pub fn read_settings_json(document: &LoroDoc) -> Result<JsonMap<String, JsonValue>> {

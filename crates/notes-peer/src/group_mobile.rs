@@ -262,11 +262,9 @@ fn read_note_download(store: &Mutex<CheckpointStore>) -> Result<Option<PeerNoteD
     if !storage.contains(CATALOG_ROOM)? {
         return Ok(None);
     }
-    let rooms = Catalog::load(&storage.load(CATALOG_ROOM)?.document)?.note_rooms(&storage)?;
-    Ok(Some(PeerNoteDownload {
-        received: rooms.iter().filter(|(available, _)| *available).count() as u64,
-        total: rooms.len() as u64,
-    }))
+    let (received, total) =
+        Catalog::note_download_counts(&storage.load(CATALOG_ROOM)?.document, &storage)?;
+    Ok(Some(PeerNoteDownload { received, total }))
 }
 
 pub(crate) struct GroupMobile {
@@ -1327,31 +1325,37 @@ fn room_permission(
         .strip_prefix("note/")
         .and_then(|id| Uuid::parse_str(id).ok())
     {
-        let catalog = Catalog::load(&storage.load(CATALOG_ROOM)?.document)?;
-        return Ok(catalog
-            .entries()
-            .any(|entry| entry.document == id && room == format!("note/{id}"))
-            .then_some(Permission::Write));
+        if room != format!("note/{id}") {
+            return Ok(None);
+        }
+        return Ok(
+            Catalog::contains_active(&storage.load(CATALOG_ROOM)?.document, id)
+                .then_some(Permission::Write),
+        );
     }
     if let Some(id) = room
         .strip_prefix("asset/")
         .and_then(|id| Uuid::parse_str(id).ok())
     {
-        let assets = AssetsCatalog::load(&storage.load(ASSETS_ROOM)?.document)?;
-        return Ok(assets
-            .entries()
-            .any(|entry| entry.document == id && room == format!("asset/{id}"))
-            .then_some(Permission::Write));
+        if room != format!("asset/{id}") {
+            return Ok(None);
+        }
+        return Ok(
+            AssetsCatalog::contains_active(&storage.load(ASSETS_ROOM)?.document, id)
+                .then_some(Permission::Write),
+        );
     }
     if let Some(id) = room
         .strip_prefix("settings/")
         .and_then(|id| Uuid::parse_str(id).ok())
     {
-        let settings = SettingsCatalog::load(&storage.load(SETTINGS_ROOM)?.document)?;
-        return Ok(settings
-            .entries()
-            .any(|entry| entry.document == id && room == format!("settings/{id}"))
-            .then_some(Permission::Write));
+        if room != format!("settings/{id}") {
+            return Ok(None);
+        }
+        return Ok(
+            SettingsCatalog::contains_active(&storage.load(SETTINGS_ROOM)?.document, id)
+                .then_some(Permission::Write),
+        );
     }
     Ok(None)
 }

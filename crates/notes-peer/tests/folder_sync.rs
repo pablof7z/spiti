@@ -871,3 +871,52 @@ async fn asset_size_limit_aligned_with_sync_batch_limit() -> Result<()> {
     casey.pause().await;
     Ok(())
 }
+
+#[test]
+fn reconcile_folder_yields_store_mutex_across_chunks() -> Result<()> {
+    use std::sync::{Arc, Barrier};
+    use std::time::{Duration, Instant};
+
+    let fixture = tempdir()?;
+    let folder = fixture.path().join("notes");
+    std::fs::create_dir_all(&folder)?;
+    for i in 0..320 {
+        std::fs::write(
+            folder.join(format!("note-{i:04}.md")),
+            format!("# Note {i}\nBody content for note {i}.\n"),
+        )?;
+    }
+
+    let local = Arc::new(LocalNotes::open_with_folder(
+        fixture
+            .path()
+            .join("workspace.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )?);
+
+    let barrier = Arc::new(Barrier::new(2));
+    let bg_local = Arc::clone(&local);
+    let bg_barrier = Arc::clone(&barrier);
+    let bg = std::thread::spawn(move || {
+        bg_barrier.wait();
+        let start = Instant::now();
+        let changed = bg_local.reconcile_folder().expect("reconcile_folder");
+        (changed, start.elapsed())
+    });
+
+    barrier.wait();
+    std::thread::sleep(Duration::from_millis(2));
+    let probe_start = Instant::now();
+    let _ = local.group_id()?;
+    let probe_wait = probe_start.elapsed();
+
+    let (changed, reconcile_elapsed) = bg.join().expect("bg thread");
+    assert!(!changed, "idle reconcile should report changed=false");
+    assert!(
+        probe_wait < Duration::from_millis(500),
+        "concurrent group_id() waited {probe_wait:?} during {reconcile_elapsed:?} reconcile"
+    );
+    Ok(())
+}
