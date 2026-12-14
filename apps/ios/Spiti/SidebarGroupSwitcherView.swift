@@ -72,14 +72,14 @@ struct SidebarGroupSwitcherView: View {
     private var switcherLabel: some View {
         switch style {
         case .compactDrawer:
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if let rootIcon, !rootIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rootIcon) {
                     Text(rootIcon)
-                        .font(.headline)
+                        .font(.title3)
                         .accessibilityHidden(true)
                 }
                 Text(groupTitle)
-                    .font(.headline.weight(.semibold))
+                    .font(.title3.weight(.semibold))
                     .foregroundStyle(Color(.label))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -89,17 +89,16 @@ struct SidebarGroupSwitcherView: View {
                         .frame(width: 7, height: 7)
                         .accessibilityHidden(true)
                 }
-                Spacer(minLength: 6)
-                Image(systemName: "chevron.up.chevron.down")
+                Image(systemName: "chevron.down")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color(.secondaryLabel))
                     .accessibilityHidden(true)
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
 
         case .macHeader:
             HStack(spacing: 6) {

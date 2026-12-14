@@ -53,6 +53,10 @@ struct WorkspaceSplitView: View {
     @State private var switchGroupErrorMessage: String?
     @State private var isSwitchingGroup = false
     @State private var agentNavPath: [AgentSessionsView.AgentSessionRoute] = []
+    #if targetEnvironment(macCatalyst)
+    @State private var macTopBarHeight: CGFloat = 0
+    @State private var macBottomBarHeight: CGFloat = 0
+    #endif
 
     var body: some View {
         let _ = store.revisionTick
@@ -180,47 +184,42 @@ struct WorkspaceSplitView: View {
     }
 
     private var macProfileSettingsFooter: some View {
-        VStack(spacing: 0) {
-            Divider()
-                .opacity(0.45)
-
-            Button(action: onShowSettings) {
-                HStack(spacing: 10) {
-                    if let avatar = WorkspaceMedia.avatarImage(for: store.avatarData) {
-                        Image(uiImage: avatar)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 26, height: 26)
-                            .clipShape(Circle())
-                            .accessibilityHidden(true)
-                    } else {
-                        ContactAvatarBadge(name: profileDisplayName, size: 26)
-                    }
-
-                    Text(profileDisplayName)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Color(.label))
-                        .lineLimit(1)
-
-                    Spacer(minLength: 8)
-
-                    Image(systemName: "gearshape")
-                        .font(.subheadline)
-                        .foregroundStyle(Color(.secondaryLabel))
+        Button(action: onShowSettings) {
+            HStack(spacing: 10) {
+                if let avatar = WorkspaceMedia.avatarImage(for: store.avatarData) {
+                    Image(uiImage: avatar)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 26, height: 26)
+                        .clipShape(Circle())
                         .accessibilityHidden(true)
+                } else {
+                    ContactAvatarBadge(name: profileDisplayName, size: 26)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .hoverEffect(.highlight)
+
+                Text(profileDisplayName)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color(.label))
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "gearshape")
+                    .font(.subheadline)
+                    .foregroundStyle(Color(.secondaryLabel))
+                    .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 8)
-            .accessibilityLabel("Settings, \(profileDisplayName), \(resolvedGroupTitle)")
-            .accessibilityIdentifier("sidebar-settings-button")
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .hoverEffect(.highlight)
         }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+        .accessibilityLabel("Settings, \(profileDisplayName), \(resolvedGroupTitle)")
+        .accessibilityIdentifier("sidebar-settings-button")
     }
     #endif
 
@@ -228,6 +227,12 @@ struct WorkspaceSplitView: View {
     private func sidebar(tree: [WorkspaceSidebarNode]) -> some View {
         let rootIcon = store.index.iconsByPath[WorkspacePath.rootReadme.lowercased()]
         let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootReadme.lowercased())
+
+        #if targetEnvironment(macCatalyst)
+        let extraInsets = UIEdgeInsets(top: macTopBarHeight, left: 0, bottom: macBottomBarHeight, right: 0)
+        #else
+        let extraInsets: UIEdgeInsets = .zero
+        #endif
 
         let outline = WorkspaceSidebarOutlineView(
             tree: tree,
@@ -278,32 +283,36 @@ struct WorkspaceSplitView: View {
             },
             onOpenAppearance: { path, title in
                 appearanceTarget = LayeredSettingsResolver.target(forNotePath: path, title: title)
-            }
+            },
+            extraContentInsets: extraInsets
         )
 
         #if targetEnvironment(macCatalyst)
-        VStack(spacing: 0) {
-            SidebarGroupSwitcherView(
-                groupTitle: resolvedGroupTitle,
-                rootIcon: rootIcon,
-                joinedGroups: joinedGroups,
-                activeGroupLocation: activeGroupLocation,
-                hasUnreadRoot: isRootUnseen,
-                style: .macHeader,
-                accessibilityID: "sidebar-group-switcher",
-                onSwitchGroup: onSwitchGroup,
-                onOpenSettings: onShowSettings
-            )
-            .padding(.horizontal, 8)
-            .padding(.top, 2)
-            .padding(.bottom, 4)
-
-            outline
-
-            macProfileSettingsFooter
-        }
-        .ignoresSafeArea(edges: .bottom)
-        .toolbar(removing: .sidebarToggle)
+        outline
+            .ignoresSafeArea()
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+            .safeAreaBar(edge: .top, spacing: 0) {
+                SidebarGroupSwitcherView(
+                    groupTitle: resolvedGroupTitle,
+                    rootIcon: rootIcon,
+                    joinedGroups: joinedGroups,
+                    activeGroupLocation: activeGroupLocation,
+                    hasUnreadRoot: isRootUnseen,
+                    style: .macHeader,
+                    accessibilityID: "sidebar-group-switcher",
+                    onSwitchGroup: onSwitchGroup,
+                    onOpenSettings: onShowSettings
+                )
+                .padding(.horizontal, 8)
+                .padding(.top, 2)
+                .padding(.bottom, 4)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { macTopBarHeight = $0 }
+            }
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+                macProfileSettingsFooter
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { macBottomBarHeight = $0 }
+            }
+            .toolbar(removing: .sidebarToggle)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button {

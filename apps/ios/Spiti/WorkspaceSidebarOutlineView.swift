@@ -32,6 +32,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     let onMoveNode: (WorkspaceSidebarNode, String, String?) -> Void
     var onMarkSeen: (([String]) -> Void)? = nil
     var onOpenAppearance: ((String, String) -> Void)? = nil
+    var extraContentInsets: UIEdgeInsets = .zero
 
     func makeUIViewController(context: Context) -> WorkspaceSidebarOutlineController {
         let controller = WorkspaceSidebarOutlineController()
@@ -64,7 +65,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             showsAgent: showsAgent,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
-            selectedFilterPaths: selectedFilterPaths
+            selectedFilterPaths: selectedFilterPaths,
+            extraContentInsets: extraContentInsets
         )
         return controller
     }
@@ -99,7 +101,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             showsAgent: showsAgent,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
-            selectedFilterPaths: selectedFilterPaths
+            selectedFilterPaths: selectedFilterPaths,
+            extraContentInsets: extraContentInsets
         )
     }
 }
@@ -728,6 +731,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var onOpenAppearance: ((String, String) -> Void)?
 
     private var collectionView: SidebarTreeCollectionView!
+    private var desiredExtraContentInsets: UIEdgeInsets = .zero
+    private var hasSyncedInitialScrollOffset = false
     private let treeGuidesOverlay = SidebarTreeGuidesOverlayView()
     private var dataSource: UICollectionViewDiffableDataSource<Section, RowID>!
     private lazy var modifierTracker: ModifierFlagsTrackingGestureRecognizer = {
@@ -917,12 +922,40 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         view.backgroundColor = .clear
         configureCollectionView()
         configureDataSource()
+        applyExtraContentInsetsIfNeeded()
         applySnapshots(treeChanged: true, pinnedChanged: true)
         syncCollectionViewSelection()
         registerForTraitChanges(
             [UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self, UITraitPreferredContentSizeCategory.self]
         ) { (self: Self, _) in
             self.updateTreeGuidesOverlay()
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        applyExtraContentInsetsIfNeeded()
+        #if targetEnvironment(macCatalyst)
+        hideNativeSidebarToggleIfNeeded()
+        #endif
+    }
+
+    private func applyExtraContentInsetsIfNeeded() {
+        guard let collectionView else { return }
+        let target = desiredExtraContentInsets
+        let changed = abs(collectionView.contentInset.top - target.top) > 0.5
+            || abs(collectionView.contentInset.bottom - target.bottom) > 0.5
+        if changed {
+            let wasAtTop = !hasSyncedInitialScrollOffset
+                || collectionView.contentOffset.y <= -collectionView.adjustedContentInset.top + 1
+            collectionView.contentInset.top = target.top
+            collectionView.contentInset.bottom = target.bottom
+            collectionView.verticalScrollIndicatorInsets.top = target.top
+            collectionView.verticalScrollIndicatorInsets.bottom = target.bottom
+            if wasAtTop {
+                collectionView.contentOffset.y = -collectionView.adjustedContentInset.top
+                hasSyncedInitialScrollOffset = true
+            }
         }
     }
 
@@ -939,11 +972,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        hideNativeSidebarToggleIfNeeded()
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
         hideNativeSidebarToggleIfNeeded()
     }
 
@@ -981,8 +1009,11 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         showsAgent: Bool = true,
         selection: WorkspaceSidebarSelection?,
         expandedNodeIDs: Set<String>,
-        selectedFilterPaths: Set<String> = []
+        selectedFilterPaths: Set<String> = [],
+        extraContentInsets: UIEdgeInsets = .zero
     ) {
+        desiredExtraContentInsets = extraContentInsets
+        applyExtraContentInsetsIfNeeded()
         let modeChanged = (mode != self.mode)
         let agentVisibilityChanged = (showsAgent != self.showsAgent)
         self.showsAgent = showsAgent
@@ -1239,6 +1270,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         collectionView.allowsSelection = true
         collectionView.allowsMultipleSelection = (mode == .fullSidebar)
         collectionView.alwaysBounceVertical = true
+        collectionView.topEdgeEffect.style = .soft
+        collectionView.bottomEdgeEffect.style = .soft
         collectionView.addGestureRecognizer(modifierTracker)
         collectionView.addGestureRecognizer(reselectTapRecognizer)
         collectionView.addSubview(treeGuidesOverlay)
@@ -1246,6 +1279,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             self?.updateTreeGuidesOverlay()
         }
         view.addSubview(collectionView)
+        setContentScrollView(collectionView, for: .all)
     }
 
     static func treeGuideMetrics(
