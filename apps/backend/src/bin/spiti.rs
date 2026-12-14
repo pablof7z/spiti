@@ -112,6 +112,24 @@ async fn run() -> Result<()> {
         return Ok(());
     }
 
+    // Socket-only commands do not need state_dir or config.json when --socket / SPITI_PEER_SOCKET is given.
+    if matches!(args[0].as_str(), "list" | "read" | "edit") {
+        let socket_path = if let Some(p) = socket_override.as_deref() {
+            spiti::config::expand_tilde(&p.to_string_lossy())?
+        } else if let Some(env_sock) = env::var_os("SPITI_PEER_SOCKET").filter(|v| !v.is_empty()) {
+            spiti::config::expand_tilde(&env_sock.to_string_lossy())?
+        } else {
+            ResolvedConfig::load(config_override.as_deref(), state_dir_override.as_deref(), None)?
+                .socket_path
+        };
+        return match args[0].as_str() {
+            "list" => run_list(&socket_path, group_override, &args[1..]).await,
+            "read" => run_read(&socket_path, group_override, &args[1..]).await,
+            "edit" => run_edit(&socket_path, group_override, &args[1..]).await,
+            _ => unreachable!(),
+        };
+    }
+
     let cfg = ResolvedConfig::load(
         config_override.as_deref(),
         state_dir_override.as_deref(),
@@ -126,9 +144,6 @@ async fn run() -> Result<()> {
         "join" => run_join(&cfg, &args[1..]).await,
         "groups" => run_groups(&cfg, &args[1..]).await,
         "leave" => run_leave(&cfg, &args[1..]).await,
-        "list" => run_list(&cfg.socket_path, group_override, &args[1..]).await,
-        "read" => run_read(&cfg.socket_path, group_override, &args[1..]).await,
-        "edit" => run_edit(&cfg.socket_path, group_override, &args[1..]).await,
         "group" => run_group(&cfg, &args[1..]).await,
         _ => bail!("{USAGE}"),
     }
@@ -203,6 +218,11 @@ async fn run_join(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
     let enroll_result: Result<bool> = async {
         let db_path = staging_dir.join("workspace.sqlite");
         let peer = LocalNotes::open(db_path.to_string_lossy().into_owned())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&db_path, fs::Permissions::from_mode(0o600));
+        }
         peer.enroll(token.to_owned(), allow_loopback).await?;
         let mut auto_hidden = false;
         if let Some(person_id) = peer.current_person_id()? {
@@ -355,13 +375,21 @@ async fn run_leave(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
     };
     let group_id = resolve_disk_group_id(&cfg.groups_dir, selector)?;
     if cfg.socket_path.exists() {
-        let _ = rpc_call(
-            &cfg.socket_path,
-            &ControlRequest::RemoveGroup {
-                group_id: group_id.to_string(),
-            },
-        )
-        .await;
+        match UnixStream::connect(&cfg.socket_path).await {
+            Ok(_) => {
+                rpc_call(
+                    &cfg.socket_path,
+                    &ControlRequest::RemoveGroup {
+                        group_id: group_id.to_string(),
+                    },
+                )
+                .await
+                .context("stop group in running spiti daemon before removing files")?;
+            }
+            Err(_) => {
+                // Stale socket file with no live daemon; safe to remove offline.
+            }
+        }
     }
     let dir = cfg.groups_dir.join(group_id.to_string());
     if dir.exists() {

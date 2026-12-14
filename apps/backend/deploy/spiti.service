@@ -7,7 +7,7 @@ Type=simple
 User=spiti
 Group=spiti-agent
 StateDirectory=spiti
-StateDirectoryMode=0750
+StateDirectoryMode=0700
 RuntimeDirectory=spiti
 RuntimeDirectoryMode=0750
 Environment=SPITI_STATE_DIR=/var/lib/spiti

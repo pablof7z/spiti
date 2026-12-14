@@ -83,18 +83,20 @@ impl ResolvedConfig {
         state_dir_override: Option<&Path>,
         socket_override: Option<&Path>,
     ) -> Result<Self> {
-        let config_path = match config_override {
-            Some(p) => expand_tilde(&p.to_string_lossy())?,
-            None => default_config_path()?,
+        let config_path_opt: Option<PathBuf> = match config_override {
+            Some(p) => Some(expand_tilde(&p.to_string_lossy())?),
+            None => default_config_path().ok(),
         };
-        let raw_cfg: DaemonConfig = if config_path.exists() {
-            let text = fs::read_to_string(&config_path)
-                .with_context(|| format!("read daemon config {}", config_path.display()))?;
-            serde_json::from_str(&text)
-                .with_context(|| format!("parse daemon config {}", config_path.display()))?
-        } else {
-            DaemonConfig::default()
+        let raw_cfg: DaemonConfig = match &config_path_opt {
+            Some(p) if p.exists() => {
+                let text = fs::read_to_string(p)
+                    .with_context(|| format!("read daemon config {}", p.display()))?;
+                serde_json::from_str(&text)
+                    .with_context(|| format!("parse daemon config {}", p.display()))?
+            }
+            _ => DaemonConfig::default(),
         };
+        let config_path = config_path_opt.unwrap_or_else(|| PathBuf::from(".spiti/daemon/config.json"));
 
         let state_dir = if let Some(p) = state_dir_override {
             expand_tilde(&p.to_string_lossy())?
@@ -112,10 +114,7 @@ impl ResolvedConfig {
             expand_tilde(&raw_cfg.socket_path)?
         };
 
-        let lock_path = socket_path
-            .parent()
-            .map(|p| p.join("daemon.lock"))
-            .unwrap_or_else(|| state_dir.join("daemon.lock"));
+        let lock_path = state_dir.join("daemon.lock");
 
         let secs = raw_cfg.reconcile_interval_secs.max(1);
         let groups_dir = state_dir.join("groups");
@@ -215,7 +214,7 @@ pub fn sync_group_symlinks(
         }
     }
 
-    // Create or update desired relative symlinks.
+    // Create or update desired relative symlinks atomically via temp symlink + rename.
     for (slug, target) in &desired {
         let link_path = groups_dir.join(slug);
         if let Ok(meta) = fs::symlink_metadata(&link_path) {
@@ -223,7 +222,6 @@ pub fn sync_group_symlinks(
                 if fs::read_link(&link_path).ok().as_deref() == Some(Path::new(target)) {
                     continue;
                 }
-                fs::remove_file(&link_path)?;
             } else {
                 // Never overwrite a real directory or file.
                 continue;
@@ -233,8 +231,14 @@ pub fn sync_group_symlinks(
             !slug.contains('/') && slug != "." && slug != "..",
             "invalid group slug {slug}"
         );
-        std::os::unix::fs::symlink(target, &link_path).with_context(|| {
-            format!("create symlink {} -> {}", link_path.display(), target)
+        let tmp_link = groups_dir.join(format!(".slug-{}-{}.tmp", std::process::id(), slug));
+        let _ = fs::remove_file(&tmp_link);
+        std::os::unix::fs::symlink(target, &tmp_link).with_context(|| {
+            format!("create temp symlink {} -> {}", tmp_link.display(), target)
+        })?;
+        fs::rename(&tmp_link, &link_path).with_context(|| {
+            let _ = fs::remove_file(&tmp_link);
+            format!("install symlink {} -> {}", link_path.display(), target)
         })?;
     }
 

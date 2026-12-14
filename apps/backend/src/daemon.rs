@@ -85,6 +85,7 @@ pub struct GroupManager {
     groups_dir: Option<PathBuf>,
     reconcile_interval: Duration,
     groups: RwLock<BTreeMap<Uuid, Arc<RunningGroup>>>,
+    lifecycle_lock: tokio::sync::Mutex<()>,
 }
 
 impl GroupManager {
@@ -93,6 +94,7 @@ impl GroupManager {
             groups_dir: Some(groups_dir),
             reconcile_interval,
             groups: RwLock::new(BTreeMap::new()),
+            lifecycle_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -125,6 +127,7 @@ impl GroupManager {
             groups_dir: None,
             reconcile_interval: Duration::from_secs(2),
             groups: RwLock::new(map),
+            lifecycle_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -159,6 +162,7 @@ impl GroupManager {
     }
 
     pub async fn load_group(self: &Arc<Self>, group_id: Uuid) -> Result<GroupSummary> {
+        let _guard = self.lifecycle_lock.lock().await;
         if let Some(existing) = self.groups.read().await.get(&group_id).cloned() {
             return Ok(self.summary_for(&existing).await);
         }
@@ -247,6 +251,7 @@ impl GroupManager {
     }
 
     pub async fn unload_group(&self, group_id: Uuid) -> Result<bool> {
+        let _guard = self.lifecycle_lock.lock().await;
         let removed = self.groups.write().await.remove(&group_id);
         if let Some(entry) = removed {
             entry.stop().await;
@@ -341,6 +346,22 @@ impl GroupManager {
         }
 
         let needle = raw.to_ascii_lowercase();
+        let mut pairs = Vec::with_capacity(map.len());
+        for (id, entry) in map.iter() {
+            pairs.push((*id, entry.name.read().await.clone()));
+        }
+        let computed_slugs = crate::config::compute_group_slugs(&pairs);
+
+        // 1. Exact match on disambiguated computed slug (e.g. "home" or "home-00000000").
+        for (id, slug) in &computed_slugs {
+            if slug.as_deref() == Some(needle.as_str())
+                && let Some(entry) = map.get(id)
+            {
+                return Ok(entry.clone());
+            }
+        }
+
+        // 2. Fallback to case-insensitive exact group name or raw slug.
         let mut matches = Vec::new();
         for entry in map.values() {
             if entry.group_id.to_string().eq_ignore_ascii_case(&needle) {
@@ -355,7 +376,7 @@ impl GroupManager {
         match matches.as_slice() {
             [single] => Ok(single.clone()),
             [] => bail!("unknown group '{raw}'"),
-            _ => bail!("ambiguous group '{raw}'; specify the group UUID"),
+            _ => bail!("ambiguous group '{raw}'; specify the disambiguated slug or group UUID"),
         }
     }
 

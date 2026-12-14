@@ -1,6 +1,7 @@
 installed:
 - assess
 - native-ui-audit
+- ship-verify
 settings:
   auto_execute_hooks: true
 hooks:
@@ -23,6 +24,16 @@ hooks:
     prompt: Execute speckit.native-ui-audit.review?
     description: Run a zero-context independent diff audit to catch hand-rolled fake
       native UI components before reporting completion.
+    condition: null
+  - extension: ship-verify
+    command: speckit.ship-verify
+    enabled: true
+    optional: false
+    priority: 20
+    prompt: Execute speckit.ship-verify?
+    description: Interrogate significant diffs, merge verified work to master, and
+      deploy to Mac, iPhone, and Kind2 (skipping TestFlight unless explicitly requested)
+      without stopping to ask.
     condition: null
   after_converge:
   - extension: native-ui-audit
