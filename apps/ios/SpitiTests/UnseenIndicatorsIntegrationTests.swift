@@ -255,4 +255,59 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         await storeA.notes.pause()
         await storeB.notes.pause()
     }
+
+    func testIncrementalUnseenUpdateMatchesFullTreeRebuildAcrossAllTransitions() {
+        let texts: [String: String] = [
+            "README.md": "# Home\n",
+            "path1/path2/path3.md": "# Path 3\nBody",
+            "path1/other.md": "# Other\nBody",
+            "path1/list.md": "# List\n- [ ] [Item 1](list/item1.md)\n",
+            "path1/list/item1.md": "# Item 1\nDetails",
+            "second/alpha.md": "# Alpha\nBody",
+        ]
+        let index = WorkspaceIndex.build(
+            paths: Array(texts.keys).sorted(),
+            textForPath: { texts[$0] ?? "" },
+            modifiedAtForPath: { _ in .distantPast }
+        )
+        let tree = WorkspaceSidebarTree.build(from: index.entries, textForPath: { texts[$0] ?? "" })
+
+        let controller = WorkspaceSidebarOutlineController()
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
+
+        let expanded: Set<String> = ["dir:path1"]
+        let steps: [Set<String>] = [
+            ["path1/path2/path3.md", "path1/other.md", "path1/list/item1.md", "second/alpha.md"],
+            ["path1/path2/path3.md", "path1/list/item1.md", "second/alpha.md"],       // clear direct leaf
+            ["path1/list/item1.md", "second/alpha.md"],                              // clear nested collapsed leaf
+            ["second/alpha.md"],                                                     // clear hidden checklist leaf
+            ["second/alpha.md", "path1/list/item1.md"],                              // re-add hidden checklist leaf
+            [],                                                                      // clear all
+            ["path1/path2/path3.md"],                                                // re-add from empty
+        ]
+
+        for (idx, unseen) in steps.enumerated() {
+            controller.update(
+                mode: .fullSidebar,
+                tree: tree,
+                savedViews: [],
+                pinnedItems: [],
+                rootIcon: nil,
+                unseenPaths: unseen,
+                selection: nil,
+                expandedNodeIDs: expanded
+            )
+            let expected = WorkspaceSidebarTree.unseenKindByNodeID(
+                in: tree,
+                unseenPaths: unseen,
+                expandedNodeIDs: expanded
+            )
+            XCTAssertEqual(
+                controller.unseenKindByNodeIDForTesting,
+                expected,
+                "Incremental unseenKindByNodeID mismatch at step \(idx) with unseen=\(unseen)"
+            )
+        }
+    }
 }

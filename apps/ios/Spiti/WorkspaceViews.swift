@@ -700,6 +700,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var activePath: String?
     @State private var draftBody: String
     @State private var pendingDraftSaveTask: Task<Void, Never>?
+    @State private var pendingBeginViewingTask: Task<Void, Never>?
     @State private var focusTitleTrigger = 0
     @State private var focusEditorTrigger = 0
     @State private var editorFlushHandle = EditorFlushHandle()
@@ -813,12 +814,34 @@ struct WorkspaceDocumentScreen: View {
         return draftDirectory ?? ""
     }
 
+    private struct DocumentRouteKey: Equatable {
+        let initialPath: String?
+        let draftDirectory: String?
+        let pendingSubNoteParentPath: String?
+        let pendingSubNoteTitle: String?
+    }
+
+    private var documentRouteKey: DocumentRouteKey {
+        DocumentRouteKey(
+            initialPath: initialPath,
+            draftDirectory: draftDirectory,
+            pendingSubNoteParentPath: pendingSubNote?.parentPath,
+            pendingSubNoteTitle: pendingSubNote?.title
+        )
+    }
+
     private func documentScopeHeader(for summary: NoteSummary) -> (title: String, isFilenameFallback: Bool) {
         if let activePath {
-            return WorkspaceScope(rootPath: activePath).headerTitle(
-                in: store.index,
-                textForPath: { $0 == activePath ? currentSource : store.text(for: $0) }
-            )
+            let scope = WorkspaceScope(rootPath: activePath)
+            if scope.isHome {
+                return (summary.isUntitled ? "Home" : summary.title, false)
+            }
+            if !summary.isUntitled {
+                return (summary.title, false)
+            }
+            let fallback = store.index.entry(forPath: scope.rootPath)?.title
+                ?? WorkspacePath.displayName(for: scope.rootPath)
+            return (fallback, false)
         }
         if let pendingSubNote {
             let fallback = pendingSubNote.title.isEmpty ? "New Note" : pendingSubNote.title
@@ -827,7 +850,7 @@ struct WorkspaceDocumentScreen: View {
         return (summary.isUntitled ? "New Note" : summary.title, false)
     }
 
-    private func navTitle(for summary: NoteSummary) -> String {
+    private func navTitle(for summary: NoteSummary, isContact: Bool) -> String {
         guard let path = activePath ?? initialPath else { return "New Note" }
         if isRoot || isContact {
             if !summary.isUntitled {
@@ -839,6 +862,21 @@ struct WorkspaceDocumentScreen: View {
         return stem.count > 24 ? String(stem.prefix(23)) + "…" : stem
     }
 
+    private func scheduleBeginViewing(path: String) {
+        pendingBeginViewingTask?.cancel()
+        let token = viewVisibilityToken
+        pendingBeginViewingTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            store.beginViewing(token: token, path: path)
+        }
+    }
+
+    private func cancelPendingBeginViewing() {
+        pendingBeginViewingTask?.cancel()
+        pendingBeginViewingTask = nil
+    }
+
     var body: some View {
         #if DEBUG && targetEnvironment(simulator)
         let _ = IdleRenderReview.record(isRoot ? "home" : "note")
@@ -847,15 +885,16 @@ struct WorkspaceDocumentScreen: View {
         let assetTick = store.assetRevisionTick
         let document = NoteDocument(currentSource)
         let isLocked = document.isLocked
+        let documentIsContact = activePath != nil && document.isContact
         let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
-        let titleText = navTitle(for: summary)
+        let titleText = navTitle(for: summary, isContact: documentIsContact)
         let saveFailed = activePath.map { store.didFailSave($0) } ?? false
         let hasSavedDocument = activePath.map { store.exists($0) } ?? false
         let unlinkedForMissingFile: [WorkspaceEntrySummary] = {
             guard let activePath,
                   !hasSavedDocument,
                   !saveFailed,
-                  !isContact else {
+                  !documentIsContact else {
                 return []
             }
             return store.index.directoryCards(forDocumentPath: activePath, excludingLinkedInBody: nil)
@@ -1095,19 +1134,55 @@ struct WorkspaceDocumentScreen: View {
         .onAppear {
             reconcileUnlinkedDescendants()
             if let activePath {
-                store.beginViewing(token: viewVisibilityToken, path: activePath)
+                scheduleBeginViewing(path: activePath)
                 if !isLocked {
                     sync.showNote(activePath, editing: isEditorFocused)
                 }
             }
         }
+        .onChange(of: documentRouteKey) { _, _ in
+            // If we just committed a draft to `initialPath`, `activePath` already matches it.
+            if let targetPath = initialPath, activePath == targetPath {
+                return
+            }
+            editorFlushHandle.flush?()
+            pendingDraftSaveTask?.cancel()
+            pendingDraftSaveTask = nil
+            if isDraft { commitDraftIfReady(force: true) }
+            if let oldPath = activePath {
+                sync.hideNote(oldPath)
+            }
+            showsProperties = false
+            showsIconEditor = false
+            showsPageSettings = false
+            confirmsDelete = false
+            reconciledUnlinkedPath = nil
+
+            let isUnwrittenSubNote = pendingSubNote != nil
+                && !(initialPath.map { store.exists($0) || store.didFailSave($0) } ?? false)
+            let nextActivePath = isUnwrittenSubNote ? nil : initialPath
+            let nextDraftBody = pendingSubNote?.initialBody ?? ""
+            let nextIsLocked = nextActivePath.map { NoteDocument(store.text(for: $0)).isLocked } ?? false
+            let nextIsEditing = !nextIsLocked && (autoFocus || initialPath == nil || isUnwrittenSubNote)
+
+            activePath = nextActivePath
+            draftBody = nextDraftBody
+            isEditing = nextIsEditing
+            if let nextActivePath, !nextIsLocked {
+                sync.showNote(nextActivePath, editing: false)
+            }
+            if nextActivePath == nil && autoFocus && !nextIsLocked {
+                focusTitleTrigger += 1
+            }
+        }
         .onChange(of: activePath) { oldPath, newPath in
-            if oldPath != nil && oldPath != newPath {
+            if oldPath != nil && newPath != nil && oldPath != newPath && !autoFocus {
                 isEditing = false
             }
             if let newPath {
-                store.beginViewing(token: viewVisibilityToken, path: newPath)
+                scheduleBeginViewing(path: newPath)
             } else {
+                cancelPendingBeginViewing()
                 store.endViewing(token: viewVisibilityToken)
             }
             reconcileUnlinkedDescendants(for: newPath)
@@ -1135,6 +1210,7 @@ struct WorkspaceDocumentScreen: View {
             }
         }
         .onDisappear {
+            cancelPendingBeginViewing()
             store.endViewing(token: viewVisibilityToken)
             reconciledUnlinkedPath = nil
             isEditing = false

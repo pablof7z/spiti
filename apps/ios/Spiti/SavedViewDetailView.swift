@@ -12,18 +12,19 @@ struct SavedViewDetailView: View {
     let onOpenTagSearch: (String) -> Void
     let onOpenTreeSheet: (() -> Void)?
 
-    @State private var draftTitle = ""
+    @State private var draftTitle: String
     @State private var showsIconEditor = false
-    @State private var draftFilter = FilterGroup()
-    @State private var draftSort = SavedViewSort.defaultRecent
-    @State private var draftViewAs = SavedViewPresentation.notes
-    @State private var draftNotesLayout = NotesViewLayout.list
-    @State private var draftTodoLayout = TodoViewLayout.nested
-    @State private var draftCalendarLayout = CalendarViewLayout.month
-    @State private var draftShowCount = true
-    @State private var draftShowUnread = false
+    @State private var draftFilter: FilterGroup
+    @State private var draftSort: SavedViewSort
+    @State private var draftViewAs: SavedViewPresentation
+    @State private var draftNotesLayout: NotesViewLayout
+    @State private var draftTodoLayout: TodoViewLayout
+    @State private var draftCalendarLayout: CalendarViewLayout
+    @State private var draftShowCount: Bool
+    @State private var draftShowUnread: Bool
     @State private var loadedViewID: String?
     @State private var lastSyncedView: SavedView?
+    @State private var evalCache = EvaluationCache()
     @State private var saveErrorMessage: String?
     @State private var inlineSearchQuery = ""
     @State private var isShowingFilterPills = false
@@ -39,8 +40,80 @@ struct SavedViewDetailView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
+    private struct EvaluationCacheKey: Equatable {
+        let viewID: String
+        let filter: FilterGroup
+        let sort: SavedViewSort
+        let viewAs: SavedViewPresentation
+        let notesLayout: NotesViewLayout
+        let todoLayout: TodoViewLayout
+        let calendarLayout: CalendarViewLayout
+        let revisionTick: Int
+        let searchQuery: String
+    }
+
+    private final class EvaluationCache {
+        var key: EvaluationCacheKey?
+        var result: SavedViewEvaluationResult?
+    }
+
+    init(
+        store: WorkspaceStore,
+        sync: WorkspaceSyncCoordinator,
+        viewID: String,
+        onOpenPage: @escaping (String) -> Void,
+        onOpenSubNote: ((PendingSubNote) -> Void)?,
+        onJumpToHome: @escaping () -> Void,
+        onOpenTagSearch: @escaping (String) -> Void,
+        onOpenTreeSheet: (() -> Void)?
+    ) {
+        self.store = store
+        self.sync = sync
+        self.viewID = viewID
+        self.onOpenPage = onOpenPage
+        self.onOpenSubNote = onOpenSubNote
+        self.onJumpToHome = onJumpToHome
+        self.onOpenTagSearch = onOpenTagSearch
+        self.onOpenTreeSheet = onOpenTreeSheet
+
+        let initial = store.savedView(id: viewID)
+        _draftTitle = State(initialValue: initial?.title ?? "")
+        _draftFilter = State(initialValue: initial?.filter ?? FilterGroup())
+        _draftSort = State(initialValue: initial?.sort ?? .defaultRecent)
+        _draftViewAs = State(initialValue: initial?.viewAs ?? .notes)
+        _draftNotesLayout = State(initialValue: initial?.notesLayout ?? .list)
+        _draftTodoLayout = State(initialValue: initial?.todoLayout ?? .nested)
+        _draftCalendarLayout = State(initialValue: initial?.calendarLayout ?? .month)
+        _draftShowCount = State(initialValue: initial?.showMatchingCount ?? true)
+        _draftShowUnread = State(initialValue: initial?.showUnreadIndicator ?? false)
+        _loadedViewID = State(initialValue: initial?.id)
+        _lastSyncedView = State(initialValue: initial)
+    }
+
+    private func cachedEvaluation(for view: SavedView) -> SavedViewEvaluationResult {
+        let key = EvaluationCacheKey(
+            viewID: view.id,
+            filter: view.filter,
+            sort: view.sort,
+            viewAs: view.viewAs,
+            notesLayout: view.notesLayout,
+            todoLayout: view.todoLayout,
+            calendarLayout: view.calendarLayout,
+            revisionTick: store.revisionTick,
+            searchQuery: inlineSearchQuery
+        )
+        if evalCache.key == key, let cached = evalCache.result {
+            return cached
+        }
+        let evaluated = store.evaluateSavedView(view, extraSearchText: inlineSearchQuery)
+        evalCache.key = key
+        evalCache.result = evaluated
+        return evaluated
+    }
+
     private var liveDraftView: SavedView? {
         guard let original = store.savedView(id: viewID) else { return nil }
+        guard loadedViewID == original.id else { return original }
         var copy = original
         let trimmedTitle = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.title = trimmedTitle.isEmpty ? original.title : trimmedTitle
@@ -56,6 +129,7 @@ struct SavedViewDetailView: View {
     }
 
     private func isDirty(comparedTo original: SavedView) -> Bool {
+        guard loadedViewID == original.id else { return false }
         let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let titleChanged = !trimmed.isEmpty && trimmed != original.title
         return titleChanged
@@ -80,7 +154,7 @@ struct SavedViewDetailView: View {
         let _ = store.appleCalendarMirror.syncingViewIDs
 
         if let original = store.savedView(id: viewID), let activeView = liveDraftView {
-            let evaluation = store.evaluateSavedView(activeView, extraSearchText: inlineSearchQuery)
+            let evaluation = cachedEvaluation(for: activeView)
             let retentionKey = SavedViewStickyRetention.ResetKey(
                 viewID: viewID,
                 filter: activeView.filter,
@@ -280,7 +354,7 @@ struct SavedViewDetailView: View {
                         viewAs: seedView.viewAs,
                         searchQuery: inlineSearchQuery
                     )
-                    let seedEval = store.evaluateSavedView(seedView, extraSearchText: inlineSearchQuery)
+                    let seedEval = cachedEvaluation(for: seedView)
                     stickyRetention.sync(with: seedEval, key: seedKey, index: store.index)
                 }
                 .onChange(of: viewID) { _, _ in
@@ -292,7 +366,7 @@ struct SavedViewDetailView: View {
                             viewAs: next.viewAs,
                             searchQuery: inlineSearchQuery
                         )
-                        let nextEval = store.evaluateSavedView(next, extraSearchText: inlineSearchQuery)
+                        let nextEval = cachedEvaluation(for: next)
                         stickyRetention.sync(with: nextEval, key: nextKey, index: store.index)
                     }
                 }
@@ -303,7 +377,7 @@ struct SavedViewDetailView: View {
                 }
                 .onChange(of: retentionKey) { _, nextKey in
                     guard let current = liveDraftView else { return }
-                    let nextEval = store.evaluateSavedView(current, extraSearchText: inlineSearchQuery)
+                    let nextEval = cachedEvaluation(for: current)
                     stickyRetention.sync(with: nextEval, key: nextKey, index: store.index)
                 }
                 .onChange(of: store.revisionTick) { _, _ in
@@ -314,7 +388,7 @@ struct SavedViewDetailView: View {
                         viewAs: current.viewAs,
                         searchQuery: inlineSearchQuery
                     )
-                    let nextEval = store.evaluateSavedView(current, extraSearchText: inlineSearchQuery)
+                    let nextEval = cachedEvaluation(for: current)
                     stickyRetention.sync(with: nextEval, key: currentKey, index: store.index)
                 }
                 .onDisappear {

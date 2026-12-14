@@ -780,6 +780,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var noteIconImage: ((String, String?) -> UIImage?)?
     private var nodeByID: [String: WorkspaceSidebarNode] = [:]
     private var nodeIDByLowerPath: [String: String] = [:]
+    private var parentIDByNodeID: [String: String] = [:]
+    private var nodeIDByLowerChildDir: [String: String] = [:]
     private var depthByNodeID: [String: Int] = [:]
     private var currentSelection: WorkspaceSidebarSelection?
     private var lastSelectedPinnedPath: String?
@@ -788,6 +790,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var expandedNodeIDs: Set<String> = []
     private var unseenPathsLower: Set<String> = []
     private var unseenKindByNodeID: [String: SidebarUnseenKind] = [:]
+    private var hasSubtreeUnseenNodeIDs: Set<String> = []
+    var unseenKindByNodeIDForTesting: [String: SidebarUnseenKind] { unseenKindByNodeID }
     private var highlightedDropRowID: RowID?
     private var isLocalNoteDragActive = false
     private var isShowingPinnedDropZone = false
@@ -1070,12 +1074,18 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         self.expandedNodeIDs = expandedNodeIDs
         self.unseenPathsLower = nextUnseenLower
         self.selectedFilterPathsLower = nextSelectedFilterPathsLower
-        if treeChanged || expandedChanged || unseenChanged {
-            unseenKindByNodeID = WorkspaceSidebarTree.unseenKindByNodeID(
-                in: currentTree,
-                unseenPaths: nextUnseenLower,
-                expandedNodeIDs: expandedNodeIDs
-            )
+        if treeChanged || expandedChanged {
+            rebuildAllUnseenKinds()
+        } else if unseenChanged {
+            let changedPaths = previousUnseenLower.symmetricDifference(nextUnseenLower)
+            if nextUnseenLower.isEmpty {
+                unseenKindByNodeID.removeAll(keepingCapacity: true)
+                hasSubtreeUnseenNodeIDs.removeAll(keepingCapacity: true)
+            } else if changedPaths.count <= 32 {
+                updateUnseenKindsIncrementally(changedPaths: changedPaths)
+            } else {
+                rebuildAllUnseenKinds()
+            }
         }
         if selectionChanged {
             multiSelectedNoteIDs.removeAll()
@@ -1200,32 +1210,142 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
     private func refreshUnseenKindsAfterExpansionChange() {
         let previous = unseenKindByNodeID
-        unseenKindByNodeID = WorkspaceSidebarTree.unseenKindByNodeID(
-            in: currentTree,
-            unseenPaths: unseenPathsLower,
-            expandedNodeIDs: expandedNodeIDs
-        )
+        rebuildAllUnseenKinds()
         reconfigureUnseenRows(
             previousNodeKinds: previous,
             previousUnseenLower: unseenPathsLower
         )
     }
 
-    private func rebuildNodeIndex(from nodes: [WorkspaceSidebarNode]) {
-        nodeByID.removeAll(keepingCapacity: true)
-        nodeIDByLowerPath.removeAll(keepingCapacity: true)
-        depthByNodeID.removeAll(keepingCapacity: true)
-        func visit(_ list: [WorkspaceSidebarNode], depth: Int) {
-            for node in list {
-                nodeByID[node.id] = node
-                nodeIDByLowerPath[node.notePath.lowercased()] = node.id
-                depthByNodeID[node.id] = depth
-                if let children = node.children {
-                    visit(children, depth: depth + 1)
+    private func rebuildAllUnseenKinds() {
+        unseenKindByNodeID.removeAll(keepingCapacity: true)
+        hasSubtreeUnseenNodeIDs.removeAll(keepingCapacity: true)
+        guard !unseenPathsLower.isEmpty else { return }
+
+        @discardableResult
+        func visit(_ node: WorkspaceSidebarNode) -> Bool {
+            let lowerNotePath = node.notePath.lowercased()
+            let isDirect = unseenPathsLower.contains(lowerNotePath)
+
+            var hasVisibleChildUnseen = false
+            if let children = node.children {
+                for child in children {
+                    if visit(child) {
+                        hasVisibleChildUnseen = true
+                    }
+                }
+            }
+
+            let hasDirectHiddenChildUnseen = hasDirectHiddenUnseenChild(for: node, lowerNotePath: lowerNotePath)
+            let hasAnyDescendantUnseen = hasVisibleChildUnseen || hasDirectHiddenChildUnseen
+
+            if isDirect {
+                unseenKindByNodeID[node.id] = .direct
+            } else if hasDirectHiddenChildUnseen || (hasAnyDescendantUnseen && !expandedNodeIDs.contains(node.id)) {
+                unseenKindByNodeID[node.id] = .descendant
+            }
+            let hasSubtreeUnseen = isDirect || hasAnyDescendantUnseen
+            if hasSubtreeUnseen {
+                hasSubtreeUnseenNodeIDs.insert(node.id)
+            }
+            return hasSubtreeUnseen
+        }
+
+        for node in currentTree {
+            visit(node)
+        }
+    }
+
+    private func updateUnseenKindsIncrementally(changedPaths: Set<String>) {
+        var affectedNodeIDs = Set<String>()
+
+        func addWithAncestors(_ startID: String) {
+            var current: String? = startID
+            while let id = current, affectedNodeIDs.insert(id).inserted {
+                current = parentIDByNodeID[id]
+            }
+        }
+
+        for path in changedPaths {
+            if let directID = nodeIDByLowerPath[path] {
+                addWithAncestors(directID)
+            }
+            var dir = path
+            while let slash = dir.lastIndex(of: "/") {
+                dir = String(dir[..<slash])
+                if dir.isEmpty { break }
+                if let ownerID = nodeIDByLowerChildDir[dir] {
+                    addWithAncestors(ownerID)
                 }
             }
         }
-        visit(nodes, depth: 0)
+
+        guard !affectedNodeIDs.isEmpty else { return }
+        let ordered = affectedNodeIDs.sorted { (depthByNodeID[$0] ?? 0) > (depthByNodeID[$1] ?? 0) }
+        for nodeID in ordered {
+            guard let node = nodeByID[nodeID] else { continue }
+            let lowerNotePath = node.notePath.lowercased()
+            let isDirect = unseenPathsLower.contains(lowerNotePath)
+            let hasVisibleChildUnseen = (node.children ?? []).contains { hasSubtreeUnseenNodeIDs.contains($0.id) }
+            let hasDirectHiddenChildUnseen = hasDirectHiddenUnseenChild(for: node, lowerNotePath: lowerNotePath)
+            let hasAnyDescendantUnseen = hasVisibleChildUnseen || hasDirectHiddenChildUnseen
+
+            if isDirect {
+                unseenKindByNodeID[nodeID] = .direct
+            } else if hasDirectHiddenChildUnseen || (hasAnyDescendantUnseen && !expandedNodeIDs.contains(nodeID)) {
+                unseenKindByNodeID[nodeID] = .descendant
+            } else {
+                unseenKindByNodeID.removeValue(forKey: nodeID)
+            }
+
+            if isDirect || hasAnyDescendantUnseen {
+                hasSubtreeUnseenNodeIDs.insert(nodeID)
+            } else {
+                hasSubtreeUnseenNodeIDs.remove(nodeID)
+            }
+        }
+    }
+
+    private func hasDirectHiddenUnseenChild(for node: WorkspaceSidebarNode, lowerNotePath: String) -> Bool {
+        let prefix = node.childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        guard !prefix.isEmpty else { return false }
+        let dirPrefix = "\(prefix)/"
+        let visibleChildren = node.children ?? []
+        return unseenPathsLower.contains { path in
+            guard path != lowerNotePath, path.hasPrefix(dirPrefix) else { return false }
+            return !visibleChildren.contains { child in
+                let childNote = child.notePath.lowercased()
+                if path == childNote { return true }
+                let childDir = child.childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+                return !childDir.isEmpty && path.hasPrefix("\(childDir)/")
+            }
+        }
+    }
+
+    private func rebuildNodeIndex(from nodes: [WorkspaceSidebarNode]) {
+        nodeByID.removeAll(keepingCapacity: true)
+        nodeIDByLowerPath.removeAll(keepingCapacity: true)
+        parentIDByNodeID.removeAll(keepingCapacity: true)
+        nodeIDByLowerChildDir.removeAll(keepingCapacity: true)
+        depthByNodeID.removeAll(keepingCapacity: true)
+        func visit(_ list: [WorkspaceSidebarNode], parentID: String?, depth: Int) {
+            for node in list {
+                nodeByID[node.id] = node
+                nodeIDByLowerPath[node.notePath.lowercased()] = node.id
+                if let parentID {
+                    parentIDByNodeID[node.id] = parentID
+                }
+                let childDir = node.childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+                if !childDir.isEmpty {
+                    nodeIDByLowerChildDir[childDir] = node.id
+                }
+                depthByNodeID[node.id] = depth
+                if let children = node.children {
+                    visit(children, parentID: node.id, depth: depth + 1)
+                }
+            }
+        }
+        visit(nodes, parentID: nil, depth: 0)
     }
 
     private func section(forIndex sectionIndex: Int) -> Section? {

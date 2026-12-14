@@ -524,29 +524,7 @@ struct WorkspaceSplitView: View {
 
     @ViewBuilder
     private var detailPane: some View {
-        switch selection ?? .home {
-        case .home:
-            NavigationStack(path: $detailNavPath) {
-                WorkspaceDocumentScreen(
-                    path: WorkspacePath.rootReadme,
-                    isRoot: true,
-                    autoFocus: pendingAutoFocusPath == WorkspacePath.rootReadme,
-                    showsBackButton: false,
-                    store: store,
-                    sync: sync,
-                    onNavigate: handleDocumentNavigate,
-                    onNavigateBack: onGoBack,
-                    onJumpToHierarchy: handleJumpToHierarchy,
-                    onOpenTagSearch: { tag in onShowSearch(tag, false) }
-                )
-                .id(WorkspacePath.rootReadme)
-                .modifier(detailHistoryToolbarModifier)
-                .navigationDestination(for: WorkspaceDestination.self) { destination in
-                    detailDestinationRouter(for: destination)
-                }
-            }
-
-        case .agent:
+        if case .agent = selection {
             NavigationStack(path: $agentNavPath) {
                 AgentSessionsView(
                     agentStore: agentStore,
@@ -569,102 +547,107 @@ struct WorkspaceSplitView: View {
                     )
                 }
             }
+        } else {
+            NavigationStack(path: $detailNavPath) {
+                detailRootContent
+                    .modifier(detailHistoryToolbarModifier)
+                    .navigationDestination(for: WorkspaceDestination.self) { destination in
+                        detailDestinationRouter(for: destination)
+                    }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var detailRootContent: some View {
+        switch selection ?? .home {
+        case .home, .note, .newDraft:
+            let documentRoute: (path: String?, draftDirectory: String?, isRoot: Bool, autoFocus: Bool, onDraftCommitted: ((String) -> Void)?) = {
+                switch selection ?? .home {
+                case .home:
+                    return (
+                        WorkspacePath.rootReadme,
+                        nil,
+                        true,
+                        pendingAutoFocusPath == WorkspacePath.rootReadme,
+                        nil
+                    )
+                case .note(let path):
+                    return (
+                        path,
+                        nil,
+                        false,
+                        pendingAutoFocusPath == path,
+                        nil
+                    )
+                case .newDraft(let directory):
+                    return (
+                        nil,
+                        directory,
+                        false,
+                        true,
+                        { createdPath in
+                            pendingAutoFocusPath = createdPath
+                            onSelectHistoryTarget(.note(path: createdPath))
+                        }
+                    )
+                default:
+                    return (WorkspacePath.rootReadme, nil, true, false, nil)
+                }
+            }()
+            WorkspaceDocumentScreen(
+                path: documentRoute.path,
+                draftDirectory: documentRoute.draftDirectory,
+                isRoot: documentRoute.isRoot,
+                autoFocus: documentRoute.autoFocus,
+                showsBackButton: false,
+                store: store,
+                sync: sync,
+                onNavigate: handleDocumentNavigate,
+                onNavigateBack: onGoBack,
+                onJumpToHierarchy: handleJumpToHierarchy,
+                onOpenTagSearch: { tag in onShowSearch(tag, false) },
+                onDraftCommitted: documentRoute.onDraftCommitted
+            )
 
         case .savedView(let id):
-            NavigationStack(path: $detailNavPath) {
-                SavedViewDetailView(
-                    store: store,
-                    sync: sync,
-                    viewID: id,
-                    onOpenPage: { path in
-                        detailNavPath.append(.file(path: path, autoFocus: false))
-                    },
-                    onOpenSubNote: { draft in
-                        detailNavPath.append(.file(
-                            path: store.proposedSubNotePath(for: draft),
-                            autoFocus: true,
-                            pendingSubNote: draft
-                        ))
-                    },
-                    onJumpToHome: {
-                        detailNavPath = []
-                        onSelectHistoryTarget(.home)
-                    },
-                    onOpenTagSearch: { tag in onShowSearch(tag, false) },
-                    onOpenTreeSheet: nil
-                )
-                .id(id)
-                .modifier(detailHistoryToolbarModifier)
-                .navigationDestination(for: WorkspaceDestination.self) { destination in
-                    detailDestinationRouter(for: destination)
-                }
-            }
+            SavedViewDetailView(
+                store: store,
+                sync: sync,
+                viewID: id,
+                onOpenPage: { path in
+                    detailNavPath.append(.file(path: path, autoFocus: false))
+                },
+                onOpenSubNote: { draft in
+                    detailNavPath.append(.file(
+                        path: store.proposedSubNotePath(for: draft),
+                        autoFocus: true,
+                        pendingSubNote: draft
+                    ))
+                },
+                onJumpToHome: {
+                    detailNavPath = []
+                    onSelectHistoryTarget(.home)
+                },
+                onOpenTagSearch: { tag in onShowSearch(tag, false) },
+                onOpenTreeSheet: nil
+            )
 
         case .search:
-            NavigationStack(path: $detailNavPath) {
-                WorkspaceSearchView(
-                    store: store,
-                    sync: sync,
-                    query: $searchQuery,
-                    selectedTags: $searchSelectedTags,
-                    pendingFocus: $pendingSearchFocus,
-                    onSelectPath: onOpenEntry,
-                    onSavedViewCreated: { created in
-                        onSelectHistoryTarget(.savedView(id: created.id))
-                    }
-                )
-                .modifier(detailHistoryToolbarModifier)
-                .navigationDestination(for: WorkspaceDestination.self) { destination in
-                    detailDestinationRouter(for: destination)
+            WorkspaceSearchView(
+                store: store,
+                sync: sync,
+                query: $searchQuery,
+                selectedTags: $searchSelectedTags,
+                pendingFocus: $pendingSearchFocus,
+                onSelectPath: onOpenEntry,
+                onSavedViewCreated: { created in
+                    onSelectHistoryTarget(.savedView(id: created.id))
                 }
-            }
+            )
 
-        case .note(let path):
-            NavigationStack(path: $detailNavPath) {
-                WorkspaceDocumentScreen(
-                    path: path,
-                    isRoot: false,
-                    autoFocus: pendingAutoFocusPath == path,
-                    showsBackButton: false,
-                    store: store,
-                    sync: sync,
-                    onNavigate: handleDocumentNavigate,
-                    onNavigateBack: onGoBack,
-                    onJumpToHierarchy: handleJumpToHierarchy,
-                    onOpenTagSearch: { tag in onShowSearch(tag, false) }
-                )
-                .id(path)
-                .modifier(detailHistoryToolbarModifier)
-                .navigationDestination(for: WorkspaceDestination.self) { destination in
-                    detailDestinationRouter(for: destination)
-                }
-            }
-
-        case .newDraft(let directory):
-            NavigationStack(path: $detailNavPath) {
-                WorkspaceDocumentScreen(
-                    path: nil,
-                    draftDirectory: directory,
-                    isRoot: false,
-                    autoFocus: true,
-                    showsBackButton: false,
-                    store: store,
-                    sync: sync,
-                    onNavigate: handleDocumentNavigate,
-                    onNavigateBack: onGoBack,
-                    onJumpToHierarchy: handleJumpToHierarchy,
-                    onOpenTagSearch: { tag in onShowSearch(tag, false) },
-                    onDraftCommitted: { createdPath in
-                        pendingAutoFocusPath = createdPath
-                        onSelectHistoryTarget(.note(path: createdPath))
-                    }
-                )
-                .id("draft::\(directory)")
-                .modifier(detailHistoryToolbarModifier)
-                .navigationDestination(for: WorkspaceDestination.self) { destination in
-                    detailDestinationRouter(for: destination)
-                }
-            }
+        case .agent:
+            EmptyView()
         }
     }
 

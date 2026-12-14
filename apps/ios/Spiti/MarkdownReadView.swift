@@ -21,6 +21,30 @@ struct MarkdownReadView: View {
     private final class BlockCache {
         var markdown: String?
         var blocks: [MarkdownReadBlock] = []
+        var macSegmentsKey: MacSegmentsCacheKey?
+        var macSegments: [MacReadSegment] = []
+    }
+
+    private struct MacSegmentsCacheKey: Equatable {
+        let markdown: String
+        let appearance: AppearanceSettings
+        let workspaceRevisionTick: Int
+        let spacing: CGFloat
+    }
+
+    enum MacReadSegment: Identifiable {
+        case coalescedProse(id: Int, attributedText: NSAttributedString, topPadding: CGFloat)
+        case block(id: Int, block: MarkdownReadBlock, topPadding: CGFloat)
+        case linkList(id: Int, items: [LinkListItem], topPadding: CGFloat)
+
+        var id: Int {
+            switch self {
+            case .coalescedProse(let id, _, _),
+                 .block(let id, _, _),
+                 .linkList(let id, _, _):
+                return id
+            }
+        }
     }
 
     private struct NestedBlockList: View {
@@ -29,7 +53,7 @@ struct MarkdownReadView: View {
         let spacing: CGFloat
 
         var body: some View {
-            parent.renderBlockList(blocks, spacing: spacing)
+            parent.renderBlockList(blocks, spacing: spacing, isTopLevel: false)
         }
     }
 
@@ -133,13 +157,461 @@ struct MarkdownReadView: View {
     }
 
     @ViewBuilder
-    private func renderBlockList(_ blocks: [MarkdownReadBlock], spacing: CGFloat) -> some View {
+    private func renderBlockList(_ blocks: [MarkdownReadBlock], spacing: CGFloat, isTopLevel: Bool = true) -> some View {
+        #if targetEnvironment(macCatalyst)
+        let segments = macSegments(for: blocks, spacing: spacing, useCache: isTopLevel)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(segments) { segment in
+                switch segment {
+                case .coalescedProse(_, let attributedText, let topPadding):
+                    MacSelectableLinkTextView(
+                        attributedText: attributedText,
+                        onURL: handleMarkdownURL,
+                        onDoubleTap: onDoubleTap
+                    )
+                    .padding(.top, topPadding)
+                case .linkList(_, let linkItems, let topPadding):
+                    MarkdownLinkListContainer(
+                        items: linkItems,
+                        appearance: appearance,
+                        onOpenLink: onOpenLink,
+                        onRemove: onRemoveBullet == nil ? nil : { confirmsBulletRemoval = $0 }
+                    )
+                    .padding(.top, topPadding)
+                case .block(_, let block, let topPadding):
+                    renderBlock(block)
+                        .padding(.top, topPadding)
+                }
+            }
+        }
+        #else
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
                 renderBlock(block)
                     .padding(.top, topSpacing(for: block, at: index, defaultSpacing: spacing))
             }
         }
+        #endif
+    }
+
+    private func macSegments(for blocks: [MarkdownReadBlock], spacing: CGFloat, useCache: Bool) -> [MacReadSegment] {
+        if useCache {
+            let key = MacSegmentsCacheKey(
+                markdown: markdown,
+                appearance: appearance,
+                workspaceRevisionTick: workspaceRevisionTick,
+                spacing: spacing
+            )
+            if blockCache.macSegmentsKey == key {
+                return blockCache.macSegments
+            }
+            let built = buildMacSegments(from: blocks, spacing: spacing)
+            blockCache.macSegmentsKey = key
+            blockCache.macSegments = built
+            return built
+        }
+        return buildMacSegments(from: blocks, spacing: spacing)
+    }
+
+    func buildMacSegments(from blocks: [MarkdownReadBlock], spacing: CGFloat) -> [MacReadSegment] {
+        let bodyFont = AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize)
+        let boldBodyFont = AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, weight: .bold, fontSize: appearance.fontSize)
+        let monospacedDigitBodyFont = UIFont(
+            descriptor: bodyFont.fontDescriptor.addingAttributes([
+                .featureSettings: [[
+                    UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
+                    UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector
+                ]]
+            ]),
+            size: bodyFont.pointSize
+        )
+        let previewFont = AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .subheadline, fontSize: appearance.fontSize)
+
+        var segments: [MacReadSegment] = []
+        var currentProse = NSMutableAttributedString()
+        var currentProseID: Int?
+        var currentProseTopPadding: CGFloat = 0
+        var pendingSpacingBeforeNext: CGFloat = 0
+        var hasEmittedAnything = false
+
+        func flushProse() {
+            guard currentProse.length > 0 else { return }
+            segments.append(.coalescedProse(
+                id: currentProseID ?? 0,
+                attributedText: NSAttributedString(attributedString: currentProse),
+                topPadding: currentProseTopPadding
+            ))
+            currentProse = NSMutableAttributedString()
+            currentProseID = nil
+            currentProseTopPadding = 0
+        }
+
+        func applyParagraphStyle(
+            to attr: NSMutableAttributedString,
+            lineSpacing: CGFloat,
+            spacingBefore: CGFloat,
+            firstLineHeadIndent: CGFloat = 0,
+            headIndent: CGFloat = 0,
+            tabLocation: CGFloat? = nil
+        ) {
+            guard attr.length > 0 else { return }
+            let nsString = attr.string as NSString
+            let fullRange = NSRange(location: 0, length: attr.length)
+            let firstNewline = nsString.range(of: "\n")
+
+            let baseStyle = NSMutableParagraphStyle()
+            baseStyle.lineSpacing = lineSpacing
+            baseStyle.firstLineHeadIndent = firstLineHeadIndent
+            baseStyle.headIndent = headIndent
+            if let tabLocation {
+                baseStyle.tabStops = [NSTextTab(textAlignment: .left, location: tabLocation)]
+            }
+
+            if firstNewline.location == NSNotFound {
+                baseStyle.paragraphSpacingBefore = spacingBefore
+                attr.addAttribute(.paragraphStyle, value: baseStyle, range: fullRange)
+            } else {
+                let firstParaRange = NSRange(location: 0, length: firstNewline.location + 1)
+                let firstStyle = (baseStyle.mutableCopy() as? NSMutableParagraphStyle) ?? baseStyle
+                firstStyle.paragraphSpacingBefore = spacingBefore
+                attr.addAttribute(.paragraphStyle, value: firstStyle, range: firstParaRange)
+
+                let restStart = firstNewline.location + 1
+                if restStart < attr.length {
+                    let restStyle = (baseStyle.mutableCopy() as? NSMutableParagraphStyle) ?? baseStyle
+                    restStyle.firstLineHeadIndent = headIndent
+                    attr.addAttribute(.paragraphStyle, value: restStyle, range: NSRange(location: restStart, length: attr.length - restStart))
+                }
+            }
+        }
+
+        func appendProseParagraph(
+            _ attr: NSAttributedString,
+            blockID: Int,
+            lineSpacing: CGFloat,
+            spacingBefore: CGFloat,
+            extraTopPadding: CGFloat = 0,
+            firstLineHeadIndent: CGFloat = 0,
+            headIndent: CGFloat = 0,
+            tabLocation: CGFloat? = nil
+        ) {
+            let mutable = NSMutableAttributedString(attributedString: attr)
+            if currentProse.length == 0 {
+                currentProseID = blockID
+                currentProseTopPadding = spacingBefore + extraTopPadding
+                applyParagraphStyle(
+                    to: mutable,
+                    lineSpacing: lineSpacing,
+                    spacingBefore: 0,
+                    firstLineHeadIndent: firstLineHeadIndent,
+                    headIndent: headIndent,
+                    tabLocation: tabLocation
+                )
+                currentProse.append(mutable)
+            } else {
+                currentProse.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont]))
+                applyParagraphStyle(
+                    to: mutable,
+                    lineSpacing: lineSpacing,
+                    spacingBefore: spacingBefore + extraTopPadding,
+                    firstLineHeadIndent: firstLineHeadIndent,
+                    headIndent: headIndent,
+                    tabLocation: tabLocation
+                )
+                currentProse.append(mutable)
+            }
+            hasEmittedAnything = true
+            pendingSpacingBeforeNext = 0
+        }
+
+        func canCoalesceListItem(_ item: MarkdownReadListItem) -> Bool {
+            for childBlock in item.blocks {
+                switch childBlock {
+                case .paragraph, .heading, .blankLines:
+                    continue
+                case .unorderedList(_, let subItems):
+                    let subRuns = Self.partitionUnorderedList(
+                        subItems,
+                        resolveLinkedEntry: resolveLinkedEntry,
+                        resolveEntryIconImage: resolveEntryIconImage
+                    )
+                    for subRun in subRuns {
+                        switch subRun {
+                        case .linkList:
+                            return false
+                        case .blankLines:
+                            continue
+                        case .bullets(let subBullets):
+                            if !subBullets.allSatisfy(canCoalesceListItem) {
+                                return false
+                            }
+                        }
+                    }
+                case .orderedList(_, _, let subItems):
+                    if !subItems.allSatisfy(canCoalesceListItem) {
+                        return false
+                    }
+                case .blockquote, .table, .codeBlock, .thematicBreak, .rawHTML:
+                    return false
+                }
+            }
+            return true
+        }
+
+        func appendCoalescedListItem(
+            _ item: MarkdownReadListItem,
+            marker: String,
+            markerColor: UIColor,
+            markerFont: UIFont,
+            depth: Int,
+            spacingBefore: CGFloat,
+            blockID: Int,
+            isOrdered: Bool
+        ) {
+            let indentBase = CGFloat(depth) * 18
+            let tabWidth: CGFloat = isOrdered ? 22 : 16
+            let tabLocation = indentBase + tabWidth
+            let markerAttr = NSAttributedString(
+                string: "\(marker)\t",
+                attributes: [
+                    .font: markerFont,
+                    .foregroundColor: markerColor
+                ]
+            )
+
+            var usedMarker = false
+            var itemPendingSpacing = spacingBefore
+
+            for (childIdx, childBlock) in item.blocks.enumerated() {
+                switch childBlock {
+                case .blankLines(_, let count):
+                    itemPendingSpacing += CGFloat(count) * blankLineHeight
+
+                case .paragraph(let pID, let inlines):
+                    let content = NSMutableAttributedString()
+                    if !usedMarker {
+                        content.append(markerAttr)
+                        usedMarker = true
+                    }
+                    content.append(buildNSAttributedString(inlines, baseFont: bodyFont, baseColor: .label, lineSpacing: 0))
+                    appendProseParagraph(
+                        content,
+                        blockID: childIdx == 0 ? blockID : pID,
+                        lineSpacing: 4,
+                        spacingBefore: childIdx == 0 ? itemPendingSpacing : (4 + itemPendingSpacing),
+                        firstLineHeadIndent: childIdx == 0 ? indentBase : tabLocation,
+                        headIndent: tabLocation,
+                        tabLocation: tabLocation
+                    )
+                    itemPendingSpacing = 0
+
+                case .heading(let hID, let level, let inlines):
+                    let content = NSMutableAttributedString()
+                    if !usedMarker {
+                        content.append(markerAttr)
+                        usedMarker = true
+                    }
+                    content.append(buildNSAttributedString(inlines, baseFont: headingFont(for: level), baseColor: .label, lineSpacing: 0))
+                    appendProseParagraph(
+                        content,
+                        blockID: childIdx == 0 ? blockID : hID,
+                        lineSpacing: 0,
+                        spacingBefore: childIdx == 0 ? itemPendingSpacing : (4 + itemPendingSpacing),
+                        firstLineHeadIndent: childIdx == 0 ? indentBase : tabLocation,
+                        headIndent: tabLocation,
+                        tabLocation: tabLocation
+                    )
+                    itemPendingSpacing = 0
+
+                case .unorderedList(_, let subItems):
+                    let subRuns = Self.partitionUnorderedList(
+                        subItems,
+                        resolveLinkedEntry: resolveLinkedEntry,
+                        resolveEntryIconImage: resolveEntryIconImage
+                    )
+                    for subRun in subRuns {
+                        switch subRun {
+                        case .blankLines(let count):
+                            itemPendingSpacing += CGFloat(count) * blankLineHeight
+                        case .bullets(let subBullets):
+                            for (subIdx, subItem) in subBullets.enumerated() {
+                                let subSpacing = (subIdx == 0 ? 4 : 6) + itemPendingSpacing
+                                appendCoalescedListItem(
+                                    subItem,
+                                    marker: "•",
+                                    markerColor: .label,
+                                    markerFont: boldBodyFont,
+                                    depth: depth + 1,
+                                    spacingBefore: subSpacing,
+                                    blockID: subItem.id,
+                                    isOrdered: false
+                                )
+                                itemPendingSpacing = 0
+                            }
+                        case .linkList:
+                            break
+                        }
+                    }
+
+                case .orderedList(_, let subStart, let subItems):
+                    for (subIdx, subItem) in subItems.enumerated() {
+                        let extraBlank = (subIdx > 0 && subItem.extraLeadingBlankLines > 0)
+                            ? CGFloat(subItem.extraLeadingBlankLines) * blankLineHeight
+                            : 0
+                        let subSpacing = (subIdx == 0 ? 4 : 6) + extraBlank + itemPendingSpacing
+                        appendCoalescedListItem(
+                            subItem,
+                            marker: "\(subStart + subIdx).",
+                            markerColor: .secondaryLabel,
+                            markerFont: monospacedDigitBodyFont,
+                            depth: depth + 1,
+                            spacingBefore: subSpacing,
+                            blockID: subItem.id,
+                            isOrdered: true
+                        )
+                        itemPendingSpacing = 0
+                    }
+
+                default:
+                    break
+                }
+            }
+
+            if let preview = standaloneBulletPreview(for: item) {
+                let previewAttr = NSAttributedString(
+                    string: preview,
+                    attributes: [
+                        .font: previewFont,
+                        .foregroundColor: UIColor.secondaryLabel
+                    ]
+                )
+                appendProseParagraph(
+                    previewAttr,
+                    blockID: blockID,
+                    lineSpacing: 2,
+                    spacingBefore: 2,
+                    firstLineHeadIndent: tabLocation,
+                    headIndent: tabLocation,
+                    tabLocation: tabLocation
+                )
+            }
+        }
+
+        for block in blocks {
+            switch block {
+            case .blankLines(_, let count):
+                pendingSpacingBeforeNext += CGFloat(count) * blankLineHeight
+
+            case .heading(let id, let level, let inlines):
+                let baseSpacing = hasEmittedAnything ? spacing : 0
+                let extraTop: CGFloat = level <= 2 ? 6 : 3
+                let attr = buildNSAttributedString(inlines, baseFont: headingFont(for: level), baseColor: .label, lineSpacing: 0)
+                appendProseParagraph(
+                    attr,
+                    blockID: id,
+                    lineSpacing: 0,
+                    spacingBefore: baseSpacing + pendingSpacingBeforeNext,
+                    extraTopPadding: extraTop
+                )
+
+            case .paragraph(let id, let inlines):
+                let baseSpacing = hasEmittedAnything ? spacing : 0
+                let attr = buildNSAttributedString(inlines, baseFont: bodyFont, baseColor: .label, lineSpacing: 0)
+                appendProseParagraph(
+                    attr,
+                    blockID: id,
+                    lineSpacing: 4,
+                    spacingBefore: baseSpacing + pendingSpacingBeforeNext
+                )
+
+            case .unorderedList(let id, let items):
+                let runs = Self.partitionUnorderedList(
+                    items,
+                    resolveLinkedEntry: resolveLinkedEntry,
+                    resolveEntryIconImage: resolveEntryIconImage
+                )
+                for (runIndex, run) in runs.enumerated() {
+                    let runTopSpacing: CGFloat = runIndex == 0 ? (hasEmittedAnything ? spacing : 0) : 6
+                    switch run {
+                    case .blankLines(let count):
+                        pendingSpacingBeforeNext += CGFloat(count) * blankLineHeight
+                    case .linkList(let linkItems):
+                        flushProse()
+                        segments.append(.linkList(
+                            id: linkItems.first?.id ?? id,
+                            items: linkItems,
+                            topPadding: runTopSpacing + pendingSpacingBeforeNext
+                        ))
+                        pendingSpacingBeforeNext = 0
+                        hasEmittedAnything = true
+                    case .bullets(let bulletItems):
+                        for (itemIdx, item) in bulletItems.enumerated() {
+                            let itemSpacing = itemIdx == 0 ? runTopSpacing : 6
+                            if canCoalesceListItem(item) {
+                                appendCoalescedListItem(
+                                    item,
+                                    marker: "•",
+                                    markerColor: .label,
+                                    markerFont: boldBodyFont,
+                                    depth: 0,
+                                    spacingBefore: itemSpacing + pendingSpacingBeforeNext,
+                                    blockID: item.id,
+                                    isOrdered: false
+                                )
+                            } else {
+                                flushProse()
+                                segments.append(.block(
+                                    id: item.id,
+                                    block: .unorderedList(id: item.id, items: [item]),
+                                    topPadding: itemSpacing + pendingSpacingBeforeNext
+                                ))
+                                pendingSpacingBeforeNext = 0
+                                hasEmittedAnything = true
+                            }
+                        }
+                    }
+                }
+
+            case .orderedList(_, let startIndex, let items):
+                for (idx, item) in items.enumerated() {
+                    let extraBlank = (idx > 0 && item.extraLeadingBlankLines > 0)
+                        ? CGFloat(item.extraLeadingBlankLines) * blankLineHeight
+                        : 0
+                    let itemSpacing = (idx == 0 ? (hasEmittedAnything ? spacing : 0) : 6) + extraBlank
+                    if canCoalesceListItem(item) {
+                        appendCoalescedListItem(
+                            item,
+                            marker: "\(startIndex + idx).",
+                            markerColor: .secondaryLabel,
+                            markerFont: monospacedDigitBodyFont,
+                            depth: 0,
+                            spacingBefore: itemSpacing + pendingSpacingBeforeNext,
+                            blockID: item.id,
+                            isOrdered: true
+                        )
+                    } else {
+                        flushProse()
+                        segments.append(.block(
+                            id: item.id,
+                            block: .orderedList(id: item.id, startIndex: startIndex + idx, items: [item]),
+                            topPadding: itemSpacing + pendingSpacingBeforeNext
+                        ))
+                        pendingSpacingBeforeNext = 0
+                        hasEmittedAnything = true
+                    }
+                }
+
+            case .blockquote, .table, .codeBlock, .thematicBreak, .rawHTML:
+                flushProse()
+                let topPad = (hasEmittedAnything ? spacing : 0) + pendingSpacingBeforeNext
+                segments.append(.block(id: block.id, block: block, topPadding: topPad))
+                pendingSpacingBeforeNext = 0
+                hasEmittedAnything = true
+            }
+        }
+
+        flushProse()
+        return segments
     }
 
     private func topSpacing(for block: MarkdownReadBlock, at index: Int, defaultSpacing: CGFloat) -> CGFloat {
@@ -1170,7 +1642,7 @@ private struct MacSelectableLinkTextView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UITextView {
-        let tv = UITextView()
+        let tv = UITextView(usingTextLayoutManager: false)
         tv.isEditable = false
         tv.isSelectable = true
         tv.isScrollEnabled = false
@@ -1181,6 +1653,7 @@ private struct MacSelectableLinkTextView: UIViewRepresentable {
         tv.delegate = context.coordinator
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tv.attributedText = attributedText
+        context.coordinator.lastAttributedText = attributedText
         let doubleTap = UITapGestureRecognizer(
             target: context.coordinator,
             action: #selector(Coordinator.handleDoubleTap(_:))
@@ -1194,21 +1667,40 @@ private struct MacSelectableLinkTextView: UIViewRepresentable {
     func updateUIView(_ tv: UITextView, context: Context) {
         context.coordinator.onURL = onURL
         context.coordinator.onDoubleTap = onDoubleTap
-        if !tv.attributedText.isEqual(to: attributedText) {
+        if context.coordinator.lastAttributedText !== attributedText,
+           !tv.attributedText.isEqual(to: attributedText) {
             tv.attributedText = attributedText
+            context.coordinator.lastAttributedText = attributedText
+            context.coordinator.cachedSizes.removeAll(keepingCapacity: true)
         }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         let width = proposal.width ?? uiView.bounds.width
         guard width > 0 else { return nil }
-        let fitted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: width, height: ceil(fitted.height))
+        let widthBucket = Int((width * 2).rounded())
+        if let cached = context.coordinator.cachedSizes[widthBucket] {
+            return cached
+        }
+        let textContainer = uiView.textContainer
+        let layoutManager = uiView.layoutManager
+        if abs(textContainer.size.width - width) > 0.25 || textContainer.size.height < 1_000_000 {
+            textContainer.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+        }
+        layoutManager.ensureLayout(for: textContainer)
+        let usedRect = layoutManager.usedRect(for: textContainer)
+        let inset = uiView.textContainerInset
+        let height = ceil(usedRect.height + inset.top + inset.bottom)
+        let result = CGSize(width: width, height: max(1, height))
+        context.coordinator.cachedSizes[widthBucket] = result
+        return result
     }
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var onURL: (URL) -> Void
         var onDoubleTap: (() -> Void)?
+        var lastAttributedText: NSAttributedString?
+        var cachedSizes: [Int: CGSize] = [:]
 
         init(onURL: @escaping (URL) -> Void, onDoubleTap: (() -> Void)?) {
             self.onURL = onURL

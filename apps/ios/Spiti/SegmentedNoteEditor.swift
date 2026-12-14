@@ -59,8 +59,13 @@ struct SegmentedNoteEditor: View {
     let onFocusChange: (Bool) -> Void
     let onSelectionChange: (Range<Int>?) -> Void
 
+    private final class InitialLoadTracker {
+        var loadedPath: String?
+    }
+
     @State private var revealedSwipeRow: UUID?
     @State private var session = SegmentedEditorSession()
+    @State private var initialLoadTracker = InitialLoadTracker()
     @State private var lastInsertToken: Int = 0
     @State private var lastFocusTitleTrigger: Int = 0
     @State private var pendingDoubleTapProseBlockID: UUID?
@@ -82,6 +87,15 @@ struct SegmentedNoteEditor: View {
     }
 
     private func syncSessionContext() {
+        let isInitialLoad = (initialLoadTracker.loadedPath == nil)
+        let isPathSwitch = (!isInitialLoad && initialLoadTracker.loadedPath != path)
+        if isInitialLoad || isPathSwitch {
+            initialLoadTracker.loadedPath = path
+            session.interactionMode = interactionMode
+            if isInitialLoad || session.persistedBody != bodyText {
+                session.loadFromBody(bodyText)
+            }
+        }
         session.store = store
         session.path = path
         session.showsProperties = showsProperties
@@ -106,6 +120,9 @@ struct SegmentedNoteEditor: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("segmented-editor-top")
                         // Document Title (+ inline page icon button)
                         if showsDocumentTitle {
                             HStack(alignment: .center, spacing: 10) {
@@ -400,6 +417,21 @@ struct SegmentedNoteEditor: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .background(Color(uiColor: .systemBackground))
+                .onChange(of: path) { oldPath, newPath in
+                    guard oldPath != newPath else { return }
+                    let promotedFromDraft = oldPath.hasSuffix("__draft__.md") && session.persistedBody == bodyText
+                    if !promotedFromDraft {
+                        revealedSwipeRow = nil
+                        pendingDoubleTapProseBlockID = nil
+                        pendingDoubleTapBottomCanvas = false
+                        session.dismissEditing()
+                        activeField = nil
+                        proxy.scrollTo("segmented-editor-top", anchor: .top)
+                    }
+                    if session.persistedBody != bodyText {
+                        session.loadFromBody(bodyText)
+                    }
+                }
                 .onChange(of: focusEditorTrigger) { _, _ in
                     guard allowsDocumentEditing else { return }
                     session.commitQuickNoteIfNeeded()
@@ -458,7 +490,9 @@ struct SegmentedNoteEditor: View {
         .onAppear {
             syncSessionContext()
             session.interactionMode = interactionMode
-            session.loadFromBody(bodyText)
+            if session.persistedBody != bodyText {
+                session.loadFromBody(bodyText)
+            }
             lastInsertToken = pendingInsertToken
             lastFocusTitleTrigger = focusTitleTrigger
             if autoFocus && allowsDocumentEditing && session.parsed.blocks.isEmpty {

@@ -814,6 +814,124 @@ final class MarkdownReadParserTests: XCTestCase {
         XCTAssertEqual(codeSpans, ["[[literal]] [raw](a b.md)"])
     }
 
+    func testMacCoalescingCombinesConsecutiveProseAndSplitsAroundInteractiveBlocks() {
+        let proseOnly = """
+        # Heading 1
+
+        First paragraph with [[notes/home|Home]] and #family tag.
+
+        ## Heading 2
+
+        - Bullet one with **bold**
+        - Bullet two with `code`
+          - Nested sub-bullet
+        - Bullet three
+
+        1. Ordered one
+        2. Ordered two
+
+        Closing paragraph.
+        """
+
+        let view = MarkdownReadView(
+            markdown: proseOnly,
+            accentColor: .blue,
+            appearance: .default,
+            workspaceRevisionTick: 0,
+            liveMarkers: [],
+            liveHighlights: [],
+            resolveLinkedEntry: { _ in nil },
+            onOpenLink: { _ in },
+            onOpenTag: { _ in }
+        )
+        let blocks = MarkdownProseParser.parseReadBlocks(proseOnly)
+        XCTAssertGreaterThan(blocks.count, 5)
+
+        let segments = view.buildMacSegments(from: blocks, spacing: 10)
+        XCTAssertEqual(segments.count, 1, "All contiguous headings, paragraphs, bullets, and ordered items must coalesce into 1 segment")
+        guard case .coalescedProse(_, let attributed, _) = segments[0] else {
+            return XCTFail("Expected a single coalescedProse segment")
+        }
+        XCTAssertTrue(attributed.string.contains("Heading 1"))
+        XCTAssertTrue(attributed.string.contains("Home"))
+        XCTAssertTrue(attributed.string.contains("#family"))
+        XCTAssertTrue(attributed.string.contains("Bullet one"))
+        XCTAssertTrue(attributed.string.contains("Nested sub-bullet"))
+        XCTAssertTrue(attributed.string.contains("Ordered one"))
+        XCTAssertTrue(attributed.string.contains("Closing paragraph."))
+
+        var linkURLs: [URL] = []
+        attributed.enumerateAttribute(.link, in: NSRange(location: 0, length: attributed.length)) { value, _, _ in
+            if let url = value as? URL {
+                linkURLs.append(url)
+            }
+        }
+        XCTAssertEqual(linkURLs.count, 2, "Wikilink and #tag must retain their .link URL attributes in the coalesced NSAttributedString")
+
+        #if targetEnvironment(macCatalyst)
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 1200))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let textViews = collectSubviews(ofType: UITextView.self, in: host.view)
+        XCTAssertEqual(textViews.count, 1, "Rich prose note on Mac Catalyst must instantiate exactly 1 UITextView")
+        window.isHidden = true
+        #endif
+
+        // Interactive blocks (code block, link list, thematic break) split prose segments cleanly.
+        let mixed = """
+        # Intro
+
+        Before code.
+
+        ```swift
+        let x = 1
+        ```
+
+        After code.
+
+        - [[a.md|Page A]]
+        - [[b.md|Page B]]
+
+        Trailing note.
+        """
+        let mixedView = MarkdownReadView(
+            markdown: mixed,
+            accentColor: .blue,
+            appearance: .default,
+            workspaceRevisionTick: 0,
+            liveMarkers: [],
+            liveHighlights: [],
+            resolveLinkedEntry: { _ in nil },
+            onOpenLink: { _ in },
+            onOpenTag: { _ in }
+        )
+        let mixedSegments = mixedView.buildMacSegments(from: MarkdownProseParser.parseReadBlocks(mixed), spacing: 10)
+        XCTAssertEqual(mixedSegments.count, 5, "Expected [prose, codeBlock, prose, linkList, prose]")
+        if case .coalescedProse = mixedSegments[0] {} else { XCTFail("Segment 0 should be coalescedProse") }
+        if case .block(_, .codeBlock, _) = mixedSegments[1] {} else { XCTFail("Segment 1 should be codeBlock") }
+        if case .coalescedProse = mixedSegments[2] {} else { XCTFail("Segment 2 should be coalescedProse") }
+        if case .linkList(_, let items, _) = mixedSegments[3] {
+            XCTAssertEqual(items.count, 2)
+        } else {
+            XCTFail("Segment 3 should be linkList")
+        }
+        if case .coalescedProse = mixedSegments[4] {} else { XCTFail("Segment 4 should be coalescedProse") }
+    }
+
+    private func collectSubviews<T: UIView>(ofType type: T.Type, in root: UIView) -> [T] {
+        var result: [T] = []
+        if let match = root as? T {
+            result.append(match)
+        }
+        for subview in root.subviews {
+            result.append(contentsOf: collectSubviews(ofType: type, in: subview))
+        }
+        return result
+    }
+
     private func measureReadViewHeight(markdown: String) -> CGFloat {
         let view = MarkdownReadView(
             markdown: markdown,
