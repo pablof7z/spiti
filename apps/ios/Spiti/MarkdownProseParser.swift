@@ -77,37 +77,75 @@ enum MarkdownReadBlock: Equatable, Identifiable {
 struct UTF8ToUTF16SourceMapper {
     private struct LineMeta {
         let utf16Start: Int
-        let utf8ToUTF16: [Int]
+        let lineLength: Int
+        /// `nil` when the line is pure ASCII (UTF-8 byte column == UTF-16 offset).
+        let utf8ToUTF16: [Int]?
     }
 
     private let lines: [LineMeta]
     let totalUTF16Length: Int
 
     init(source: String) {
-        self.totalUTF16Length = source.utf16.count
+        let utf16Count = source.utf16.count
+        self.totalUTF16Length = utf16Count
         var result: [LineMeta] = []
+
+        // Fast path: when UTF-8 and UTF-16 lengths match, every scalar in the string is ASCII
+        // (1 UTF-8 byte == 1 UTF-16 code unit), so no per-line offset arrays are needed.
+        if source.utf8.count == utf16Count {
+            var lineStart = 0
+            var lineLength = 0
+            var followsCarriageReturn = false
+            for byte in source.utf8 {
+                if byte == 13 || byte == 10 { // '\r' or '\n'
+                    if !(byte == 10 && followsCarriageReturn) {
+                        result.append(LineMeta(utf16Start: lineStart, lineLength: lineLength, utf8ToUTF16: nil))
+                        lineStart += lineLength
+                        lineLength = 0
+                    }
+                    lineStart += 1
+                    followsCarriageReturn = byte == 13
+                } else {
+                    followsCarriageReturn = false
+                    lineLength += 1
+                }
+            }
+            result.append(LineMeta(utf16Start: lineStart, lineLength: lineLength, utf8ToUTF16: nil))
+            self.lines = result
+            return
+        }
+
+        // General path: still skips per-line offset array allocation for ASCII-only lines.
         var lineStart = 0
         var lineLength = 0
-        var offsets = [0]
+        var offsets: [Int]? = nil
         var followsCarriageReturn = false
         for scalar in source.unicodeScalars {
             if scalar == "\r" || scalar == "\n" {
                 if !(scalar == "\n" && followsCarriageReturn) {
-                    result.append(LineMeta(utf16Start: lineStart, utf8ToUTF16: offsets))
+                    result.append(LineMeta(utf16Start: lineStart, lineLength: lineLength, utf8ToUTF16: offsets))
                     lineStart += lineLength
                     lineLength = 0
-                    offsets = [0]
+                    offsets = nil
                 }
                 lineStart += 1
                 followsCarriageReturn = scalar == "\r"
             } else {
                 followsCarriageReturn = false
-                offsets.append(contentsOf: repeatElement(lineLength, count: scalar.utf8.count - 1))
-                lineLength += scalar.utf16.count
-                offsets.append(lineLength)
+                if scalar.value < 0x80 {
+                    lineLength += 1
+                    offsets?.append(lineLength)
+                } else {
+                    if offsets == nil {
+                        offsets = Array(0...lineLength)
+                    }
+                    offsets!.append(contentsOf: repeatElement(lineLength, count: scalar.utf8.count - 1))
+                    lineLength += scalar.utf16.count
+                    offsets!.append(lineLength)
+                }
             }
         }
-        result.append(LineMeta(utf16Start: lineStart, utf8ToUTF16: offsets))
+        result.append(LineMeta(utf16Start: lineStart, lineLength: lineLength, utf8ToUTF16: offsets))
         self.lines = result
     }
 
@@ -117,8 +155,13 @@ struct UTF8ToUTF16SourceMapper {
         guard lineIdx < lines.count else { return totalUTF16Length }
         let meta = lines[lineIdx]
         let byteCol = max(0, location.column - 1)
-        let clampedCol = min(byteCol, meta.utf8ToUTF16.count - 1)
-        return min(totalUTF16Length, meta.utf16Start + meta.utf8ToUTF16[clampedCol])
+        if let table = meta.utf8ToUTF16 {
+            let clampedCol = min(byteCol, table.count - 1)
+            return min(totalUTF16Length, meta.utf16Start + table[clampedCol])
+        } else {
+            let clampedCol = min(byteCol, meta.lineLength)
+            return min(totalUTF16Length, meta.utf16Start + clampedCol)
+        }
     }
 
     func nsRange(for range: SourceRange) -> NSRange {
@@ -126,6 +169,43 @@ struct UTF8ToUTF16SourceMapper {
         let end = max(start, utf16Offset(for: range.upperBound))
         return NSRange(location: start, length: end - start)
     }
+}
+
+// MARK: - Sorted Range Helpers
+
+fileprivate func mergeSortedRanges(_ ranges: [NSRange]) -> [NSRange] {
+    guard !ranges.isEmpty else { return [] }
+    if ranges.count == 1 {
+        return ranges[0].length > 0 ? ranges : []
+    }
+    let sorted = ranges.sorted { $0.location < $1.location }
+    var merged: [NSRange] = []
+    merged.reserveCapacity(sorted.count)
+    for range in sorted {
+        guard range.length > 0 else { continue }
+        if let last = merged.last, range.location <= NSMaxRange(last) {
+            let end = max(NSMaxRange(last), NSMaxRange(range))
+            merged[merged.count - 1] = NSRange(location: last.location, length: end - last.location)
+        } else {
+            merged.append(range)
+        }
+    }
+    return merged
+}
+
+fileprivate func intersectsAnySortedRange(_ sorted: [NSRange], range: NSRange) -> Bool {
+    guard !sorted.isEmpty, range.length > 0 else { return false }
+    var lo = 0
+    var hi = sorted.count
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if NSMaxRange(sorted[mid]) > range.location {
+            hi = mid
+        } else {
+            lo = mid + 1
+        }
+    }
+    return lo < sorted.count && sorted[lo].location < NSMaxRange(range)
 }
 
 // MARK: - Code-Aware Wikilink Masking
@@ -143,48 +223,93 @@ private struct ParserInput {
         let text: String
     }
 
+    private struct Entry {
+        let origEnd: Int
+        let parsedStart: Int
+        let parsedEnd: Int
+        let deltaBefore: Int
+        let deltaAfter: Int
+    }
+
     let text: String
-    private let replacements: [Replacement]
+    private let entries: [Entry]
 
     init(_ source: String, replacements: [Replacement] = []) {
-        self.replacements = replacements.sorted { $0.range.location < $1.range.location }
-        if self.replacements.isEmpty {
+        let sorted = replacements.sorted { $0.range.location < $1.range.location }
+        if sorted.isEmpty {
             self.text = source
+            self.entries = []
         } else {
-            let text = NSMutableString(string: source)
-            for edit in self.replacements.reversed() {
-                text.replaceCharacters(in: edit.range, with: edit.text)
+            var built: [Entry] = []
+            built.reserveCapacity(sorted.count)
+            var runningDelta = 0
+            for edit in sorted {
+                let textLen = edit.text.utf16.count
+                let parsedStart = edit.range.location + runningDelta
+                let parsedEnd = parsedStart + textLen
+                let deltaBefore = runningDelta
+                runningDelta += textLen - edit.range.length
+                built.append(Entry(
+                    origEnd: NSMaxRange(edit.range),
+                    parsedStart: parsedStart,
+                    parsedEnd: parsedEnd,
+                    deltaBefore: deltaBefore,
+                    deltaAfter: runningDelta
+                ))
             }
-            self.text = text as String
+            self.entries = built
+
+            let mutable = NSMutableString(string: source)
+            for edit in sorted.reversed() {
+                mutable.replaceCharacters(in: edit.range, with: edit.text)
+            }
+            self.text = mutable as String
         }
     }
 
-    var hasReplacements: Bool { !replacements.isEmpty }
+    var hasReplacements: Bool { !entries.isEmpty }
 
     func forward(_ range: NSRange) -> NSRange {
-        guard !replacements.isEmpty else { return range }
-        var delta = 0
-        for edit in replacements {
-            if NSMaxRange(edit.range) <= range.location {
-                delta += edit.text.utf16.count - edit.range.length
+        guard !entries.isEmpty else { return range }
+        // Binary search for the first entry with origEnd > range.location.
+        var lo = 0
+        var hi = entries.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if entries[mid].origEnd > range.location {
+                hi = mid
             } else {
-                break
+                lo = mid + 1
             }
         }
+        let delta = lo > 0 ? entries[lo - 1].deltaAfter : 0
         return NSRange(location: range.location + delta, length: range.length)
     }
 
     func restore(_ range: NSRange) -> NSRange? {
+        guard !entries.isEmpty else { return range }
         func offset(_ parsedOffset: Int) -> Int? {
-            var delta = 0
-            for edit in replacements {
-                let start = edit.range.location + delta
-                let end = start + edit.text.utf16.count
-                if parsedOffset <= start { return parsedOffset - delta }
-                if parsedOffset < end { return nil }
-                delta += edit.text.utf16.count - edit.range.length
+            // Binary search for the first entry where parsedOffset <= parsedStart || parsedOffset < parsedEnd.
+            // Because parsedStart <= parsedEnd <= next.parsedStart, this predicate is monotonic.
+            var lo = 0
+            var hi = entries.count
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                let entry = entries[mid]
+                if parsedOffset <= entry.parsedStart || parsedOffset < entry.parsedEnd {
+                    hi = mid
+                } else {
+                    lo = mid + 1
+                }
             }
-            return parsedOffset - delta
+            if lo == entries.count {
+                return parsedOffset - entries[entries.count - 1].deltaAfter
+            }
+            let entry = entries[lo]
+            if parsedOffset <= entry.parsedStart {
+                return parsedOffset - entry.deltaBefore
+            }
+            return nil
         }
         guard let start = offset(range.location), let end = offset(NSMaxRange(range)) else { return nil }
         return NSRange(location: start, length: end - start)
@@ -202,20 +327,14 @@ fileprivate struct PreparedMarkdown {
     fileprivate init(
         wikiInput: ParserInput,
         normalizedInput: ParserInput,
-        linksByToken: [String: MaskedWikilink],
-        reusedParse: (document: Document, mapper: UTF8ToUTF16SourceMapper)? = nil
+        linksByToken: [String: MaskedWikilink]
     ) {
         self.wikiInput = wikiInput
         self.normalizedInput = normalizedInput
         self.linksByToken = linksByToken
         self.parsedSource = normalizedInput.text
-        if let reusedParse, !wikiInput.hasReplacements, !normalizedInput.hasReplacements {
-            self.mapper = reusedParse.mapper
-            self.document = reusedParse.document
-        } else {
-            self.mapper = UTF8ToUTF16SourceMapper(source: normalizedInput.text)
-            self.document = Document(parsing: normalizedInput.text, options: [.disableSmartOpts])
-        }
+        self.mapper = UTF8ToUTF16SourceMapper(source: normalizedInput.text)
+        self.document = Document(parsing: normalizedInput.text, options: [.disableSmartOpts])
     }
 
     func originalRange(_ range: NSRange) -> NSRange? {
@@ -234,7 +353,7 @@ enum MarkdownProseParser {
         types: NSTextCheckingResult.CheckingType.link.rawValue
     )
 
-    private static let wikilinkTokenRegex = try! NSRegularExpression(
+    fileprivate static let wikilinkTokenRegex = try! NSRegularExpression(
         pattern: #"SPITIWIKILINK(\d+)END"#
     )
 
@@ -248,11 +367,11 @@ enum MarkdownProseParser {
 
         // Compute valid hashtag ranges on the whole masked source (matching WorkspaceIndex semantics),
         // then filter out any span inside code, links, or wikilinks.
-        let excludedRanges = collectExcludedHashtagRanges(in: document, mapper: mapper)
+        let excludedRanges = mergeSortedRanges(collectExcludedHashtagRanges(in: document, mapper: mapper))
         let validTagRanges: [NSRange: String] = {
             var map: [NSRange: String] = [:]
             for span in WorkspaceHashtags.spans(in: normalizedSource) {
-                if excludedRanges.contains(where: { NSIntersectionRange($0, span.range).length > 0 }) {
+                if intersectsAnySortedRange(excludedRanges, range: span.range) {
                     continue
                 }
                 map[span.range] = span.tag
@@ -650,12 +769,12 @@ enum MarkdownProseParser {
             ? wikiRegex.matches(in: source, range: sourceRange)
             : []
 
-        var cachedCodeScan: (ranges: [NSRange], document: Document, mapper: UTF8ToUTF16SourceMapper)?
+        var cachedCodeRanges: [NSRange]?
         func literalCodeRangesInSource() -> [NSRange] {
-            if let cachedCodeScan { return cachedCodeScan.ranges }
-            let scan = scanLiteralCodeRanges(in: source)
-            cachedCodeScan = scan
-            return scan.ranges
+            if let cachedCodeRanges { return cachedCodeRanges }
+            let scanned = scanLiteralCodeRanges(in: source)
+            cachedCodeRanges = scanned
+            return scanned
         }
 
         let (wikiInput, wikilinks): (ParserInput, [String: MaskedWikilink])
@@ -695,8 +814,7 @@ enum MarkdownProseParser {
         return PreparedMarkdown(
             wikiInput: wikiInput,
             normalizedInput: normalizedInput,
-            linksByToken: wikilinks,
-            reusedParse: cachedCodeScan.map { ($0.document, $0.mapper) }
+            linksByToken: wikilinks
         )
     }
 
@@ -708,13 +826,16 @@ enum MarkdownProseParser {
         codeRanges: [NSRange]
     ) -> (ParserInput, [String: MaskedWikilink]) {
         let ns = source as NSString
+        let hasCollisionRisk = source.contains("SPITIWIKILINK")
         var linksByToken: [String: MaskedWikilink] = [:]
+        linksByToken.reserveCapacity(matches.count)
         var replacements: [ParserInput.Replacement] = []
+        replacements.reserveCapacity(matches.count)
         var counter = 0
 
         for match in matches {
             if isEscaped(at: match.range.location, in: ns)
-                || codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
+                || intersectsAnySortedRange(codeRanges, range: match.range) {
                 continue
             }
             let target = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
@@ -728,7 +849,7 @@ enum MarkdownProseParser {
             repeat {
                 token = "SPITIWIKILINK\(counter)END"
                 counter += 1
-            } while source.contains(token)
+            } while hasCollisionRisk && source.contains(token)
             let entry = MaskedWikilink(
                 target: target,
                 explicitAlias: alias,
@@ -757,7 +878,7 @@ enum MarkdownProseParser {
         var replacements: [ParserInput.Replacement] = []
         for match in matches {
             if isEscaped(at: match.range.location, in: ns)
-                || codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
+                || intersectsAnySortedRange(codeRanges, range: match.range) {
                 continue
             }
             let destRange = match.range(at: 2)
@@ -781,43 +902,364 @@ enum MarkdownProseParser {
         return (location - offset).isMultiple(of: 2) == false
     }
 
-    private static func scanLiteralCodeRanges(
-        in source: String
-    ) -> (ranges: [NSRange], document: Document, mapper: UTF8ToUTF16SourceMapper) {
-        struct Walker: MarkupWalker {
-            let mapper: UTF8ToUTF16SourceMapper
-            var ranges: [NSRange] = []
+    /// Lightweight single-pass UTF-16 scanner for literal code blocks (fenced and indented),
+    /// CommonMark inline code spans (including multi-line spans within a paragraph), and HTML comments.
+    /// Returns sorted, non-overlapping UTF-16 `NSRange`s without running `cmark-gfm` a second time.
+    static func scanLiteralCodeRanges(in source: String) -> [NSRange] {
+        let units = Array(source.utf16)
+        let n = units.count
+        guard n > 0 else { return [] }
 
-            mutating func visitCodeBlock(_ code: CodeBlock) {
-                if let range = code.range { ranges.append(mapper.nsRange(for: range)) }
-            }
+        let space: UInt16 = 32      // ' '
+        let tab: UInt16 = 9         // '\t'
+        let lf: UInt16 = 10         // '\n'
+        let cr: UInt16 = 13         // '\r'
+        let gt: UInt16 = 62         // '>'
+        let backtick: UInt16 = 96   // '`'
+        let tilde: UInt16 = 126     // '~'
+        let backslash: UInt16 = 92  // '\\'
+        let lt: UInt16 = 60         // '<'
+        let bang: UInt16 = 33       // '!'
+        let dash: UInt16 = 45       // '-'
+        let star: UInt16 = 42       // '*'
+        let plus: UInt16 = 43       // '+'
+        let dot: UInt16 = 46        // '.'
+        let rparen: UInt16 = 41     // ')'
+        let zero: UInt16 = 48       // '0'
+        let nine: UInt16 = 57       // '9'
 
-            mutating func visitInlineCode(_ code: InlineCode) {
-                if let range = code.range { ranges.append(mapper.nsRange(for: range)) }
-            }
-
-            mutating func visitHTMLBlock(_ html: HTMLBlock) {
-                if let range = html.range { ranges.append(mapper.nsRange(for: range)) }
-            }
-
-            mutating func visitInlineHTML(_ html: InlineHTML) {
-                if let range = html.range { ranges.append(mapper.nsRange(for: range)) }
-            }
+        func isLineBreak(_ u: UInt16) -> Bool { u == lf || u == cr }
+        func isASCIIPunctuation(_ u: UInt16) -> Bool {
+            (u >= 33 && u <= 47) || (u >= 58 && u <= 64) || (u >= 91 && u <= 96) || (u >= 123 && u <= 126)
         }
-        let mapper = UTF8ToUTF16SourceMapper(source: source)
-        let document = Document(parsing: source, options: [.disableSmartOpts])
-        var walker = Walker(mapper: mapper)
-        walker.visit(document)
-        return (walker.ranges, document, mapper)
+
+        func isListMarker(at pos: Int, end: Int) -> Bool {
+            guard pos < end else { return false }
+            let ch = units[pos]
+            if ch == dash || ch == star || ch == plus {
+                let next = pos + 1
+                return next == end || units[next] == space || units[next] == tab
+            }
+            if ch >= zero && ch <= nine {
+                var p = pos
+                var digits = 0
+                while p < end && units[p] >= zero && units[p] <= nine && digits < 10 {
+                    p += 1
+                    digits += 1
+                }
+                if digits >= 1 && digits <= 9 && p < end && (units[p] == dot || units[p] == rparen) {
+                    let next = p + 1
+                    return next == end || units[next] == space || units[next] == tab
+                }
+            }
+            return false
+        }
+
+        /// Searches forward from `start` for a matching run of exactly `tickCount` backticks
+        /// within the current paragraph (stopping at a blank line or EOF).
+        func findClosingBackticks(from start: Int, tickCount: Int) -> Int? {
+            var p = start
+            while p < n {
+                let u = units[p]
+                if u == backtick {
+                    var runEnd = p + 1
+                    while runEnd < n && units[runEnd] == backtick {
+                        runEnd += 1
+                    }
+                    if runEnd - p == tickCount {
+                        return runEnd
+                    }
+                    p = runEnd
+                } else if isLineBreak(u) {
+                    // Advance past this line break and check if the next line is blank.
+                    if u == cr && p + 1 < n && units[p + 1] == lf {
+                        p += 2
+                    } else {
+                        p += 1
+                    }
+                    var lineCheck = p
+                    while lineCheck < n && (units[lineCheck] == space || units[lineCheck] == tab || units[lineCheck] == gt) {
+                        lineCheck += 1
+                    }
+                    if lineCheck == n || isLineBreak(units[lineCheck]) {
+                        return nil
+                    }
+                } else {
+                    p += 1
+                }
+            }
+            return nil
+        }
+
+        func findClosingHTMLComment(from start: Int) -> Int? {
+            var p = start
+            while p + 2 < n {
+                if units[p] == dash && units[p + 1] == dash && units[p + 2] == gt {
+                    return p + 3
+                }
+                p += 1
+            }
+            return nil
+        }
+
+        var ranges: [NSRange] = []
+        var activeFence: (char: UInt16, count: Int, start: Int, bqDepth: Int)?
+        var inIndentedCode = false
+        var prevLineWasBlank = true
+        var inListContext = false
+        var prevLineContentEnd = 0
+        var inlineCursor = 0
+        var lineStart = 0
+
+        while lineStart < n {
+            var lineContentEnd = lineStart
+            while lineContentEnd < n && !isLineBreak(units[lineContentEnd]) {
+                lineContentEnd += 1
+            }
+            let nextLineStart: Int
+            if lineContentEnd < n {
+                if units[lineContentEnd] == cr && lineContentEnd + 1 < n && units[lineContentEnd + 1] == lf {
+                    nextLineStart = lineContentEnd + 2
+                } else {
+                    nextLineStart = lineContentEnd + 1
+                }
+            } else {
+                nextLineStart = n
+            }
+
+            if inlineCursor > lineStart {
+                // Previous multi-line inline code span or HTML comment extended into/past this line.
+                if inlineCursor < lineContentEnd {
+                    var i = inlineCursor
+                    while i < lineContentEnd {
+                        let u = units[i]
+                        if u == backslash && i + 1 < lineContentEnd && isASCIIPunctuation(units[i + 1]) {
+                            i += 2
+                            continue
+                        }
+                        if u == backtick {
+                            var runEnd = i + 1
+                            while runEnd < lineContentEnd && units[runEnd] == backtick {
+                                runEnd += 1
+                            }
+                            let runLen = runEnd - i
+                            if let closeEnd = findClosingBackticks(from: runEnd, tickCount: runLen) {
+                                ranges.append(NSRange(location: i, length: closeEnd - i))
+                                inlineCursor = closeEnd
+                                i = closeEnd
+                            } else {
+                                i = runEnd
+                            }
+                        } else if u == lt && i + 3 < n && units[i + 1] == bang && units[i + 2] == dash && units[i + 3] == dash {
+                            if let closeEnd = findClosingHTMLComment(from: i + 4) {
+                                ranges.append(NSRange(location: i, length: closeEnd - i))
+                                inlineCursor = closeEnd
+                                i = closeEnd
+                            } else {
+                                i += 4
+                            }
+                        } else {
+                            i += 1
+                        }
+                    }
+                }
+                prevLineContentEnd = lineContentEnd
+                lineStart = nextLineStart
+                continue
+            }
+
+            // Parse optional blockquote prefixes (`>` with up to 3 leading spaces).
+            var pos = lineStart
+            var bqDepth = 0
+            while true {
+                var probe = pos
+                var sp = 0
+                while probe < lineContentEnd && units[probe] == space && sp < 3 {
+                    probe += 1
+                    sp += 1
+                }
+                if probe < lineContentEnd && units[probe] == gt {
+                    bqDepth += 1
+                    pos = probe + 1
+                    if pos < lineContentEnd && (units[pos] == space || units[pos] == tab) {
+                        pos += 1
+                    }
+                } else {
+                    break
+                }
+            }
+
+            // Count leading indentation columns after blockquote prefix.
+            var indentCols = 0
+            var contentPos = pos
+            while contentPos < lineContentEnd {
+                let u = units[contentPos]
+                if u == space {
+                    indentCols += 1
+                    contentPos += 1
+                } else if u == tab {
+                    indentCols += 4 - (indentCols % 4)
+                    contentPos += 1
+                } else {
+                    break
+                }
+            }
+            let isBlank = contentPos == lineContentEnd
+
+            // Handle active fenced code block.
+            if let fence = activeFence {
+                if bqDepth < fence.bqDepth {
+                    // Blockquote ended before this line; close fence at previous line end.
+                    if prevLineContentEnd > fence.start {
+                        ranges.append(NSRange(location: fence.start, length: prevLineContentEnd - fence.start))
+                    }
+                    activeFence = nil
+                    // Fall through to process current line normally.
+                } else {
+                    if indentCols <= 3 && contentPos < lineContentEnd && units[contentPos] == fence.char {
+                        var runEnd = contentPos + 1
+                        while runEnd < lineContentEnd && units[runEnd] == fence.char {
+                            runEnd += 1
+                        }
+                        if runEnd - contentPos >= fence.count {
+                            var trail = runEnd
+                            while trail < lineContentEnd && (units[trail] == space || units[trail] == tab) {
+                                trail += 1
+                            }
+                            if trail == lineContentEnd {
+                                ranges.append(NSRange(location: fence.start, length: lineContentEnd - fence.start))
+                                activeFence = nil
+                                prevLineWasBlank = false
+                                prevLineContentEnd = lineContentEnd
+                                lineStart = nextLineStart
+                                continue
+                            }
+                        }
+                    }
+                    prevLineContentEnd = lineContentEnd
+                    lineStart = nextLineStart
+                    continue
+                }
+            }
+
+            if isBlank {
+                prevLineWasBlank = true
+                prevLineContentEnd = lineContentEnd
+                lineStart = nextLineStart
+                continue
+            }
+
+            // Check for opening code fence (3+ backticks or tildes with <= 3 leading spaces).
+            if indentCols <= 3 && contentPos < lineContentEnd {
+                let ch = units[contentPos]
+                if ch == backtick || ch == tilde {
+                    var runEnd = contentPos + 1
+                    while runEnd < lineContentEnd && units[runEnd] == ch {
+                        runEnd += 1
+                    }
+                    let runLen = runEnd - contentPos
+                    if runLen >= 3 {
+                        var validInfo = true
+                        if ch == backtick {
+                            var info = runEnd
+                            while info < lineContentEnd {
+                                if units[info] == backtick {
+                                    validInfo = false
+                                    break
+                                }
+                                info += 1
+                            }
+                        }
+                        if validInfo {
+                            activeFence = (ch, runLen, lineStart, bqDepth)
+                            inIndentedCode = false
+                            prevLineWasBlank = false
+                            prevLineContentEnd = lineContentEnd
+                            lineStart = nextLineStart
+                            continue
+                        }
+                    }
+                }
+            }
+
+            // Check for 4-space indented code block (outside list continuations).
+            if indentCols >= 4 && (inIndentedCode || (prevLineWasBlank && !inListContext)) {
+                inIndentedCode = true
+                prevLineWasBlank = false
+                ranges.append(NSRange(location: lineStart, length: lineContentEnd - lineStart))
+                prevLineContentEnd = lineContentEnd
+                lineStart = nextLineStart
+                continue
+            }
+
+            inIndentedCode = false
+            if indentCols <= 3 {
+                if isListMarker(at: contentPos, end: lineContentEnd) {
+                    inListContext = true
+                } else if bqDepth == 0 && indentCols == 0 {
+                    inListContext = false
+                }
+            }
+            prevLineWasBlank = false
+
+            // Scan inline code spans and HTML comments on this line.
+            var i = contentPos
+            while i < lineContentEnd {
+                let u = units[i]
+                if u == backslash && i + 1 < lineContentEnd && isASCIIPunctuation(units[i + 1]) {
+                    i += 2
+                    continue
+                }
+                if u == backtick {
+                    var runEnd = i + 1
+                    while runEnd < lineContentEnd && units[runEnd] == backtick {
+                        runEnd += 1
+                    }
+                    let runLen = runEnd - i
+                    if let closeEnd = findClosingBackticks(from: runEnd, tickCount: runLen) {
+                        ranges.append(NSRange(location: i, length: closeEnd - i))
+                        inlineCursor = closeEnd
+                        i = closeEnd
+                    } else {
+                        i = runEnd
+                    }
+                } else if u == lt && i + 3 < n && units[i + 1] == bang && units[i + 2] == dash && units[i + 3] == dash {
+                    if let closeEnd = findClosingHTMLComment(from: i + 4) {
+                        ranges.append(NSRange(location: i, length: closeEnd - i))
+                        inlineCursor = closeEnd
+                        i = closeEnd
+                    } else {
+                        i += 4
+                    }
+                } else {
+                    i += 1
+                }
+            }
+
+            prevLineContentEnd = lineContentEnd
+            lineStart = nextLineStart
+        }
+
+        if let fence = activeFence, n > fence.start {
+            ranges.append(NSRange(location: fence.start, length: n - fence.start))
+        }
+
+        return ranges
     }
 
     fileprivate static func restoreWikilinksPlain(in text: String, linksByToken: [String: MaskedWikilink]) -> String {
         guard !linksByToken.isEmpty, text.contains("SPITIWIKILINK") else { return text }
-        var result = text
-        for (token, wiki) in linksByToken {
-            result = result.replacingOccurrences(of: token, with: wiki.fallbackLabel)
+        let ns = text as NSString
+        let matches = wikilinkTokenRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return text }
+        let mutable = NSMutableString(string: text)
+        for match in matches.reversed() {
+            let token = ns.substring(with: match.range)
+            if let wiki = linksByToken[token] {
+                mutable.replaceCharacters(in: match.range, with: wiki.fallbackLabel)
+            }
         }
-        return result
+        return mutable as String
     }
 
     static func collectExcludedHashtagRanges(
@@ -861,6 +1303,159 @@ enum MarkdownProseParser {
 // MARK: - Editable Prose Projection
 
 enum MarkdownProseStyler {
+    private struct FontPaletteKey: Hashable {
+        let appearance: AppearanceSettings
+        let preferredBodyPointSize: CGFloat
+    }
+
+    private final class FontPalette {
+        let body: UIFont
+        let bold: UIFont
+        let italic: UIFont
+        let boldItalic: UIFont
+        let mono: UIFont
+        let headings: [UIFont]
+        let headingBold: [UIFont]
+        let headingItalic: [UIFont]
+        let headingBoldItalic: [UIFont]
+
+        init(appearance: AppearanceSettings) {
+            func adding(_ trait: UIFontDescriptor.SymbolicTraits, to base: UIFont) -> UIFont {
+                let combined = base.fontDescriptor.symbolicTraits.union(trait)
+                guard let desc = base.fontDescriptor.withSymbolicTraits(combined) else { return base }
+                return UIFont(descriptor: desc, size: base.pointSize)
+            }
+
+            let body = AppearanceTypography.uiFont(
+                for: appearance.bodyFont,
+                textStyle: .body,
+                fontSize: appearance.fontSize
+            )
+            self.body = body
+            self.bold = adding(.traitBold, to: body)
+            self.italic = adding(.traitItalic, to: body)
+            self.boldItalic = adding(.traitItalic, to: self.bold)
+            self.mono = UIFont.monospacedSystemFont(ofSize: max(11, body.pointSize - 1.5), weight: .regular)
+
+            var headings: [UIFont] = []
+            var headingBold: [UIFont] = []
+            var headingItalic: [UIFont] = []
+            var headingBoldItalic: [UIFont] = []
+            headings.reserveCapacity(5)
+            headingBold.reserveCapacity(5)
+            headingItalic.reserveCapacity(5)
+            headingBoldItalic.reserveCapacity(5)
+            for level in 1...5 {
+                let h = AppearanceTypography.headingUIFont(for: appearance, level: level)
+                let hb = adding(.traitBold, to: h)
+                let hi = adding(.traitItalic, to: h)
+                let hbi = adding(.traitItalic, to: hb)
+                headings.append(h)
+                headingBold.append(hb)
+                headingItalic.append(hi)
+                headingBoldItalic.append(hbi)
+            }
+            self.headings = headings
+            self.headingBold = headingBold
+            self.headingItalic = headingItalic
+            self.headingBoldItalic = headingBoldItalic
+        }
+
+        func headingFont(level: Int) -> UIFont {
+            headings[min(max(level, 1), 5) - 1]
+        }
+
+        func font(adding trait: UIFontDescriptor.SymbolicTraits, to current: UIFont) -> UIFont? {
+            if trait == .traitBold {
+                if current === body { return bold }
+                if current === bold || current === boldItalic { return current }
+                if current === italic { return boldItalic }
+                for i in 0..<headings.count {
+                    if current === headings[i] { return headingBold[i] }
+                    if current === headingBold[i] || current === headingBoldItalic[i] { return current }
+                    if current === headingItalic[i] { return headingBoldItalic[i] }
+                }
+            } else if trait == .traitItalic {
+                if current === body { return italic }
+                if current === italic || current === boldItalic { return current }
+                if current === bold { return boldItalic }
+                for i in 0..<headings.count {
+                    if current === headings[i] { return headingItalic[i] }
+                    if current === headingItalic[i] || current === headingBoldItalic[i] { return current }
+                    if current === headingBold[i] { return headingBoldItalic[i] }
+                }
+            }
+            let combined = current.fontDescriptor.symbolicTraits.union(trait)
+            guard let desc = current.fontDescriptor.withSymbolicTraits(combined) else { return nil }
+            return UIFont(descriptor: desc, size: current.pointSize)
+        }
+    }
+
+    private static let paletteLock = NSLock()
+    private static var paletteCache: [FontPaletteKey: FontPalette] = [:]
+
+    private static func fontPalette(for appearance: AppearanceSettings) -> FontPalette {
+        let key = FontPaletteKey(
+            appearance: appearance,
+            preferredBodyPointSize: UIFont.preferredFont(forTextStyle: .body).pointSize
+        )
+        paletteLock.lock()
+        if let cached = paletteCache[key] {
+            paletteLock.unlock()
+            return cached
+        }
+        paletteLock.unlock()
+
+        let created = FontPalette(appearance: appearance)
+        paletteLock.lock()
+        if paletteCache.count >= 16 {
+            paletteCache.removeAll(keepingCapacity: true)
+        }
+        paletteCache[key] = created
+        paletteLock.unlock()
+        return created
+    }
+
+    private static let baseParagraphStyle: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = 4
+        p.paragraphSpacing = 4
+        return p.copy() as! NSParagraphStyle
+    }()
+
+    private static let blockQuoteParagraphStyle: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = 4
+        p.paragraphSpacing = 5
+        p.firstLineHeadIndent = 12
+        p.headIndent = 12
+        return p.copy() as! NSParagraphStyle
+    }()
+
+    private static let headingStartParagraphStyle: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = 4
+        p.paragraphSpacingBefore = 0
+        p.paragraphSpacing = 4
+        return p.copy() as! NSParagraphStyle
+    }()
+
+    private static let headingMajorParagraphStyle: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = 4
+        p.paragraphSpacingBefore = 12
+        p.paragraphSpacing = 4
+        return p.copy() as! NSParagraphStyle
+    }()
+
+    private static let headingMinorParagraphStyle: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = 4
+        p.paragraphSpacingBefore = 8
+        p.paragraphSpacing = 4
+        return p.copy() as! NSParagraphStyle
+    }()
+
     struct StyledLinkRange {
         let range: NSRange
         let sourceRange: NSRange
@@ -883,19 +1478,13 @@ enum MarkdownProseStyler {
         accentColor: UIColor,
         appearance: AppearanceSettings = .default
     ) -> StyledResult {
-        let bodyFont = AppearanceTypography.uiFont(
-            for: appearance.bodyFont,
-            textStyle: .body,
-            fontSize: appearance.fontSize
-        )
-        let monoFont = UIFont.monospacedSystemFont(ofSize: max(11, bodyFont.pointSize - 1.5), weight: .regular)
-        let baseParagraph = NSMutableParagraphStyle()
-        baseParagraph.lineSpacing = 4
-        baseParagraph.paragraphSpacing = 4
+        let palette = fontPalette(for: appearance)
+        let bodyFont = palette.body
+        let monoFont = palette.mono
         let output = NSMutableAttributedString(string: markdown, attributes: [
             .font: bodyFont,
             .foregroundColor: UIColor.label,
-            .paragraphStyle: baseParagraph
+            .paragraphStyle: baseParagraphStyle
         ])
 
         let source = markdown as NSString
@@ -905,10 +1494,7 @@ enum MarkdownProseStyler {
         var strongDelimiters: [MarkdownEditingProjection.Delimiters] = []
         var headings: [(range: NSRange, level: Int, delimiters: [NSRange])] = []
         var links: [(range: NSRange, label: String, target: String, usesWikilink: Bool)] = []
-        var excludedForHashtags = MarkdownProseParser.collectExcludedHashtagRanges(
-            in: prepared.document,
-            mapper: prepared.mapper
-        ).compactMap { prepared.originalRange($0) }
+        var excludedForHashtags: [NSRange] = []
 
         func sourceRange(_ node: Markup) -> NSRange? {
             guard let range = prepared.originalRange(node.range),
@@ -919,9 +1505,8 @@ enum MarkdownProseStyler {
         func applySymbolicTrait(_ trait: UIFontDescriptor.SymbolicTraits, to range: NSRange) {
             output.enumerateAttribute(.font, in: range, options: []) { value, subRange, _ in
                 let current = (value as? UIFont) ?? bodyFont
-                let combined = current.fontDescriptor.symbolicTraits.union(trait)
-                if let desc = current.fontDescriptor.withSymbolicTraits(combined) {
-                    output.addAttribute(.font, value: UIFont(descriptor: desc, size: current.pointSize), range: subRange)
+                if let resolved = palette.font(adding: trait, to: current), resolved !== current {
+                    output.addAttribute(.font, value: resolved, range: subRange)
                 }
             }
         }
@@ -1053,11 +1638,15 @@ enum MarkdownProseStyler {
             case let heading as Heading:
                 if let range {
                     let details = headingDetails(heading, range: range)
-                    let font = AppearanceTypography.headingUIFont(for: appearance, level: heading.level)
-                    let para = NSMutableParagraphStyle()
-                    para.lineSpacing = 4
-                    para.paragraphSpacingBefore = range.location == 0 ? 0 : (heading.level <= 2 ? 12 : 8)
-                    para.paragraphSpacing = 4
+                    let font = palette.headingFont(level: heading.level)
+                    let para: NSParagraphStyle
+                    if range.location == 0 {
+                        para = headingStartParagraphStyle
+                    } else if heading.level <= 2 {
+                        para = headingMajorParagraphStyle
+                    } else {
+                        para = headingMinorParagraphStyle
+                    }
                     output.addAttributes([.font: font, .paragraphStyle: para], range: details?.range ?? range)
                     if let details {
                         headings.append((details.range, heading.level, details.delimiters))
@@ -1078,12 +1667,7 @@ enum MarkdownProseStyler {
                 }
             case is BlockQuote:
                 if let range, range.length > 0 {
-                    let para = NSMutableParagraphStyle()
-                    para.lineSpacing = 4
-                    para.paragraphSpacing = 5
-                    para.firstLineHeadIndent = 12
-                    para.headIndent = 12
-                    output.addAttributes([.paragraphStyle: para, .foregroundColor: UIColor.secondaryLabel], range: range)
+                    output.addAttributes([.paragraphStyle: blockQuoteParagraphStyle, .foregroundColor: UIColor.secondaryLabel], range: range)
                     applySymbolicTrait(.traitItalic, to: range)
                 }
             case is ListItem:
@@ -1135,6 +1719,7 @@ enum MarkdownProseStyler {
                 }
             case let code as InlineCode:
                 if let range, range.length > 0 {
+                    excludedForHashtags.append(range)
                     output.addAttributes([.font: monoFont, .backgroundColor: UIColor.secondarySystemFill], range: range)
                     let literal = source.substring(with: range)
                     let width = literal.prefix(while: { $0 == "`" }).count
@@ -1145,22 +1730,35 @@ enum MarkdownProseStyler {
                 }
                 return
             case let link as Markdown.Link:
-                if let range, range.length > 0, let target = link.destination {
-                    let label = MarkdownProseParser.restoreWikilinksPlain(in: link.plainText, linksByToken: prepared.linksByToken)
-                    registerLink(range, label: label.isEmpty ? target : label, target: target)
+                if let range, range.length > 0 {
+                    excludedForHashtags.append(range)
+                    if let target = link.destination {
+                        let label = MarkdownProseParser.restoreWikilinksPlain(in: link.plainText, linksByToken: prepared.linksByToken)
+                        registerLink(range, label: label.isEmpty ? target : label, target: target)
+                    }
                 }
                 return
             case let text as Markdown.Text:
                 projectEscapes(in: text)
-                if let range, text.string.contains("SPITIWIKILINK") {
-                    for (token, wiki) in prepared.linksByToken where text.string.contains(token) {
-                        if NSIntersectionRange(range, wiki.originalRange) == wiki.originalRange {
+                if let range, !prepared.linksByToken.isEmpty, text.string.contains("SPITIWIKILINK") {
+                    let textNS = text.string as NSString
+                    let matches = MarkdownProseParser.wikilinkTokenRegex.matches(
+                        in: text.string,
+                        range: NSRange(location: 0, length: textNS.length)
+                    )
+                    for match in matches {
+                        let token = textNS.substring(with: match.range)
+                        if let wiki = prepared.linksByToken[token],
+                           NSIntersectionRange(range, wiki.originalRange) == wiki.originalRange {
                             registerLink(wiki.originalRange, label: wiki.fallbackLabel, target: wiki.target, usesWikilink: true)
                         }
                     }
                 }
                 return
             case is Markdown.Image, is InlineHTML, is HTMLBlock:
+                if let range, range.length > 0 {
+                    excludedForHashtags.append(range)
+                }
                 return
             default:
                 break
@@ -1169,9 +1767,10 @@ enum MarkdownProseStyler {
         }
 
         walk(prepared.document)
+        let mergedExcludedForHashtags = mergeSortedRanges(excludedForHashtags)
         var hashtags: [(range: NSRange, tag: String)] = []
         for span in WorkspaceHashtags.spans(in: markdown) {
-            if excludedForHashtags.contains(where: { NSIntersectionRange($0, span.range).length > 0 }) {
+            if intersectsAnySortedRange(mergedExcludedForHashtags, range: span.range) {
                 continue
             }
             let color = HashtagColor.foreground(for: span.tag)

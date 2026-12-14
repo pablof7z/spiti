@@ -16,6 +16,7 @@ struct MarkdownEditingProjection {
         let source: NSRange
         let display: NSRange
         let startsHeading: Bool
+        let isHeadingSuffix: Bool
     }
 
     private enum Boundary {
@@ -42,6 +43,15 @@ struct MarkdownEditingProjection {
         var spans: [Span] = []
         var acceptedReplacements: [Replacement] = []
 
+        let validDelimiters = delimiters.filter { pair in
+            pair.opening.location >= 0 && pair.opening.length >= 0 &&
+                pair.opening.location <= pair.closing.location &&
+                pair.opening.length <= pair.closing.location - pair.opening.location &&
+                pair.closing.location <= original.length && pair.closing.length > 0 &&
+                pair.closing.length <= original.length - pair.closing.location
+        }
+        let headingSuffixClosings = Set(validDelimiters.lazy.filter { $0.opening.length == 0 }.map(\.closing))
+
         let ordered = replacements.sorted {
             if $0.range.location == $1.range.location { return $0.range.length > $1.range.length }
             return $0.range.location < $1.range.location
@@ -54,7 +64,12 @@ struct MarkdownEditingProjection {
             let display = NSRange(location: displayOffset + gap, length: replacement.text.utf16.count)
             text += original.substring(with: NSRange(location: sourceOffset, length: gap))
             text += replacement.text
-            spans.append(Span(source: range, display: display, startsHeading: replacement.startsHeading))
+            spans.append(Span(
+                source: range,
+                display: display,
+                startsHeading: replacement.startsHeading,
+                isHeadingSuffix: headingSuffixClosings.contains(range)
+            ))
             acceptedReplacements.append(replacement)
             sourceOffset = NSMaxRange(range)
             displayOffset = NSMaxRange(display)
@@ -67,13 +82,6 @@ struct MarkdownEditingProjection {
         self.displayLength = displayOffset + original.length - sourceOffset
         self.spans = spans
         self.replacements = acceptedReplacements
-        let validDelimiters = delimiters.filter { pair in
-            pair.opening.location >= 0 && pair.opening.length >= 0 &&
-                pair.opening.location <= pair.closing.location &&
-                pair.opening.length <= pair.closing.location - pair.opening.location &&
-                pair.closing.location <= original.length && pair.closing.length > 0 &&
-                pair.closing.length <= original.length - pair.closing.location
-        }
         self.delimiters = validDelimiters
         self.inlineDelimiters = validDelimiters.filter { pair in
             let marker = original.substring(with: pair.opening)
@@ -248,34 +256,67 @@ struct MarkdownEditingProjection {
     }
 
     private func sourceOffset(at offset: Int, boundary: Boundary) -> Int {
-        var difference = 0
-        for span in spans {
+        guard !spans.isEmpty else { return offset }
+        // Binary search for the first span where offset <= display.location || offset < NSMaxRange(display).
+        // Because display ranges are sorted and non-overlapping, this predicate is monotonic.
+        var lo = 0
+        var hi = spans.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let visible = spans[mid].display
+            if offset <= visible.location || offset < NSMaxRange(visible) {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
+        }
+        var idx = lo
+        while idx < spans.count {
+            let span = spans[idx]
             let visible = span.display
-            if offset < visible.location { break }
+            if offset < visible.location {
+                return offset + (span.source.location - visible.location)
+            }
             if offset == visible.location {
-                let headingSuffix = boundary == .caret && delimiters.contains {
-                    $0.opening.length == 0 && $0.closing == span.source
+                let headingSuffix = boundary == .caret && span.isHeadingSuffix
+                if visible.length > 0 || boundary == .end || headingSuffix {
+                    return offset + (span.source.location - visible.location)
                 }
-                if visible.length > 0 || boundary == .end || headingSuffix { break }
+                idx += 1
+                continue
             }
             if offset < NSMaxRange(visible) {
                 return boundaryIn(span.source, at: offset, within: visible, boundary: boundary)
             }
-            difference += span.source.length - visible.length
+            idx += 1
         }
-        return offset + difference
+        let last = spans[spans.count - 1]
+        return offset + (NSMaxRange(last.source) - NSMaxRange(last.display))
     }
 
     private func displayOffset(at offset: Int, boundary: Boundary) -> Int {
-        var difference = 0
-        for span in spans {
-            if offset <= span.source.location { break }
-            if offset < NSMaxRange(span.source) {
-                return boundaryIn(span.display, at: offset, within: span.source, boundary: boundary)
+        guard !spans.isEmpty else { return offset }
+        // Binary search for the first span where offset < NSMaxRange(source).
+        // Because source ranges are sorted, non-empty, and non-overlapping, NSMaxRange(source) is strictly increasing.
+        var lo = 0
+        var hi = spans.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if offset < NSMaxRange(spans[mid].source) {
+                hi = mid
+            } else {
+                lo = mid + 1
             }
-            difference += span.display.length - span.source.length
         }
-        return offset + difference
+        if lo == spans.count {
+            let last = spans[spans.count - 1]
+            return offset + (NSMaxRange(last.display) - NSMaxRange(last.source))
+        }
+        let span = spans[lo]
+        if offset <= span.source.location {
+            return offset + (span.display.location - span.source.location)
+        }
+        return boundaryIn(span.display, at: offset, within: span.source, boundary: boundary)
     }
 
     private func boundaryIn(_ destination: NSRange, at offset: Int, within origin: NSRange, boundary: Boundary) -> Int {
