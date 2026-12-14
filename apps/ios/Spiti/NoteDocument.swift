@@ -415,6 +415,16 @@ struct NoteDocument {
         }
     }
 
+    var builtInSummaryPropertyKeys: [String] {
+        [
+            personRow(.createdBy)?.key,
+            personRow(.assignedTo)?.key,
+            dateRow?.key,
+            dueRow?.key,
+            dateRangeRow?.key,
+        ].compactMap { $0 }
+    }
+
     var hasUnsupportedProperties: Bool {
         rows.contains { row in
             guard row.key != nil && row.value == nil else { return false }
@@ -1123,7 +1133,7 @@ struct NoteDocument {
         options: .caseInsensitive
     )
 
-    private static func normalizedKey(_ key: String) -> String {
+    static func normalizedKey(_ key: String) -> String {
         key.precomposedStringWithCanonicalMapping.trimmingCharacters(in: keyWhitespace).lowercased()
     }
 

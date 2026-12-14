@@ -114,6 +114,7 @@ struct WorkspaceIndex {
     let todos: WorkspaceTodoSnapshot
     let calendar: WorkspaceCalendarSnapshot
     let allPropertyKeys: [String]
+    let summaryPropertyKeys: [String]
     let iconsByPath: [String: String]
     private let entriesByLowerPath: [String: WorkspaceEntrySummary]
 
@@ -123,7 +124,8 @@ struct WorkspaceIndex {
         contactTags: [WorkspaceTagSummary],
         todos: WorkspaceTodoSnapshot = .empty,
         calendar: WorkspaceCalendarSnapshot = .empty,
-        allPropertyKeys: [String] = []
+        allPropertyKeys: [String] = [],
+        summaryPropertyKeys: [String] = []
     ) {
         self.entries = entries
         self.allTags = allTags
@@ -131,6 +133,7 @@ struct WorkspaceIndex {
         self.todos = todos
         self.calendar = calendar
         self.allPropertyKeys = allPropertyKeys
+        self.summaryPropertyKeys = summaryPropertyKeys
         self.iconsByPath = Dictionary(entries.compactMap { entry in
             entry.icon.map { (entry.path.lowercased(), $0) }
         }, uniquingKeysWith: { first, _ in first })
@@ -194,6 +197,7 @@ struct WorkspaceIndex {
         let source: String
         let summary: WorkspaceEntrySummary
         let customPropertyKeys: [(id: String, key: String)]
+        let builtInSummaryPropertyKeys: [String]
         let todo: (group: WorkspaceTodoPageGroup, fallbackNames: [UUID: String])?
         let calendar: (items: [WorkspaceCalendarItem], fallbackNames: [UUID: String])
 
@@ -201,6 +205,7 @@ struct WorkspaceIndex {
             self.source = source
             let document = NoteDocument(source)
             self.customPropertyKeys = document.customProperties.map { (id: $0.id, key: $0.key) }
+            self.builtInSummaryPropertyKeys = document.builtInSummaryPropertyKeys
             let body = document.body
             let noteSummary = NoteSummary(text: body, pending: false, blocked: false, showsApproval: false)
             let fallbackTitle = WorkspacePath.displayName(for: path)
@@ -262,10 +267,15 @@ struct WorkspaceIndex {
         var calendarItems: [WorkspaceCalendarItem] = []
         var calendarFallbackNames: [UUID: String] = [:]
         var propertyKeysByID: [String: String] = [:]
+        var builtInKeysByID: [String: String] = [:]
 
         for page in pages {
             for prop in page.customPropertyKeys where propertyKeysByID[prop.id] == nil {
                 propertyKeysByID[prop.id] = prop.key
+            }
+            for key in page.builtInSummaryPropertyKeys {
+                let id = NoteDocument.normalizedKey(key)
+                if builtInKeysByID[id] == nil { builtInKeysByID[id] = key }
             }
             for tag in page.summary.tags {
                 globalTagCounts[tag, default: 0] += 1
@@ -295,6 +305,9 @@ struct WorkspaceIndex {
         let allPropertyKeys = propertyKeysByID.values.sorted {
             $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
         }
+        let summaryPropertyKeys = (allPropertyKeys + builtInKeysByID.values).sorted {
+            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+        }
 
         return WorkspaceIndex(
             entries: pages.map(\.summary),
@@ -302,7 +315,8 @@ struct WorkspaceIndex {
             contactTags: contactTags,
             todos: todos,
             calendar: calendar,
-            allPropertyKeys: allPropertyKeys
+            allPropertyKeys: allPropertyKeys,
+            summaryPropertyKeys: summaryPropertyKeys
         )
     }
 
