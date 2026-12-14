@@ -131,12 +131,13 @@ enum SavedViewEvaluator {
         var matchingPaths = Set<String>()
         var totalMatchingItems = 0
 
+        let needsPageText = containsTextRule(group)
         for pageGroup in context.index.todos.sourceGroups {
             let entry = context.index.entry(forPath: pageGroup.pagePath)
             let createdAt = entry?.createdAt
             let calendarDate = entry?.calendarDate
             let dateRange = entry?.dateRange
-            let pageText = context.textForPath(pageGroup.pagePath)
+            let pageText = needsPageText ? context.textForPath(pageGroup.pagePath) : nil
 
             var matchedOpen: [WorkspaceTodoItem] = []
             var matchedCompleted: [WorkspaceTodoItem] = []
@@ -292,9 +293,10 @@ enum SavedViewEvaluator {
             todoGroupsByPath[pageGroup.pagePath.lowercased()] = pageGroup
         }
         let calendarPathsLower = Set(context.index.calendar.items.map { $0.pagePath.lowercased() })
-        let todoMatchedPaths: Set<String> = contactsOnlyDefault
-            ? []
-            : evaluateTodos(group: group, sort: sort, context: context).matchingNotePaths
+        let shouldUnionTodos = !contactsOnlyDefault && !group.isEmpty && !containsNegatedRule(group)
+        let todoMatchedPaths: Set<String> = shouldUnionTodos
+            ? evaluateTodos(group: group, sort: sort, context: context).matchingNotePaths
+            : []
 
         var matched: [WorkspaceEntrySummary] = []
         var matchingPaths = Set<String>()
@@ -349,6 +351,29 @@ enum SavedViewEvaluator {
             matchingCount: sorted.count,
             hasUnread: hasUnread
         )
+    }
+
+    private static func containsTextRule(_ group: FilterGroup) -> Bool {
+        group.children.contains { node in
+            switch node {
+            case .rule(let rule): return rule.field == .text
+            case .group(let sub): return containsTextRule(sub)
+            }
+        }
+    }
+
+    private static func containsNegatedRule(_ group: FilterGroup) -> Bool {
+        group.children.contains { node in
+            switch node {
+            case .rule(let rule):
+                switch rule.op {
+                case .notEquals, .notInList, .isEmpty: return true
+                default: return false
+                }
+            case .group(let sub):
+                return containsNegatedRule(sub)
+            }
+        }
     }
 
     // MARK: - Recursive Group & Rule Evaluation

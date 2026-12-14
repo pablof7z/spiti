@@ -24,6 +24,8 @@ struct SavedViewDetailView: View {
     @State private var draftShowCount = true
     @State private var draftShowUnread = false
     @State private var loadedViewID: String?
+    @State private var lastSyncedView: SavedView?
+    @State private var saveErrorMessage: String?
     @State private var inlineSearchQuery = ""
     @State private var isShowingFilterPills = false
     @State private var showingFilterPopover = false
@@ -168,18 +170,19 @@ struct SavedViewDetailView: View {
                         let isMirrored = store.appleCalendarMirror.isEnabled(for: activeView.id)
                         let mirrorStatus = store.appleCalendarMirror.statusSubtitle(for: activeView.id)
                         let exportItem: ICalendarExportItem? = {
-                            guard activeView.viewAs == .calendar,
-                                  let icsData = ICalendarExporter.export(
-                                      items: evaluation.calendarItems,
-                                      viewTitle: activeView.title,
-                                      groupID: store.groupID
-                                  )
-                            else {
-                                return nil
-                            }
+                            guard activeView.viewAs == .calendar else { return nil }
+                            let items = evaluation.calendarItems
+                            let title = activeView.title
+                            let gid = store.groupID
                             return ICalendarExportItem(
-                                filename: ICalendarExporter.suggestedFilename(for: activeView.title),
-                                data: icsData
+                                filename: ICalendarExporter.suggestedFilename(for: title),
+                                makeData: {
+                                    ICalendarExporter.export(
+                                        items: items,
+                                        viewTitle: title,
+                                        groupID: gid
+                                    ) ?? Data()
+                                }
                             )
                         }()
                         ViewDisplayToolbarControls(
@@ -204,7 +207,8 @@ struct SavedViewDetailView: View {
                                 if isMirrored {
                                     showingDisableAppleCalendarDialog = true
                                 } else {
-                                    enableAppleCalendarMirror(view: activeView, items: evaluation.calendarItems)
+                                    let savedItems = store.evaluateSavedView(original).calendarItems
+                                    enableAppleCalendarMirror(view: original, items: savedItems)
                                 }
                             } : nil,
                             icsExportItem: exportItem
@@ -214,7 +218,12 @@ struct SavedViewDetailView: View {
                         ToolbarItem(placement: .confirmationAction) {
                             Button {
                                 guard let updated = liveDraftView else { return }
-                                try? save(updated)
+                                do {
+                                    try save(updated)
+                                    lastSyncedView = updated
+                                } catch {
+                                    saveErrorMessage = error.localizedDescription
+                                }
                             } label: {
                                 if activeView.viewAs == .calendar && horizontalSizeClass == .compact {
                                     Image(systemName: "checkmark")
@@ -269,6 +278,11 @@ struct SavedViewDetailView: View {
                         stickyRetention.sync(with: nextEval, key: nextKey, index: store.index)
                     }
                 }
+                .onChange(of: original) { _, updated in
+                    if let baseline = lastSyncedView, !isDirty(comparedTo: baseline) {
+                        loadDraft(from: updated)
+                    }
+                }
                 .onChange(of: retentionKey) { _, nextKey in
                     guard let current = liveDraftView else { return }
                     let nextEval = store.evaluateSavedView(current, extraSearchText: inlineSearchQuery)
@@ -315,6 +329,17 @@ struct SavedViewDetailView: View {
                             groupName: store.groupName
                         )
                     Text("You can remove “\(calendarName)” or leave its current events in Apple Calendar without further updates.")
+                }
+                .alert(
+                    "Couldn’t Save View",
+                    isPresented: Binding(
+                        get: { saveErrorMessage != nil },
+                        set: { if !$0 { saveErrorMessage = nil } }
+                    )
+                ) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text(saveErrorMessage ?? "Please try again.")
                 }
                 .alert(
                     "Apple Calendar",
@@ -489,6 +514,7 @@ struct SavedViewDetailView: View {
 
     private func loadDraft(from view: SavedView) {
         loadedViewID = view.id
+        lastSyncedView = view
         isShowingFilterPills = false
         draftTitle = view.title
         draftFilter = view.filter

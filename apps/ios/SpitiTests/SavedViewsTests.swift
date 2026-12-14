@@ -810,4 +810,53 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertFalse(excluded.contains("errands/groceries.md"))
         XCTAssertTrue(excluded.contains("projects/garden/roses.md"))
     }
+
+    func testNotesViewNegatedTagFilterDoesNotLeakNoteViaUntaggedTodo() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("mixed.md", text: """
+        # Mixed
+        - [ ] Buy milk #groceries
+        - [ ] Call plumber
+        """)
+        store.edit("clean.md", text: """
+        # Clean
+        - [ ] Water plants
+        """)
+
+        let view = SavedView(
+            title: "Exclude Groceries",
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .tags, op: .notInList, value: .stringList(["groceries"])))
+            ]),
+            viewAs: .notes
+        )
+        let result = store.evaluateSavedView(view)
+        XCTAssertFalse(result.matchingNotePaths.contains("mixed.md"))
+        XCTAssertTrue(result.matchingNotePaths.contains("clean.md"))
+    }
+
+    func testCompletedTodosViewCountsCompletedItemsInCompletedCountNotOpenCount() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("chores.md", text: """
+        # Chores
+        - [x] Done task one
+        - [x] Done task two
+        - [ ] Open task
+        """)
+
+        let completedIDs = Set(store.index.todos.sourceGroups.flatMap(\.allItems).filter(\.isChecked).map(\.id))
+        let outline = store.index.todoOutline(
+            filter: .init(),
+            sort: .mostRecent,
+            scope: .home,
+            allowedItemIDs: completedIDs,
+            includeMatchedCompletedInSections: true
+        )
+        XCTAssertEqual(outline.openCount, 0)
+        XCTAssertEqual(outline.completedCount, 2)
+    }
 }

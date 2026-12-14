@@ -66,7 +66,6 @@ final class PersonalViewsStore {
     @discardableResult
     private func persistIfChanged(_ updated: PersonalViewsSnapshot) -> Bool {
         guard updated != snapshot else { return false }
-        snapshot = updated
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -75,7 +74,8 @@ final class PersonalViewsStore {
                 at: fileURL.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            try data.write(to: fileURL, options: .atomic)
+            try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+            snapshot = updated
             return true
         } catch {
             return false

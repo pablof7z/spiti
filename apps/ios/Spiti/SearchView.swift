@@ -26,6 +26,7 @@ struct WorkspaceSearchView: View {
     @State private var dummyShowCount = true
     @State private var dummyShowUnread = false
     @State private var stickyRetention = SavedViewStickyRetention()
+    @State private var saveErrorMessage: String?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     init(
@@ -204,17 +205,32 @@ struct WorkspaceSearchView: View {
                     todoLayout: todoLayout,
                     calendarLayout: calendarLayout
                 )
-                if shareWithGroup {
-                    if let sync {
-                        try? sync.upsertHouseholdSavedView(view)
+                do {
+                    if shareWithGroup {
+                        if let sync {
+                            try sync.upsertHouseholdSavedView(view)
+                        } else {
+                            try store.saveHouseholdViews(store.householdSavedViews + [view])
+                        }
                     } else {
-                        try? store.saveHouseholdViews(store.householdSavedViews + [view])
+                        store.upsertPersonalSavedView(view)
                     }
-                } else {
-                    store.upsertPersonalSavedView(view)
+                    onSavedViewCreated?(view)
+                } catch {
+                    saveErrorMessage = error.localizedDescription
                 }
-                onSavedViewCreated?(view)
             }
+        }
+        .alert(
+            "Couldn’t Save View",
+            isPresented: Binding(
+                get: { saveErrorMessage != nil },
+                set: { if !$0 { saveErrorMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(saveErrorMessage ?? "Please try again.")
         }
         .onAppear {
             absorbIncomingSelectedTags()

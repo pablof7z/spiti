@@ -688,7 +688,7 @@ enum SavedViewRuleFormatter {
 
         case .status:
             let statuses = rule.value.listValue.map { displayStatusName($0) }
-            if rule.op == .notEquals && rule.value.listValue.map({ $0.lowercased() }) == ["done"] {
+            if isNegated && rule.value.listValue.map({ $0.lowercased() }) == ["done"] {
                 return "Open"
             }
             guard !statuses.isEmpty else { return "Any status" }
