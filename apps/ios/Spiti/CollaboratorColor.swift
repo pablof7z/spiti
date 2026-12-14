@@ -1,10 +1,12 @@
 import SwiftUI
 
 enum CollaboratorColor {
+    private static let hues = [6, 20, 34, 48, 62, 100, 130, 172, 196, 214, 232, 250, 268, 286, 304, 322, 340, 354]
+
     static func forName(_ name: String) -> UIColor {
         let hue = Double(hashAndHue(for: name).hue)
-        let saturation = 0.65
-        let lightness = 0.45
+        let saturation = 0.55
+        let lightness = 0.32
         let amplitude = saturation * min(lightness, 1 - lightness)
 
         // CSS HSL conversion to sRGB.
@@ -16,16 +18,17 @@ enum CollaboratorColor {
         return UIColor(red: channel(0), green: channel(8), blue: channel(4), alpha: 1)
     }
 
-    static func hashAndHue(for name: String) -> (hash: UInt64, hue: Int) {
+    static func hashAndHue(for name: String) -> (hash: UInt64, slot: Int, hue: Int) {
         let offsetBasis: UInt64 = 0xcbf29ce484222325
         let prime: UInt64 = 0x100000001b3
         let trimmed = name.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n"))
-        guard !trimmed.isEmpty else { return (offsetBasis, 0) }
+        guard !trimmed.isEmpty else { return (offsetBasis, 0, hues[0]) }
         let asciiLowercased = trimmed.utf8.map { (0x41...0x5a).contains($0) ? $0 + 0x20 : $0 }
         let normalized = String(decoding: asciiLowercased, as: UTF8.self)
             .precomposedStringWithCanonicalMapping
         let hash = normalized.utf8.reduce(offsetBasis) { ($0 ^ UInt64($1)) &* prime }
-        return (hash, Int(hash % 360))
+        let slot = Int(hash % UInt64(hues.count))
+        return (hash, slot, hues[slot])
     }
 
     static func swatchImage(for name: String, avatar: UIImage? = nil) -> UIImage {
