@@ -62,7 +62,6 @@ struct WorkspaceRootView: View {
     @State private var showingAgentSheet = false
     @State private var compactNavPath: [WorkspaceDestination] = []
     @State private var splitDetailNavPath: [WorkspaceDestination] = []
-    @State private var contactsNavPath: [WorkspaceDestination] = []
     @State private var sidebarSelection: WorkspaceSidebarSelection? = .home
     @State private var sidebarHistory: [WorkspaceSidebarSelection] = [.home]
     @State private var sidebarHistoryIndex = 0
@@ -129,7 +128,6 @@ struct WorkspaceRootView: View {
                     onSwitchGroup: switchGroup,
                     selection: $sidebarSelection,
                     detailNavPath: $splitDetailNavPath,
-                    contactsNavPath: $contactsNavPath,
                     pendingAutoFocusPath: $pendingAutoFocusPath,
                     searchQuery: $searchQuery,
                     searchSelectedTags: $searchSelectedTags,
@@ -326,13 +324,6 @@ struct WorkspaceRootView: View {
                         onNavigateBack: {
                             if !compactNavPath.isEmpty { compactNavPath.removeLast() }
                         },
-                        onReplaceTop: { replacement in
-                            if !compactNavPath.isEmpty {
-                                compactNavPath[compactNavPath.count - 1] = replacement
-                            } else {
-                                compactNavPath.append(replacement)
-                            }
-                        },
                         onJumpToHierarchy: handleJumpToHierarchy,
                         onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
                         onOpenTreeSheet: { showingTreeSheet = true },
@@ -355,7 +346,6 @@ struct WorkspaceRootView: View {
                 isRoot: true,
                 autoFocus: pendingAutoFocusPath == WorkspacePath.rootReadme,
                 showsBackButton: false,
-                showsRootUtilities: false,
                 store: store,
                 sync: sync,
                 onNavigate: { compactNavPath.append($0) },
@@ -416,7 +406,6 @@ struct WorkspaceRootView: View {
                 isRoot: path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame,
                 autoFocus: pendingAutoFocusPath == path,
                 showsBackButton: false,
-                showsRootUtilities: false,
                 store: store,
                 sync: sync,
                 onNavigate: { compactNavPath.append($0) },
@@ -435,7 +424,6 @@ struct WorkspaceRootView: View {
                 isRoot: false,
                 autoFocus: true,
                 showsBackButton: false,
-                showsRootUtilities: false,
                 store: store,
                 sync: sync,
                 onNavigate: { compactNavPath.append($0) },
@@ -593,7 +581,6 @@ struct WorkspaceDestinationRouter: View {
     var pendingSearchFocus: Binding<Bool> = .constant(false)
     let onNavigate: (WorkspaceDestination) -> Void
     let onNavigateBack: () -> Void
-    let onReplaceTop: (WorkspaceDestination) -> Void
     let onJumpToHierarchy: (WorkspaceHierarchyTarget) -> Void
     let onOpenTagSearch: (String) -> Void
     var onOpenTreeSheet: (() -> Void)? = nil
@@ -700,14 +687,12 @@ struct WorkspaceDocumentScreen: View {
     let isRoot: Bool
     let autoFocus: Bool
     let showsBackButton: Bool
-    let showsRootUtilities: Bool
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let onNavigate: (WorkspaceDestination) -> Void
     let onNavigateBack: () -> Void
     let onJumpToHierarchy: (WorkspaceHierarchyTarget) -> Void
     let onOpenTagSearch: (String) -> Void
-    let onShowSettings: (() -> Void)?
     let onDraftCommitted: ((String) -> Void)?
     let onOpenTreeSheet: (() -> Void)?
     let onOpenSearch: (() -> Void)?
@@ -756,14 +741,12 @@ struct WorkspaceDocumentScreen: View {
         isRoot: Bool,
         autoFocus: Bool,
         showsBackButton: Bool = true,
-        showsRootUtilities: Bool = false,
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
         onNavigate: @escaping (WorkspaceDestination) -> Void,
         onNavigateBack: @escaping () -> Void,
         onJumpToHierarchy: @escaping (WorkspaceHierarchyTarget) -> Void,
         onOpenTagSearch: @escaping (String) -> Void,
-        onShowSettings: (() -> Void)? = nil,
         onDraftCommitted: ((String) -> Void)? = nil,
         onOpenTreeSheet: (() -> Void)? = nil,
         onOpenSearch: (() -> Void)? = nil
@@ -774,14 +757,12 @@ struct WorkspaceDocumentScreen: View {
         self.isRoot = isRoot
         self.autoFocus = autoFocus
         self.showsBackButton = showsBackButton
-        self.showsRootUtilities = showsRootUtilities
         self.store = store
         self.sync = sync
         self.onNavigate = onNavigate
         self.onNavigateBack = onNavigateBack
         self.onJumpToHierarchy = onJumpToHierarchy
         self.onOpenTagSearch = onOpenTagSearch
-        self.onShowSettings = onShowSettings
         self.onDraftCommitted = onDraftCommitted
         self.onOpenTreeSheet = onOpenTreeSheet
         self.onOpenSearch = onOpenSearch
@@ -971,15 +952,7 @@ struct WorkspaceDocumentScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            if isRoot && showsRootUtilities, let onShowSettings {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(action: onShowSettings) {
-                            Label("Settings", systemImage: "gearshape")
-                        }
-                        .keyboardShortcut(",", modifiers: .command)
-                        .accessibilityIdentifier("home-settings-button")
-                    }
-                } else if !isRoot && showsBackButton {
+            if !isRoot && showsBackButton {
                     let hierarchy = WorkspaceSidebarTree.navigationHierarchy(
                         forPath: activePath,
                         draftDirectory: draftDirectory,

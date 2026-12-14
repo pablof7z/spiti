@@ -11,6 +11,7 @@ struct DevicesSettingsView: View {
     let acceptPairingLink: (DevicePairingLink) async throws -> Int
 
     @State private var devices: [LinkedDeviceSummary] = []
+    @State private var reloadTask: Task<Void, Never>?
     @State private var showingAddDevice = false
     @State private var showingScanPairing = false
     @State private var pairingInProgress = false
@@ -161,26 +162,33 @@ struct DevicesSettingsView: View {
     }
 
     private func reloadDevices() {
-        devices = pairingCoordinator.loadLinkedDevices(
-            activeSync: sync,
-            activeLocation: activeGroupLocation,
-            joinedGroups: joinedGroups
-        )
-    }
-
-    private func performRemoval(_ target: LinkedDeviceSummary) {
-        do {
-            try pairingCoordinator.removeDevice(
-                target,
+        reloadTask?.cancel()
+        reloadTask = Task {
+            let loaded = await pairingCoordinator.loadLinkedDevices(
                 activeSync: sync,
                 activeLocation: activeGroupLocation,
                 joinedGroups: joinedGroups
             )
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-            reloadDevices()
-        } catch {
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
-            statusMessage = "Couldn’t remove that device. Try again."
+            guard !Task.isCancelled else { return }
+            devices = loaded
+        }
+    }
+
+    private func performRemoval(_ target: LinkedDeviceSummary) {
+        Task {
+            do {
+                try await pairingCoordinator.removeDevice(
+                    target,
+                    activeSync: sync,
+                    activeLocation: activeGroupLocation,
+                    joinedGroups: joinedGroups
+                )
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                reloadDevices()
+            } catch {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                statusMessage = "Couldn’t remove that device. Try again."
+            }
         }
     }
 

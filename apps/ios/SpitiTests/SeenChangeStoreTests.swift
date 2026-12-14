@@ -127,4 +127,24 @@ final class SeenChangeStoreTests: XCTestCase {
         XCTAssertTrue(store.reconcile(notes: notes, isInitialSyncComplete: true).isEmpty)
         XCTAssertTrue(store.snapshot.bootstrapped)
     }
+
+    func testDoesNotPruneSeenByNoteIDWhileDownloadingMissing() {
+        let store = SeenChangeStore(rootDirectory: tempDir)
+        let noteA = SeenNoteFingerprint(noteID: "id-a", path: "a.md", remoteVersion: "2:1", contentHash: "ha")
+        let noteB = SeenNoteFingerprint(noteID: "id-b", path: "b.md", remoteVersion: "2:1", contentHash: "hb")
+
+        XCTAssertTrue(store.reconcile(notes: [noteA, noteB], isInitialSyncComplete: true).isEmpty)
+        XCTAssertEqual(Set(store.snapshot.seenByNoteID.keys), ["id-a", "id-b"])
+
+        // While downloading missing notes, an incomplete catalog must NOT evict id-b.
+        XCTAssertTrue(store.reconcile(notes: [noteA], isInitialSyncComplete: true, isDownloadingMissing: true).isEmpty)
+        XCTAssertEqual(Set(store.snapshot.seenByNoteID.keys), ["id-a", "id-b"])
+
+        // When id-b finishes downloading at the same remoteVersion, it remains seen (not spuriously unseen).
+        XCTAssertTrue(store.reconcile(notes: [noteA, noteB], isInitialSyncComplete: true, isDownloadingMissing: false).isEmpty)
+
+        // Once downloading completes and id-b is genuinely deleted, it IS pruned.
+        XCTAssertTrue(store.reconcile(notes: [noteA], isInitialSyncComplete: true, isDownloadingMissing: false).isEmpty)
+        XCTAssertEqual(Set(store.snapshot.seenByNoteID.keys), ["id-a"])
+    }
 }

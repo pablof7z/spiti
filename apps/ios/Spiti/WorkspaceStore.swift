@@ -3,15 +3,6 @@ import Foundation
 import NotesPeer
 import UIKit
 
-struct WorkspaceSearchResult: Equatable, Identifiable, Hashable {
-    let path: String
-    let title: String
-    let preview: String?
-    let directoryLabel: String?
-
-    var id: String { path }
-}
-
 @MainActor
 final class WorkspaceStore: ObservableObject {
     @Published private(set) var paths: [String] = []
@@ -64,8 +55,18 @@ final class WorkspaceStore: ObservableObject {
     private var indexPages = WorkspaceIndex.PageCache()
     private var cachedIndexTick = -1
     private var cachedIndex = WorkspaceIndex(entries: [], allTags: [], contactTags: [])
+    private struct SavedViewSidebarSummariesCacheKey: Equatable {
+        let revisionTick: Int
+        let pinnedViews: [SavedView]
+        let currentMemberID: UUID?
+        let unseenPaths: Set<String>
+        let todayStart: Date
+    }
+
     private var cachedSidebarTick = -1
     private var cachedSidebarTree: [WorkspaceSidebarNode] = []
+    private var cachedSavedViewSidebarSummariesKey: SavedViewSidebarSummariesCacheKey?
+    private var cachedSavedViewSidebarSummaries: [SavedViewSidebarSummary] = []
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     private var reviewRoster: HouseholdRoster?
     private var reviewModifiedAtOverrides: [String: Date] = [:]
@@ -196,28 +197,28 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func setAppFont(_ font: FontSetting) throws {
-        var next = localSettingsStore.load()
+        var next = localSettings
         LayeredSettingsResolver.setAppFont(font, in: &next)
         try localSettingsStore.save(next)
         localSettings = next
     }
 
     func setAppHeadingFont(_ font: HeadingFontSetting) throws {
-        var next = localSettingsStore.load()
+        var next = localSettings
         LayeredSettingsResolver.setAppHeadingFont(font, in: &next)
         try localSettingsStore.save(next)
         localSettings = next
     }
 
     func setAppFontSize(_ size: FontSizeSetting) throws {
-        var next = localSettingsStore.load()
+        var next = localSettings
         LayeredSettingsResolver.setAppFontSize(size, in: &next)
         try localSettingsStore.save(next)
         localSettings = next
     }
 
     func setPersonalPathFont(_ font: FontSetting, forScopePath scopePath: String) throws {
-        var next = localSettingsStore.load()
+        var next = localSettings
         LayeredSettingsResolver.setPersonalPathFont(
             font,
             groupKey: settingsGroupKey,
@@ -230,7 +231,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func setPersonalPathHeadingFont(_ font: HeadingFontSetting, forScopePath scopePath: String) throws {
-        var next = localSettingsStore.load()
+        var next = localSettings
         LayeredSettingsResolver.setPersonalPathHeadingFont(
             font,
             groupKey: settingsGroupKey,
@@ -243,7 +244,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func setPersonalPathFontSize(_ size: FontSizeSetting, forScopePath scopePath: String) throws {
-        var next = localSettingsStore.load()
+        var next = localSettings
         LayeredSettingsResolver.setPersonalPathFontSize(
             size,
             groupKey: settingsGroupKey,
@@ -256,7 +257,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func prunePersonalSettings(forGroupID removedGroupID: UUID) {
-        var next = localSettingsStore.load()
+        var next = localSettings
         let key = removedGroupID.uuidString
         guard next.groupPaths.removeValue(forKey: key) != nil else { return }
         try? localSettingsStore.save(next)
@@ -355,10 +356,11 @@ final class WorkspaceStore: ObservableObject {
             fingerprints.map { ($0.path.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        let isInitialSyncComplete = notes.syncSnapshot().isInitialSyncComplete
+        let syncSnapshot = notes.syncSnapshot()
         var nextUnseen = seenStore.reconcile(
             notes: fingerprints,
-            isInitialSyncComplete: isInitialSyncComplete
+            isInitialSyncComplete: syncSnapshot.isInitialSyncComplete,
+            isDownloadingMissing: syncSnapshot.isDownloadingMissing
         )
         if isAppActive, let visiblePath = activeVisiblePath {
             let lowerVisible = visiblePath.lowercased()
@@ -384,11 +386,6 @@ final class WorkspaceStore: ObservableObject {
 
     var activeVisiblePath: String? {
         visibleNoteStack.last?.path
-    }
-
-    var hasUnseenContacts: Bool {
-        guard !unseenPaths.isEmpty else { return false }
-        return index.entries.contains { $0.isContact && unseenPaths.contains($0.path.lowercased()) }
     }
 
     func setAppActive(_ active: Bool) {
@@ -911,15 +908,18 @@ final class WorkspaceStore: ObservableObject {
 
         // Catalog tombstones remove the live paths and retain the original document checkpoints.
         try notes.applyWorkspaceChanges(writes: [], deletes: resolved.map(\.path))
-        var nextUnseen = unseenPaths
         for item in resolved {
             markdown.removeValue(forKey: item.path)
             modifiedAtByPath.removeValue(forKey: item.path)
             pendingPaths.remove(item.path)
-            let lower = item.path.lowercased()
-            latestNoteFingerprints.removeValue(forKey: lower)
-            nextUnseen.remove(lower)
+            latestNoteFingerprints.removeValue(forKey: item.path.lowercased())
         }
+        let syncSnapshot = notes.syncSnapshot()
+        let nextUnseen = seenStore.reconcile(
+            notes: Array(latestNoteFingerprints.values),
+            isInitialSyncComplete: syncSnapshot.isInitialSyncComplete,
+            isDownloadingMissing: syncSnapshot.isDownloadingMissing
+        )
         if unseenPaths != nextUnseen {
             unseenPaths = nextUnseen
         }
@@ -1175,29 +1175,6 @@ final class WorkspaceStore: ObservableObject {
                                             targetPath: targetPath, initialText: draft)
             }
         }
-    }
-
-    func search(_ query: String) -> [WorkspaceSearchResult] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-        var results: [WorkspaceSearchResult] = []
-        for path in paths {
-            let body = NoteDocument(text(for: path)).body
-            let plain = NoteSummary.plainText(from: body)
-            let fallbackTitle = WorkspacePath.displayName(for: path)
-            if plain.localizedCaseInsensitiveContains(trimmed) || fallbackTitle.localizedCaseInsensitiveContains(trimmed) {
-                let summary = NoteSummary(text: body, pending: false, blocked: false, showsApproval: false)
-                let title = summary.isUntitled ? fallbackTitle : summary.title
-                let dir = WorkspacePath.parentDirectory(of: path)
-                results.append(WorkspaceSearchResult(
-                    path: path,
-                    title: title,
-                    preview: summary.preview,
-                    directoryLabel: dir.isEmpty ? nil : dir
-                ))
-            }
-        }
-        return results
     }
 
     struct WorkspaceMoveResult: Equatable {
@@ -1552,13 +1529,27 @@ final class WorkspaceStore: ObservableObject {
     }
 
     var savedViewSidebarSummaries: [SavedViewSidebarSummary] {
+        let pinned = allPinnedViews
+        let key = SavedViewSidebarSummariesCacheKey(
+            revisionTick: revisionTick,
+            pinnedViews: pinned,
+            currentMemberID: roster?.currentMember?.id,
+            unseenPaths: unseenPaths,
+            todayStart: Calendar.current.startOfDay(for: Date())
+        )
+        if cachedSavedViewSidebarSummariesKey == key {
+            return cachedSavedViewSidebarSummaries
+        }
         let context = SavedViewEvaluator.Context(
             index: index,
             textForPath: { self.text(for: $0) },
-            currentMemberID: roster?.currentMember?.id,
-            unseenPaths: unseenPaths
+            currentMemberID: key.currentMemberID,
+            unseenPaths: key.unseenPaths
         )
-        return allPinnedViews.map { SavedViewEvaluator.sidebarSummary(for: $0, context: context) }
+        let summaries = pinned.map { SavedViewEvaluator.sidebarSummary(for: $0, context: context) }
+        cachedSavedViewSidebarSummariesKey = key
+        cachedSavedViewSidebarSummaries = summaries
+        return summaries
     }
 
     func saveHouseholdViews(_ views: [SavedView]) throws {
@@ -1591,23 +1582,25 @@ final class WorkspaceStore: ObservableObject {
     func reconcileAppleCalendarMirrorsIfNeeded() {
         guard appleCalendarMirror.hasAnyEnabledMirror else { return }
         pendingCalendarMirrorReconcileTask?.cancel()
-        if appleCalendarMirrorDebounceMilliseconds <= 0 {
-            performAppleCalendarMirrorReconcile()
-            return
-        }
         let delayMs = appleCalendarMirrorDebounceMilliseconds
         pendingCalendarMirrorReconcileTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(delayMs))
+            if delayMs > 0 {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+            }
             guard !Task.isCancelled, let self, self.appleCalendarMirror.hasAnyEnabledMirror else { return }
-            self.performAppleCalendarMirrorReconcile()
+            await self.performAppleCalendarMirrorReconcile()
         }
     }
 
-    private func performAppleCalendarMirrorReconcile() {
+    func waitForPendingCalendarMirrorReconcile() async {
+        await pendingCalendarMirrorReconcileTask?.value
+    }
+
+    private func performAppleCalendarMirrorReconcile() async {
         let views = allSavedViews
         let gid = groupID
         let gname = groupName
-        appleCalendarMirror.reconcileAllEnabled(
+        await appleCalendarMirror.reconcileAllEnabled(
             views: views,
             evaluate: { [weak self] view in
                 guard let self else { return [] }

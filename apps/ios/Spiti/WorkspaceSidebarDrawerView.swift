@@ -98,7 +98,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     rootIcon: rootIcon,
                     assetRevisionTick: store.assetRevisionTick,
                     unseenPaths: store.unseenPaths,
-                    hasUnseenContacts: store.hasUnseenContacts,
                     showsAgent: showsAgent,
                     folderIconImage: { store.folderIconImage(forDirectory: $0) },
                     noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },

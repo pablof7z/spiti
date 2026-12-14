@@ -2,7 +2,8 @@ import Foundation
 import XCTest
 @testable import Spiti
 
-private final class MockEventKitCalendarClient: EventKitCalendarClient {
+private final class MockEventKitCalendarClient: EventKitCalendarClient, @unchecked Sendable {
+    private let lock = NSLock()
     var authState: AppleCalendarAuthState = .fullAccess
     var requestAccessResult: Bool = true
     var calendars: [String: ManagedCalendarRecord] = [:]
@@ -12,18 +13,26 @@ private final class MockEventKitCalendarClient: EventKitCalendarClient {
     var createCalendarError: Error?
     var saveEventError: Error?
     var fetchCallCount = 0
+    var commitCallCount = 0
+    var batchedSaveCount = 0
+    var batchedDeleteCount = 0
+    var fetchRanOffMainThread = false
+    var onFetchEventsStarted: (@Sendable () -> Void)?
+    var fetchGate: DispatchSemaphore?
 
     func authorizationState() -> AppleCalendarAuthState {
-        authState
+        lock.withLock { authState }
     }
 
     func requestFullAccess() async throws -> Bool {
-        if requestAccessResult {
-            authState = .fullAccess
-            return true
-        } else {
-            authState = .denied
-            return false
+        lock.withLock {
+            if requestAccessResult {
+                authState = .fullAccess
+                return true
+            } else {
+                authState = .denied
+                return false
+            }
         }
     }
 
@@ -32,74 +41,102 @@ private final class MockEventKitCalendarClient: EventKitCalendarClient {
         fallbackTitle: String,
         excludingIdentifiers: Set<String>
     ) -> ManagedCalendarRecord? {
-        if let identifier, !excludingIdentifiers.contains(identifier), let cal = calendars[identifier] {
-            return cal
+        lock.withLock {
+            if let identifier, !excludingIdentifiers.contains(identifier), let cal = calendars[identifier] {
+                return cal
+            }
+            return calendars.values.first(where: {
+                !excludingIdentifiers.contains($0.identifier) && $0.title == fallbackTitle
+            })
         }
-        return calendars.values.first(where: {
-            !excludingIdentifiers.contains($0.identifier) && $0.title == fallbackTitle
-        })
     }
 
     func createCalendar(title: String) throws -> ManagedCalendarRecord {
-        if let createCalendarError { throw createCalendarError }
-        let id = "cal-\(nextID)"
-        nextID += 1
-        let record = ManagedCalendarRecord(identifier: id, title: title)
-        calendars[id] = record
-        eventsByCalendar[id] = []
-        return record
+        try lock.withLock {
+            if let createCalendarError { throw createCalendarError }
+            let id = "cal-\(nextID)"
+            nextID += 1
+            let record = ManagedCalendarRecord(identifier: id, title: title)
+            calendars[id] = record
+            eventsByCalendar[id] = []
+            return record
+        }
     }
 
     func renameCalendar(identifier: String, title: String) throws {
-        guard var cal = calendars[identifier] else { return }
-        cal.title = title
-        calendars[identifier] = cal
+        lock.withLock {
+            guard var cal = calendars[identifier] else { return }
+            cal.title = title
+            calendars[identifier] = cal
+        }
     }
 
     func removeCalendar(identifier: String) throws {
-        calendars.removeValue(forKey: identifier)
-        eventsByCalendar.removeValue(forKey: identifier)
+        lock.withLock {
+            calendars.removeValue(forKey: identifier)
+            eventsByCalendar.removeValue(forKey: identifier)
+        }
     }
 
     func fetchEvents(inCalendar identifier: String, from start: Date, to end: Date) -> [ManagedCalendarEventRecord] {
-        fetchCallCount += 1
-        return (eventsByCalendar[identifier] ?? []).filter { event in
-            event.startDate < end && event.endDate >= start
+        let (callback, gate) = lock.withLock { () -> ((@Sendable () -> Void)?, DispatchSemaphore?) in
+            fetchCallCount += 1
+            fetchRanOffMainThread = !Thread.isMainThread
+            return (onFetchEventsStarted, fetchGate)
+        }
+        callback?()
+        gate?.wait()
+        return lock.withLock {
+            (eventsByCalendar[identifier] ?? []).filter { event in
+                event.startDate < end && event.endDate >= start
+            }
         }
     }
 
-    func saveEvent(_ event: ManagedCalendarEventRecord, inCalendar identifier: String) throws {
-        if let saveEventError { throw saveEventError }
-        var normalized = event
-        if normalizeAllDayEndLikeEventKit && event.isAllDay {
-            let endDayStart = Calendar.current.startOfDay(for: event.endDate)
-            normalized.endDate = endDayStart.addingTimeInterval(86_399)
+    func saveEvent(_ event: ManagedCalendarEventRecord, inCalendar identifier: String, commit: Bool) throws {
+        try lock.withLock {
+            if let saveEventError { throw saveEventError }
+            if !commit { batchedSaveCount += 1 }
+            var normalized = event
+            if normalizeAllDayEndLikeEventKit && event.isAllDay {
+                let endDayStart = Calendar.current.startOfDay(for: event.endDate)
+                normalized.endDate = endDayStart.addingTimeInterval(86_399)
+            }
+            var list = eventsByCalendar[identifier] ?? []
+            if let existingID = normalized.eventIdentifier,
+               let idx = list.firstIndex(where: { $0.eventIdentifier == existingID }) {
+                list[idx] = normalized
+            } else {
+                let assignedID = "evt-\(nextID)"
+                nextID += 1
+                let saved = ManagedCalendarEventRecord(
+                    eventIdentifier: assignedID,
+                    title: normalized.title,
+                    startDate: normalized.startDate,
+                    endDate: normalized.endDate,
+                    isAllDay: normalized.isAllDay,
+                    url: normalized.url,
+                    notes: normalized.notes
+                )
+                list.append(saved)
+            }
+            eventsByCalendar[identifier] = list
         }
-        var list = eventsByCalendar[identifier] ?? []
-        if let existingID = normalized.eventIdentifier,
-           let idx = list.firstIndex(where: { $0.eventIdentifier == existingID }) {
-            list[idx] = normalized
-        } else {
-            let assignedID = "evt-\(nextID)"
-            nextID += 1
-            let saved = ManagedCalendarEventRecord(
-                eventIdentifier: assignedID,
-                title: normalized.title,
-                startDate: normalized.startDate,
-                endDate: normalized.endDate,
-                isAllDay: normalized.isAllDay,
-                url: normalized.url,
-                notes: normalized.notes
-            )
-            list.append(saved)
-        }
-        eventsByCalendar[identifier] = list
     }
 
-    func deleteEvent(identifier: String) throws {
-        for (calID, var list) in eventsByCalendar {
-            list.removeAll { $0.eventIdentifier == identifier }
-            eventsByCalendar[calID] = list
+    func deleteEvent(identifier: String, commit: Bool) throws {
+        lock.withLock {
+            if !commit { batchedDeleteCount += 1 }
+            for (calID, var list) in eventsByCalendar {
+                list.removeAll { $0.eventIdentifier == identifier }
+                eventsByCalendar[calID] = list
+            }
+        }
+    }
+
+    func commit() throws {
+        lock.withLock {
+            commitCallCount += 1
         }
     }
 }
@@ -235,7 +272,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
             inCalendar: calID
         )
 
-        let secondStats = try coordinator.reconcile(
+        let secondStats = try await coordinator.reconcile(
             view: view,
             items: [item1, item2],
             groupID: groupID,
@@ -245,7 +282,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertEqual(secondStats, AppleCalendarReconcileStats(inserted: 0, updated: 0, deleted: 0, unchanged: 2))
 
         let item1Updated = makeItem(id: "date:trips/crete.md", path: "trips/crete.md", title: "Overnight Ferry to Chania", kind: .date, start: baseDate)
-        let thirdStats = try coordinator.reconcile(
+        let thirdStats = try await coordinator.reconcile(
             view: view,
             items: [item1Updated],
             groupID: groupID,
@@ -273,7 +310,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let multi = makeItem(id: "range:b.md", path: "b.md", title: "Multi Day", kind: .dateRange, start: dayStart, end: multiEnd, isAllDay: true)
 
         _ = try await coordinator.enable(view: view, items: [single, multi], groupID: nil, groupName: nil, now: dayStart)
-        let second = try coordinator.reconcile(view: view, items: [single, multi], groupID: nil, groupName: nil, now: dayStart)
+        let second = try await coordinator.reconcile(view: view, items: [single, multi], groupID: nil, groupName: nil, now: dayStart)
         XCTAssertEqual(second, AppleCalendarReconcileStats(inserted: 0, updated: 0, deleted: 0, unchanged: 2))
     }
 
@@ -295,7 +332,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let s1 = try await coordinator.enable(view: view, items: items, groupID: nil, groupName: nil, now: now)
         XCTAssertEqual(s1, AppleCalendarReconcileStats(inserted: 2, updated: 0, deleted: 0, unchanged: 0))
 
-        let s2 = try coordinator.reconcile(view: view, items: items, groupID: nil, groupName: nil, now: now)
+        let s2 = try await coordinator.reconcile(view: view, items: items, groupID: nil, groupName: nil, now: now)
         XCTAssertEqual(s2, AppleCalendarReconcileStats(inserted: 0, updated: 0, deleted: 0, unchanged: 2))
         let calID = try XCTUnwrap(coordinator.config(for: view.id)?.calendarIdentifier)
         XCTAssertEqual(client.eventsByCalendar[calID]?.count, 2)
@@ -357,7 +394,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
 
         client.saveEventError = AppleCalendarMirrorError.saveFailed("disk full")
         let newItem = makeItem(id: "date:x.md", path: "x.md", title: "Trip", start: now)
-        coordinator.reconcileAllEnabled(views: [view], evaluate: { _ in [newItem] }, groupID: nil, groupName: nil, now: now)
+        await coordinator.reconcileAllEnabled(views: [view], evaluate: { _ in [newItem] }, groupID: nil, groupName: nil, now: now)
 
         XCTAssertNotEqual(coordinator.statusSubtitle(for: view.id), "Synced to Spiti+ · Calendar")
         XCTAssertTrue(coordinator.statusSubtitle(for: view.id)?.contains("disk full") == true)
@@ -381,12 +418,14 @@ final class AppleCalendarMirrorTests: XCTestCase {
 
         let before = client.fetchCallCount
         store.edit("trip.md", text: "---\ndate: 2026-07-10\n---\n# Summer Trip\n")
+        await store.waitForPendingCalendarMirrorReconcile()
         XCTAssertGreaterThan(client.fetchCallCount, before)
         let calID = try XCTUnwrap(store.appleCalendarMirror.config(for: calendarView.id)?.calendarIdentifier)
         XCTAssertEqual(client.eventsByCalendar[calID]?.map(\.title), ["Summer Trip"])
 
         let afterEdit = client.fetchCallCount
         try store.softDelete("trip.md")
+        await store.waitForPendingCalendarMirrorReconcile()
         XCTAssertGreaterThan(client.fetchCallCount, afterEdit)
         XCTAssertTrue(client.eventsByCalendar[calID]?.isEmpty == true)
     }
@@ -422,14 +461,52 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertNotNil(client.calendars[calID])
 
         coordinator.disable(viewID: view.id, removeCalendar: true)
+        await coordinator.waitForPendingBackgroundWork()
         XCTAssertFalse(coordinator.isEnabled(for: view.id))
         XCTAssertNil(client.calendars[calID])
 
         _ = try await coordinator.enable(view: view, items: [], groupID: nil, groupName: nil)
         let calID2 = try XCTUnwrap(coordinator.config(for: view.id)?.calendarIdentifier)
         coordinator.disable(viewID: view.id, removeCalendar: false)
+        await coordinator.waitForPendingBackgroundWork()
         XCTAssertFalse(coordinator.isEnabled(for: view.id))
         XCTAssertNotNil(client.calendars[calID2])
+    }
+
+    @MainActor
+    func testReconcileRunsOffMainThreadBatchesCommitsAndExposesSyncingViewIDs() async throws {
+        let dir = try makeTempDir()
+        let client = MockEventKitCalendarClient()
+        let coordinator = AppleCalendarMirrorCoordinator(rootDirectory: dir, client: client)
+        let view = makeCalendarView(title: "Family")
+        let baseDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let items = [
+            makeItem(id: "date:a.md", path: "a.md", title: "Event A", start: baseDate),
+            makeItem(id: "date:b.md", path: "b.md", title: "Event B", start: baseDate.addingTimeInterval(86_400)),
+        ]
+
+        let fetchStarted = expectation(description: "fetchEvents started off main thread")
+        let gate = DispatchSemaphore(value: 0)
+        client.fetchGate = gate
+        client.onFetchEventsStarted = {
+            fetchStarted.fulfill()
+        }
+
+        let enableTask = Task { @MainActor in
+            try await coordinator.enable(view: view, items: items, groupID: nil, groupName: nil, now: baseDate)
+        }
+
+        await fulfillment(of: [fetchStarted], timeout: 2.0)
+        XCTAssertTrue(coordinator.syncingViewIDs.contains(view.id))
+        XCTAssertEqual(coordinator.statusSubtitle(for: view.id), "Syncing…")
+        XCTAssertTrue(client.fetchRanOffMainThread)
+
+        gate.signal()
+        let stats = try await enableTask.value
+        XCTAssertEqual(stats.inserted, 2)
+        XCTAssertFalse(coordinator.syncingViewIDs.contains(view.id))
+        XCTAssertEqual(client.batchedSaveCount, 2)
+        XCTAssertEqual(client.commitCallCount, 1)
     }
 
     // MARK: - RFC 5545 .ics Export

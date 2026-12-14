@@ -47,10 +47,11 @@ struct CalendarView: View {
 
     var body: some View {
         let calendar = Calendar.current
-        let now = Date()
 
-        calendarContent(now: now, calendar: calendar)
-            .coordinateSpace(name: "calendar-root-space")
+        TimelineView(.everyMinute) { context in
+            calendarContent(now: context.date, calendar: calendar)
+        }
+        .coordinateSpace(name: "calendar-root-space")
             .onGeometryChange(for: CGSize.self) { proxy in
                 proxy.size
             } action: { newSize in
@@ -128,7 +129,7 @@ struct CalendarView: View {
             }
         case .week:
             let week = CalendarDateGrid.weekDays(containing: selectedDate, calendar: calendar)
-            let columns = weekColumns(in: week)
+            let columns = weekColumns(in: week, calendar: calendar)
             let buckets = WorkspaceCalendarSnapshot.dayBuckets(for: columns, from: items, calendar: calendar)
             let nearest = nearestItemOutside(days: week, calendar: calendar)
             calendarWithInspector(now: now, calendar: calendar) {
@@ -149,10 +150,10 @@ struct CalendarView: View {
         }
     }
 
-    private func weekColumns(in days: [Date]) -> [Date] {
+    private func weekColumns(in days: [Date], calendar: Calendar) -> [Date] {
         if usesRegularGrid { return days }
-        if typeSize.isAccessibilitySize { return [selectedDate] }
-        let index = days.firstIndex(of: selectedDate) ?? 0
+        if typeSize.isAccessibilitySize { return [calendar.startOfDay(for: selectedDate)] }
+        let index = days.firstIndex(where: { calendar.isDate($0, inSameDayAs: selectedDate) }) ?? 0
         return Array(days.dropFirst(max(0, min(index, days.count - 2))).prefix(2))
     }
 
@@ -896,7 +897,8 @@ struct CalendarView: View {
         now: Date,
         calendar: Calendar
     ) -> some View {
-        let selectedItems = buckets[selectedDate] ?? []
+        let selectedDayKey = calendar.startOfDay(for: selectedDate)
+        let selectedItems = buckets[selectedDayKey] ?? []
         let weekdays = CalendarDateGrid.veryShortWeekdaySymbols(calendar: calendar)
         let rows = stride(from: 0, to: days.count, by: 7).map { days[$0..<min($0 + 7, days.count)] }
 
@@ -919,10 +921,10 @@ struct CalendarView: View {
                             ForEach(row, id: \.self) { day in
                                 compactDayCell(
                                     day: day,
-                                    items: buckets[day] ?? [],
+                                    items: buckets[calendar.startOfDay(for: day)] ?? [],
                                     isInMonth: calendar.isDate(day, equalTo: selectedDate, toGranularity: .month),
                                     isToday: calendar.isDate(day, inSameDayAs: now),
-                                    isSelected: day == selectedDate,
+                                    isSelected: calendar.isDate(day, inSameDayAs: selectedDate),
                                     isDragHighlighted: isDayHighlighted(day, in: activeCompactMonthDrag, calendar: calendar),
                                     now: now,
                                     calendar: calendar
@@ -1062,21 +1064,25 @@ struct CalendarView: View {
         let hourHeight: CGFloat = typeSize.isAccessibilitySize ? 100 : 52
         let totalGridHeight = hourHeight * 24
         let allDayByDay = Dictionary(uniqueKeysWithValues: days.map { day in
-            let dayItems = (buckets[day] ?? []).filter { item in
+            let key = calendar.startOfDay(for: day)
+            let dayItems = (buckets[key] ?? []).filter { item in
                 if item.isAllDay { return true }
-                guard let segment = item.timedSegment(on: day, calendar: calendar) else { return false }
+                guard let segment = item.timedSegment(on: key, calendar: calendar) else { return false }
                 return segment.startMinute == 0 && segment.endMinute == 1440
             }
-            return (day, dayItems)
+            return (key, dayItems)
         })
         let timedByDay = Dictionary(uniqueKeysWithValues: days.map { day in
-            let allDayIDs = Set((allDayByDay[day] ?? []).map(\.id))
-            let timedItems = (buckets[day] ?? []).filter { !allDayIDs.contains($0.id) }
-            return (day, WorkspaceCalendarSnapshot.overlapLayout(for: timedItems, on: day, calendar: calendar))
+            let key = calendar.startOfDay(for: day)
+            let allDayIDs = Set((allDayByDay[key] ?? []).map(\.id))
+            let timedItems = (buckets[key] ?? []).filter { !allDayIDs.contains($0.id) }
+            return (key, WorkspaceCalendarSnapshot.overlapLayout(for: timedItems, on: key, calendar: calendar))
         })
-        let firstMinute = timedByDay[selectedDate]?.first?.startMinute
+        let selectedDayKey = calendar.startOfDay(for: selectedDate)
+        let firstMinute = timedByDay[selectedDayKey]?.first?.startMinute
             ?? timedByDay.values.flatMap { $0 }.map(\.startMinute).min()
         let startHour = max(0, (firstMinute ?? (9 * 60)) / 60 - 1)
+        let weekScrollAnchor = CalendarDateGrid.startOfWeek(containing: selectedDate, calendar: calendar)
 
         let periodHeader = header()
 
@@ -1136,7 +1142,7 @@ struct CalendarView: View {
                 }
                 .background(Color(.systemBackground))
             }
-            .onChange(of: selectedDate, initial: true) {
+            .onChange(of: weekScrollAnchor, initial: true) {
                 proxy.scrollTo(startHour, anchor: .top)
             }
             .onChange(of: todayRequest) {
@@ -1152,7 +1158,7 @@ struct CalendarView: View {
         } else {
             HStack(spacing: 0) {
                 ForEach(days, id: \.self) { day in
-                    let isSelected = day == selectedDate
+                    let isSelected = calendar.isDate(day, inSameDayAs: selectedDate)
                     let isToday = calendar.isDate(day, inSameDayAs: now)
                     Button {
                         jumpToDate(day, calendar: calendar)
@@ -1415,7 +1421,8 @@ struct CalendarView: View {
 
     private func agenda(now: Date, calendar: Calendar) -> some View {
         let sections = WorkspaceCalendarSnapshot.agendaSections(from: items, calendar: calendar)
-        let anchor = sections.first { $0.day >= selectedDate }?.day ?? sections.last?.day
+        let selectedDay = calendar.startOfDay(for: selectedDate)
+        let anchor = sections.first { $0.day >= selectedDay }?.day ?? sections.last?.day
 
         return ScrollViewReader { proxy in
             ScrollView {

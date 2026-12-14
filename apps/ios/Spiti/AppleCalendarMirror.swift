@@ -205,7 +205,7 @@ enum AppleCalendarMirrorError: LocalizedError, Equatable {
     }
 }
 
-protocol EventKitCalendarClient: AnyObject {
+protocol EventKitCalendarClient: AnyObject, Sendable {
     func authorizationState() -> AppleCalendarAuthState
     func requestFullAccess() async throws -> Bool
     func findCalendar(identifier: String?, fallbackTitle: String, excludingIdentifiers: Set<String>) -> ManagedCalendarRecord?
@@ -213,11 +213,22 @@ protocol EventKitCalendarClient: AnyObject {
     func renameCalendar(identifier: String, title: String) throws
     func removeCalendar(identifier: String) throws
     func fetchEvents(inCalendar identifier: String, from start: Date, to end: Date) -> [ManagedCalendarEventRecord]
-    func saveEvent(_ event: ManagedCalendarEventRecord, inCalendar identifier: String) throws
-    func deleteEvent(identifier: String) throws
+    func saveEvent(_ event: ManagedCalendarEventRecord, inCalendar identifier: String, commit: Bool) throws
+    func deleteEvent(identifier: String, commit: Bool) throws
+    func commit() throws
 }
 
-final class EKEventStoreCalendarClient: EventKitCalendarClient {
+extension EventKitCalendarClient {
+    func saveEvent(_ event: ManagedCalendarEventRecord, inCalendar identifier: String) throws {
+        try saveEvent(event, inCalendar: identifier, commit: true)
+    }
+
+    func deleteEvent(identifier: String) throws {
+        try deleteEvent(identifier: identifier, commit: true)
+    }
+}
+
+final class EKEventStoreCalendarClient: EventKitCalendarClient, @unchecked Sendable {
     private let eventStore: EKEventStore
 
     init(eventStore: EKEventStore = EKEventStore()) {
@@ -339,7 +350,7 @@ final class EKEventStoreCalendarClient: EventKitCalendarClient {
         return results
     }
 
-    func saveEvent(_ record: ManagedCalendarEventRecord, inCalendar identifier: String) throws {
+    func saveEvent(_ record: ManagedCalendarEventRecord, inCalendar identifier: String, commit: Bool) throws {
         guard let calendar = eventStore.calendar(withIdentifier: identifier) else {
             throw AppleCalendarMirrorError.noWritableCalendarSource
         }
@@ -358,16 +369,24 @@ final class EKEventStoreCalendarClient: EventKitCalendarClient {
         event.url = record.url
         event.notes = record.notes
         do {
-            try eventStore.save(event, span: .thisEvent, commit: true)
+            try eventStore.save(event, span: .thisEvent, commit: commit)
         } catch {
             throw AppleCalendarMirrorError.saveFailed(error.localizedDescription)
         }
     }
 
-    func deleteEvent(identifier: String) throws {
+    func deleteEvent(identifier: String, commit: Bool) throws {
         guard let event = eventStore.event(withIdentifier: identifier) else { return }
         do {
-            try eventStore.remove(event, span: .thisEvent, commit: true)
+            try eventStore.remove(event, span: .thisEvent, commit: commit)
+        } catch {
+            throw AppleCalendarMirrorError.saveFailed(error.localizedDescription)
+        }
+    }
+
+    func commit() throws {
+        do {
+            try eventStore.commit()
         } catch {
             throw AppleCalendarMirrorError.saveFailed(error.localizedDescription)
         }
@@ -400,6 +419,184 @@ struct AppleCalendarReconcileStats: Equatable, Sendable {
     var unchanged: Int = 0
 }
 
+private struct AppleCalendarReconcileOutcome: Sendable {
+    let calendarIdentifier: String
+    let calendarTitle: String
+    let stats: AppleCalendarReconcileStats
+    let minSyncedDate: Date?
+    let maxSyncedDate: Date?
+}
+
+/// Serializes all EventKit IPC off `@MainActor`.
+private actor EventKitMirrorWorker {
+    private let client: EventKitCalendarClient
+
+    init(client: EventKitCalendarClient) {
+        self.client = client
+    }
+
+    func removeCalendar(identifier: String) {
+        try? client.removeCalendar(identifier: identifier)
+    }
+
+    func reconcileCalendar(
+        existingCalendarIdentifier: String?,
+        existingCalendarTitle: String,
+        previousMinSyncedDate: Date?,
+        previousMaxSyncedDate: Date?,
+        desiredTitle: String,
+        claimedCalendarIDs: Set<String>,
+        viewTitle: String,
+        items: [WorkspaceCalendarItem],
+        groupID: UUID?,
+        now: Date,
+        calendar: Calendar
+    ) throws -> AppleCalendarReconcileOutcome {
+        let managedCalendar: ManagedCalendarRecord
+        if let found = client.findCalendar(
+            identifier: existingCalendarIdentifier,
+            fallbackTitle: existingCalendarTitle,
+            excludingIdentifiers: claimedCalendarIDs
+        ) ?? client.findCalendar(
+            identifier: nil,
+            fallbackTitle: desiredTitle,
+            excludingIdentifiers: claimedCalendarIDs
+        ) {
+            if found.title != desiredTitle {
+                try client.renameCalendar(identifier: found.identifier, title: desiredTitle)
+            }
+            managedCalendar = ManagedCalendarRecord(identifier: found.identifier, title: desiredTitle)
+        } else {
+            managedCalendar = try client.createCalendar(title: desiredTitle)
+        }
+
+        var windowStart = calendar.date(byAdding: .year, value: -2, to: now) ?? now.addingTimeInterval(-63_072_000)
+        var windowEnd = calendar.date(byAdding: .year, value: 5, to: now) ?? now.addingTimeInterval(157_680_000)
+        if let prevMin = previousMinSyncedDate, prevMin < windowStart {
+            windowStart = prevMin
+        }
+        if let prevMax = previousMaxSyncedDate, prevMax > windowEnd {
+            windowEnd = prevMax
+        }
+        var nextMinSynced: Date?
+        var nextMaxSynced: Date?
+        for item in items {
+            let itemFloor = item.startDate.addingTimeInterval(-86_400)
+            let itemCeil = item.endDate.addingTimeInterval(86_400)
+            if itemFloor < windowStart { windowStart = itemFloor }
+            if itemCeil > windowEnd { windowEnd = itemCeil }
+            if let currentMin = nextMinSynced {
+                if itemFloor < currentMin { nextMinSynced = itemFloor }
+            } else {
+                nextMinSynced = itemFloor
+            }
+            if let currentMax = nextMaxSynced {
+                if itemCeil > currentMax { nextMaxSynced = itemCeil }
+            } else {
+                nextMaxSynced = itemCeil
+            }
+        }
+
+        let existingEvents = client.fetchEvents(
+            inCalendar: managedCalendar.identifier,
+            from: windowStart,
+            to: windowEnd
+        )
+
+        var existingByURL: [String: ManagedCalendarEventRecord] = [:]
+        var duplicateEventIDsToDelete: [String] = []
+        for event in existingEvents where SpitiNoteDeepLink.isSpitiNoteURL(event.url) {
+            guard let key = event.url?.absoluteString else { continue }
+            if existingByURL[key] == nil {
+                existingByURL[key] = event
+            } else if let dupID = event.eventIdentifier {
+                duplicateEventIDsToDelete.append(dupID)
+            }
+        }
+
+        var desiredByURL: [String: ManagedCalendarEventRecord] = [:]
+        for item in items {
+            let record = AppleCalendarMirrorCoordinator.desiredEventRecord(
+                for: item,
+                viewTitle: viewTitle,
+                groupID: groupID
+            )
+            if let key = record.url?.absoluteString {
+                desiredByURL[key] = record
+            }
+        }
+
+        var stats = AppleCalendarReconcileStats()
+
+        for dupID in duplicateEventIDsToDelete {
+            try client.deleteEvent(identifier: dupID, commit: false)
+            stats.deleted += 1
+        }
+
+        for (urlKey, existing) in existingByURL where desiredByURL[urlKey] == nil {
+            if let eventID = existing.eventIdentifier {
+                try client.deleteEvent(identifier: eventID, commit: false)
+                stats.deleted += 1
+            }
+        }
+
+        for (urlKey, desired) in desiredByURL {
+            if let existing = existingByURL[urlKey] {
+                if Self.eventsEqual(existing, desired, calendar: calendar) {
+                    stats.unchanged += 1
+                } else {
+                    let updated = ManagedCalendarEventRecord(
+                        eventIdentifier: existing.eventIdentifier,
+                        title: desired.title,
+                        startDate: desired.startDate,
+                        endDate: desired.endDate,
+                        isAllDay: desired.isAllDay,
+                        url: desired.url,
+                        notes: desired.notes
+                    )
+                    try client.saveEvent(updated, inCalendar: managedCalendar.identifier, commit: false)
+                    stats.updated += 1
+                }
+            } else {
+                try client.saveEvent(desired, inCalendar: managedCalendar.identifier, commit: false)
+                stats.inserted += 1
+            }
+        }
+
+        if stats.deleted > 0 || stats.updated > 0 || stats.inserted > 0 {
+            try client.commit()
+        }
+
+        return AppleCalendarReconcileOutcome(
+            calendarIdentifier: managedCalendar.identifier,
+            calendarTitle: managedCalendar.title,
+            stats: stats,
+            minSyncedDate: nextMinSynced,
+            maxSyncedDate: nextMaxSynced
+        )
+    }
+
+    private static func eventsEqual(
+        _ lhs: ManagedCalendarEventRecord,
+        _ rhs: ManagedCalendarEventRecord,
+        calendar: Calendar
+    ) -> Bool {
+        guard lhs.title == rhs.title,
+              lhs.isAllDay == rhs.isAllDay,
+              lhs.url == rhs.url,
+              lhs.notes == rhs.notes
+        else {
+            return false
+        }
+        if lhs.isAllDay {
+            return calendar.isDate(lhs.startDate, inSameDayAs: rhs.startDate)
+                && calendar.isDate(lhs.endDate, inSameDayAs: rhs.endDate)
+        }
+        return abs(lhs.startDate.timeIntervalSince(rhs.startDate)) < 1.0
+            && abs(lhs.endDate.timeIntervalSince(rhs.endDate)) < 1.0
+    }
+}
+
 @MainActor
 final class AppleCalendarMirrorCoordinator: ObservableObject {
     @Published private(set) var configsByViewID: [String: AppleCalendarMirrorConfig]
@@ -407,7 +604,9 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
 
     private let store: AppleCalendarMirrorStore
     private let client: EventKitCalendarClient
+    private let worker: EventKitMirrorWorker
     private let calendar: Calendar
+    private var pendingBackgroundTasks: [Task<Void, Never>] = []
 
     init(
         rootDirectory: URL,
@@ -417,6 +616,7 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
         let mirrorStore = AppleCalendarMirrorStore(rootDirectory: rootDirectory)
         self.store = mirrorStore
         self.client = client
+        self.worker = EventKitMirrorWorker(client: client)
         self.calendar = calendar
         self.configsByViewID = mirrorStore.allConfigs
     }
@@ -459,7 +659,7 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
         return "Spiti+ · \(safeView)"
     }
 
-    static func desiredEventRecord(
+    nonisolated static func desiredEventRecord(
         for item: WorkspaceCalendarItem,
         viewTitle: String,
         groupID: UUID?
@@ -531,7 +731,7 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
         configsByViewID = store.upsert(config)
 
         do {
-            return try reconcile(
+            return try await reconcile(
                 view: view,
                 items: items,
                 groupID: groupID,
@@ -550,10 +750,31 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
     }
 
     func disable(viewID: String, removeCalendar: Bool) {
-        if removeCalendar, let identifier = configsByViewID[viewID]?.calendarIdentifier {
-            try? client.removeCalendar(identifier: identifier)
-        }
+        let identifier = removeCalendar ? configsByViewID[viewID]?.calendarIdentifier : nil
         configsByViewID = store.remove(viewID: viewID)
+        if let identifier {
+            let worker = self.worker
+            let task = Task.detached(priority: .utility) {
+                await worker.removeCalendar(identifier: identifier)
+            }
+            pendingBackgroundTasks.append(task)
+        }
+    }
+
+    func disableAsync(viewID: String, removeCalendar: Bool) async {
+        let identifier = removeCalendar ? configsByViewID[viewID]?.calendarIdentifier : nil
+        configsByViewID = store.remove(viewID: viewID)
+        if let identifier {
+            await worker.removeCalendar(identifier: identifier)
+        }
+    }
+
+    func waitForPendingBackgroundWork() async {
+        let tasks = pendingBackgroundTasks
+        pendingBackgroundTasks.removeAll()
+        for task in tasks {
+            await task.value
+        }
     }
 
     func disableAll(removeCalendars: Bool) {
@@ -570,7 +791,7 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
         groupID: UUID?,
         groupName: String?,
         now: Date = Date()
-    ) throws -> AppleCalendarReconcileStats {
+    ) async throws -> AppleCalendarReconcileStats {
         guard var config = configsByViewID[view.id], config.isEnabled else {
             return AppleCalendarReconcileStats()
         }
@@ -595,125 +816,37 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
         let desiredTitle = uniqueCalendarTitle(baseTitle: baseTitle, forViewID: view.id)
 
         do {
-            let managedCalendar: ManagedCalendarRecord
-            if let found = client.findCalendar(
-                identifier: config.calendarIdentifier,
-                fallbackTitle: config.calendarTitle,
-                excludingIdentifiers: claimedCalendarIDs
-            ) ?? client.findCalendar(
-                identifier: nil,
-                fallbackTitle: desiredTitle,
-                excludingIdentifiers: claimedCalendarIDs
-            ) {
-                if found.title != desiredTitle {
-                    try client.renameCalendar(identifier: found.identifier, title: desiredTitle)
-                }
-                managedCalendar = ManagedCalendarRecord(identifier: found.identifier, title: desiredTitle)
-            } else {
-                managedCalendar = try client.createCalendar(title: desiredTitle)
-            }
-
-            config.calendarIdentifier = managedCalendar.identifier
-            config.calendarTitle = managedCalendar.title
-
-            var windowStart = calendar.date(byAdding: .year, value: -2, to: now) ?? now.addingTimeInterval(-63_072_000)
-            var windowEnd = calendar.date(byAdding: .year, value: 5, to: now) ?? now.addingTimeInterval(157_680_000)
-            if let prevMin = config.minSyncedDate, prevMin < windowStart {
-                windowStart = prevMin
-            }
-            if let prevMax = config.maxSyncedDate, prevMax > windowEnd {
-                windowEnd = prevMax
-            }
-            var nextMinSynced: Date?
-            var nextMaxSynced: Date?
-            for item in items {
-                let itemFloor = item.startDate.addingTimeInterval(-86_400)
-                let itemCeil = item.endDate.addingTimeInterval(86_400)
-                if itemFloor < windowStart { windowStart = itemFloor }
-                if itemCeil > windowEnd { windowEnd = itemCeil }
-                if let currentMin = nextMinSynced {
-                    if itemFloor < currentMin { nextMinSynced = itemFloor }
-                } else {
-                    nextMinSynced = itemFloor
-                }
-                if let currentMax = nextMaxSynced {
-                    if itemCeil > currentMax { nextMaxSynced = itemCeil }
-                } else {
-                    nextMaxSynced = itemCeil
-                }
-            }
-
-            let existingEvents = client.fetchEvents(
-                inCalendar: managedCalendar.identifier,
-                from: windowStart,
-                to: windowEnd
+            let outcome = try await worker.reconcileCalendar(
+                existingCalendarIdentifier: config.calendarIdentifier,
+                existingCalendarTitle: config.calendarTitle,
+                previousMinSyncedDate: config.minSyncedDate,
+                previousMaxSyncedDate: config.maxSyncedDate,
+                desiredTitle: desiredTitle,
+                claimedCalendarIDs: claimedCalendarIDs,
+                viewTitle: view.title,
+                items: items,
+                groupID: groupID,
+                now: now,
+                calendar: calendar
             )
 
-            var existingByURL: [String: ManagedCalendarEventRecord] = [:]
-            var duplicateEventIDsToDelete: [String] = []
-            for event in existingEvents where SpitiNoteDeepLink.isSpitiNoteURL(event.url) {
-                guard let key = event.url?.absoluteString else { continue }
-                if existingByURL[key] == nil {
-                    existingByURL[key] = event
-                } else if let dupID = event.eventIdentifier {
-                    duplicateEventIDsToDelete.append(dupID)
-                }
+            // Re-read config in case the view was disabled while EventKit IPC was in flight.
+            guard var latest = configsByViewID[view.id], latest.isEnabled else {
+                return outcome.stats
             }
-
-            var desiredByURL: [String: ManagedCalendarEventRecord] = [:]
-            for item in items {
-                let record = Self.desiredEventRecord(for: item, viewTitle: view.title, groupID: groupID)
-                if let key = record.url?.absoluteString {
-                    desiredByURL[key] = record
-                }
-            }
-
-            var stats = AppleCalendarReconcileStats()
-
-            for dupID in duplicateEventIDsToDelete {
-                try client.deleteEvent(identifier: dupID)
-                stats.deleted += 1
-            }
-
-            for (urlKey, existing) in existingByURL where desiredByURL[urlKey] == nil {
-                if let eventID = existing.eventIdentifier {
-                    try client.deleteEvent(identifier: eventID)
-                    stats.deleted += 1
-                }
-            }
-
-            for (urlKey, desired) in desiredByURL {
-                if let existing = existingByURL[urlKey] {
-                    if Self.eventsEqual(existing, desired, calendar: calendar) {
-                        stats.unchanged += 1
-                    } else {
-                        let updated = ManagedCalendarEventRecord(
-                            eventIdentifier: existing.eventIdentifier,
-                            title: desired.title,
-                            startDate: desired.startDate,
-                            endDate: desired.endDate,
-                            isAllDay: desired.isAllDay,
-                            url: desired.url,
-                            notes: desired.notes
-                        )
-                        try client.saveEvent(updated, inCalendar: managedCalendar.identifier)
-                        stats.updated += 1
-                    }
-                } else {
-                    try client.saveEvent(desired, inCalendar: managedCalendar.identifier)
-                    stats.inserted += 1
-                }
-            }
-
-            config.lastSyncedAt = now
-            config.lastError = nil
-            config.minSyncedDate = nextMinSynced
-            config.maxSyncedDate = nextMaxSynced
-            configsByViewID = store.upsert(config)
-            return stats
+            latest.calendarIdentifier = outcome.calendarIdentifier
+            latest.calendarTitle = outcome.calendarTitle
+            latest.lastSyncedAt = now
+            latest.lastError = nil
+            latest.minSyncedDate = outcome.minSyncedDate
+            latest.maxSyncedDate = outcome.maxSyncedDate
+            configsByViewID = store.upsert(latest)
+            return outcome.stats
         } catch {
-            config.lastError = error.localizedDescription
-            configsByViewID = store.upsert(config)
+            if var latest = configsByViewID[view.id] {
+                latest.lastError = error.localizedDescription
+                configsByViewID = store.upsert(latest)
+            }
             throw error
         }
     }
@@ -724,16 +857,16 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
         groupID: UUID?,
         groupName: String?,
         now: Date = Date()
-    ) {
+    ) async {
         let viewsByID = Dictionary(uniqueKeysWithValues: views.map { ($0.id, $0) })
         let enabledIDs = configsByViewID.values.filter(\.isEnabled).map(\.viewID)
         for viewID in enabledIDs {
             guard let view = viewsByID[viewID], view.viewAs == .calendar else {
-                disable(viewID: viewID, removeCalendar: true)
+                await disableAsync(viewID: viewID, removeCalendar: true)
                 continue
             }
             let items = evaluate(view)
-            _ = try? reconcile(
+            _ = try? await reconcile(
                 view: view,
                 items: items,
                 groupID: groupID,
@@ -771,26 +904,6 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
             suffix += 1
         }
         return "\(baseTitle) (\(suffix))"
-    }
-
-    private static func eventsEqual(
-        _ lhs: ManagedCalendarEventRecord,
-        _ rhs: ManagedCalendarEventRecord,
-        calendar: Calendar
-    ) -> Bool {
-        guard lhs.title == rhs.title,
-              lhs.isAllDay == rhs.isAllDay,
-              lhs.url == rhs.url,
-              lhs.notes == rhs.notes
-        else {
-            return false
-        }
-        if lhs.isAllDay {
-            return calendar.isDate(lhs.startDate, inSameDayAs: rhs.startDate)
-                && calendar.isDate(lhs.endDate, inSameDayAs: rhs.endDate)
-        }
-        return abs(lhs.startDate.timeIntervalSince(rhs.startDate)) < 1.0
-            && abs(lhs.endDate.timeIntervalSince(rhs.endDate)) < 1.0
     }
 }
 

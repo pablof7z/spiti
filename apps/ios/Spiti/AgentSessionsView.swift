@@ -72,7 +72,7 @@ struct AgentSessionsView: View {
                 List {
                     if agentStore.isPaused {
                         Section {
-                            Label("Agent is paused. Ask an operator to resume it before sending new messages.", systemImage: "pause.circle.fill")
+                            Label("Agent is paused. Ask your household admin to resume it before sending new messages.", systemImage: "pause.circle.fill")
                                 .font(.subheadline)
                                 .foregroundStyle(.orange)
                         }

@@ -197,7 +197,7 @@ final class WorkspaceStoreTests: XCTestCase {
 
         try Data("Updated elsewhere".utf8).write(to: trip, options: .atomic)
         store.refreshFolder()
-        XCTAssertEqual(store.search("Updated elsewhere").map(\.path), ["Trips/Athens.md"])
+        XCTAssertEqual(store.index.search(query: "Updated elsewhere", textForPath: { store.text(for: $0) }).map(\.path), ["Trips/Athens.md"])
         let reopened = try WorkspaceStore(
             rootDirectory: customState,
             folder: folder,

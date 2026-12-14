@@ -199,8 +199,16 @@ struct SpitiApp: App {
     @State private var groupRegistry = GroupRegistry()
     @State private var activeLocation: WorkspaceLocation = .legacyRoot
     @State private var showingSettings = false
+    @State private var pairingCoordinator: DevicePairingCoordinator
     @StateObject private var agentStore = AgentStore()
+    private let storageDirectory: URL
     private let legacyBookmarkKey = "notes-folder-bookmark"
+
+    init() {
+        let dir = Self.resolvedStorageDirectory()
+        self.storageDirectory = dir
+        _pairingCoordinator = State(initialValue: DevicePairingCoordinator(storageDirectory: dir))
+    }
 
     private func bookmarkKey(for location: WorkspaceLocation) -> String {
         "notes-folder-bookmark.\(location.storageIdentifier)"
@@ -366,10 +374,6 @@ struct SpitiApp: App {
         #endif
     }
 
-    private var pairingCoordinator: DevicePairingCoordinator {
-        DevicePairingCoordinator(storageDirectory: storageDirectory)
-    }
-
     @ViewBuilder
     private var settingsWindowContent: some View {
         if case .ready(let sync) = loadState, !needsOnboarding(sync) {
@@ -382,7 +386,7 @@ struct SpitiApp: App {
                 changeFolder: changeFolder,
                 switchGroup: switchGroup(to:),
                 createGroup: { name, displayName in
-                    try createGroup(name: name, displayName: displayName)
+                    try await createGroup(name: name, displayName: displayName)
                 },
                 joinGroup: { invite in try await join(invite, from: sync) },
                 leaveGroup: { entry in try await leaveGroup(entry, current: sync) },
@@ -432,7 +436,7 @@ struct SpitiApp: App {
                 join: { invite in try await join(invite, from: sync) },
                 pair: { link in try await acceptPairing(link, from: sync) },
                 create: { name, displayName in
-                    try createGroup(name: name, displayName: displayName)
+                    try await createGroup(name: name, displayName: displayName)
                 },
                 openSettings: openSettings,
                 closeSettings: closeSettings
@@ -448,7 +452,7 @@ struct SpitiApp: App {
                     changeFolder: changeFolder,
                     switchGroup: switchGroup(to:),
                     createGroup: { name, displayName in
-                        try createGroup(name: name, displayName: displayName)
+                        try await createGroup(name: name, displayName: displayName)
                     },
                     joinGroup: { invite in try await join(invite, from: sync) },
                     leaveGroup: { entry in try await leaveGroup(entry, current: sync) },
@@ -482,7 +486,7 @@ struct SpitiApp: App {
         }
     }
 
-    private var storageDirectory: URL {
+    private static func resolvedStorageDirectory() -> URL {
         var directory = URL.applicationSupportDirectory
             .appendingPathComponent("Spiti", isDirectory: true)
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
@@ -510,18 +514,28 @@ struct SpitiApp: App {
     }
 
     private func propagateProfile(_ profile: UserProfile, excluding activeLocation: WorkspaceLocation) {
-        for entry in groupRegistry.groups where entry.location != activeLocation {
-            let sqliteURL = entry.location
-                .directory(in: storageDirectory)
-                .appendingPathComponent("workspace.sqlite")
-            guard FileManager.default.fileExists(atPath: sqliteURL.path),
-                  let notes = try? LocalNotes.open(path: sqliteURL.path) else {
-                continue
+        let inactivePaths = groupRegistry.groups
+            .filter { $0.location != activeLocation }
+            .map {
+                $0.location
+                    .directory(in: storageDirectory)
+                    .appendingPathComponent("workspace.sqlite")
+                    .path
             }
-            if !profile.displayName.isEmpty {
-                try? notes.setDisplayName(name: profile.displayName)
+        guard !inactivePaths.isEmpty else { return }
+        let displayName = profile.displayName
+        let avatarData = profile.avatarData
+        Task.detached(priority: .utility) {
+            for path in inactivePaths {
+                guard FileManager.default.fileExists(atPath: path),
+                      let notes = try? LocalNotes.open(path: path) else {
+                    continue
+                }
+                if !displayName.isEmpty {
+                    try? notes.setDisplayName(name: displayName)
+                }
+                try? notes.setAvatar(bytes: avatarData)
             }
-            try? notes.setAvatar(bytes: profile.avatarData)
         }
     }
 
@@ -1481,25 +1495,39 @@ struct SpitiApp: App {
         }
     }
 
-    private func createGroup(name: String, displayName: String) throws {
-        if case .ready(let current) = loadState, current.store.hasUnsavedDrafts {
-            throw GroupSwitchError.unsavedDraft
+    private func createGroup(name: String, displayName: String) async throws {
+        let current: WorkspaceSyncCoordinator?
+        if case .ready(let sync) = loadState {
+            if sync.store.hasUnsavedDrafts {
+                throw GroupSwitchError.unsavedDraft
+            }
+            current = sync
+        } else {
+            current = nil
         }
         let id = UUID()
         let location = WorkspaceLocation.workspace(id)
         let directory = location.directory(in: storageDirectory)
+        let store: WorkspaceStore
+        let coordinator: WorkspaceSyncCoordinator
         do {
-            let store = try WorkspaceStore(
+            store = try WorkspaceStore(
                 rootDirectory: directory,
                 cacheNamespace: location.storageIdentifier,
                 profileStore: profileStore
             )
-            let coordinator = makeCoordinator(store: store, location: location)
+            coordinator = makeCoordinator(store: store, location: location)
             let resolvedDisplayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? profileStore.load().displayName
                 : displayName
             try coordinator.createGroup(name: name, displayName: resolvedDisplayName)
             store.seedStarterHomeIfEmpty(groupName: name)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+        await current?.stopSharing()
+        do {
             attachMetadataObserver(to: store, location: location)
             if let groupID = store.groupID, let groupName = store.groupName {
                 var next = groupRegistry
@@ -1515,6 +1543,7 @@ struct SpitiApp: App {
             try activeWorkspace(coordinator, location: location)
         } catch {
             try? FileManager.default.removeItem(at: directory)
+            current?.setActive(phase == .active)
             throw error
         }
     }
@@ -1818,7 +1847,7 @@ private struct SpitiRoot: View {
     let switchGroup: (JoinedGroupEntry) async throws -> Void
     let join: (NotesInvite) async throws -> Void
     let pair: (DevicePairingLink) async throws -> Int
-    let create: (String, String) throws -> Void
+    let create: (String, String) async throws -> Void
     let openSettings: () -> Void
     let closeSettings: () -> Void
     @State private var joining = false

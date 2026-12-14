@@ -137,7 +137,6 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             pinnedItems: [],
             rootIcon: nil,
             unseenPaths: ["path1/path2/path3.md", "path1/other.md", "README.md"],
-            hasUnseenContacts: true,
             selection: nil,
             expandedNodeIDs: []
         )
@@ -183,7 +182,6 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             pinnedItems: [],
             rootIcon: nil,
             unseenPaths: ["path1/path2/path3.md", "path1/other.md", "README.md"],
-            hasUnseenContacts: true,
             selection: nil,
             expandedNodeIDs: ["dir:path1"]
         )

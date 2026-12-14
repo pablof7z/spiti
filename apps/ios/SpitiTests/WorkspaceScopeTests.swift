@@ -182,11 +182,6 @@ final class WorkspaceScopeTests: XCTestCase {
 
         let houseScope = WorkspaceScope(rootPath: "projects/house.md")
 
-        let allCal = index.calendar.filtered(by: .init(), now: now, calendar: calendar)
-        XCTAssertEqual(allCal.map(\.pagePath), ["projects/house.md", "trips/ferry.md"])
-        let scopedCal = index.calendar.filtered(by: .init(), scope: houseScope, now: now, calendar: calendar)
-        XCTAssertEqual(scopedCal.map(\.pagePath), ["projects/house.md"])
-
         let allSearch = index.search(query: "Order", textForPath: { files[$0] ?? "" })
         XCTAssertEqual(Set(allSearch.map(\.path)), Set(["projects/house.md", "trips/ferry.md"]))
         let scopedSearch = index.search(query: "Order", scope: houseScope, textForPath: { files[$0] ?? "" })

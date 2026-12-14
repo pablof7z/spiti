@@ -263,7 +263,7 @@ enum AgentClientError: LocalizedError, Equatable {
         case .unconfigured:
             return "No household agent is connected for this workspace."
         case .paused:
-            return "The household agent is paused. Ask an operator to resume it."
+            return "The household agent is paused. Ask your household admin to resume it."
         case .unauthorized:
             return "This device isn’t authorized for the household agent."
         case .groupNotConfigured:

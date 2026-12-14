@@ -29,7 +29,6 @@ struct WorkspaceSplitView: View {
     let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
     @Binding var selection: WorkspaceSidebarSelection?
     @Binding var detailNavPath: [WorkspaceDestination]
-    @Binding var contactsNavPath: [WorkspaceDestination]
     @Binding var pendingAutoFocusPath: String?
     @Binding var searchQuery: String
     @Binding var searchSelectedTags: Set<String>
@@ -241,7 +240,6 @@ struct WorkspaceSplitView: View {
             rootIcon: rootIcon,
             assetRevisionTick: store.assetRevisionTick,
             unseenPaths: store.unseenPaths,
-            hasUnseenContacts: store.hasUnseenContacts,
             showsAgent: agentStore.isEnabled,
             folderIconImage: { store.folderIconImage(forDirectory: $0) },
             noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
@@ -691,13 +689,6 @@ struct WorkspaceSplitView: View {
             },
             onNavigateBack: {
                 if !detailNavPath.isEmpty { detailNavPath.removeLast() }
-            },
-            onReplaceTop: { replacement in
-                if !detailNavPath.isEmpty {
-                    detailNavPath[detailNavPath.count - 1] = replacement
-                } else {
-                    detailNavPath.append(replacement)
-                }
             },
             onJumpToHierarchy: handleJumpToHierarchy,
             onOpenTagSearch: { tag in onShowSearch(tag, false) }

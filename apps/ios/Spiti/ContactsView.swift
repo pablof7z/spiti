@@ -317,13 +317,6 @@ struct ContactsTabView: View {
                             onNavigateBack: {
                                 if !navPath.isEmpty { navPath.removeLast() }
                             },
-                            onReplaceTop: { replacement in
-                                if !navPath.isEmpty {
-                                    navPath[navPath.count - 1] = replacement
-                                } else {
-                                    navPath.append(replacement)
-                                }
-                            },
                             onJumpToHierarchy: { target in
                                 switch target {
                                 case .contactsRoot:

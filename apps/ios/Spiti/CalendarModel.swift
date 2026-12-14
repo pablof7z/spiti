@@ -1,6 +1,6 @@
 import Foundation
 
-enum WorkspaceCalendarItemKind: String, Equatable, Hashable, CaseIterable {
+enum WorkspaceCalendarItemKind: String, Equatable, Hashable, CaseIterable, Sendable {
     case date
     case due
     case dateRange = "date-range"
@@ -22,7 +22,7 @@ enum WorkspaceCalendarItemKind: String, Equatable, Hashable, CaseIterable {
     }
 }
 
-struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable {
+struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable, Sendable {
     let id: String
     let pagePath: String
     let title: String
@@ -207,80 +207,6 @@ struct WorkspaceCalendarSnapshot: Equatable {
     let facets: WorkspaceFilterFacets
 
     var totalItemCount: Int { items.count }
-
-    func filtered(
-        by filter: WorkspaceFilterState,
-        scope: WorkspaceScope = .home,
-        now: Date = Date(),
-        calendar: Calendar = .current
-    ) -> [WorkspaceCalendarItem] {
-        let prepared = WorkspaceFilterMatcher.PreparedQuery(filter: filter, now: now, calendar: calendar)
-
-        return items.filter { item in
-            guard scope.contains(path: item.pagePath) else { return false }
-
-            guard WorkspaceFilterMatcher.matchesScope(
-                isContact: item.isContact,
-                topLevelFolder: item.topLevelFolder,
-                pagePath: item.pagePath,
-                scope: filter.scope
-            ) else { return false }
-
-            guard WorkspaceFilterMatcher.matchesDue(
-                dueDate: item.dueDate,
-                due: filter.due,
-                prepared: prepared,
-                calendar: calendar
-            ) else { return false }
-
-            guard WorkspaceFilterMatcher.matchesPathPattern(
-                pagePath: item.pagePath,
-                pathPattern: filter.pathPattern
-            ) else { return false }
-
-            guard WorkspaceFilterMatcher.matchesPropertyFilters(
-                frontmatterProperties: item.frontmatterProperties,
-                propertyFilters: filter.propertyFilters
-            ) else { return false }
-
-            guard WorkspaceFilterMatcher.matchesTags(
-                effectiveTags: item.effectiveTags,
-                prepared: prepared
-            ) else { return false }
-
-            guard WorkspaceFilterMatcher.matchesPerson(
-                effectiveMemberIDs: item.effectiveMemberIDs,
-                person: filter.person
-            ) else { return false }
-
-            if !prepared.query.isEmpty {
-                let exactFields = [item.title, item.pagePath, item.kind.badgeLabel]
-                    + [item.directoryLabel].compactMap { $0 }
-                    + item.mentionedFallbackNames
-                    + Array(item.effectiveTags)
-                let typoFields = [item.title, item.pagePath]
-                    + [item.directoryLabel].compactMap { $0 }
-                    + item.mentionedFallbackNames
-                guard WorkspaceFilterMatcher.matchesSearchFields(
-                    prepared: prepared,
-                    tags: item.effectiveTags,
-                    exactFields: exactFields,
-                    typoFields: typoFields
-                ) else { return false }
-            }
-
-            return true
-        }
-    }
-
-    static func items(
-        overlapping rangeStart: Date,
-        to rangeEndExclusive: Date,
-        from items: [WorkspaceCalendarItem],
-        calendar: Calendar = .current
-    ) -> [WorkspaceCalendarItem] {
-        items.filter { $0.overlaps(rangeStart: rangeStart, rangeEndExclusive: rangeEndExclusive, calendar: calendar) }
-    }
 
     static func dayBuckets(
         for days: [Date],

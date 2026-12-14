@@ -36,7 +36,7 @@ struct SettingsView: View {
     let activeGroupLocation: WorkspaceLocation?
     let changeFolder: (URL?) throws -> Void
     let switchGroup: (JoinedGroupEntry) async throws -> Void
-    let createGroup: (String, String) throws -> Void
+    let createGroup: (String, String) async throws -> Void
     let joinGroup: (NotesInvite) async throws -> Void
     let leaveGroup: (JoinedGroupEntry) async throws -> Void
     let pairingCoordinator: DevicePairingCoordinator
@@ -198,6 +198,7 @@ struct SettingsView: View {
                 joinGroup: joinGroup,
                 leaveGroup: leaveGroup
             )
+            .id(store.groupID)
         case .devices:
             DevicesSettingsView(
                 store: store,
@@ -350,7 +351,7 @@ struct GroupsListView: View {
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation?
     let switchGroup: (JoinedGroupEntry) async throws -> Void
-    let createGroup: (String, String) throws -> Void
+    let createGroup: (String, String) async throws -> Void
     let joinGroup: (NotesInvite) async throws -> Void
     let leaveGroup: (JoinedGroupEntry) async throws -> Void
 
@@ -395,6 +396,7 @@ struct GroupsListView: View {
                                     sync: sync,
                                     agentStore: agentStore
                                 )
+                                .id(store.groupID)
                             } label: {
                                 groupRowContent(
                                     name: activeName,
@@ -1374,6 +1376,7 @@ struct GroupAdvancedView: View {
                             agentStore: agentStore,
                             groupID: groupID
                         )
+                        .id(groupID)
                     } label: {
                         HStack(spacing: 12) {
                             SettingsIconBadge(systemImage: "sparkles", color: .purple, size: 26)
@@ -1425,7 +1428,7 @@ struct GroupAgentSettingsView: View {
                         Text(agentStore.statusText)
                             .foregroundStyle(HighContrastTint.secondaryText)
                     }
-                    LabeledContent("Endpoint") {
+                    LabeledContent("Server Address") {
                         TextField(HTTPAAgentClient.defaultBaseURL.absoluteString, text: $draftEndpoint)
                             .multilineTextAlignment(DevicePlatform.isMac ? .trailing : .leading)
                             .keyboardType(.URL)

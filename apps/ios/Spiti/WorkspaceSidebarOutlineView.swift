@@ -61,7 +61,6 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             rootIcon: rootIcon,
             assetRevisionTick: assetRevisionTick,
             unseenPaths: unseenPaths,
-            hasUnseenContacts: hasUnseenContacts,
             showsAgent: showsAgent,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
@@ -97,7 +96,6 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             rootIcon: rootIcon,
             assetRevisionTick: assetRevisionTick,
             unseenPaths: unseenPaths,
-            hasUnseenContacts: hasUnseenContacts,
             showsAgent: showsAgent,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
@@ -789,7 +787,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var selectionAnchorNoteID: String?
     private var expandedNodeIDs: Set<String> = []
     private var unseenPathsLower: Set<String> = []
-    private var hasUnseenContacts: Bool = false
     private var unseenKindByNodeID: [String: SidebarUnseenKind] = [:]
     private var highlightedDropRowID: RowID?
     private var isLocalNoteDragActive = false
@@ -1021,7 +1018,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         rootIcon: String?,
         assetRevisionTick: Int = 0,
         unseenPaths: Set<String> = [],
-        hasUnseenContacts: Bool = false,
         showsAgent: Bool = true,
         selection: WorkspaceSidebarSelection?,
         expandedNodeIDs: Set<String>,
@@ -1037,7 +1033,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let assetsChanged = (assetRevisionTick != currentAssetRevisionTick)
         currentAssetRevisionTick = assetRevisionTick
         let nextUnseenLower = Set(unseenPaths.map { $0.lowercased() })
-        let unseenChanged = (nextUnseenLower != self.unseenPathsLower || hasUnseenContacts != self.hasUnseenContacts)
+        let unseenChanged = (nextUnseenLower != self.unseenPathsLower)
         let nextSelectedFilterPathsLower = Set(selectedFilterPaths.map { WorkspaceSidebarTree.normalizeFilterPath($0) })
         let selectedFilterPathsChanged = (nextSelectedFilterPathsLower != self.selectedFilterPathsLower)
         let treeChanged = (tree != currentTree || rootIcon != self.rootIcon || assetsChanged)
@@ -1049,7 +1045,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         guard modeChanged || agentVisibilityChanged || treeChanged || viewsChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || selectedFilterPathsChanged else { return }
         let previousUnseenByNode = unseenKindByNodeID
         let previousUnseenLower = self.unseenPathsLower
-        let previousHasUnseenContacts = self.hasUnseenContacts
         let previousSelectedFilterPathsLower = self.selectedFilterPathsLower
         if treeChanged {
             currentTree = tree
@@ -1074,7 +1069,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         currentSelection = selection
         self.expandedNodeIDs = expandedNodeIDs
         self.unseenPathsLower = nextUnseenLower
-        self.hasUnseenContacts = hasUnseenContacts
         self.selectedFilterPathsLower = nextSelectedFilterPathsLower
         if treeChanged || expandedChanged || unseenChanged {
             unseenKindByNodeID = WorkspaceSidebarTree.unseenKindByNodeID(
@@ -1119,8 +1113,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         if unseenChanged || expandedChanged {
             reconfigureUnseenRows(
                 previousNodeKinds: previousUnseenByNode,
-                previousUnseenLower: previousUnseenLower,
-                previousHasUnseenContacts: previousHasUnseenContacts
+                previousUnseenLower: previousUnseenLower
             )
         }
         if selectedFilterPathsChanged && mode == .pathMultiPicker {
@@ -1151,8 +1144,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
     private func reconfigureUnseenRows(
         previousNodeKinds: [String: SidebarUnseenKind],
-        previousUnseenLower: Set<String>,
-        previousHasUnseenContacts: Bool
+        previousUnseenLower: Set<String>
     ) {
         guard isViewLoaded, let dataSource else { return }
         var snapshot = dataSource.snapshot()
@@ -1215,8 +1207,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         )
         reconfigureUnseenRows(
             previousNodeKinds: previous,
-            previousUnseenLower: unseenPathsLower,
-            previousHasUnseenContacts: hasUnseenContacts
+            previousUnseenLower: unseenPathsLower
         )
     }
 

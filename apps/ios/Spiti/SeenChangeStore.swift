@@ -37,7 +37,8 @@ final class SeenChangeStore {
     @discardableResult
     func reconcile(
         notes: [SeenNoteFingerprint],
-        isInitialSyncComplete: Bool
+        isInitialSyncComplete: Bool,
+        isDownloadingMissing: Bool = false
     ) -> Set<String> {
         var updated = snapshot
 
@@ -83,9 +84,12 @@ final class SeenChangeStore {
             }
         }
 
-        // Prune tombstoned/deleted note IDs after move transfer.
-        updated.seenByNoteID = updated.seenByNoteID.filter { activeIDs.contains($0.key) }
-        updated.carriedUnseenNoteIDs = updated.carriedUnseenNoteIDs.intersection(activeIDs)
+        // Prune tombstoned/deleted note IDs after move transfer, unless notes are still
+        // downloading (an incomplete catalog must not evict seen watermarks).
+        if !isDownloadingMissing {
+            updated.seenByNoteID = updated.seenByNoteID.filter { activeIDs.contains($0.key) }
+            updated.carriedUnseenNoteIDs = updated.carriedUnseenNoteIDs.intersection(activeIDs)
+        }
 
         persistIfChanged(updated)
         return unseenPaths(for: notes)

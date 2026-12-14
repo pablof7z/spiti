@@ -5,7 +5,7 @@ struct OnboardingView: View {
     let joining: Bool
     let acceptInvite: (URL) -> Bool
     let onInvalidPaste: () -> Void
-    let createGroup: (String, String) throws -> Void
+    let createGroup: (String, String) async throws -> Void
     let openLocalFolder: ((Result<URL?, Error>) -> Void)?
     @State private var folderError: String?
 
@@ -129,14 +129,15 @@ struct CreateGroupView: View {
     private let existingProfileName: String
     @State private var name = ""
     @State private var displayName: String
-    let create: (String, String) throws -> Void
+    let create: (String, String) async throws -> Void
     var onCreated: () -> Void = {}
+    @State private var creating = false
     @State private var failed = false
     @FocusState private var focusedField: Field?
 
     init(
         existingProfileName: String = "",
-        create: @escaping (String, String) throws -> Void,
+        create: @escaping (String, String) async throws -> Void,
         onCreated: @escaping () -> Void = {}
     ) {
         let trimmed = existingProfileName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -233,7 +234,7 @@ struct CreateGroupView: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Create", action: submit)
-                    .disabled(!canCreate)
+                    .disabled(!canCreate || creating)
                     .accessibilityIdentifier("create-group-submit")
             }
         }
@@ -247,15 +248,21 @@ struct CreateGroupView: View {
     }
 
     private func submit() {
-        guard canCreate else { return }
+        guard canCreate, !creating else { return }
         focusedField = nil
-        do {
-            try create(trimmedGroupName, effectiveDisplayName)
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-            onCreated()
-        } catch {
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
-            failed = true
+        creating = true
+        let groupName = trimmedGroupName
+        let memberName = effectiveDisplayName
+        Task {
+            defer { creating = false }
+            do {
+                try await create(groupName, memberName)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                onCreated()
+            } catch {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                failed = true
+            }
         }
     }
 }

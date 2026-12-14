@@ -127,21 +127,36 @@ final class DevicePairingCoordinator {
         activeSync: WorkspaceSyncCoordinator?,
         activeLocation: WorkspaceLocation?,
         joinedGroups: [JoinedGroupEntry]
-    ) -> [LinkedDeviceSummary] {
-        var inputs: [DeviceAggregation.GroupDevicesInput] = []
+    ) async -> [LinkedDeviceSummary] {
+        var activeInputs: [DeviceAggregation.GroupDevicesInput] = []
+        var inactiveQueries: [(groupID: UUID, path: String)] = []
 
         for entry in joinedGroups {
             if let activeSync, entry.location == activeLocation {
                 if let devices = try? activeSync.store.notes.linkedDevices() {
-                    inputs.append(.init(groupID: entry.groupID, devices: devices))
+                    activeInputs.append(.init(groupID: entry.groupID, devices: devices))
                 }
             } else {
-                let path = statePath(for: entry.location)
-                if let devices = try? linkedDevicesAtStatePath(statePath: path) {
-                    inputs.append(.init(groupID: entry.groupID, devices: devices))
-                }
+                inactiveQueries.append((entry.groupID, statePath(for: entry.location)))
             }
         }
+
+        let inactiveInputs: [DeviceAggregation.GroupDevicesInput]
+        if inactiveQueries.isEmpty {
+            inactiveInputs = []
+        } else {
+            inactiveInputs = await Task.detached(priority: .userInitiated) {
+                var loaded: [DeviceAggregation.GroupDevicesInput] = []
+                for query in inactiveQueries {
+                    if let devices = try? linkedDevicesAtStatePath(statePath: query.path) {
+                        loaded.append(.init(groupID: query.groupID, devices: devices))
+                    }
+                }
+                return loaded
+            }.value
+        }
+
+        var inputs = activeInputs + inactiveInputs
 
         if inputs.isEmpty, let activeSync, let groupID = activeSync.store.groupID,
            let devices = try? activeSync.store.notes.linkedDevices() {
@@ -156,7 +171,7 @@ final class DevicePairingCoordinator {
         activeSync: WorkspaceSyncCoordinator?,
         activeLocation: WorkspaceLocation?,
         joinedGroups: [JoinedGroupEntry]
-    ) throws {
+    ) async throws {
         guard !summary.isCurrentDevice else {
             throw WorkspaceError.Save
         }
@@ -171,6 +186,7 @@ final class DevicePairingCoordinator {
             targetEndpoint = ep
         }
 
+        var inactivePaths: [String] = []
         for entry in joinedGroups where summary.groupIDs.contains(entry.groupID) {
             if let activeSync, entry.location == activeLocation {
                 _ = try activeSync.store.notes.removeDevice(
@@ -180,13 +196,20 @@ final class DevicePairingCoordinator {
                 try? activeSync.store.reload()
                 activeSync.store.notes.nudgeSync()
             } else {
-                let path = statePath(for: entry.location)
-                _ = try removeDeviceAtStatePath(
-                    statePath: path,
-                    deviceId: targetDeviceID,
-                    endpoint: targetEndpoint
-                )
+                inactivePaths.append(statePath(for: entry.location))
             }
+        }
+
+        if !inactivePaths.isEmpty {
+            try await Task.detached(priority: .userInitiated) {
+                for path in inactivePaths {
+                    _ = try removeDeviceAtStatePath(
+                        statePath: path,
+                        deviceId: targetDeviceID,
+                        endpoint: targetEndpoint
+                    )
+                }
+            }.value
         }
     }
 

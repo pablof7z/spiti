@@ -303,7 +303,6 @@ final class CalendarTests: XCTestCase {
 
         // Overdue filter
         var overdueFilter = WorkspaceFilterState(due: .overdue)
-        XCTAssertEqual(index.calendar.filtered(by: overdueFilter, now: now, calendar: calendar).map(\.pagePath), ["projects/kitchen.md"])
         XCTAssertEqual(index.todos.filteredAndSorted(filter: overdueFilter, sort: .mostRecent, now: now, calendar: calendar).map(\.pagePath), ["projects/kitchen.md"])
 
         // Multi-tag + Person + Scope + Frontmatter property + Path regex
@@ -315,21 +314,15 @@ final class CalendarTests: XCTestCase {
             pathPattern: WorkspacePathPatternFilter("^/projects/"),
             propertyFilters: [WorkspacePropertyFilter(key: "status", value: "blocked")!]
         )
-        XCTAssertEqual(index.calendar.filtered(by: overdueFilter, now: now, calendar: calendar).map(\.pagePath), ["projects/kitchen.md"])
         XCTAssertEqual(index.todos.filteredAndSorted(filter: overdueFilter, sort: .mostRecent, now: now, calendar: calendar).map(\.pagePath), ["projects/kitchen.md"])
 
         // Contacts only scope matches type: contact anywhere and ignores non-contact files under crm/
         let contactsFilter = WorkspaceFilterState(scope: .contactsOnly)
-        XCTAssertEqual(index.calendar.filtered(by: contactsFilter, now: now, calendar: calendar).map(\.pagePath), ["people/maria.md"])
         XCTAssertEqual(index.todos.filteredAndSorted(filter: contactsFilter, sort: .mostRecent, now: now, calendar: calendar).map(\.pagePath), ["people/maria.md"])
 
         // Folder facets omit contact-only folders and include non-contact crm/ folder
         XCTAssertEqual(index.calendar.facets.folders, ["crm", "projects", "trips"])
         XCTAssertEqual(index.todos.facets.folders, ["crm", "projects", "trips"])
-
-        // Typo-tolerant search
-        let typoFilter = WorkspaceFilterState(searchQuery: "kitchn")
-        XCTAssertEqual(index.calendar.filtered(by: typoFilter, now: now, calendar: calendar).map(\.pagePath), ["projects/kitchen.md"])
     }
 
     // MARK: - Grid Helpers
