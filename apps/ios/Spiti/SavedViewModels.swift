@@ -535,6 +535,10 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
         case .group(let group):
             try group.encode(to: encoder)
         case .rule(let rule):
+            if let expanded = Self.expandDatePreset(rule) {
+                try expanded.encode(to: encoder)
+                return
+            }
             var values = encoder.unkeyedContainer()
             try values.encode(rule.field.rawKindString)
             try values.encode(Self.operators.first { $0.value == rule.op }?.key ?? rule.op.rawValue)
@@ -543,10 +547,55 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
             case .string(let value): try values.encode(value)
             case .stringList(let list): try values.encode(list)
             case .date(.absolute(let date)): try values.encode(date)
-            case .date(.preset(let preset)): try values.encode(preset.rawValue)
+            case .date(.preset):
+                throw SavedQueryError.invalid("Date presets require a date field.")
             case .date(.relativeDays(let days)):
-                try values.encode("today\(days >= 0 ? "+" : "")\(days)")
+                var relative = values.nestedUnkeyedContainer()
+                try relative.encode(days.magnitude)
+                try relative.encode("days")
+                try relative.encode(days < 0 ? "ago" : "in the future")
             }
+        }
+    }
+
+    private static func expandDatePreset(_ rule: FilterRule) -> FilterNode? {
+        guard rule.field.isDateField else { return nil }
+        let preset: DateFilterPreset
+        switch rule.value {
+        case .date(.preset(let value)):
+            preset = value
+        case .string(let value):
+            guard let stored = DateFilterPreset(rawValue: value) else { return nil }
+            preset = stored
+        default:
+            return nil
+        }
+
+        func bound(_ op: FilterOperator, _ days: Int) -> FilterNode {
+            .rule(FilterRule(field: rule.field, op: op, value: .date(.relativeDays(days))))
+        }
+        let missing: FilterNode = .rule(FilterRule(field: rule.field, op: .isEmpty))
+        if !rule.op.requiresValue {
+            return .rule(FilterRule(field: rule.field, op: rule.op))
+        }
+        let negated = rule.op == .notEquals
+        switch preset {
+        case .hasDate:
+            return negated ? missing : .rule(FilterRule(field: rule.field, op: .exists))
+        case .today:
+            return bound(negated ? .notEquals : .equals, 0)
+        case .overdue:
+            if negated {
+                return .group(FilterGroup(match: .any, children: [missing, bound(.greaterThanOrEqual, 0)]))
+            }
+            return bound(.lessThan, 0)
+        case .past7Days, .next7Days:
+            let start = preset == .past7Days ? -7 : 0
+            let end = preset == .next7Days ? 7 : 0
+            if negated {
+                return .group(FilterGroup(match: .any, children: [missing, bound(.lessThan, start), bound(.greaterThan, end)]))
+            }
+            return .group(FilterGroup(children: [bound(.greaterThanOrEqual, start), bound(.lessThanOrEqual, end)]))
         }
     }
 
@@ -581,6 +630,11 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
                 throw SavedQueryError.invalid("Expected a value for \(fieldName).")
             }
             value = .none
+        } else if field.isDateField {
+            if strict, !op.requiresValue {
+                throw SavedQueryError.invalid("Unexpected date for \(fieldName) \(symbol).")
+            }
+            value = try .date(dateValue(from: values.superDecoder(), op: op))
         } else if let list = try? values.decode([String].self) {
             if strict, !membership || list.isEmpty || list.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
                 throw SavedQueryError.invalid("Expected a non-empty list with in or not in for \(fieldName).")
@@ -591,7 +645,7 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
             if strict, membership || !op.requiresValue || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 throw SavedQueryError.invalid("Invalid value for \(fieldName) \(symbol).")
             }
-            value = field.isDateField ? try dateValue(text, op: op, strict: strict) : .string(text)
+            value = .string(text)
         }
         guard values.isAtEnd else {
             throw SavedQueryError.invalid("Unexpected extra value in the \(fieldName) rule.")
@@ -599,21 +653,41 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
         return FilterRule(id: decoder.queryNodeID, field: field, op: op, value: value)
     }
 
-    private static func dateValue(_ text: String, op: FilterOperator, strict: Bool) throws -> FilterValue {
-        if text == "today" {
-            return .date(op == .equals || op == .notEquals ? .preset(.today) : .relativeDays(0))
-        }
-        if text.hasPrefix("today+") || text.hasPrefix("today-"), let days = Int(text.dropFirst("today".count)) {
-            return .date(.relativeDays(days))
-        }
-        if let preset = DateFilterPreset(rawValue: text) {
-            if strict, op != .equals, op != .notEquals {
-                throw SavedQueryError.invalid("Use = or != with the \(text) date preset.")
+    private static func dateValue(from decoder: Decoder, op: FilterOperator) throws -> FilterDateValue {
+        if var tuple = try? decoder.unkeyedContainer() {
+            let count = try tuple.decode(UInt.self)
+            let unit = try tuple.decode(String.self)
+            let direction = try tuple.decode(String.self)
+            guard unit == "days", tuple.isAtEnd else {
+                throw SavedQueryError.invalid("Expected [number, \"days\", \"ago\" or \"in the future\"] for a relative date.")
             }
-            return .date(.preset(preset))
+            switch direction {
+            case "ago" where count == Int.min.magnitude:
+                return .relativeDays(Int.min)
+            case "ago" where count <= UInt(Int.max):
+                return .relativeDays(-Int(count))
+            case "in the future" where count <= UInt(Int.max):
+                return .relativeDays(Int(count))
+            default:
+                throw SavedQueryError.invalid("Expected a relative date direction of ago or in the future, with a valid day count.")
+            }
         }
-        if !strict || NoteDocument.parseCreatedAt(text) != nil { return .date(.absolute(text)) }
-        throw SavedQueryError.invalid("Expected a date such as 2026-12-14, today-7, or next7Days.")
+
+        let text = try decoder.singleValueContainer().decode(String.self)
+        if !decoder.requiresCanonicalSavedQuery {
+            if text == "today", op != .equals, op != .notEquals {
+                return .relativeDays(0)
+            }
+            if text.hasPrefix("today+") || text.hasPrefix("today-"), let days = Int(text.dropFirst("today".count)) {
+                return .relativeDays(days)
+            }
+            if let preset = DateFilterPreset(rawValue: text) {
+                return .preset(preset)
+            }
+            return .absolute(text)
+        }
+        if NoteDocument.parseCreatedAt(text) != nil { return .absolute(text) }
+        throw SavedQueryError.invalid("Expected a date such as 2026-12-14 or a relative date such as [7, \"days\", \"ago\"].")
     }
 
     var id: String {
