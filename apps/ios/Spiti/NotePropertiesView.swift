@@ -1875,6 +1875,48 @@ private struct EmojiKeyboardInput: UIViewRepresentable {
     }
 }
 
+struct PageIconButton: View {
+    let text: String?
+    var image: UIImage?
+    var allowsEditing = true
+    var minimumTapSize: CGFloat?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            icon
+                .frame(minWidth: minimumTapSize, minHeight: minimumTapSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!allowsEditing)
+        .accessibilityLabel(text == nil && image == nil ? "Add page icon" : "Change page icon")
+    }
+
+    @ViewBuilder
+    private var icon: some View {
+        if let image {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 34, height: 34)
+        } else if let text {
+            Text(text)
+                .font(.system(size: 30))
+        } else {
+            Image(systemName: "face.smiling")
+                .font(.system(size: 20))
+                .foregroundStyle(.tertiary)
+                .frame(width: 34, height: 34)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        .foregroundStyle(.tertiary)
+                )
+        }
+    }
+}
+
 struct NoteIconEditor: View {
     let currentIcon: String?
     let onSave: (String?) throws -> Void

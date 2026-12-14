@@ -542,11 +542,15 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         order = try c.decodeIfPresent(Int.self, forKey: .order) ?? 0
     }
 
-    var effectiveIcon: String {
-        if let icon, !icon.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return icon
+    var emojiIcon: String? {
+        icon.flatMap { NoteDocument.isEmoji($0) ? $0 : nil }
+    }
+
+    var systemIcon: String {
+        guard let icon, emojiIcon == nil, !icon.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return viewAs.defaultIcon
         }
-        return viewAs.defaultIcon
+        return icon
     }
 
     static let defaultTodosID = "default-todos"

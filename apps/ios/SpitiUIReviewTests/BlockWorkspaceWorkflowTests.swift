@@ -3097,3 +3097,68 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         add(attachment)
     }
 }
+
+extension BlockWorkspaceWorkflowTests {
+    @MainActor
+    func testSavedViewEmojiCanBeChangedAndRemoved() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launch()
+
+        let isPhone = UIDevice.current.userInterfaceIdiom == .phone
+        let sidebar = app.buttons["scope-title-button"]
+        let todos = app.cells["sidebar-view-default-todos"]
+        func openTodos() {
+            if isPhone {
+                XCTAssertTrue(sidebar.waitForExistence(timeout: 10), app.debugDescription)
+                sidebar.tap()
+            }
+            XCTAssertTrue(todos.waitForExistence(timeout: 10), app.debugDescription)
+            todos.tap()
+        }
+        openTodos()
+        let title = app.textFields["saved-view-title-field"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Saved view before picking an emoji", in: app)
+
+        let icon = app.buttons["saved-view-icon-button"]
+        XCTAssertTrue(icon.isHittable, app.debugDescription)
+        icon.tap()
+        let picker = app.navigationBars["Icon"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Note icon picker in a saved view", in: app)
+        let emoji = "🛒"
+        let choice = app.buttons[emoji].firstMatch
+        XCTAssertTrue(choice.isHittable, app.debugDescription)
+        choice.tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(icon.value as? String, emoji)
+        XCTAssertEqual(title.value as? String, "Todos")
+        XCTAssertFalse(app.buttons["saved-view-save-button"].exists)
+        capture("Chosen emoji on the saved view", in: app)
+
+        if isPhone {
+            sidebar.tap()
+            XCTAssertTrue(todos.isHittable)
+        }
+        capture("Chosen emoji on the sidebar row", in: app)
+        app.terminate()
+        app.launch()
+        openTodos()
+        XCTAssertEqual(icon.value as? String, emoji)
+
+        icon.tap()
+        let remove = picker.buttons["Remove"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5), app.debugDescription)
+        remove.tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
+        XCTAssertNotEqual(icon.value as? String, emoji)
+        if isPhone {
+            sidebar.tap()
+            XCTAssertTrue(todos.isHittable)
+        }
+        capture("Default icon restored in the sidebar", in: app)
+    }
+}

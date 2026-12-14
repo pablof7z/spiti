@@ -14,6 +14,7 @@ struct SavedViewDetailView: View {
     let onOpenSearch: (() -> Void)?
 
     @State private var draftTitle = ""
+    @State private var showsIconEditor = false
     @State private var draftFilter = FilterGroup()
     @State private var draftSort = SavedViewSort.defaultRecent
     @State private var draftViewAs = SavedViewPresentation.notes
@@ -200,13 +201,21 @@ struct SavedViewDetailView: View {
                     if dirty {
                         ToolbarItem(placement: .confirmationAction) {
                             Button("Save") {
-                                saveChanges(to: original)
+                                guard let updated = liveDraftView else { return }
+                                try? save(updated)
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(Color.spitiAccent)
                             .fontWeight(.semibold)
                             .accessibilityIdentifier("saved-view-save-button")
                         }
+                    }
+                }
+                .sheet(isPresented: $showsIconEditor) {
+                    NoteIconEditor(icon: original.emojiIcon) { icon in
+                        guard var current = store.savedView(id: original.id), current.emojiIcon != icon else { return }
+                        current.icon = icon
+                        try save(current)
                     }
                 }
                 .compactFilterSheet(
@@ -315,6 +324,9 @@ struct SavedViewDetailView: View {
         evaluation: SavedViewEvaluationResult,
         resolved: SavedViewStickyRetention.Resolved
     ) -> some View {
+        let editableTitle = SavedViewInlineTitle(title: $draftTitle, emoji: activeView.emojiIcon) {
+            showsIconEditor = true
+        }
         switch activeView.viewAs {
         case .todos:
             let includesCompleted = evaluation.todoGroups.contains { $0.items.contains(where: \.isChecked) }
@@ -334,7 +346,7 @@ struct SavedViewDetailView: View {
                 initialSortOption: Self.todoSortOption(for: activeView.sort),
                 todoLayout: activeView.todoLayout,
                 embeddedInSavedView: true,
-                editableTitle: $draftTitle
+                editableTitle: editableTitle
             )
         case .calendar:
             CalendarView(
@@ -349,7 +361,7 @@ struct SavedViewDetailView: View {
                 nonMatchingItemIDs: resolved.nonMatchingCalendarItemIDs,
                 initialCalendarLayout: activeView.calendarLayout,
                 embeddedInSavedView: true,
-                editableTitle: $draftTitle,
+                editableTitle: editableTitle,
                 newEventTrigger: calendarNewEventTrigger,
                 onViewModeChanged: { mode in
                     let mapped: CalendarViewLayout = (mode == .week) ? .week : .month
@@ -372,13 +384,13 @@ struct SavedViewDetailView: View {
                 overrideContacts: resolved.entries,
                 nonMatchingPaths: resolved.nonMatchingEntryPaths,
                 embeddedInSavedView: true,
-                editableTitle: $draftTitle,
+                editableTitle: editableTitle,
                 onSelectContact: onOpenPage
             )
         case .notes:
             if resolved.entries.isEmpty {
                 List {
-                    SavedViewInlineTitleField(title: $draftTitle)
+                    editableTitle
                         .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
                         .listRowSeparator(.hidden)
                     if isShowingFilterPills && !draftFilter.isEmpty {
@@ -391,14 +403,14 @@ struct SavedViewDetailView: View {
                         .listRowSeparator(.hidden)
                     }
                     ContentUnavailableView {
-                        Label("No Matching Notes", systemImage: activeView.effectiveIcon)
+                        Label("No Matching Notes", systemImage: activeView.systemIcon)
                     }
                     .listRowSeparator(.hidden)
                 }
                 .listStyle(.plain)
             } else if activeView.notesLayout == .cards {
                 ScrollView {
-                    SavedViewInlineTitleField(title: $draftTitle)
+                    editableTitle
                         .padding(.horizontal, 20)
                         .padding(.top, 4)
                     if isShowingFilterPills && !draftFilter.isEmpty {
@@ -418,7 +430,7 @@ struct SavedViewDetailView: View {
                 }
             } else {
                 List {
-                    SavedViewInlineTitleField(title: $draftTitle)
+                    editableTitle
                         .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
                         .listRowSeparator(.hidden)
                     if isShowingFilterPills && !draftFilter.isEmpty {
@@ -473,14 +485,13 @@ struct SavedViewDetailView: View {
         draftShowUnread = view.showUnreadIndicator
     }
 
-    private func saveChanges(to original: SavedView) {
-        guard let updated = liveDraftView else { return }
-        if original.scope == .household {
-            try? sync.upsertHouseholdSavedView(updated)
+    private func save(_ view: SavedView) throws {
+        if view.scope == .household {
+            try sync.upsertHouseholdSavedView(view)
+            store.reconcileAppleCalendarMirrorsIfNeeded()
         } else {
-            store.upsertPersonalSavedView(updated)
+            store.upsertPersonalSavedView(view)
         }
-        store.reconcileAppleCalendarMirrorsIfNeeded()
     }
 
     private func enableAppleCalendarMirror(view: SavedView, items: [WorkspaceCalendarItem]) {
@@ -513,16 +524,24 @@ struct SavedViewDetailView: View {
     }
 }
 
-/// Inline editable large title matching Spiti+ note titles: tap directly to rename with no dropdown caret.
-struct SavedViewInlineTitleField: View {
+struct SavedViewInlineTitle: View {
     @Binding var title: String
+    let emoji: String?
+    let onEditIcon: () -> Void
 
     var body: some View {
-        TextField("Title", text: $title)
-            .font(.largeTitle.bold())
-            .foregroundStyle(.primary)
-            .textFieldStyle(.plain)
-            .submitLabel(.done)
-            .accessibilityIdentifier("saved-view-title-field")
+        HStack(spacing: 10) {
+            PageIconButton(text: emoji, minimumTapSize: 44, action: onEditIcon)
+                .accessibilityLabel(emoji == nil ? "Add view icon" : "Change view icon")
+                .accessibilityValue(emoji ?? "")
+                .accessibilityIdentifier("saved-view-icon-button")
+
+            TextField("Title", text: $title)
+                .font(.largeTitle.bold())
+                .foregroundStyle(.primary)
+                .textFieldStyle(.plain)
+                .submitLabel(.done)
+                .accessibilityIdentifier("saved-view-title-field")
+        }
     }
 }

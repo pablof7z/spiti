@@ -202,6 +202,7 @@ final class SavedViewsTests: XCTestCase {
         let personal = SavedView(
             id: "my-personal",
             title: "My Errands",
+            icon: "👩🏽‍💻",
             scope: .personal,
             isPinned: true,
             viewAs: .notes
@@ -213,6 +214,7 @@ final class SavedViewsTests: XCTestCase {
         // Reloading from disk preserves personal views without touching household views
         let reloaded = try WorkspaceStore(rootDirectory: dir)
         XCTAssertEqual(reloaded.personalSavedViews.map(\.id), ["my-personal"])
+        XCTAssertEqual(reloaded.savedView(id: "my-personal")?.emojiIcon, "👩🏽‍💻")
         XCTAssertFalse(reloaded.householdSavedViews.contains(where: { $0.id == "my-personal" }))
 
         reloaded.deletePersonalSavedView(id: "my-personal")

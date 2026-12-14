@@ -1507,8 +1507,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         case .savedView(let id):
             let summary = savedViewByID[id]
             title = summary?.view.title ?? "View"
-            systemImage = summary?.view.effectiveIcon ?? "line.3.horizontal.decrease.circle"
-            icon = nil
+            systemImage = summary?.view.systemIcon ?? "line.3.horizontal.decrease.circle"
+            icon = summary?.view.emojiIcon
             customIconImage = nil
             accessibilityID = "sidebar-view-\(id)"
             hasChildren = false
@@ -2371,7 +2371,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         case .savedView(let id):
             guard let summary = savedViewByID[id] else { return nil }
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-                let open = UIAction(title: "Open", image: UIImage(systemName: summary.view.effectiveIcon)) { _ in
+                let open = UIAction(title: "Open", image: UIImage(systemName: summary.view.systemIcon)) { _ in
                     self?.onSelect?(.savedView(id: id))
                 }
                 let deleteTitle = summary.view.scope == .household ? "Delete for Everybody" : "Delete Personal View"
