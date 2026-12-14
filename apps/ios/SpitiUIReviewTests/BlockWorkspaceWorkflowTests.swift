@@ -2957,6 +2957,86 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testSavePersonalViewWithSuggestedName() {
+        reviewSavingTaggedView(shareWithGroup: false)
+    }
+
+    @MainActor
+    func testSaveSharedViewWithEditedName() {
+        reviewSavingTaggedView(shareWithGroup: true)
+    }
+
+    @MainActor
+    private func reviewSavingTaggedView(shareWithGroup: Bool) {
+        continueAfterFailure = false
+        let app = launchFilterReview()
+
+        let isPhone = UIDevice.current.userInterfaceIdiom == .phone
+        let search = isPhone ? app.buttons["open-search-button"] : app.cells["sidebar-search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
+        search.tap()
+        let closeKeyboard = app.buttons["close"].firstMatch
+        if closeKeyboard.waitForExistence(timeout: 2) {
+            let keyboardIntroduction = app.buttons["Continue"]
+            if keyboardIntroduction.isHittable { keyboardIntroduction.tap() }
+            closeKeyboard.tap()
+        }
+
+        let filter = app.buttons["add-filter-menu-button"]
+        XCTAssertTrue(filter.waitForExistence(timeout: 5), app.debugDescription)
+        filter.tap()
+        let tags = app.descendants(matching: .any)["filter-category-tags"].firstMatch
+        XCTAssertTrue(tags.waitForExistence(timeout: 5), app.debugDescription)
+        tags.tap()
+        let homeTag = app.switches["criterion-tag-home"]
+        revealFilterRow(homeTag, in: app)
+        tapFilterOption(homeTag)
+        app.navigationBars["Tags"].buttons.firstMatch.tap()
+        app.buttons["filter-builder-done"].tap()
+
+        let saveView = app.buttons["search-save-view-button"]
+        XCTAssertTrue(saveView.waitForExistence(timeout: 5), app.debugDescription)
+        saveView.tap()
+        let title = app.textFields["save-view-title-field"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Save View", in: app)
+        XCTAssertEqual(title.value as? String, "Tagged #home")
+
+        let share = app.switches["save-view-share-with-group"]
+        XCTAssertTrue(share.exists, app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Pin for everybody"].exists)
+        XCTAssertFalse(app.staticTexts["Pin for me"].exists)
+        XCTAssertEqual(share.label, "Share with group", app.debugDescription)
+        XCTAssertEqual(share.value as? String, "0")
+
+        if shareWithGroup {
+            tapFilterOption(share)
+            XCTAssertEqual(share.value as? String, "1")
+            capture("Save View with sharing enabled", in: app)
+            title.tap()
+            title.typeText(" test")
+            XCTAssertTrue((title.value as? String)?.contains(" test") == true)
+            capture("Editing the suggested name", in: app)
+        }
+
+        let savedName = title.value as? String ?? ""
+        let confirm = app.buttons["save-view-confirm-button"]
+        XCTAssertTrue(confirm.isEnabled)
+        confirm.tap()
+        let savedTitle = app.textFields["saved-view-title-field"]
+        XCTAssertTrue(savedTitle.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(savedTitle.value as? String, savedName)
+
+        if isPhone { app.buttons["scope-title-button"].tap() }
+        let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'sidebar-view-' AND label BEGINSWITH %@", savedName))
+        XCTAssertTrue(row.firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(row.count, 1)
+        row.firstMatch.press(forDuration: 0.8)
+        let deleteLabel = shareWithGroup ? "Delete for Everybody" : "Delete Personal View"
+        XCTAssertTrue(app.buttons[deleteLabel].waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    @MainActor
     private func capture(_ name: String, in app: XCUIApplication) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name

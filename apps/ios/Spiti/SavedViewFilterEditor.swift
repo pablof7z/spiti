@@ -1177,32 +1177,20 @@ struct FilterCriterionEditorView: View {
     }
 }
 
-/// Minimal save sheet used ONLY when saving a brand-new search as a pinned View.
 struct SaveViewNameSheet: View {
-    let initialTitle: String
-    let englishSummary: String
-    let onSave: (_ title: String, _ pinForEverybody: Bool, _ pinForMe: Bool, _ showCount: Bool, _ showUnread: Bool) -> Void
+    let onSave: (_ title: String, _ shareWithGroup: Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
-    @State private var pinForEverybody = true
-    @State private var pinForMe = false
-    @State private var showMatchingCount = true
-    @State private var showUnreadIndicator = false
+    @State private var shareWithGroup = false
 
-    init(
-        initialTitle: String = "",
-        englishSummary: String = "",
-        onSave: @escaping (_ title: String, _ pinForEverybody: Bool, _ pinForMe: Bool, _ showCount: Bool, _ showUnread: Bool) -> Void
-    ) {
-        self.initialTitle = initialTitle
-        self.englishSummary = englishSummary
+    init(initialTitle: String, onSave: @escaping (_ title: String, _ shareWithGroup: Bool) -> Void) {
         self.onSave = onSave
         _title = State(initialValue: initialTitle)
     }
 
-    private var canSave: Bool {
-        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (pinForEverybody || pinForMe)
+    private var trimmedTitle: String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
@@ -1214,10 +1202,9 @@ struct SaveViewNameSheet: View {
                 }
 
                 Section {
-                    Toggle("Pin for everybody", isOn: $pinForEverybody)
-                        .accessibilityIdentifier("save-view-pin-everybody")
-                    Toggle("Pin for me", isOn: $pinForMe)
-                        .accessibilityIdentifier("save-view-pin-me")
+                    Toggle("Share with group", isOn: $shareWithGroup)
+                        .toggleStyle(.switch)
+                        .accessibilityIdentifier("save-view-share-with-group")
                 }
             }
             .navigationTitle("Save View")
@@ -1228,18 +1215,12 @@ struct SaveViewNameSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        onSave(
-                            title.trimmingCharacters(in: .whitespacesAndNewlines),
-                            pinForEverybody,
-                            pinForMe,
-                            showMatchingCount,
-                            showUnreadIndicator
-                        )
+                        onSave(trimmedTitle, shareWithGroup)
                         dismiss()
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.spitiAccent)
-                    .disabled(!canSave)
+                    .disabled(trimmedTitle.isEmpty)
                     .fontWeight(.semibold)
                     .accessibilityIdentifier("save-view-confirm-button")
                 }
