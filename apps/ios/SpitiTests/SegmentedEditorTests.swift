@@ -148,7 +148,7 @@ final class SegmentedEditorTests: XCTestCase {
             onBackspaceAtStart: { false }
         )
         let coord = view.makeCoordinator()
-        let tv = UITextView()
+        let tv = MarkdownInputTextView()
         tv.isEditable = isEditable
         tv.linkTextAttributes = [:]
         tv.delegate = coord
@@ -169,21 +169,16 @@ final class SegmentedEditorTests: XCTestCase {
         tv.selectedRange = NSRange(location: newlineLoc, length: 0)
         coord.textViewDidChange(tv)
 
-        XCTAssertEqual(getMD(), "Intro# Heading\n- Bullet item")
+        XCTAssertEqual(tv.text, "IntroHeading\n• Bullet item")
+        XCTAssertEqual(getMD(), "IntroHeading\n- Bullet item")
     }
 
     func testReturnBeforeBulletDoesNotCorruptBulletPrefix() {
         let (tv, coord, getMD) = makeProseHarness(initialMarkdown: "Alpha\n- Beta")
         let endOfAlpha = ("Alpha" as NSString).length
-        let handled = coord.textView(tv, shouldChangeTextIn: NSRange(location: endOfAlpha, length: 0), replacementText: "\n")
-        XCTAssertTrue(handled)
-        let mutable = NSMutableAttributedString(attributedString: tv.attributedText)
-        mutable.insert(NSAttributedString(string: "\n"), at: endOfAlpha)
-        tv.attributedText = mutable
-        tv.selectedRange = NSRange(location: endOfAlpha + 1, length: 0)
-        coord.textViewDidChange(tv)
+        XCTAssertFalse(coord.textView(tv, shouldChangeTextIn: NSRange(location: endOfAlpha, length: 0), replacementText: "\n"))
         XCTAssertEqual(getMD(), "Alpha\n\n- Beta")
-        XCTAssertEqual(tv.attributedText.string, "Alpha\n\n- Beta")
+        XCTAssertEqual(tv.attributedText.string, "Alpha\n\n• Beta")
     }
 
     func testMultilinePasteBeforeBulletPreservesBullet() {
@@ -236,11 +231,13 @@ final class SegmentedEditorTests: XCTestCase {
     }
 
     func testEmptyHeadingAndEmptyBulletReloadCleanly() {
-        let (tv1, _, _) = makeProseHarness(initialMarkdown: "# ")
-        XCTAssertEqual(tv1.attributedText.string, "# ")
+        let (tv1, _, heading) = makeProseHarness(initialMarkdown: "# ")
+        XCTAssertEqual(tv1.attributedText.string, "")
+        XCTAssertEqual(heading(), "# ")
 
-        let (tv2, _, _) = makeProseHarness(initialMarkdown: "Some prose\n- ")
-        XCTAssertEqual(tv2.attributedText.string, "Some prose\n- ")
+        let (tv2, _, bullet) = makeProseHarness(initialMarkdown: "Some prose\n\n- ")
+        XCTAssertEqual(tv2.attributedText.string, "Some prose\n\n• ")
+        XCTAssertEqual(bullet(), "Some prose\n\n- ")
     }
 
     func testConvertProseLineToChecklistPreservesLinkAndBold() {
@@ -298,7 +295,7 @@ final class SegmentedEditorTests: XCTestCase {
                 pillTexts.append((attr.string as NSString).substring(with: range))
             }
         }
-        XCTAssertEqual(pillTexts, ["[[plans/spec.md|Spec 019]]", "#status/plan", "#status/needs-decision"])
+        XCTAssertEqual(pillTexts, ["Spec 019", "#status/plan", "#status/needs-decision"])
 
         // Round-trip serialization preserves both link and hashtags verbatim
         coord.textViewDidChange(tv)
@@ -382,7 +379,7 @@ final class SegmentedEditorTests: XCTestCase {
         let (tv, coord, getMD) = makeProseHarness(initialMarkdown: original)
         let attr = tv.attributedText!
         let ns = attr.string as NSString
-        XCTAssertEqual(attr.string, original)
+        XCTAssertEqual(attr.string, "Check italic, code, and old\n> Quoted thought\n1. First step\n2. Second step")
         let italicFont = attr.attribute(.font, at: ns.range(of: "italic").location, effectiveRange: nil) as? UIFont
         XCTAssertTrue(italicFont?.fontDescriptor.symbolicTraits.contains(.traitItalic) == true)
         let codeBg = attr.attribute(.backgroundColor, at: ns.range(of: "code").location, effectiveRange: nil) as? UIColor
@@ -404,6 +401,22 @@ final class SegmentedEditorTests: XCTestCase {
             coord.perform(action: .toggleBold)
         }
         XCTAssertEqual(getMD(), "Hello world")
+    }
+
+    func testDeletingSpaceBetweenLiteralBracketsAndParenthesesKeepsThemVisible() {
+        let (tv, coordinator, getMarkdown) = makeProseHarness(initialMarkdown: "Send [draft] (private.md) on Friday.")
+        let space = (tv.text as NSString).range(of: " (").location
+        XCTAssertFalse(coordinator.textView(tv, shouldChangeTextIn: NSRange(location: space, length: 1), replacementText: ""))
+        XCTAssertEqual(tv.text, "Send [draft](private.md) on Friday.")
+        XCTAssertEqual(getMarkdown(), #"Send \[draft](private.md) on Friday."#)
+    }
+
+    func testDeletingAcrossUnderscoreBoldKeepsTheSurvivingBoldText() {
+        let (tv, coordinator, getMarkdown) = makeProseHarness(initialMarkdown: "before __bold__ after")
+        let crossing = (tv.text as NSString).range(of: "ld af")
+        XCTAssertFalse(coordinator.textView(tv, shouldChangeTextIn: crossing, replacementText: ""))
+        XCTAssertEqual(tv.text, "before boter")
+        XCTAssertEqual(getMarkdown(), "before **bo**ter")
     }
 
     func testExtractingMemberMentionStripsMentionAndMatchesMember() throws {
@@ -459,7 +472,7 @@ final class SegmentedEditorTests: XCTestCase {
             initialMarkdown: original,
             resolveLinkedEntry: { index.entry(forPath: $0) }
         )
-        XCTAssertEqual(tv.attributedText.string, original)
+        XCTAssertEqual(tv.attributedText.string, "• " + WorkspacePath.displayName(for: "projects/spiti.md"))
         coord.textViewDidChange(tv)
         XCTAssertEqual(getMD(), original)
     }

@@ -73,7 +73,6 @@ enum MarkdownReadBlock: Equatable, Identifiable {
 struct UTF8ToUTF16SourceMapper {
     private struct LineMeta {
         let utf16Start: Int
-        let utf8Bytes: [UInt8]
         let utf8ToUTF16: [Int]
     }
 
@@ -83,28 +82,28 @@ struct UTF8ToUTF16SourceMapper {
     init(source: String) {
         self.totalUTF16Length = source.utf16.count
         var result: [LineMeta] = []
-        var utf16Cursor = 0
-        let rawLines = source.components(separatedBy: "\n")
-        for raw in rawLines {
-            let utf8 = Array(raw.utf8)
-            var mapping = Array(repeating: raw.utf16.count, count: utf8.count + 1)
-            var byteIdx = 0
-            var utf16Idx = 0
-            for scalar in raw.unicodeScalars {
-                let scalarUTF8Count = scalar.utf8.count
-                let scalarUTF16Count = scalar.utf16.count
-                for offset in 0..<scalarUTF8Count {
-                    if byteIdx + offset < mapping.count {
-                        mapping[byteIdx + offset] = utf16Idx
-                    }
+        var lineStart = 0
+        var lineLength = 0
+        var offsets = [0]
+        var followsCarriageReturn = false
+        for scalar in source.unicodeScalars {
+            if scalar == "\r" || scalar == "\n" {
+                if !(scalar == "\n" && followsCarriageReturn) {
+                    result.append(LineMeta(utf16Start: lineStart, utf8ToUTF16: offsets))
+                    lineStart += lineLength
+                    lineLength = 0
+                    offsets = [0]
                 }
-                byteIdx += scalarUTF8Count
-                utf16Idx += scalarUTF16Count
+                lineStart += 1
+                followsCarriageReturn = scalar == "\r"
+            } else {
+                followsCarriageReturn = false
+                offsets.append(contentsOf: repeatElement(lineLength, count: scalar.utf8.count - 1))
+                lineLength += scalar.utf16.count
+                offsets.append(lineLength)
             }
-            mapping[utf8.count] = utf16Idx
-            result.append(LineMeta(utf16Start: utf16Cursor, utf8Bytes: utf8, utf8ToUTF16: mapping))
-            utf16Cursor += raw.utf16.count + 1
         }
+        result.append(LineMeta(utf16Start: lineStart, utf8ToUTF16: offsets))
         self.lines = result
     }
 
@@ -127,18 +126,76 @@ struct UTF8ToUTF16SourceMapper {
 
 // MARK: - Code-Aware Wikilink Masking
 
-struct MaskedWikilink {
-    let token: String
+fileprivate struct MaskedWikilink {
     let target: String
     let explicitAlias: String?
     let fallbackLabel: String
     let originalRange: NSRange
 }
 
-struct WikilinkMaskResult {
-    let maskedSource: String
+private struct ParserInput {
+    struct Replacement {
+        let range: NSRange
+        let text: String
+    }
+
+    let text: String
+    private let replacements: [Replacement]
+
+    init(_ source: String, replacements: [Replacement] = []) {
+        self.replacements = replacements.sorted { $0.range.location < $1.range.location }
+        if self.replacements.isEmpty {
+            self.text = source
+        } else {
+            let text = NSMutableString(string: source)
+            for edit in self.replacements.reversed() {
+                text.replaceCharacters(in: edit.range, with: edit.text)
+            }
+            self.text = text as String
+        }
+    }
+
+    func restore(_ range: NSRange) -> NSRange? {
+        func offset(_ parsedOffset: Int) -> Int? {
+            var delta = 0
+            for edit in replacements {
+                let start = edit.range.location + delta
+                let end = start + edit.text.utf16.count
+                if parsedOffset <= start { return parsedOffset - delta }
+                if parsedOffset < end { return nil }
+                delta += edit.text.utf16.count - edit.range.length
+            }
+            return parsedOffset - delta
+        }
+        guard let start = offset(range.location), let end = offset(NSMaxRange(range)) else { return nil }
+        return NSRange(location: start, length: end - start)
+    }
+}
+
+fileprivate struct PreparedMarkdown {
+    let document: Document
+    let parsedSource: String
+    let mapper: UTF8ToUTF16SourceMapper
     let linksByToken: [String: MaskedWikilink]
-    let originalRanges: [NSRange]
+    private let wikiInput: ParserInput
+    private let normalizedInput: ParserInput
+
+    fileprivate init(wikiInput: ParserInput, normalizedInput: ParserInput, linksByToken: [String: MaskedWikilink]) {
+        self.wikiInput = wikiInput
+        self.normalizedInput = normalizedInput
+        self.linksByToken = linksByToken
+        self.parsedSource = normalizedInput.text
+        self.mapper = UTF8ToUTF16SourceMapper(source: normalizedInput.text)
+        self.document = Document(parsing: normalizedInput.text, options: [.disableSmartOpts])
+    }
+
+    func originalRange(_ range: NSRange) -> NSRange? {
+        normalizedInput.restore(range).flatMap(wikiInput.restore)
+    }
+
+    func originalRange(_ range: SourceRange?) -> NSRange? {
+        range.flatMap { originalRange(mapper.nsRange(for: $0)) }
+    }
 }
 
 // MARK: - Markdown Prose Parser (swift-markdown / cmark-gfm)
@@ -155,10 +212,10 @@ enum MarkdownProseParser {
     static func parseReadBlocks(_ markdown: String) -> [MarkdownReadBlock] {
         guard !markdown.isEmpty else { return [] }
 
-        let mask = maskWikilinksOutsideCode(in: markdown)
-        let normalizedSource = normalizeSpacedLinkDestinationsOutsideCode(in: mask.maskedSource)
-        let document = Document(parsing: normalizedSource, options: [.disableSmartOpts])
-        let mapper = UTF8ToUTF16SourceMapper(source: normalizedSource)
+        let prepared = prepare(markdown)
+        let normalizedSource = prepared.parsedSource
+        let document = prepared.document
+        let mapper = prepared.mapper
 
         // Compute valid hashtag ranges on the whole masked source (matching WorkspaceIndex semantics),
         // then filter out any span inside code, links, or wikilinks.
@@ -286,7 +343,7 @@ enum MarkdownProseParser {
 
                 case let link as Markdown.Link:
                     let dest = link.destination ?? ""
-                    let label = restoreWikilinksPlain(in: link.plainText, linksByToken: mask.linksByToken)
+                    let label = restoreWikilinksPlain(in: link.plainText, linksByToken: prepared.linksByToken)
                     let display = label.isEmpty ? dest : label
                     result.append(.link(
                         target: dest,
@@ -347,7 +404,7 @@ enum MarkdownProseParser {
                     ))
                 }
                 let token = ns.substring(with: match.range)
-                if let wiki = mask.linksByToken[token] {
+                if let wiki = prepared.linksByToken[token] {
                     out.append(.link(
                         target: wiki.target,
                         label: wiki.fallbackLabel,
@@ -451,26 +508,36 @@ enum MarkdownProseParser {
 
     // MARK: - Wikilink Masking Outside Code Spans & Fences
 
-    static func maskWikilinksOutsideCode(in source: String) -> WikilinkMaskResult {
+    fileprivate static func prepare(_ source: String) -> PreparedMarkdown {
+        let (wikiInput, wikilinks) = maskWikilinksOutsideCode(in: source)
+        return PreparedMarkdown(
+            wikiInput: wikiInput,
+            normalizedInput: normalizeSpacedLinkDestinationsOutsideCode(in: wikiInput.text),
+            linksByToken: wikilinks
+        )
+    }
+
+    private static let wikiRegex = try! NSRegularExpression(pattern: #"\[\[([^\]|\r\n]+)(?:\|([^\]\r\n]+))?\]\]"#)
+
+    private static func maskWikilinksOutsideCode(in source: String) -> (ParserInput, [String: MaskedWikilink]) {
         guard source.contains("[[") else {
-            return WikilinkMaskResult(maskedSource: source, linksByToken: [:], originalRanges: [])
+            return (ParserInput(source), [:])
+        }
+
+        let ns = source as NSString
+        let matches = wikiRegex.matches(in: source, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else {
+            return (ParserInput(source), [:])
         }
 
         let codeRanges = collectLiteralCodeRanges(in: source)
-        let ns = source as NSString
-        let wikiRegex = try! NSRegularExpression(pattern: #"\[\[([^\]|\r\n]+)(?:\|([^\]\r\n]+))?\]\]"#)
-        let matches = wikiRegex.matches(in: source, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else {
-            return WikilinkMaskResult(maskedSource: source, linksByToken: [:], originalRanges: [])
-        }
-
-        let mutable = NSMutableString(string: source)
         var linksByToken: [String: MaskedWikilink] = [:]
-        var originalRanges: [NSRange] = []
+        var replacements: [ParserInput.Replacement] = []
         var counter = 0
 
-        for match in matches.reversed() {
-            if codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
+        for match in matches {
+            if isEscaped(at: match.range.location, in: ns)
+                || codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
                 continue
             }
             let target = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
@@ -480,25 +547,22 @@ enum MarkdownProseParser {
                 : nil
             let alias = (rawAlias?.isEmpty == false) ? rawAlias : nil
             let fallback = alias ?? WorkspacePath.displayName(for: target)
-            let token = "SPITIWIKILINK\(counter)END"
-            counter += 1
+            var token: String
+            repeat {
+                token = "SPITIWIKILINK\(counter)END"
+                counter += 1
+            } while source.contains(token)
             let entry = MaskedWikilink(
-                token: token,
                 target: target,
                 explicitAlias: alias,
                 fallbackLabel: fallback,
                 originalRange: match.range
             )
             linksByToken[token] = entry
-            originalRanges.append(match.range)
-            mutable.replaceCharacters(in: match.range, with: token)
+            replacements.append(.init(range: match.range, text: token))
         }
 
-        return WikilinkMaskResult(
-            maskedSource: mutable as String,
-            linksByToken: linksByToken,
-            originalRanges: originalRanges.reversed()
-        )
+        return (ParserInput(source, replacements: replacements), linksByToken)
     }
 
     private static let spacedMarkdownLinkRegex = try! NSRegularExpression(
@@ -507,16 +571,17 @@ enum MarkdownProseParser {
 
     /// Wraps relative Markdown link destinations containing unencoded spaces (e.g. `[This week](this week.md)`)
     /// in CommonMark angle brackets (`<this week.md>`) outside code blocks/spans so `cmark-gfm` parses them as links.
-    static func normalizeSpacedLinkDestinationsOutsideCode(in source: String) -> String {
-        guard source.contains("](") else { return source }
-        let codeRanges = collectLiteralCodeRanges(in: source)
+    private static func normalizeSpacedLinkDestinationsOutsideCode(in source: String) -> ParserInput {
+        guard source.contains("](") else { return ParserInput(source) }
         let ns = source as NSString
         let matches = spacedMarkdownLinkRegex.matches(in: source, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else { return source }
+        guard !matches.isEmpty else { return ParserInput(source) }
 
-        let mutable = NSMutableString(string: source)
-        for match in matches.reversed() {
-            if codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
+        let codeRanges = collectLiteralCodeRanges(in: source)
+        var replacements: [ParserInput.Replacement] = []
+        for match in matches {
+            if isEscaped(at: match.range.location, in: ns)
+                || codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
                 continue
             }
             let destRange = match.range(at: 2)
@@ -527,24 +592,46 @@ enum MarkdownProseParser {
             if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
                 continue
             }
-            mutable.replaceCharacters(in: destRange, with: "<\(trimmed)>")
+            replacements.append(.init(range: destRange, text: "<\(trimmed)>"))
         }
-        return mutable as String
+        return ParserInput(source, replacements: replacements)
     }
 
-    static func collectLiteralCodeRanges(in source: String) -> [NSRange] {
-        var ranges = SegmentedDocumentCodec.fencedCodeRanges(in: source)
-        let ns = source as NSString
-        let inlineCodeRegex = try! NSRegularExpression(pattern: #"(`+)([^\r\n]+?)\1"#)
-        for match in inlineCodeRegex.matches(in: source, range: NSRange(location: 0, length: ns.length)) {
-            if !ranges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
-                ranges.append(match.range)
+    private static func isEscaped(at location: Int, in source: NSString) -> Bool {
+        var offset = location
+        while offset > 0, source.character(at: offset - 1) == 92 {
+            offset -= 1
+        }
+        return (location - offset).isMultiple(of: 2) == false
+    }
+
+    private static func collectLiteralCodeRanges(in source: String) -> [NSRange] {
+        struct Walker: MarkupWalker {
+            let mapper: UTF8ToUTF16SourceMapper
+            var ranges: [NSRange] = []
+
+            mutating func visitCodeBlock(_ code: CodeBlock) {
+                if let range = code.range { ranges.append(mapper.nsRange(for: range)) }
+            }
+
+            mutating func visitInlineCode(_ code: InlineCode) {
+                if let range = code.range { ranges.append(mapper.nsRange(for: range)) }
+            }
+
+            mutating func visitHTMLBlock(_ html: HTMLBlock) {
+                if let range = html.range { ranges.append(mapper.nsRange(for: range)) }
+            }
+
+            mutating func visitInlineHTML(_ html: InlineHTML) {
+                if let range = html.range { ranges.append(mapper.nsRange(for: range)) }
             }
         }
-        return ranges
+        var walker = Walker(mapper: UTF8ToUTF16SourceMapper(source: source))
+        walker.visit(Document(parsing: source, options: [.disableSmartOpts]))
+        return walker.ranges
     }
 
-    private static func restoreWikilinksPlain(in text: String, linksByToken: [String: MaskedWikilink]) -> String {
+    fileprivate static func restoreWikilinksPlain(in text: String, linksByToken: [String: MaskedWikilink]) -> String {
         guard !linksByToken.isEmpty, text.contains("SPITIWIKILINK") else { return text }
         var result = text
         for (token, wiki) in linksByToken {
@@ -591,23 +678,24 @@ enum MarkdownProseParser {
     }
 }
 
-// MARK: - Step 2: In-Place Styled Markdown Source Styler (Lossless)
+// MARK: - Editable Prose Projection
 
 enum MarkdownProseStyler {
     struct StyledLinkRange {
         let range: NSRange
+        let sourceRange: NSRange
+        let label: String
         let target: String
     }
 
     struct StyledResult {
         let attributedText: NSAttributedString
+        let projection: MarkdownEditingProjection
         let links: [StyledLinkRange]
         let hashtags: [(range: NSRange, tag: String)]
+        let headingSourceRanges: [(range: NSRange, level: Int, delimiters: [NSRange])]
+        let strongDelimiters: [MarkdownEditingProjection.Delimiters]
     }
-
-    private static let wikilinkRegex = try! NSRegularExpression(
-        pattern: #"\[\[([^\]|\r\n]+)(?:\|([^\]\r\n]+))?\]\]"#
-    )
 
     static func style(
         markdown: String,
@@ -623,35 +711,32 @@ enum MarkdownProseStyler {
         let baseParagraph = NSMutableParagraphStyle()
         baseParagraph.lineSpacing = 4
         baseParagraph.paragraphSpacing = 4
-
         let output = NSMutableAttributedString(string: markdown, attributes: [
             .font: bodyFont,
             .foregroundColor: UIColor.label,
             .paragraphStyle: baseParagraph
         ])
 
-        guard !markdown.isEmpty else {
-            return StyledResult(attributedText: output, links: [], hashtags: [])
-        }
+        let source = markdown as NSString
+        let prepared = MarkdownProseParser.prepare(markdown)
+        var replacements: [MarkdownEditingProjection.Replacement] = []
+        var delimiters: [MarkdownEditingProjection.Delimiters] = []
+        var strongDelimiters: [MarkdownEditingProjection.Delimiters] = []
+        var headings: [(range: NSRange, level: Int, delimiters: [NSRange])] = []
+        var links: [(range: NSRange, label: String, target: String)] = []
+        var excludedForHashtags = MarkdownProseParser.collectExcludedHashtagRanges(
+            in: prepared.document,
+            mapper: prepared.mapper
+        ).compactMap { prepared.originalRange($0) }
 
-        let ns = markdown as NSString
-        let fullLength = ns.length
-        let document = Document(parsing: markdown, options: [.disableSmartOpts])
-        let mapper = UTF8ToUTF16SourceMapper(source: markdown)
-
-        var links: [StyledLinkRange] = []
-        var excludedForHashtags = MarkdownProseParser.collectExcludedHashtagRanges(in: document, mapper: mapper)
-        var codeRanges: [NSRange] = []
-
-        func clamped(_ range: NSRange) -> NSRange? {
-            guard range.location >= 0, range.location < fullLength, range.length > 0 else { return nil }
-            let len = min(range.length, fullLength - range.location)
-            return len > 0 ? NSRange(location: range.location, length: len) : nil
+        func sourceRange(_ node: Markup) -> NSRange? {
+            guard let range = prepared.originalRange(node.range),
+                  range.length > 0, NSMaxRange(range) <= source.length else { return nil }
+            return range
         }
 
         func applySymbolicTrait(_ trait: UIFontDescriptor.SymbolicTraits, to range: NSRange) {
-            guard let safe = clamped(range) else { return }
-            output.enumerateAttribute(.font, in: safe, options: []) { value, subRange, _ in
+            output.enumerateAttribute(.font, in: range, options: []) { value, subRange, _ in
                 let current = (value as? UIFont) ?? bodyFont
                 let combined = current.fontDescriptor.symbolicTraits.union(trait)
                 if let desc = current.fontDescriptor.withSymbolicTraits(combined) {
@@ -660,184 +745,277 @@ enum MarkdownProseStyler {
             }
         }
 
-        func muteDelimiters(in range: NSRange, leading: Int, trailing: Int) {
-            if leading > 0, let leadRange = clamped(NSRange(location: range.location, length: leading)) {
-                output.addAttribute(.foregroundColor, value: UIColor.tertiaryLabel, range: leadRange)
+        func hide(_ range: NSRange) {
+            guard range.length > 0 else { return }
+            replacements.append(.init(range: range, text: ""))
+        }
+
+        func pairedMarkers(
+            in range: NSRange,
+            width: Int,
+            acceptsMarker: (String) -> Bool
+        ) -> MarkdownEditingProjection.Delimiters? {
+            guard range.length > width * 2 else { return nil }
+            let opening = NSRange(location: range.location, length: width)
+            let closing = NSRange(location: NSMaxRange(range) - width, length: width)
+            let marker = source.substring(with: opening)
+            guard acceptsMarker(marker), marker == source.substring(with: closing) else { return nil }
+            let pair = MarkdownEditingProjection.Delimiters(opening: opening, closing: closing)
+            hide(opening)
+            hide(closing)
+            delimiters.append(pair)
+            return pair
+        }
+
+        func content(of pair: MarkdownEditingProjection.Delimiters) -> NSRange {
+            NSRange(location: NSMaxRange(pair.opening), length: pair.closing.location - NSMaxRange(pair.opening))
+        }
+
+        func lineContentEnd(at location: Int) -> Int {
+            var end = 0
+            source.getLineStart(nil, end: nil, contentsEnd: &end, for: NSRange(location: location, length: 0))
+            return end
+        }
+
+        func headingDetails(_ heading: Heading, range: NSRange) -> (range: NSRange, delimiters: [NSRange])? {
+            let firstLineEnd = lineContentEnd(at: range.location)
+            let firstLine = source.substring(with: NSRange(location: range.location, length: firstLineEnd - range.location))
+            let hashes = firstLine.prefix(while: { $0 == "#" })
+            let afterHashes = firstLine.dropFirst(hashes.count)
+            if !hashes.isEmpty, hashes.count == heading.level,
+               afterHashes.first.map({ $0 == " " || $0 == "\t" }) ?? true {
+                let padding = afterHashes.prefix(while: { $0 == " " || $0 == "\t" })
+                let prefix = NSRange(location: range.location, length: hashes.utf16.count + padding.utf16.count)
+                let suffixStart = max(NSMaxRange(prefix), NSMaxRange(range))
+                var markers = [prefix]
+                if suffixStart < firstLineEnd {
+                    let suffix = NSRange(location: suffixStart, length: firstLineEnd - suffixStart)
+                    let trimmed = source.substring(with: suffix).trimmingCharacters(in: .whitespaces)
+                    if !trimmed.isEmpty, trimmed.allSatisfy({ $0 == "#" }) {
+                        markers.append(suffix)
+                    }
+                }
+                return (NSRange(location: range.location, length: firstLineEnd - range.location), markers)
             }
-            if trailing > 0, let trailRange = clamped(NSRange(location: NSMaxRange(range) - trailing, length: trailing)) {
-                output.addAttribute(.foregroundColor, value: UIColor.tertiaryLabel, range: trailRange)
+
+            // cmark can report the end of a setext heading on the following paragraph.
+            // Find the actual underline just after the source line containing the last inline.
+            guard let lastInline = heading.children.compactMap(sourceRange).last else { return nil }
+            let lastContentEnd = lineContentEnd(at: max(lastInline.location, NSMaxRange(lastInline) - 1))
+            let nextLineStart = NSMaxRange(source.lineRange(for: NSRange(location: lastContentEnd, length: 0)))
+            guard nextLineStart < source.length else { return nil }
+            let underlineEnd = lineContentEnd(at: nextLineStart)
+            let underline = source.substring(with: NSRange(location: nextLineStart, length: underlineEnd - nextLineStart))
+                .trimmingCharacters(in: .whitespaces)
+            let marker: Character = heading.level == 1 ? "=" : "-"
+            guard !underline.isEmpty, underline.allSatisfy({ $0 == marker }) else { return nil }
+            return (
+                NSRange(location: range.location, length: underlineEnd - range.location),
+                [NSRange(location: lastContentEnd, length: underlineEnd - lastContentEnd)]
+            )
+        }
+
+        func registerLink(_ range: NSRange, label: String, target: String) {
+            guard !label.isEmpty, !target.isEmpty else { return }
+            replacements.append(.init(range: range, text: label))
+            links.append((range, label, target))
+            excludedForHashtags.append(range)
+            output.addAttributes([
+                .foregroundColor: accentColor,
+                .segmentedPillColor: accentColor
+            ], range: range)
+        }
+
+        func projectEscapes(in text: Markdown.Text) {
+            guard let astRange = text.range else { return }
+            let parsed = prepared.parsedSource as NSString
+            let range = prepared.mapper.nsRange(for: astRange)
+            let raw = parsed.substring(with: range)
+            guard raw.contains("\\") else { return }
+
+            var offset = range.location
+            var escapes: [(range: NSRange, text: String)] = []
+            while offset + 1 < NSMaxRange(range) {
+                if parsed.character(at: offset) == 92 {
+                    let next = parsed.character(at: offset + 1)
+                    // CommonMark backslash escapes cover ASCII punctuation.
+                    if (33...47).contains(next) || (58...64).contains(next)
+                        || (91...96).contains(next) || (123...126).contains(next) {
+                        let escaped = NSRange(location: offset, length: 2)
+                        let punctuation = parsed.substring(with: NSRange(location: offset + 1, length: 1))
+                        escapes.append((escaped, punctuation))
+                        offset += 2
+                        continue
+                    }
+                }
+                offset += 1
+            }
+            guard !escapes.isEmpty else { return }
+            let decoded = NSMutableString(string: raw)
+            for escape in escapes.reversed() {
+                decoded.deleteCharacters(in: NSRange(location: escape.range.location - range.location, length: 1))
+            }
+            // Text nodes can also decode entities. Project only escapes whose ranges produce
+            // exactly the parser's text without depending on its other transformations.
+            guard (decoded as String).utf8.elementsEqual(text.string.utf8) else { return }
+            for escape in escapes {
+                if let original = prepared.originalRange(escape.range) {
+                    replacements.append(.init(range: original, text: escape.text))
+                }
             }
         }
 
-        func walk(_ node: Markup) {
+        func walk(_ node: Markup, within enclosing: NSRange? = nil) {
+            let range = sourceRange(node).map { range in enclosing.map { NSIntersectionRange($0, range) } ?? range }
+            var childBounds = enclosing
             switch node {
             case let heading as Heading:
-                if let sr = heading.range, let range = clamped(mapper.nsRange(for: sr)) {
+                if let range {
+                    let details = headingDetails(heading, range: range)
                     let font = AppearanceTypography.headingUIFont(for: appearance, level: heading.level)
                     let para = NSMutableParagraphStyle()
                     para.lineSpacing = 4
                     para.paragraphSpacingBefore = range.location == 0 ? 0 : (heading.level <= 2 ? 12 : 8)
                     para.paragraphSpacing = 4
-                    output.addAttributes([.font: font, .paragraphStyle: para], range: range)
-
-                    let lineStr = ns.substring(with: range)
-                    let hashes = lineStr.prefix(while: { $0 == "#" }).count
-                    if hashes > 0 {
-                        let prefixLen = min(range.length, hashes + (lineStr.dropFirst(hashes).hasPrefix(" ") ? 1 : 0))
-                        muteDelimiters(in: range, leading: prefixLen, trailing: 0)
+                    output.addAttributes([.font: font, .paragraphStyle: para], range: details?.range ?? range)
+                    if let details {
+                        headings.append((details.range, heading.level, details.delimiters))
+                        for marker in details.delimiters {
+                            replacements.append(.init(
+                                range: marker,
+                                text: "",
+                                startsHeading: marker.location == details.range.location
+                            ))
+                        }
+                        if let suffix = details.delimiters.last, suffix.location > details.range.location {
+                            let contentStart = details.delimiters.count == 2
+                                ? NSMaxRange(details.delimiters[0])
+                                : details.range.location
+                            delimiters.append(.init(opening: NSRange(location: contentStart, length: 0), closing: suffix))
+                        }
                     }
                 }
-                for child in heading.children { walk(child) }
-
-            case let quote as BlockQuote:
-                if let sr = quote.range, let range = clamped(mapper.nsRange(for: sr)) {
+            case is BlockQuote:
+                if let range, range.length > 0 {
                     let para = NSMutableParagraphStyle()
                     para.lineSpacing = 4
                     para.paragraphSpacing = 5
                     para.firstLineHeadIndent = 12
                     para.headIndent = 12
-                    output.addAttributes([
-                        .paragraphStyle: para,
-                        .foregroundColor: UIColor.secondaryLabel
-                    ], range: range)
+                    output.addAttributes([.paragraphStyle: para, .foregroundColor: UIColor.secondaryLabel], range: range)
                     applySymbolicTrait(.traitItalic, to: range)
                 }
-                for child in quote.children { walk(child) }
-
-            case let listItem as ListItem:
-                if let sr = listItem.range, let range = clamped(mapper.nsRange(for: sr)) {
-                    let lineStr = ns.substring(with: range)
-                    let leadingSpaces = lineStr.prefix(while: { $0 == " " || $0 == "\t" })
-                    let rest = lineStr.dropFirst(leadingSpaces.count)
-                    var markerLen = 0
-                    if rest.hasPrefix("- ") || rest.hasPrefix("* ") || rest.hasPrefix("+ ") {
-                        markerLen = 1
-                    } else {
-                        let digits = rest.prefix(while: { $0.isNumber })
-                        if !digits.isEmpty && rest.dropFirst(digits.count).hasPrefix(". ") {
-                            markerLen = digits.count + 1
-                        }
-                    }
-                    if markerLen > 0, let markerRange = clamped(NSRange(location: range.location + leadingSpaces.utf16.count, length: markerLen)) {
-                        output.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: markerRange)
+            case is ListItem:
+                if let range, range.length > 0 {
+                    let marker = NSRange(location: range.location, length: 1)
+                    if ["-", "*", "+"].contains(source.substring(with: marker)) {
+                        replacements.append(.init(range: marker, text: "•"))
+                        output.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: marker)
                     }
                 }
-                for child in listItem.children { walk(child) }
-
-            case let codeBlock as CodeBlock:
-                if let sr = codeBlock.range, let range = clamped(mapper.nsRange(for: sr)) {
-                    codeRanges.append(range)
-                    output.addAttributes([
-                        .font: monoFont,
-                        .backgroundColor: UIColor.secondarySystemFill.withAlphaComponent(0.6)
-                    ], range: range)
-                }
-
-            case let table as Table:
-                if let sr = table.range, let range = clamped(mapper.nsRange(for: sr)) {
+            case is CodeBlock, is Table:
+                if let range, range.length > 0 {
                     output.addAttribute(.font, value: monoFont, range: range)
+                    if node is CodeBlock {
+                        output.addAttribute(.backgroundColor, value: UIColor.secondarySystemFill.withAlphaComponent(0.6), range: range)
+                    }
+                    excludedForHashtags.append(range)
                 }
-                for child in table.children { walk(child) }
-
+                return
             case is ThematicBreak:
-                if let sr = node.range, let range = clamped(mapper.nsRange(for: sr)) {
+                if let range, range.length > 0 {
                     output.addAttribute(.foregroundColor, value: UIColor.tertiaryLabel, range: range)
                 }
-
-            case let strong as Strong:
-                if let sr = strong.range, let range = clamped(mapper.nsRange(for: sr)) {
+            case is Strong:
+                if let range, range.length > 0 {
                     applySymbolicTrait(.traitBold, to: range)
-                    let raw = ns.substring(with: range)
-                    if (raw.hasPrefix("**") && raw.hasSuffix("**")) || (raw.hasPrefix("__") && raw.hasSuffix("__")),
-                       range.length > 4 {
-                        muteDelimiters(in: range, leading: 2, trailing: 2)
+                    if let pair = pairedMarkers(in: range, width: 2, acceptsMarker: { $0 == "**" || $0 == "__" }) {
+                        strongDelimiters.append(pair)
+                        childBounds = content(of: pair)
                     }
                 }
-                for child in strong.children { walk(child) }
-
-            case let emphasis as Emphasis:
-                if let sr = emphasis.range, let range = clamped(mapper.nsRange(for: sr)) {
+            case is Emphasis:
+                if let range, range.length > 0 {
                     applySymbolicTrait(.traitItalic, to: range)
-                    let raw = ns.substring(with: range)
-                    if (raw.hasPrefix("*") && raw.hasSuffix("*")) || (raw.hasPrefix("_") && raw.hasSuffix("_")),
-                       range.length > 2 {
-                        muteDelimiters(in: range, leading: 1, trailing: 1)
+                    if let pair = pairedMarkers(in: range, width: 1, acceptsMarker: { $0 == "*" || $0 == "_" }) {
+                        childBounds = content(of: pair)
                     }
                 }
-                for child in emphasis.children { walk(child) }
-
-            case let strike as Strikethrough:
-                if let sr = strike.range, let range = clamped(mapper.nsRange(for: sr)) {
+            case is Strikethrough:
+                if let range, range.length > 0 {
                     output.addAttributes([
                         .strikethroughStyle: NSUnderlineStyle.single.rawValue,
-                        .strikethroughColor: UIColor.secondaryLabel,
                         .foregroundColor: UIColor.secondaryLabel
                     ], range: range)
-                    let raw = ns.substring(with: range)
-                    if raw.hasPrefix("~~") && raw.hasSuffix("~~") && range.length > 4 {
-                        muteDelimiters(in: range, leading: 2, trailing: 2)
+                    let width = source.substring(with: range).hasPrefix("~~") ? 2 : 1
+                    if let pair = pairedMarkers(in: range, width: width, acceptsMarker: { $0 == "~" || $0 == "~~" }) {
+                        childBounds = content(of: pair)
                     }
                 }
-                for child in strike.children { walk(child) }
-
-            case let inlineCode as InlineCode:
-                if let sr = inlineCode.range, let range = clamped(mapper.nsRange(for: sr)) {
-                    codeRanges.append(range)
-                    output.addAttributes([
-                        .font: monoFont,
-                        .backgroundColor: UIColor.secondarySystemFill
-                    ], range: range)
+            case let code as InlineCode:
+                if let range, range.length > 0 {
+                    output.addAttributes([.font: monoFont, .backgroundColor: UIColor.secondarySystemFill], range: range)
+                    let literal = source.substring(with: range)
+                    let width = literal.prefix(while: { $0 == "`" }).count
+                    if width > 0, range.length > width * 2,
+                       String(literal.dropFirst(width).dropLast(width)).utf8.elementsEqual(code.code.utf8) {
+                        _ = pairedMarkers(in: range, width: width, acceptsMarker: { $0.allSatisfy { $0 == "`" } })
+                    }
                 }
-
+                return
             case let link as Markdown.Link:
-                if let sr = link.range, let range = clamped(mapper.nsRange(for: sr)) {
-                    output.addAttributes([
-                        .foregroundColor: accentColor,
-                        .segmentedPillColor: accentColor
-                    ], range: range)
-                    if let dest = link.destination, !dest.isEmpty {
-                        links.append(StyledLinkRange(range: range, target: dest))
+                if let range, range.length > 0, let target = link.destination {
+                    let label = MarkdownProseParser.restoreWikilinksPlain(in: link.plainText, linksByToken: prepared.linksByToken)
+                    registerLink(range, label: label.isEmpty ? target : label, target: target)
+                }
+                return
+            case let text as Markdown.Text:
+                projectEscapes(in: text)
+                if let range, text.string.contains("SPITIWIKILINK") {
+                    for (token, wiki) in prepared.linksByToken where text.string.contains(token) {
+                        if NSIntersectionRange(range, wiki.originalRange) == wiki.originalRange {
+                            registerLink(wiki.originalRange, label: wiki.fallbackLabel, target: wiki.target)
+                        }
                     }
                 }
-                for child in link.children { walk(child) }
-
+                return
+            case is Markdown.Image, is InlineHTML, is HTMLBlock:
+                return
             default:
-                for child in node.children { walk(child) }
+                break
             }
+            for child in node.children { walk(child, within: childBounds) }
         }
 
-        walk(document)
-
-        // Style [[wikilinks]] outside code ranges
-        for match in wikilinkRegex.matches(in: markdown, range: NSRange(location: 0, length: fullLength)) {
-            if codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
-                continue
-            }
-            let target = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
-            guard !target.isEmpty else { continue }
-            excludedForHashtags.append(match.range)
-            output.addAttribute(.foregroundColor, value: accentColor, range: match.range)
-            output.addAttribute(.segmentedPillColor, value: accentColor, range: match.range)
-            muteDelimiters(in: match.range, leading: 2, trailing: 2)
-            links.append(StyledLinkRange(range: match.range, target: target))
-        }
-
-        // Style #hashtags using WorkspaceHashtags.spans(in:) filtered outside code, links, and wikilinks
-        var styledHashtags: [(range: NSRange, tag: String)] = []
+        walk(prepared.document)
+        var hashtags: [(range: NSRange, tag: String)] = []
         for span in WorkspaceHashtags.spans(in: markdown) {
             if excludedForHashtags.contains(where: { NSIntersectionRange($0, span.range).length > 0 }) {
                 continue
             }
-            if let safe = clamped(span.range) {
-                let color = HashtagColor.foreground(for: span.tag)
-                output.addAttributes([
-                    .foregroundColor: color,
-                    .segmentedPillColor: color
-                ], range: safe)
-                styledHashtags.append((safe, span.tag))
-            }
+            let color = HashtagColor.foreground(for: span.tag)
+            output.addAttributes([.foregroundColor: color, .segmentedPillColor: color], range: span.range)
+            hashtags.append((span.range, span.tag))
         }
 
-        return StyledResult(attributedText: output, links: links, hashtags: styledHashtags)
+        let projection = MarkdownEditingProjection(source: markdown, replacements: replacements, delimiters: delimiters)
+        for replacement in replacements.sorted(by: { $0.range.location > $1.range.location }) {
+            output.replaceCharacters(in: replacement.range, with: replacement.text)
+        }
+        return StyledResult(
+            attributedText: output,
+            projection: projection,
+            links: links.map { link in
+                StyledLinkRange(
+                    range: projection.displayRange(forSourceRange: link.range),
+                    sourceRange: link.range,
+                    label: link.label,
+                    target: link.target
+                )
+            }.sorted { $0.range.location < $1.range.location },
+            hashtags: hashtags.map { (projection.displayRange(forSourceRange: $0.range), $0.tag) },
+            headingSourceRanges: headings,
+            strongDelimiters: strongDelimiters
+        )
     }
 }
