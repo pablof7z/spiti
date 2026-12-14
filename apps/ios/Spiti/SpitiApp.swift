@@ -1602,7 +1602,6 @@ struct SpitiApp: App {
 
     private func cleanupRemovedGroup(groupID: UUID, location: WorkspaceLocation, store: WorkspaceStore) {
         store.prunePersonalSettings(forGroupID: groupID)
-        AgentPreferences.clear(for: groupID)
         if case .workspace = location {
             let dir = location.directory(in: storageDirectory)
             let mirror = AppleCalendarMirrorCoordinator(rootDirectory: dir)
@@ -1638,7 +1637,6 @@ struct SpitiApp: App {
             nextRegistry.remove(location: unlinkingLocation)
             if let unlinkingGroupID {
                 current.store.prunePersonalSettings(forGroupID: unlinkingGroupID)
-                AgentPreferences.clear(for: unlinkingGroupID)
             }
 
             if let fallback = nextRegistry.fallbackEntry(excluding: unlinkingLocation) {
@@ -1864,7 +1862,11 @@ private struct SpitiRoot: View {
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"] == "agent-showcase",
            let gid = groupID ?? UUID(uuidString: "550e8400-e293-41d4-a716-446655440000") {
-            agentStore.configureWithCustomBackend(groupID: gid, backend: ShowcaseAgentBackend(groupID: gid))
+            agentStore.configureWithCustomBackend(
+                groupID: gid,
+                backend: ShowcaseAgentBackend(groupID: gid),
+                localSettingsStore: sync.store.localSettingsStore
+            )
             return
         }
         #endif
@@ -1874,7 +1876,8 @@ private struct SpitiRoot: View {
             groupID: groupID,
             peer: sync.store.notes,
             isLocalFolderOnly: isLocalFolderOnly,
-            cacheDirectory: cacheDir
+            cacheDirectory: cacheDir,
+            localSettingsStore: sync.store.localSettingsStore
         )
     }
 

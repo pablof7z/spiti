@@ -230,6 +230,38 @@ final class SettingsTests: XCTestCase {
         )
     }
 
+    func testPrunePersonalSettingsRemovesAgentPreferencesAndPathOverridesForRemovedGroup() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let groupA = UUID()
+        let groupB = UUID()
+
+        try store.setAgentEnabled(false, for: groupA)
+        let savedA = try store.setAgentURLString("https://group-a.example.com/agent", for: groupA)
+        XCTAssertEqual(savedA, .custom(URL(string: "https://group-a.example.com/agent")!))
+        try store.setAgentEnabled(false, for: groupB)
+        _ = try store.setAgentURLString("https://group-b.example.com/agent", for: groupB)
+
+        XCTAssertFalse(store.agentIsEnabled(for: groupA))
+        XCTAssertEqual(store.agentURL(for: groupA).absoluteString, "https://group-a.example.com/agent")
+
+        // Prune groupA -> removes groupA's agent preferences on disk and in memory, keeps groupB
+        store.prunePersonalSettings(forGroupID: groupA)
+        XCTAssertTrue(store.agentIsEnabled(for: groupA))
+        XCTAssertEqual(store.agentURL(for: groupA), HTTPAAgentClient.defaultBaseURL)
+        XCTAssertFalse(store.agentIsEnabled(for: groupB))
+        XCTAssertEqual(store.agentURL(for: groupB).absoluteString, "https://group-b.example.com/agent")
+
+        // Verify persisted across WorkspaceStore reload
+        let reloaded = try WorkspaceStore(rootDirectory: dir)
+        XCTAssertTrue(reloaded.agentIsEnabled(for: groupA))
+        XCTAssertEqual(reloaded.agentURL(for: groupA), HTTPAAgentClient.defaultBaseURL)
+        XCTAssertFalse(reloaded.agentIsEnabled(for: groupB))
+        XCTAssertEqual(reloaded.agentURL(for: groupB).absoluteString, "https://group-b.example.com/agent")
+    }
+
     private func makeRectImage(size: CGSize, color: UIColor) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

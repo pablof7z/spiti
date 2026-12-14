@@ -2,49 +2,218 @@ import Foundation
 import NotesPeer
 import SwiftUI
 
+enum AgentEndpointValidationResult: Equatable, Sendable {
+    case useDefault
+    case custom(URL)
+    case invalid(String)
+}
+
 enum AgentPreferences {
     private static let retiredDefaultURL = "https://agent.f7z.io"
+    private static let legacyDisabledPrefix = "spiti-agent-disabled-"
+    private static let legacyEndpointPrefix = "spiti-agent-endpoint-"
 
-    private static func disabledKey(for groupID: UUID) -> String {
-        "spiti-agent-disabled-\(groupID.uuidString.lowercased())"
+    static func legacyDisabledKey(for groupID: UUID) -> String {
+        "\(legacyDisabledPrefix)\(groupID.uuidString.lowercased())"
     }
 
-    static func isEnabled(for groupID: UUID, defaults: UserDefaults = .standard) -> Bool {
-        !defaults.bool(forKey: disabledKey(for: groupID))
+    static func legacyEndpointKey(for groupID: UUID) -> String {
+        "\(legacyEndpointPrefix)\(groupID.uuidString.lowercased())"
     }
 
-    static func setEnabled(_ enabled: Bool, for groupID: UUID, defaults: UserDefaults = .standard) {
-        defaults.set(!enabled, forKey: disabledKey(for: groupID))
+    private static func groupKey(for groupID: UUID) -> String {
+        groupID.uuidString
     }
 
-    private static func key(for groupID: UUID) -> String {
-        "spiti-agent-endpoint-\(groupID.uuidString.lowercased())"
-    }
-
-    static func url(for groupID: UUID, defaults: UserDefaults = .standard) -> URL {
-        if let raw = defaults.string(forKey: key(for: groupID))?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !raw.isEmpty,
-           let parsed = URL(string: raw),
-           parsed.scheme == "https" || parsed.scheme == "http",
-           parsed.host != nil,
-           raw.trimmingCharacters(in: CharacterSet(charactersIn: "/")) != retiredDefaultURL {
-            return parsed
+    private static func existingEntry(
+        for groupID: UUID,
+        in document: LocalSettingsDocument
+    ) -> (key: String, prefs: GroupAgentPreferences)? {
+        let target = groupID.uuidString.lowercased()
+        for (key, prefs) in document.groupAgent where key.lowercased() == target {
+            return (key, prefs)
         }
-        return HTTPAAgentClient.defaultBaseURL
+        return nil
     }
 
-    static func setURLString(_ raw: String, for groupID: UUID, defaults: UserDefaults = .standard) {
+    static func validateEndpoint(_ raw: String) -> AgentEndpointValidationResult {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            defaults.removeObject(forKey: key(for: groupID))
+            return .useDefault
+        }
+        let normalizedTrimmed = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        if normalizedTrimmed == retiredDefaultURL {
+            return .useDefault
+        }
+        guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = components.host,
+              !host.isEmpty,
+              let parsed = components.url
+        else {
+            return .invalid("Enter a valid http:// or https:// server address, or leave blank for the default.")
+        }
+        let defaultNormalized = HTTPAAgentClient.defaultBaseURL.absoluteString
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .lowercased()
+        if normalizedTrimmed == defaultNormalized {
+            return .useDefault
+        }
+        return .custom(parsed)
+    }
+
+    static func isEnabled(for groupID: UUID, in document: LocalSettingsDocument) -> Bool {
+        existingEntry(for: groupID, in: document)?.prefs.isEnabled ?? true
+    }
+
+    static func isEnabled(for groupID: UUID, store: LocalSettingsStore) -> Bool {
+        isEnabled(for: groupID, in: store.load())
+    }
+
+    static func setEnabled(_ enabled: Bool, for groupID: UUID, in document: inout LocalSettingsDocument) {
+        let existing = existingEntry(for: groupID, in: document)
+        let key = existing?.key ?? groupKey(for: groupID)
+        var prefs = existing?.prefs ?? GroupAgentPreferences()
+        prefs.isEnabled = enabled ? nil : false
+        if prefs.isEmpty {
+            document.groupAgent.removeValue(forKey: key)
         } else {
-            defaults.set(trimmed, forKey: key(for: groupID))
+            document.groupAgent[key] = prefs
         }
     }
 
-    static func clear(for groupID: UUID, defaults: UserDefaults = .standard) {
-        defaults.removeObject(forKey: disabledKey(for: groupID))
-        defaults.removeObject(forKey: key(for: groupID))
+    static func setEnabled(_ enabled: Bool, for groupID: UUID, store: LocalSettingsStore) throws {
+        var doc = store.load()
+        setEnabled(enabled, for: groupID, in: &doc)
+        try store.save(doc)
+    }
+
+    static func url(for groupID: UUID, in document: LocalSettingsDocument) -> URL {
+        guard let raw = existingEntry(for: groupID, in: document)?.prefs.endpoint else {
+            return HTTPAAgentClient.defaultBaseURL
+        }
+        switch validateEndpoint(raw) {
+        case .custom(let url):
+            return url
+        case .useDefault, .invalid:
+            return HTTPAAgentClient.defaultBaseURL
+        }
+    }
+
+    static func url(for groupID: UUID, store: LocalSettingsStore) -> URL {
+        url(for: groupID, in: store.load())
+    }
+
+    @discardableResult
+    static func setURLString(
+        _ raw: String,
+        for groupID: UUID,
+        in document: inout LocalSettingsDocument
+    ) -> AgentEndpointValidationResult {
+        let result = validateEndpoint(raw)
+        let existing = existingEntry(for: groupID, in: document)
+        let key = existing?.key ?? groupKey(for: groupID)
+        var prefs = existing?.prefs ?? GroupAgentPreferences()
+        switch result {
+        case .useDefault:
+            prefs.endpoint = nil
+        case .custom(let validURL):
+            prefs.endpoint = validURL.absoluteString
+        case .invalid:
+            return result
+        }
+        if prefs.isEmpty {
+            document.groupAgent.removeValue(forKey: key)
+        } else {
+            document.groupAgent[key] = prefs
+        }
+        return result
+    }
+
+    @discardableResult
+    static func setURLString(
+        _ raw: String,
+        for groupID: UUID,
+        store: LocalSettingsStore
+    ) throws -> AgentEndpointValidationResult {
+        var doc = store.load()
+        let result = setURLString(raw, for: groupID, in: &doc)
+        if case .invalid = result {
+            return result
+        }
+        try store.save(doc)
+        return result
+    }
+
+    /// One-time migration from legacy `UserDefaults` keys (`spiti-agent-disabled-<uuid>` and
+    /// `spiti-agent-endpoint-<uuid>`) into `LocalSettingsDocument`.
+    /// Preserves any existing overrides in `LocalSettingsDocument`, persists to disk first,
+    /// and removes migrated keys from `defaults` only after saving succeeds.
+    @discardableResult
+    static func migrateLegacyUserDefaultsIfNeeded(
+        into store: LocalSettingsStore,
+        defaults: UserDefaults = .standard
+    ) -> LocalSettingsDocument {
+        var doc = store.load()
+        let allEntries = defaults.dictionaryRepresentation()
+        var legacyDisabledKeys: [(key: String, groupID: UUID)] = []
+        var legacyEndpointKeys: [(key: String, groupID: UUID)] = []
+
+        for key in allEntries.keys {
+            if key.hasPrefix(legacyDisabledPrefix) {
+                let rawID = String(key.dropFirst(legacyDisabledPrefix.count))
+                if let groupID = UUID(uuidString: rawID) {
+                    legacyDisabledKeys.append((key, groupID))
+                }
+            } else if key.hasPrefix(legacyEndpointPrefix) {
+                let rawID = String(key.dropFirst(legacyEndpointPrefix.count))
+                if let groupID = UUID(uuidString: rawID) {
+                    legacyEndpointKeys.append((key, groupID))
+                }
+            }
+        }
+
+        guard !legacyDisabledKeys.isEmpty || !legacyEndpointKeys.isEmpty else {
+            return doc
+        }
+
+        var modifiedDocument = false
+
+        for (key, groupID) in legacyDisabledKeys {
+            let disabled = defaults.bool(forKey: key)
+            if disabled, existingEntry(for: groupID, in: doc)?.prefs.isEnabled == nil {
+                setEnabled(false, for: groupID, in: &doc)
+                modifiedDocument = true
+            }
+        }
+
+        for (key, groupID) in legacyEndpointKeys {
+            if let raw = defaults.string(forKey: key),
+               existingEntry(for: groupID, in: doc)?.prefs.endpoint == nil,
+               case .custom(let validURL) = validateEndpoint(raw) {
+                setURLString(validURL.absoluteString, for: groupID, in: &doc)
+                modifiedDocument = true
+            }
+        }
+
+        if modifiedDocument {
+            do {
+                try store.save(doc)
+            } catch {
+                return doc
+            }
+        }
+
+        for (key, _) in legacyDisabledKeys {
+            defaults.removeObject(forKey: key)
+        }
+        for (key, _) in legacyEndpointKeys {
+            defaults.removeObject(forKey: key)
+        }
+
+        return doc
     }
 }
 
@@ -65,6 +234,7 @@ final class AgentStore: ObservableObject {
 
     private var backend: AgentBackend?
     private var endpoint: URL?
+    private var localSettingsStore: LocalSettingsStore?
     private var connectionID = UUID()
     private var sessionRefreshID: UUID?
 
@@ -101,11 +271,17 @@ final class AgentStore: ObservableObject {
         groupID: UUID? = nil,
         isLocalFolderOnly: Bool = false,
         backend: AgentBackend? = nil,
-        cacheURL: URL? = nil
+        cacheURL: URL? = nil,
+        localSettingsStore: LocalSettingsStore? = nil
     ) {
         self.groupID = groupID
         self.isLocalFolderOnly = isLocalFolderOnly
-        self.isEnabled = !isLocalFolderOnly && groupID.map { AgentPreferences.isEnabled(for: $0) } ?? false
+        self.localSettingsStore = localSettingsStore
+        if let groupID, !isLocalFolderOnly {
+            self.isEnabled = localSettingsStore.map { AgentPreferences.isEnabled(for: groupID, store: $0) } ?? true
+        } else {
+            self.isEnabled = false
+        }
         self.backend = backend
         self.cacheURL = cacheURL
         if isLocalFolderOnly {
@@ -119,8 +295,11 @@ final class AgentStore: ObservableObject {
         peer: LocalNotes?,
         isLocalFolderOnly: Bool,
         cacheDirectory: URL?,
-        defaults: UserDefaults = .standard
+        localSettingsStore: LocalSettingsStore? = nil
     ) {
+        if let localSettingsStore {
+            self.localSettingsStore = localSettingsStore
+        }
         let changedGroup = self.groupID != groupID || self.isLocalFolderOnly != isLocalFolderOnly
         if changedGroup {
             resetConnection()
@@ -133,7 +312,8 @@ final class AgentStore: ObservableObject {
 
         self.groupID = groupID
         self.isLocalFolderOnly = isLocalFolderOnly
-        self.isEnabled = !isLocalFolderOnly && groupID.map { AgentPreferences.isEnabled(for: $0, defaults: defaults) } == true
+        let settingsDoc = self.localSettingsStore?.load() ?? LocalSettingsDocument()
+        self.isEnabled = !isLocalFolderOnly && groupID.map { AgentPreferences.isEnabled(for: $0, in: settingsDoc) } == true
         self.cacheURL = cacheDirectory?.appendingPathComponent("agent-cache.json")
 
         if isLocalFolderOnly {
@@ -148,7 +328,7 @@ final class AgentStore: ObservableObject {
             return
         }
 
-        let endpoint = AgentPreferences.url(for: groupID, defaults: defaults)
+        let endpoint = AgentPreferences.url(for: groupID, in: settingsDoc)
         if changedGroup || self.endpoint != endpoint || backend == nil {
             self.endpoint = endpoint
             self.backend = HTTPAAgentClient(baseURL: endpoint, signer: PeerAgentAuthSigner(peer: peer))
@@ -158,29 +338,59 @@ final class AgentStore: ObservableObject {
         }
     }
 
-    func configureWithCustomBackend(groupID: UUID, backend: AgentBackend) {
+    func configureWithCustomBackend(
+        groupID: UUID,
+        backend: AgentBackend,
+        localSettingsStore: LocalSettingsStore? = nil
+    ) {
+        if let localSettingsStore {
+            self.localSettingsStore = localSettingsStore
+        }
         resetConnection()
         self.groupID = groupID
         self.isLocalFolderOnly = false
-        self.isEnabled = AgentPreferences.isEnabled(for: groupID)
+        let settingsDoc = self.localSettingsStore?.load() ?? LocalSettingsDocument()
+        self.isEnabled = AgentPreferences.isEnabled(for: groupID, in: settingsDoc)
         self.backend = backend
         self.cacheURL = nil
     }
 
-    func setEnabled(_ enabled: Bool, for groupID: UUID, defaults: UserDefaults = .standard) {
+    func setEnabled(_ enabled: Bool, for groupID: UUID, localSettingsStore: LocalSettingsStore? = nil) {
         guard self.groupID == groupID, isEnabled != enabled else { return }
-        AgentPreferences.setEnabled(enabled, for: groupID, defaults: defaults)
+        if let store = localSettingsStore ?? self.localSettingsStore {
+            try? AgentPreferences.setEnabled(enabled, for: groupID, store: store)
+        }
         isEnabled = enabled
         resetConnection()
     }
 
-    func reloadEndpoint(for groupID: UUID, peer: LocalNotes, defaults: UserDefaults = .standard) {
+    func reloadEndpoint(for groupID: UUID, peer: LocalNotes, localSettingsStore: LocalSettingsStore? = nil) {
         guard self.groupID == groupID else { return }
-        let endpoint = AgentPreferences.url(for: groupID, defaults: defaults)
+        let settingsDoc = (localSettingsStore ?? self.localSettingsStore)?.load() ?? LocalSettingsDocument()
+        let endpoint = AgentPreferences.url(for: groupID, in: settingsDoc)
         guard self.endpoint != endpoint else { return }
         self.endpoint = endpoint
         backend = HTTPAAgentClient(baseURL: endpoint, signer: PeerAgentAuthSigner(peer: peer))
         resetConnection()
+    }
+
+    func syncPreferences(for groupID: UUID, peer: LocalNotes, in document: LocalSettingsDocument) {
+        guard self.groupID == groupID else { return }
+        let nextEnabled = AgentPreferences.isEnabled(for: groupID, in: document)
+        let nextEndpoint = AgentPreferences.url(for: groupID, in: document)
+        var needsReset = false
+        if isEnabled != nextEnabled {
+            isEnabled = nextEnabled
+            needsReset = true
+        }
+        if endpoint != nextEndpoint {
+            endpoint = nextEndpoint
+            backend = HTTPAAgentClient(baseURL: nextEndpoint, signer: PeerAgentAuthSigner(peer: peer))
+            needsReset = true
+        }
+        if needsReset {
+            resetConnection()
+        }
     }
 
     private func resetConnection() {

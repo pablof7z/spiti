@@ -452,6 +452,20 @@ extension SettingsNode: Codable {
     }
 }
 
+struct GroupAgentPreferences: Codable, Equatable, Sendable {
+    var isEnabled: Bool?
+    var endpoint: String?
+
+    init(isEnabled: Bool? = nil, endpoint: String? = nil) {
+        self.isEnabled = isEnabled
+        self.endpoint = endpoint
+    }
+
+    var isEmpty: Bool {
+        isEnabled == nil && endpoint == nil
+    }
+}
+
 struct LocalSettingsDocument: Codable, Equatable, Sendable {
     static let currentSchemaVersion = 1
     static let localGroupKey = "local"
@@ -459,15 +473,57 @@ struct LocalSettingsDocument: Codable, Equatable, Sendable {
     var schemaVersion: Int
     var app: SettingsNode
     var groupPaths: [String: [String: SettingsNode]]
+    var groupAgent: [String: GroupAgentPreferences]
 
     init(
         schemaVersion: Int = Self.currentSchemaVersion,
         app: SettingsNode = SettingsNode(),
-        groupPaths: [String: [String: SettingsNode]] = [:]
+        groupPaths: [String: [String: SettingsNode]] = [:],
+        groupAgent: [String: GroupAgentPreferences] = [:]
     ) {
         self.schemaVersion = schemaVersion
         self.app = app
         self.groupPaths = groupPaths
+        self.groupAgent = groupAgent
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case app
+        case groupPaths
+        case groupAgent
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion
+        self.app = try container.decodeIfPresent(SettingsNode.self, forKey: .app) ?? SettingsNode()
+        self.groupPaths = try container.decodeIfPresent([String: [String: SettingsNode]].self, forKey: .groupPaths) ?? [:]
+        self.groupAgent = try container.decodeIfPresent([String: GroupAgentPreferences].self, forKey: .groupAgent) ?? [:]
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(schemaVersion, forKey: .schemaVersion)
+        try container.encode(app, forKey: .app)
+        try container.encode(groupPaths, forKey: .groupPaths)
+        if !groupAgent.isEmpty {
+            try container.encode(groupAgent, forKey: .groupAgent)
+        }
+    }
+
+    @discardableResult
+    mutating func pruneGroup(_ groupID: UUID) -> Bool {
+        let target = groupID.uuidString.lowercased()
+        let pathKeys = groupPaths.keys.filter { $0.lowercased() == target }
+        for key in pathKeys {
+            groupPaths.removeValue(forKey: key)
+        }
+        let agentKeys = groupAgent.keys.filter { $0.lowercased() == target }
+        for key in agentKeys {
+            groupAgent.removeValue(forKey: key)
+        }
+        return !pathKeys.isEmpty || !agentKeys.isEmpty
     }
 }
 

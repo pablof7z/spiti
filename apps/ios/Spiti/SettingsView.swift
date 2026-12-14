@@ -1400,13 +1400,14 @@ struct GroupAgentSettingsView: View {
     let groupID: UUID
     @State private var endpoint: URL
     @State private var draftEndpoint: String
+    @State private var endpointError: String?
     @FocusState private var endpointFocused: Bool
 
     init(store: WorkspaceStore, agentStore: AgentStore, groupID: UUID) {
         self.store = store
         self.agentStore = agentStore
         self.groupID = groupID
-        let endpoint = AgentPreferences.url(for: groupID)
+        let endpoint = store.agentURL(for: groupID)
         _endpoint = State(initialValue: endpoint)
         _draftEndpoint = State(initialValue: endpoint.absoluteString)
     }
@@ -1416,10 +1417,16 @@ struct GroupAgentSettingsView: View {
             Section {
                 Toggle("Enable Agent", isOn: Binding(
                     get: { agentStore.isEnabled },
-                    set: { agentStore.setEnabled($0, for: groupID) }
+                    set: { enabled in
+                        try? store.setAgentEnabled(enabled, for: groupID)
+                        agentStore.syncPreferences(for: groupID, peer: store.notes, in: store.localSettings)
+                    }
                 ))
                 .accessibilityHint("Shows Agent in the sidebar for this group on this device.")
                 .accessibilityIdentifier("group-agent-enabled")
+            } footer: {
+                Text("Only affects this device.")
+                    .accessibilityIdentifier("group-agent-device-local-footer")
             }
 
             if agentStore.isEnabled {
@@ -1437,10 +1444,21 @@ struct GroupAgentSettingsView: View {
                             .submitLabel(.done)
                             .focused($endpointFocused)
                             .onSubmit(saveEndpoint)
+                            .onChange(of: draftEndpoint) { _, _ in
+                                if endpointError != nil {
+                                    endpointError = nil
+                                }
+                            }
                             .onChange(of: endpointFocused) { _, focused in
                                 if !focused { saveEndpoint() }
                             }
                             .accessibilityIdentifier("group-agent-endpoint-field")
+                    }
+                    if let endpointError {
+                        Text(endpointError)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("group-agent-endpoint-error")
                     }
                     if let message = agentStore.unavailabilityMessage, !agentStore.isLoadingSessions {
                         Text(message)
@@ -1462,11 +1480,30 @@ struct GroupAgentSettingsView: View {
     }
 
     private func saveEndpoint() {
-        guard draftEndpoint != endpoint.absoluteString else { return }
-        AgentPreferences.setURLString(draftEndpoint, for: groupID)
-        agentStore.reloadEndpoint(for: groupID, peer: store.notes)
-        endpoint = AgentPreferences.url(for: groupID)
-        draftEndpoint = endpoint.absoluteString
+        let trimmed = draftEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != endpoint.absoluteString else {
+            endpointError = nil
+            draftEndpoint = endpoint.absoluteString
+            return
+        }
+        do {
+            switch try store.setAgentURLString(draftEndpoint, for: groupID) {
+            case .useDefault:
+                endpointError = nil
+                agentStore.syncPreferences(for: groupID, peer: store.notes, in: store.localSettings)
+                endpoint = store.agentURL(for: groupID)
+                draftEndpoint = endpoint.absoluteString
+            case .custom(let validURL):
+                endpointError = nil
+                agentStore.syncPreferences(for: groupID, peer: store.notes, in: store.localSettings)
+                endpoint = validURL
+                draftEndpoint = validURL.absoluteString
+            case .invalid(let message):
+                endpointError = message
+            }
+        } catch {
+            endpointError = "Couldn’t save server address. Try again."
+        }
     }
 }
 

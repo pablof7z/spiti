@@ -160,19 +160,19 @@ final class AgentClientTests: XCTestCase {
     }
 
     @MainActor
-    func testAgentPreferenceIsPerGroupAndMigratesOnlyTheOldDefault() async throws {
-        let suite = "AgentPreferencesTests-\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+    func testAgentPreferenceIsPerGroupAndPersistsInLocalSettings() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-agent-prefs-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let settingsStore = LocalSettingsStore(storageDirectory: dir)
         let group = UUID()
         let otherGroup = UUID()
         let backend = StubAgentBackend()
-        let store = AgentStore(groupID: group, backend: backend)
+        let store = AgentStore(groupID: group, backend: backend, localSettingsStore: settingsStore)
 
-        XCTAssertTrue(AgentPreferences.isEnabled(for: group, defaults: defaults))
-        store.setEnabled(false, for: group, defaults: defaults)
-        XCTAssertFalse(AgentPreferences.isEnabled(for: group, defaults: defaults))
-        XCTAssertTrue(AgentPreferences.isEnabled(for: otherGroup, defaults: defaults))
+        XCTAssertTrue(AgentPreferences.isEnabled(for: group, store: settingsStore))
+        store.setEnabled(false, for: group, localSettingsStore: settingsStore)
+        XCTAssertFalse(AgentPreferences.isEnabled(for: group, store: settingsStore))
+        XCTAssertTrue(AgentPreferences.isEnabled(for: otherGroup, store: settingsStore))
         XCTAssertEqual(store.statusText, "Off")
         await store.refreshSessions()
         XCTAssertFalse(store.hasCheckedConnection)
@@ -180,14 +180,96 @@ final class AgentClientTests: XCTestCase {
         XCTAssertNil(session)
         XCTAssertTrue(backend.sessionsByGroup.isEmpty)
 
-        store.setEnabled(true, for: group, defaults: defaults)
+        // Verify persisted on disk in local-settings.json
+        let reloadedDoc = settingsStore.load()
+        XCTAssertEqual(reloadedDoc.groupAgent[group.uuidString]?.isEnabled, false)
+
+        store.setEnabled(true, for: group, localSettingsStore: settingsStore)
         await store.refreshSessions()
         XCTAssertTrue(store.canStartSession)
+        // Re-enabling prunes the default override
+        XCTAssertNil(settingsStore.load().groupAgent[group.uuidString])
 
-        AgentPreferences.setURLString("https://agent.f7z.io/", for: group, defaults: defaults)
-        XCTAssertEqual(AgentPreferences.url(for: group, defaults: defaults).absoluteString, "https://notes.f7z.io/agent")
-        AgentPreferences.setURLString("https://example.com/custom-agent", for: group, defaults: defaults)
-        XCTAssertEqual(AgentPreferences.url(for: group, defaults: defaults).absoluteString, "https://example.com/custom-agent")
+        let retiredResult = try AgentPreferences.setURLString("https://agent.f7z.io/", for: group, store: settingsStore)
+        XCTAssertEqual(retiredResult, .useDefault)
+        XCTAssertEqual(AgentPreferences.url(for: group, store: settingsStore).absoluteString, "https://notes.f7z.io/agent")
+
+        let customResult = try AgentPreferences.setURLString("https://example.com/custom-agent", for: group, store: settingsStore)
+        XCTAssertEqual(customResult, .custom(URL(string: "https://example.com/custom-agent")!))
+        XCTAssertEqual(AgentPreferences.url(for: group, store: settingsStore).absoluteString, "https://example.com/custom-agent")
+        XCTAssertEqual(settingsStore.load().groupAgent[group.uuidString]?.endpoint, "https://example.com/custom-agent")
+    }
+
+    func testAgentEndpointValidationRejectsInvalidURLsWithoutClobberingSavedEndpoint() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-agent-validate-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let settingsStore = LocalSettingsStore(storageDirectory: dir)
+        let group = UUID()
+
+        // Valid custom endpoint
+        let saved = try AgentPreferences.setURLString("https://agent.home.arpa:8443/api", for: group, store: settingsStore)
+        XCTAssertEqual(saved, .custom(URL(string: "https://agent.home.arpa:8443/api")!))
+
+        // Invalid inputs return .invalid and preserve the existing saved endpoint
+        for badInput in ["not a url", "example.com", "ftp://example.com/agent", "https://", "http://bad host.com"] {
+            let result = try AgentPreferences.setURLString(badInput, for: group, store: settingsStore)
+            if case .invalid(let message) = result {
+                XCTAssertFalse(message.isEmpty)
+            } else {
+                XCTFail("Expected .invalid for input '\(badInput)', got \(result)")
+            }
+            XCTAssertEqual(AgentPreferences.url(for: group, store: settingsStore).absoluteString, "https://agent.home.arpa:8443/api")
+        }
+
+        // Blank string resets to default and prunes entry
+        let reset = try AgentPreferences.setURLString("   ", for: group, store: settingsStore)
+        XCTAssertEqual(reset, .useDefault)
+        XCTAssertEqual(AgentPreferences.url(for: group, store: settingsStore), HTTPAAgentClient.defaultBaseURL)
+        XCTAssertNil(settingsStore.load().groupAgent[group.uuidString])
+    }
+
+    func testLegacyUserDefaultsMigrationCopiesOverridesOnceAndCleansUpKeys() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-agent-migrate-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let settingsStore = LocalSettingsStore(storageDirectory: dir)
+
+        let suite = "AgentPreferencesMigrationTests-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let groupDisabledCustom = UUID()
+        let groupRetiredDefault = UUID()
+        let groupAlreadyConfigured = UUID()
+
+        // Pre-populate LocalSettingsDocument for groupAlreadyConfigured so migration must not overwrite it
+        try AgentPreferences.setURLString("https://new.example.com/agent", for: groupAlreadyConfigured, store: settingsStore)
+
+        // Populate legacy UserDefaults keys
+        defaults.set(true, forKey: AgentPreferences.legacyDisabledKey(for: groupDisabledCustom))
+        defaults.set("https://legacy.example.com/agent", forKey: AgentPreferences.legacyEndpointKey(for: groupDisabledCustom))
+        defaults.set("https://agent.f7z.io/", forKey: AgentPreferences.legacyEndpointKey(for: groupRetiredDefault))
+        defaults.set("https://stale.example.com/agent", forKey: AgentPreferences.legacyEndpointKey(for: groupAlreadyConfigured))
+
+        // Run migration
+        let migrated = AgentPreferences.migrateLegacyUserDefaultsIfNeeded(into: settingsStore, defaults: defaults)
+
+        XCTAssertFalse(AgentPreferences.isEnabled(for: groupDisabledCustom, in: migrated))
+        XCTAssertEqual(AgentPreferences.url(for: groupDisabledCustom, in: migrated).absoluteString, "https://legacy.example.com/agent")
+        XCTAssertTrue(AgentPreferences.isEnabled(for: groupRetiredDefault, in: migrated))
+        XCTAssertEqual(AgentPreferences.url(for: groupRetiredDefault, in: migrated), HTTPAAgentClient.defaultBaseURL)
+        XCTAssertEqual(AgentPreferences.url(for: groupAlreadyConfigured, in: migrated).absoluteString, "https://new.example.com/agent")
+
+        // Legacy keys are removed after successful persistence
+        XCTAssertNil(defaults.object(forKey: AgentPreferences.legacyDisabledKey(for: groupDisabledCustom)))
+        XCTAssertNil(defaults.object(forKey: AgentPreferences.legacyEndpointKey(for: groupDisabledCustom)))
+        XCTAssertNil(defaults.object(forKey: AgentPreferences.legacyEndpointKey(for: groupRetiredDefault)))
+        XCTAssertNil(defaults.object(forKey: AgentPreferences.legacyEndpointKey(for: groupAlreadyConfigured)))
+
+        // Persisted on disk and idempotent on second run
+        let reloaded = settingsStore.load()
+        XCTAssertEqual(reloaded, migrated)
+        let secondRun = AgentPreferences.migrateLegacyUserDefaultsIfNeeded(into: settingsStore, defaults: defaults)
+        XCTAssertEqual(secondRun, migrated)
     }
 
     @MainActor

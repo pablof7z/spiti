@@ -100,7 +100,7 @@ final class WorkspaceStore: ObservableObject {
         self.profileStore = resolvedProfileStore
         let resolvedSettingsStore = LocalSettingsStore(storageDirectory: resolvedProfileStore.storageDirectory)
         self.localSettingsStore = resolvedSettingsStore
-        self.localSettings = resolvedSettingsStore.load()
+        self.localSettings = AgentPreferences.migrateLegacyUserDefaultsIfNeeded(into: resolvedSettingsStore)
         self.seenStore = SeenChangeStore(rootDirectory: directory)
         let resolvedPersonalViews = PersonalViewsStore(rootDirectory: directory)
         self.personalViewsStore = resolvedPersonalViews
@@ -256,10 +256,38 @@ final class WorkspaceStore: ObservableObject {
         localSettings = next
     }
 
+    // MARK: - Per-Group Agent Preferences
+
+    func agentIsEnabled(for groupID: UUID) -> Bool {
+        AgentPreferences.isEnabled(for: groupID, in: localSettings)
+    }
+
+    func agentURL(for groupID: UUID) -> URL {
+        AgentPreferences.url(for: groupID, in: localSettings)
+    }
+
+    func setAgentEnabled(_ enabled: Bool, for groupID: UUID) throws {
+        var next = localSettings
+        AgentPreferences.setEnabled(enabled, for: groupID, in: &next)
+        try localSettingsStore.save(next)
+        localSettings = next
+    }
+
+    @discardableResult
+    func setAgentURLString(_ raw: String, for groupID: UUID) throws -> AgentEndpointValidationResult {
+        var next = localSettings
+        let result = AgentPreferences.setURLString(raw, for: groupID, in: &next)
+        if case .invalid = result {
+            return result
+        }
+        try localSettingsStore.save(next)
+        localSettings = next
+        return result
+    }
+
     func prunePersonalSettings(forGroupID removedGroupID: UUID) {
         var next = localSettings
-        let key = removedGroupID.uuidString
-        guard next.groupPaths.removeValue(forKey: key) != nil else { return }
+        guard next.pruneGroup(removedGroupID) else { return }
         try? localSettingsStore.save(next)
         localSettings = next
     }
