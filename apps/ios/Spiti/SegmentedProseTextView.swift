@@ -341,9 +341,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? 680
-        let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: width, height: max(30, fitting.height))
+        let rawWidth = proposal.width ?? 680
+        let width = rawWidth.isFinite ? max(0, rawWidth) : 680
+        let height = context.coordinator.fittedHeight(forWidth: width, in: uiView)
+        return CGSize(width: width, height: max(30, height))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
@@ -366,6 +367,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private var styledHashtags: [(range: NSRange, tag: String)] = []
         private var lastReportedActiveState: SegmentedProseActiveState?
         private var pendingSelectionTask: Task<Void, Never>?
+        private var layoutGeneration: Int = 0
+        private var cachedHeightGeneration: Int = -1
+        private var cachedHeightsByWidth: [(width: CGFloat, height: CGFloat)] = []
         #if !targetEnvironment(macCatalyst)
         private weak var keyboardToolbar: ScrollingKeyboardToolbar?
         #endif
@@ -438,6 +442,40 @@ struct SegmentedProseTextView: UIViewRepresentable {
             MarkdownProseStyler.style(markdown: source, accentColor: parent.accentUIColor, appearance: parent.appearance)
         }
 
+        func fittedHeight(forWidth width: CGFloat, in uiView: UITextView) -> CGFloat {
+            let horizontalInset = uiView.textContainerInset.left + uiView.textContainerInset.right
+            let targetContainerWidth = max(0, width - horizontalInset)
+            let isComposing = (uiView as? MarkdownInputTextView)?.isComposing == true
+
+            if !isComposing, cachedHeightGeneration == layoutGeneration,
+               let cached = cachedHeightsByWidth.first(where: { abs($0.width - width) <= 0.25 }) {
+                if abs(uiView.textContainer.size.width - targetContainerWidth) > 0.25 {
+                    uiView.textContainer.size = CGSize(width: targetContainerWidth, height: .greatestFiniteMagnitude)
+                }
+                return cached.height
+            }
+
+            if abs(uiView.textContainer.size.width - targetContainerWidth) > 0.25
+                || uiView.textContainer.size.height != .greatestFiniteMagnitude {
+                uiView.textContainer.size = CGSize(width: targetContainerWidth, height: .greatestFiniteMagnitude)
+            }
+            uiView.layoutManager.ensureLayout(for: uiView.textContainer)
+            let used = uiView.layoutManager.usedRect(for: uiView.textContainer)
+            let height = ceil(used.height + uiView.textContainerInset.top + uiView.textContainerInset.bottom)
+
+            if !isComposing {
+                if cachedHeightGeneration != layoutGeneration {
+                    cachedHeightGeneration = layoutGeneration
+                    cachedHeightsByWidth.removeAll(keepingCapacity: true)
+                }
+                if cachedHeightsByWidth.count >= 8 {
+                    cachedHeightsByWidth.removeFirst()
+                }
+                cachedHeightsByWidth.append((width: width, height: height))
+            }
+            return height
+        }
+
         private func show(_ markdown: String, selection: NSRange, styled prepared: MarkdownProseStyler.StyledResult? = nil) {
             guard let tv = textView else { return }
             let result = prepared ?? styled(markdown)
@@ -449,19 +487,158 @@ struct SegmentedProseTextView: UIViewRepresentable {
             sourceCaret = selection.length == 0 ? selection.location : nil
 
             isApplyingInternalEdit = true
-            if !tv.textStorage.isEqual(to: result.attributedText) {
-                tv.textStorage.setAttributedString(result.attributedText)
+            let didMutateStorage = patchTextStorage(tv.textStorage, to: result.attributedText, in: tv)
+            if didMutateStorage {
+                layoutGeneration &+= 1
             }
-            tv.selectedRange = projection.displayRange(forSourceRange: selection)
+            let targetRange = projection.displayRange(forSourceRange: selection)
+            if tv.selectedRange != targetRange {
+                tv.selectedRange = targetRange
+            }
             isApplyingInternalEdit = false
             updateTypingAttributes()
+        }
+
+        @discardableResult
+        private func patchTextStorage(
+            _ storage: NSTextStorage,
+            to target: NSAttributedString,
+            in tv: UITextView
+        ) -> Bool {
+            let change = SourceDifference(from: storage.string, to: target.string)
+            var isEditing = false
+            var pillChangedRanges: [NSRange] = []
+
+            let insertedLength = change.replacement.utf16.count
+            let insertedRange = NSRange(location: change.range.location, length: insertedLength)
+
+            if !change.isEmpty {
+                let inserted = target.attributedSubstring(from: insertedRange)
+                if Self.hasPillAttribute(in: storage, range: change.range)
+                    || Self.hasPillAttribute(in: inserted, range: NSRange(location: 0, length: inserted.length)) {
+                    pillChangedRanges.append(insertedRange)
+                }
+                storage.beginEditing()
+                isEditing = true
+                storage.replaceCharacters(in: change.range, with: inserted)
+            }
+
+            // Sync any differing attribute runs outside the replaced substring (e.g. a
+            // syntax edit like opening a code fence or bold marker that restyles neighbors).
+            func syncAttributes(in scanRange: NSRange) {
+                var pos = scanRange.location
+                let end = NSMaxRange(scanRange)
+                while pos < end {
+                    var targetRun = NSRange(location: 0, length: 0)
+                    let targetAttrs = target.attributes(at: pos, effectiveRange: &targetRun)
+                    var currentRun = NSRange(location: 0, length: 0)
+                    let currentAttrs = storage.attributes(at: pos, effectiveRange: &currentRun)
+                    let stepEnd = min(end, min(NSMaxRange(targetRun), NSMaxRange(currentRun)))
+                    let stepRange = NSRange(location: pos, length: stepEnd - pos)
+                    if !Self.attributesEqual(currentAttrs, targetAttrs) {
+                        if !isEditing {
+                            storage.beginEditing()
+                            isEditing = true
+                        }
+                        if !Self.pillColorsEqual(currentAttrs[.segmentedPillColor], targetAttrs[.segmentedPillColor]) {
+                            pillChangedRanges.append(stepRange)
+                        }
+                        storage.setAttributes(targetAttrs, range: stepRange)
+                    }
+                    pos = stepEnd
+                }
+            }
+
+            if change.isEmpty {
+                if target.length > 0 {
+                    syncAttributes(in: NSRange(location: 0, length: target.length))
+                }
+            } else {
+                if change.range.location > 0 {
+                    syncAttributes(in: NSRange(location: 0, length: change.range.location))
+                }
+                let suffixStart = NSMaxRange(insertedRange)
+                if suffixStart < target.length {
+                    syncAttributes(in: NSRange(location: suffixStart, length: target.length - suffixStart))
+                }
+            }
+
+            if isEditing {
+                storage.endEditing()
+            }
+
+            if !pillChangedRanges.isEmpty {
+                if storage.length == 0 {
+                    tv.setNeedsDisplay()
+                } else {
+                    for range in pillChangedRanges {
+                        let expandedStart = max(0, min(range.location, storage.length) - 1)
+                        let expandedEnd = min(storage.length, max(NSMaxRange(range), range.location) + 1)
+                        if expandedEnd > expandedStart {
+                            tv.layoutManager.invalidateDisplay(
+                                forCharacterRange: NSRange(location: expandedStart, length: expandedEnd - expandedStart)
+                            )
+                        }
+                    }
+                }
+            }
+
+            return isEditing
+        }
+
+        private static func hasPillAttribute(in attributed: NSAttributedString, range: NSRange) -> Bool {
+            guard range.length > 0, NSMaxRange(range) <= attributed.length else { return false }
+            var found = false
+            attributed.enumerateAttribute(.segmentedPillColor, in: range, options: []) { value, _, stop in
+                if value != nil {
+                    found = true
+                    stop.pointee = true
+                }
+            }
+            return found
+        }
+
+        private static func pillColorsEqual(_ lhs: Any?, _ rhs: Any?) -> Bool {
+            switch (lhs as? UIColor, rhs as? UIColor) {
+            case (nil, nil):
+                return true
+            case let (l?, r?):
+                return l === r || l.isEqual(r)
+            default:
+                return false
+            }
+        }
+
+        private static func attributesEqual(
+            _ lhs: [NSAttributedString.Key: Any],
+            _ rhs: [NSAttributedString.Key: Any]
+        ) -> Bool {
+            guard lhs.count == rhs.count else { return false }
+            for (key, lval) in lhs {
+                guard let rval = rhs[key] else { return false }
+                if let lObj = lval as? NSObject, let rObj = rval as? NSObject {
+                    if lObj !== rObj && !lObj.isEqual(rObj) { return false }
+                } else {
+                    return false
+                }
+            }
+            return true
         }
 
         private func updateTypingAttributes() {
             guard let tv = textView else { return }
             let font = AppearanceTypography.uiFont(for: parent.appearance.bodyFont, textStyle: .body, fontSize: parent.appearance.fontSize)
-            let boldFont = font.fontDescriptor.withSymbolicTraits(.traitBold).map { UIFont(descriptor: $0, size: font.pointSize) }
-            tv.typingAttributes = [.font: typingBold ? boldFont ?? font : font, .foregroundColor: UIColor.label]
+            let desiredFont = typingBold
+                ? (font.fontDescriptor.withSymbolicTraits(.traitBold).map { UIFont(descriptor: $0, size: font.pointSize) } ?? font)
+                : font
+            if let existingFont = tv.typingAttributes[.font] as? UIFont,
+               existingFont.isEqual(desiredFont),
+               let existingColor = tv.typingAttributes[.foregroundColor] as? UIColor,
+               existingColor.isEqual(UIColor.label),
+               tv.typingAttributes.count == 2 {
+                return
+            }
+            tv.typingAttributes = [.font: desiredFont, .foregroundColor: UIColor.label]
         }
 
         func handleAppearanceChanged() {
@@ -634,7 +811,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 return
             }
             guard let trigger = SegmentedAutocompleteTrigger.detect(
-                in: tv.text ?? "",
+                in: projection.displayText,
                 caretLocation: tv.selectedRange.location
             ) else {
                 dismissAutocomplete()
@@ -946,6 +1123,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
+            layoutGeneration &+= 1
             finishNativeEdit()
         }
 
@@ -1079,9 +1257,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         private func spawnChecklistIfNeeded(source: String, selection: NSRange) -> Bool {
-            guard !isInsideFencedCode(offset: selection.location, in: source) else { return false }
             let ns = source as NSString
             let lineRange = currentLineRange(in: ns, at: selection.location)
+            guard lineRange.length >= 2 else { return false }
             let line = ns.substring(with: lineRange)
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             let title: String
@@ -1094,6 +1272,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             } else {
                 return false
             }
+            guard !isInsideFencedCode(offset: selection.location, in: source) else { return false }
             let before = ns.substring(to: lineRange.location).trimmingCharacters(in: .newlines)
             let after = ns.substring(from: NSMaxRange(lineRange)).trimmingCharacters(in: .newlines)
             parent.onSpawnChecklist(before, title, after)
