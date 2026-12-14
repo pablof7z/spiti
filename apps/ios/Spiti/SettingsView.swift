@@ -1781,7 +1781,7 @@ struct MemberAvatarView: View {
     private func renderedAvatar() -> UIImage {
         let style: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
         let traits = UITraitCollection(userInterfaceStyle: style)
-        let color = CollaboratorColor.forName(name.isEmpty ? "?" : name).resolvedColor(with: traits)
+        let color = CollaboratorColor.forName(name)
         let labelColor = UIColor.label.resolvedColor(with: traits)
         let bounds = CGRect(origin: .zero, size: CGSize(width: size, height: size))
         let format = UIGraphicsImageRendererFormat()

@@ -1573,8 +1573,7 @@ struct WorkspaceDocumentScreen: View {
                 } icon: {
                     Image(uiImage: CollaboratorColor.swatchImage(
                         for: peer.name,
-                        avatar: avatarFor(peer),
-                        colorScheme: colorScheme
+                        avatar: avatarFor(peer)
                     ))
                 }
             }

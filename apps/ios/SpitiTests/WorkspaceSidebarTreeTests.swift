@@ -704,8 +704,16 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         let iconChildConfig = try XCTUnwrap(refreshedIconChildCell.contentConfiguration as? UIListContentConfiguration)
         let plainChildConfig = try XCTUnwrap(refreshedPlainChildCell.contentConfiguration as? UIListContentConfiguration)
         XCTAssertNotNil(checklistConfig.image)
+        XCTAssertEqual(checklistConfig.imageProperties.tintColor, .secondaryLabel)
         XCTAssertNotNil(iconChildConfig.image)
         XCTAssertNil(plainChildConfig.image)
+
+        let homeCell = try XCTUnwrap(
+            collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? WorkspaceSidebarTreeCell
+        )
+        let homeConfig = try XCTUnwrap(homeCell.contentConfiguration as? UIListContentConfiguration)
+        XCTAssertEqual(homeConfig.imageProperties.tintColor, homeConfig.textProperties.color)
+        XCTAssertNotEqual(homeConfig.imageProperties.tintColor, UIColor.spitiAccent)
 
         // Tapping a collapsed parent expands it; tapping an already-selected parent collapses it
         controller.update(tree: tree, pinnedItems: [], rootIcon: nil, selection: .home, expandedNodeIDs: [])

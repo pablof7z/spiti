@@ -1,0 +1,100 @@
+use std::{
+    env,
+    io::{Read, Write, stdin},
+    path::Path,
+    process::{Command, Stdio},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use spiti::control_socket::ControlRequest;
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::{MAX_STDIN_BYTES, print_json, read_text, resolve_group, rpc};
+
+pub(crate) async fn search(socket: &Path, selector: &str, args: &[String]) -> Result<()> {
+    let mut view = None;
+    let mut text = None;
+    let mut member_id = None;
+    let mut time_zone = None;
+    let mut options = args.chunks_exact(2);
+    for pair in &mut options {
+        match pair[0].as_str() {
+            "--view" if view.is_none() => view = Some(read_view(&pair[1])?),
+            "--text" if text.is_none() => text = Some(&pair[1]),
+            "--as-member" if member_id.is_none() => {
+                member_id =
+                    Some(Uuid::parse_str(&pair[1]).context("--as-member requires a member UUID")?);
+            }
+            "--time-zone" if time_zone.is_none() => time_zone = Some(&pair[1]),
+            flag => bail!("unexpected or repeated search flag {flag:?}; see spiti search --help"),
+        }
+    }
+    ensure!(
+        options.remainder().is_empty(),
+        "each search flag requires a value"
+    );
+    ensure!(
+        view.is_some() || text.is_some_and(|text| !text.trim().is_empty()),
+        "supply --view FILE or --text TEXT"
+    );
+
+    let engine = env::current_exe()?.with_file_name("spiti-search-engine");
+    ensure!(
+        engine.is_file(),
+        "search evaluator is missing beside spiti; build it with apps/backend/scripts/build-search-engine.sh"
+    );
+    let group_id = resolve_group(socket, selector).await?;
+    let mut snapshot = rpc(socket, &ControlRequest::SearchSnapshot { group_id }).await?;
+    ensure!(
+        snapshot
+            .get("group_id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+            == Some(group_id),
+        "peer response used an unexpected search group"
+    );
+    snapshot["view"] = view.unwrap_or(Value::Null);
+    snapshot["extraText"] = serde_json::to_value(text)?;
+    snapshot["timeZone"] = serde_json::to_value(time_zone)?;
+    if let Some(member_id) = member_id {
+        snapshot["memberId"] = member_id.to_string().into();
+    }
+
+    let mut child = Command::new(engine)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .context("start Spiti search evaluator")?;
+    let mut input = child.stdin.take().context("open search evaluator input")?;
+    let write = serde_json::to_writer(&mut input, &snapshot)
+        .and_then(|_| input.flush().map_err(serde_json::Error::io));
+    drop(input);
+    let output = child.wait_with_output()?;
+    ensure!(output.status.success(), "Spiti search evaluator failed");
+    write.context("send query to search evaluator")?;
+    let mut result: Value =
+        serde_json::from_slice(&output.stdout).context("invalid data from search evaluator")?;
+    result["group_id"] = group_id.to_string().into();
+    print_json(&result)
+}
+
+fn read_view(path: &str) -> Result<Value> {
+    let text = if path == "-" {
+        let mut text = String::new();
+        stdin()
+            .take(MAX_STDIN_BYTES + 1)
+            .read_to_string(&mut text)?;
+        ensure!(
+            text.len() as u64 <= MAX_STDIN_BYTES,
+            "search view exceeds 4 MiB"
+        );
+        text
+    } else {
+        read_text(Path::new(path), MAX_STDIN_BYTES)?
+    };
+    let view: Value = serde_json::from_str(&text).context("invalid Saved View JSON")?;
+    ensure!(view.is_object(), "view must be a Saved View JSON object");
+    Ok(view)
+}

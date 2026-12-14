@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::{
     daemon::GroupManager,
+    guarded_edit::{self, GuardedRequest},
     live_edit::{self, EditRequest, has_frontmatter_lock, sha256_hex},
 };
 
@@ -34,6 +35,13 @@ pub enum ControlRequest {
     },
     RemoveGroup {
         group_id: String,
+    },
+    Guarded {
+        group_id: Uuid,
+        request: GuardedRequest,
+    },
+    SearchSnapshot {
+        group_id: Uuid,
     },
     VerifyPeer {
         endpoint_id: String,
@@ -254,6 +262,67 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 message: format!("invalid group_id: {err}"),
             },
         },
+        ControlRequest::Guarded { group_id, request } => {
+            let group_id_str = group_id.to_string();
+            let entry = match manager.resolve(Some(&group_id_str)).await {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "group_mismatch".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
+            match guarded_edit::execute(
+                &entry.workspace,
+                &entry.peer,
+                &entry.path_locks,
+                &group_id_str,
+                request,
+            )
+            .await
+            {
+                Ok(body) => ControlResponse::Ok { ok: true, body },
+                Err(error) => ControlResponse::Error {
+                    ok: false,
+                    error: "invalid_request".into(),
+                    message: error.to_string(),
+                },
+            }
+        }
+        ControlRequest::SearchSnapshot { group_id } => {
+            let group_id_str = group_id.to_string();
+            let entry = match manager.resolve(Some(&group_id_str)).await {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "group_mismatch".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
+            match (entry.peer.notes(), entry.peer.roster()) {
+                (Ok(notes), Ok(roster)) => ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::json!({
+                        "group_id": group_id_str,
+                        "memberId": roster.and_then(|roster| roster.current_member_id),
+                        "notes": notes.into_iter().map(|note| serde_json::json!({
+                            "path": note.path,
+                            "text": note.markdown,
+                            "updatedAtMs": note.updated_at_ms,
+                        })).collect::<Vec<_>>(),
+                    }),
+                },
+                _ => ControlResponse::Error {
+                    ok: false,
+                    error: "read_failed".into(),
+                    message: "could not load the group's search snapshot".into(),
+                },
+            }
+        }
         ControlRequest::VerifyPeer { endpoint_id, group } => {
             match manager.verify_peer(&endpoint_id, group.as_deref()).await {
                 Ok(Some((group_id, member_id, member_name))) => ControlResponse::Ok {

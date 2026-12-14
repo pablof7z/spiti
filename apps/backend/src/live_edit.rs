@@ -156,7 +156,7 @@ pub fn has_frontmatter_lock(markdown: &str) -> bool {
             continue;
         }
         if let Some((key, raw_value)) = line.split_once(':')
-            && key.trim().eq_ignore_ascii_case("lock")
+            && is_lock_key(key.trim())
         {
             let value = raw_value
                 .split('#')
@@ -164,10 +164,18 @@ pub fn has_frontmatter_lock(markdown: &str) -> bool {
                 .unwrap_or("")
                 .trim()
                 .trim_matches(|c| c == '"' || c == '\'');
-            found_lock = value.eq_ignore_ascii_case("true");
+            found_lock |= value.eq_ignore_ascii_case("true");
         }
     }
     false
+}
+
+fn is_lock_key(key: &str) -> bool {
+    if key.starts_with('"') {
+        return serde_json::from_str::<String>(key)
+            .is_ok_and(|key| crate::frontmatter::normalized_key(&key) == "lock");
+    }
+    key.trim_matches('\'').eq_ignore_ascii_case("lock")
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -211,8 +219,7 @@ fn diff_lines(base: &[String], target: &[String]) -> Vec<LineEdit> {
     if base_mid.is_empty() && target_mid.is_empty() {
         return Vec::new();
     }
-    if base_mid.is_empty() || target_mid.is_empty() || base_mid.len() * target_mid.len() > 250_000
-    {
+    if base_mid.is_empty() || target_mid.is_empty() || base_mid.len() * target_mid.len() > 250_000 {
         return vec![LineEdit {
             start: prefix,
             end: n - suffix,
@@ -363,7 +370,8 @@ fn validate_request(request: &EditRequest) -> Result<()> {
                 edit.id
             );
             ensure!(
-                base.sha256.len() == 64 && sha256_hex(&base.text) == base.sha256.to_ascii_lowercase(),
+                base.sha256.len() == 64
+                    && sha256_hex(&base.text) == base.sha256.to_ascii_lowercase(),
                 "edit {:?} base sha256 does not match base text",
                 edit.id
             );
@@ -386,11 +394,7 @@ fn presence_display_name(session: Option<&EditSession>) -> String {
         .filter(|t| !t.is_empty());
     match title {
         Some(title) => {
-            let clean: String = title
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(48)
-                .collect();
+            let clean: String = title.chars().filter(|c| !c.is_control()).take(48).collect();
             if clean.is_empty() {
                 "Agent".to_owned()
             } else {
@@ -761,6 +765,28 @@ pub fn write_live_note_to_store(
     markdown: &str,
     commit_message: Option<&str>,
 ) -> Result<String> {
+    save_live_note(store, files, path, markdown, commit_message, false)
+}
+
+#[derive(Debug)]
+pub(crate) struct ProjectionChanged;
+
+impl std::fmt::Display for ProjectionChanged {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("the managed Markdown file changed before projection")
+    }
+}
+
+impl std::error::Error for ProjectionChanged {}
+
+pub(crate) fn save_live_note(
+    store: &mut notes_peer::checkpoint::CheckpointStore,
+    files: &notes_peer::markdown::MarkdownRoot,
+    path: &WorkspacePath,
+    markdown: &str,
+    commit_message: Option<&str>,
+    require_projection: bool,
+) -> Result<String> {
     let catalog_doc = store.load(CATALOG_ROOM)?;
     let catalog = Catalog::load(&catalog_doc.document)?;
     let claims = catalog.claims();
@@ -814,6 +840,9 @@ pub fn write_live_note_to_store(
         .transpose()?;
     let job_id = Uuid::new_v4();
     let outcome = files.project(job_id, path, expected, markdown)?;
+    if require_projection && !matches!(outcome, notes_peer::markdown::ProjectionOutcome::Complete) {
+        return Err(ProjectionChanged.into());
+    }
     let new_expected = match outcome {
         notes_peer::markdown::ProjectionOutcome::Complete => {
             Some(blake3::hash(markdown.as_bytes()).to_hex().to_string())

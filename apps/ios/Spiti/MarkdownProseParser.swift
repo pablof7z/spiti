@@ -31,6 +31,7 @@ struct MarkdownReadListItem: Equatable, Identifiable {
     let id: Int
     let blocks: [MarkdownReadBlock]
     var sourceLines: Range<Int>? = nil
+    var extraLeadingBlankLines: Int = 0
 }
 
 enum MarkdownReadInline: Equatable {
@@ -52,6 +53,7 @@ enum MarkdownReadBlock: Equatable, Identifiable {
     case codeBlock(id: Int, language: String?, code: String)
     case thematicBreak(id: Int)
     case rawHTML(id: Int, text: String)
+    case blankLines(id: Int, count: Int)
 
     var id: Int {
         switch self {
@@ -63,7 +65,8 @@ enum MarkdownReadBlock: Equatable, Identifiable {
              .table(let id, _, _, _),
              .codeBlock(let id, _, _),
              .thematicBreak(let id),
-             .rawHTML(let id, _):
+             .rawHTML(let id, _),
+             .blankLines(let id, _):
             return id
         }
     }
@@ -232,15 +235,30 @@ enum MarkdownProseParser {
             return map
         }()
 
+        let sourceLines = splitLines(normalizedSource)
+
         var nextID = 0
         func makeID() -> Int {
             defer { nextID += 1 }
             return nextID
         }
 
-        func convertBlocks(_ children: MarkupChildren) -> [MarkdownReadBlock] {
+        func convertBlocks(_ children: MarkupChildren, insideBlockQuote: Bool = false) -> [MarkdownReadBlock] {
             var blocks: [MarkdownReadBlock] = []
+            var previousChild: Markup?
             for child in children {
+                if let previous = previousChild {
+                    let extra = extraBlankLines(
+                        after: previous,
+                        before: child,
+                        in: sourceLines,
+                        insideBlockQuote: insideBlockQuote
+                    )
+                    if extra > 0 {
+                        blocks.append(.blankLines(id: makeID(), count: extra))
+                    }
+                }
+                previousChild = child
                 switch child {
                 case let heading as Heading:
                     let inlines = convertInlines(heading.children, traits: [])
@@ -251,22 +269,49 @@ enum MarkdownProseParser {
                     blocks.append(.paragraph(id: makeID(), inlines: inlines))
 
                 case let quote as BlockQuote:
-                    let nested = convertBlocks(quote.children)
+                    let nested = convertBlocks(quote.children, insideBlockQuote: true)
                     blocks.append(.blockquote(id: makeID(), children: nested))
 
                 case let list as UnorderedList:
-                    let items: [MarkdownReadListItem] = list.listItems.map { item in
-                        MarkdownReadListItem(
+                    var items: [MarkdownReadListItem] = []
+                    var previousItem: ListItem?
+                    for item in list.listItems {
+                        let extra = previousItem.map {
+                            extraBlankLines(
+                                after: $0,
+                                before: item,
+                                in: sourceLines,
+                                insideBlockQuote: insideBlockQuote
+                            )
+                        } ?? 0
+                        previousItem = item
+                        items.append(MarkdownReadListItem(
                             id: makeID(),
-                            blocks: convertBlocks(item.children),
-                            sourceLines: item.range.map { ($0.lowerBound.line - 1)..<$0.upperBound.line }
-                        )
+                            blocks: convertBlocks(item.children, insideBlockQuote: insideBlockQuote),
+                            sourceLines: item.range.map { ($0.lowerBound.line - 1)..<$0.upperBound.line },
+                            extraLeadingBlankLines: extra
+                        ))
                     }
                     blocks.append(.unorderedList(id: makeID(), items: items))
 
                 case let list as OrderedList:
-                    let items: [MarkdownReadListItem] = list.listItems.map { item in
-                        MarkdownReadListItem(id: makeID(), blocks: convertBlocks(item.children))
+                    var items: [MarkdownReadListItem] = []
+                    var previousItem: ListItem?
+                    for item in list.listItems {
+                        let extra = previousItem.map {
+                            extraBlankLines(
+                                after: $0,
+                                before: item,
+                                in: sourceLines,
+                                insideBlockQuote: insideBlockQuote
+                            )
+                        } ?? 0
+                        previousItem = item
+                        items.append(MarkdownReadListItem(
+                            id: makeID(),
+                            blocks: convertBlocks(item.children, insideBlockQuote: insideBlockQuote),
+                            extraLeadingBlankLines: extra
+                        ))
                     }
                     blocks.append(.orderedList(id: makeID(), startIndex: Int(list.startIndex), items: items))
 
@@ -509,6 +554,66 @@ enum MarkdownProseParser {
         }
 
         return convertBlocks(document.children)
+    }
+
+    private static func splitLines(_ source: String) -> [Substring] {
+        var lines: [Substring] = []
+        var start = source.startIndex
+        var index = start
+        while index < source.endIndex {
+            let ch = source[index]
+            if ch == "\r\n" || ch == "\n" || ch == "\r" {
+                lines.append(source[start..<index])
+                index = source.index(after: index)
+                start = index
+            } else {
+                index = source.index(after: index)
+            }
+        }
+        lines.append(source[start..<source.endIndex])
+        return lines
+    }
+
+    private static func isBlankSourceLine(_ line: Substring, insideBlockQuote: Bool) -> Bool {
+        if insideBlockQuote {
+            return line.allSatisfy { $0 == " " || $0 == "\t" || $0 == ">" }
+        }
+        return line.allSatisfy { $0 == " " || $0 == "\t" }
+    }
+
+    private static func extraBlankLines(
+        after previous: Markup,
+        before current: Markup,
+        in lines: [Substring],
+        insideBlockQuote: Bool
+    ) -> Int {
+        guard !lines.isEmpty,
+              let prevRange = previous.range,
+              let currRange = current.range else {
+            return 0
+        }
+        let prevStart = max(1, min(prevRange.lowerBound.line, lines.count))
+        var prevEnd = max(prevStart, min(prevRange.upperBound.line, lines.count))
+        let currStart = max(1, min(currRange.lowerBound.line, lines.count))
+
+        while prevEnd > prevStart && isBlankSourceLine(lines[prevEnd - 1], insideBlockQuote: insideBlockQuote) {
+            prevEnd -= 1
+        }
+        guard currStart > prevEnd + 1 else { return 0 }
+
+        var maxRun = 0
+        var currentRun = 0
+        for lineNum in (prevEnd + 1)..<currStart {
+            if isBlankSourceLine(lines[lineNum - 1], insideBlockQuote: insideBlockQuote) {
+                currentRun += 1
+                if currentRun > maxRun {
+                    maxRun = currentRun
+                }
+            } else {
+                currentRun = 0
+            }
+        }
+        return max(0, maxRun - 1)
     }
 
     // MARK: - Wikilink Masking Outside Code Spans & Fences

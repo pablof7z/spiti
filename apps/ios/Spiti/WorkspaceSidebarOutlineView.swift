@@ -1664,9 +1664,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             let accent = UIColor.spitiAccent
             if isPlaceholder {
                 content.textProperties.color = self.isPinnedSectionDropTargeted ? accent : .secondaryLabel
-                content.imageProperties.tintColor = accent
+                content.imageProperties.tintColor = self.isPinnedSectionDropTargeted ? accent : .secondaryLabel
             } else {
-                content.imageProperties.tintColor = accent
+                content.imageProperties.tintColor = isSelected ? content.textProperties.color : .secondaryLabel
             }
             listCell.contentConfiguration = content
 

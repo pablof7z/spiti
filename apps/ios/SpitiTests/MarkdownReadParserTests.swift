@@ -493,4 +493,287 @@ final class MarkdownReadParserTests: XCTestCase {
         let listCells = collectionView.visibleCells.compactMap { $0 as? UICollectionViewListCell }
         XCTAssertEqual(listCells.count, 2, "Expected real UICollectionViewListCell instances")
     }
+
+    func testLinkListMixedIconsAlignAllTitlesAndMatchRowHeights() {
+        let iconImage = UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28)).image { ctx in
+            UIColor.systemOrange.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 28, height: 28))
+        }
+        let items = [
+            MarkdownReadView.LinkListItem(
+                id: 0, target: "a.md", title: "Household", subtitle: nil,
+                emojiIcon: nil, iconImage: nil, isExternal: false
+            ),
+            MarkdownReadView.LinkListItem(
+                id: 1, target: "b.md", title: "Spiti+", subtitle: nil,
+                emojiIcon: nil, iconImage: iconImage, isExternal: false
+            ),
+            MarkdownReadView.LinkListItem(
+                id: 2, target: "c.md", title: "Pod0", subtitle: nil,
+                emojiIcon: "🎙️", iconImage: nil, isExternal: false
+            ),
+            MarkdownReadView.LinkListItem(
+                id: 3, target: "d.md", title: "Cut Tracker", subtitle: "iPhone and Apple Watch weight tracker",
+                emojiIcon: nil, iconImage: nil, isExternal: false
+            ),
+            MarkdownReadView.LinkListItem(
+                id: 4, target: "e.md", title: "DigDig", subtitle: "Coding-agent session discovery",
+                emojiIcon: nil, iconImage: iconImage, isExternal: false
+            ),
+        ]
+
+        let collectionView = renderLinkListCollectionView(items: items)
+        let cells = (0..<items.count).compactMap {
+            collectionView.cellForItem(at: IndexPath(item: $0, section: 0)) as? UICollectionViewListCell
+        }
+        XCTAssertEqual(cells.count, items.count)
+
+        let titleMinXs = cells.enumerated().compactMap { index, cell in
+            titleLabelMinX(in: cell, matching: items[index].title, relativeTo: collectionView)
+        }
+        XCTAssertEqual(titleMinXs.count, items.count)
+        let referenceX = titleMinXs[0]
+        for (index, x) in titleMinXs.enumerated() {
+            XCTAssertEqual(
+                x, referenceX, accuracy: 0.5,
+                "Row \(index) (\(items[index].title)) should align with icon rows"
+            )
+        }
+
+        // Single-line rows without icons must match single-line rows with icons.
+        XCTAssertGreaterThanOrEqual(cells[0].frame.height, 48)
+        XCTAssertEqual(cells[0].frame.height, cells[1].frame.height, accuracy: 0.5)
+        XCTAssertEqual(cells[0].frame.height, cells[2].frame.height, accuracy: 0.5)
+
+        // Subtitle rows without icons must match subtitle rows with icons.
+        XCTAssertEqual(cells[3].frame.height, cells[4].frame.height, accuracy: 0.5)
+    }
+
+    func testLinkListWithoutAnyIconsMaintainsConsistentHeightWithoutLeadingGutter() {
+        let items = [
+            MarkdownReadView.LinkListItem(
+                id: 0, target: "household.md", title: "Household", subtitle: nil,
+                emojiIcon: nil, iconImage: nil, isExternal: false
+            ),
+            MarkdownReadView.LinkListItem(
+                id: 1, target: "inbox.md", title: "Inbox", subtitle: nil,
+                emojiIcon: nil, iconImage: nil, isExternal: false
+            ),
+            MarkdownReadView.LinkListItem(
+                id: 2, target: "projects.md", title: "Projects", subtitle: nil,
+                emojiIcon: nil, iconImage: nil, isExternal: false
+            ),
+        ]
+
+        let collectionView = renderLinkListCollectionView(items: items)
+        let cells = (0..<items.count).compactMap {
+            collectionView.cellForItem(at: IndexPath(item: $0, section: 0)) as? UICollectionViewListCell
+        }
+        XCTAssertEqual(cells.count, items.count)
+
+        for (index, cell) in cells.enumerated() {
+            XCTAssertGreaterThanOrEqual(
+                cell.frame.height, 48,
+                "Iconless row \(index) should still match the 48pt icon-row minimum height"
+            )
+            XCTAssertEqual(cell.frame.height, cells[0].frame.height, accuracy: 0.5)
+            let titleX = titleLabelMinX(in: cell, matching: items[index].title, relativeTo: collectionView)
+            XCTAssertNotNil(titleX)
+            XCTAssertLessThan(
+                titleX ?? 999, 30,
+                "Iconless list should keep titles flush with the leading margin rather than reserving an empty icon column"
+            )
+        }
+    }
+
+    private func renderLinkListCollectionView(items: [MarkdownReadView.LinkListItem]) -> UICollectionView {
+        let container = MarkdownLinkListContainer(
+            items: items,
+            appearance: .default,
+            onOpenLink: { _ in },
+            onRemove: nil
+        )
+        .padding(.horizontal, 20)
+
+        let host = UIHostingController(rootView: container)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findCollectionView(in root: UIView) -> UICollectionView? {
+            if let cv = root as? UICollectionView { return cv }
+            for subview in root.subviews {
+                if let found = findCollectionView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        let collectionView = findCollectionView(in: host.view)!
+        collectionView.layoutIfNeeded()
+        return collectionView
+    }
+
+    func testPreservesExtraBlankLinesBetweenBlocks() {
+        let singleBlank = """
+        - [[Workout.md]]
+
+        ## Recently active tools
+        """
+        let singleBlocks = MarkdownProseParser.parseReadBlocks(singleBlank)
+        XCTAssertEqual(singleBlocks.count, 2)
+        if case .unorderedList = singleBlocks[0] {} else { XCTFail("Expected unorderedList") }
+        if case .heading = singleBlocks[1] {} else { XCTFail("Expected heading") }
+
+        let fiveBlanks = """
+        - [[Workout.md]]
+
+
+
+
+
+        ## Recently active tools
+        """
+        let fiveBlocks = MarkdownProseParser.parseReadBlocks(fiveBlanks)
+        XCTAssertEqual(fiveBlocks.count, 3)
+        if case .unorderedList = fiveBlocks[0] {} else { XCTFail("Expected unorderedList") }
+        if case .blankLines(_, let count) = fiveBlocks[1] {
+            XCTAssertEqual(count, 4, "5 blank lines between blocks = 1 standard separator + 4 extra blank lines")
+        } else {
+            XCTFail("Expected .blankLines block between list and heading")
+        }
+        if case .heading = fiveBlocks[2] {} else { XCTFail("Expected heading") }
+    }
+
+    func testPreservesExtraBlankLinesBetweenParagraphsAndInsideBlockquotes() {
+        let md = """
+        First paragraph
+
+
+        Second paragraph
+
+        > Quote one
+        >
+        >
+        >
+        > Quote two
+        """
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        XCTAssertEqual(blocks.count, 4)
+        if case .paragraph = blocks[0] {} else { XCTFail("Expected first paragraph") }
+        if case .blankLines(_, let count) = blocks[1] {
+            XCTAssertEqual(count, 1)
+        } else {
+            XCTFail("Expected 1 extra blank line between paragraphs")
+        }
+        if case .paragraph = blocks[2] {} else { XCTFail("Expected second paragraph") }
+        guard case .blockquote(_, let children) = blocks[3] else {
+            return XCTFail("Expected blockquote")
+        }
+        XCTAssertEqual(children.count, 3)
+        if case .blankLines(_, let quoteCount) = children[1] {
+            XCTAssertEqual(quoteCount, 2)
+        } else {
+            XCTFail("Expected 2 extra blank lines inside blockquote")
+        }
+    }
+
+    func testPreservesExtraBlankLinesBetweenListItemsAndSplitsLinkListRuns() {
+        let md = """
+        - [[Mosaico]]
+        - [[Pod0]]
+
+
+
+        - [[Infrastructure]]
+        - [[Maccy]]
+        """
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        guard case .unorderedList(_, let items) = blocks.first else {
+            return XCTFail("Expected unorderedList")
+        }
+        XCTAssertEqual(items.count, 4)
+        XCTAssertEqual(items[0].extraLeadingBlankLines, 0)
+        XCTAssertEqual(items[1].extraLeadingBlankLines, 0)
+        XCTAssertEqual(items[2].extraLeadingBlankLines, 2)
+        XCTAssertEqual(items[3].extraLeadingBlankLines, 0)
+
+        let runs = MarkdownReadView.partitionUnorderedList(items, resolveLinkedEntry: { _ in nil })
+        XCTAssertEqual(runs.count, 3)
+        if case .linkList(let firstGroup) = runs[0] {
+            XCTAssertEqual(firstGroup.count, 2)
+        } else {
+            XCTFail("Expected first linkList run")
+        }
+        XCTAssertEqual(runs[1], .blankLines(2))
+        if case .linkList(let secondGroup) = runs[2] {
+            XCTAssertEqual(secondGroup.count, 2)
+        } else {
+            XCTFail("Expected second linkList run")
+        }
+    }
+
+    func testReadViewRendersTallerWhenExtraBlankLinesArePresent() {
+        let compactMarkdown = """
+        - [[Workout.md]]
+
+        ## Recently active tools
+
+        - [[Infrastructure]]
+        """
+        let spacedMarkdown = """
+        - [[Workout.md]]
+
+
+
+
+
+        ## Recently active tools
+
+        - [[Infrastructure]]
+        """
+
+        let compactHeight = measureReadViewHeight(markdown: compactMarkdown)
+        let spacedHeight = measureReadViewHeight(markdown: spacedMarkdown)
+        XCTAssertGreaterThan(
+            spacedHeight - compactHeight, 60,
+            "4 extra blank lines should visibly increase rendered height (compact=\(compactHeight), spaced=\(spacedHeight))"
+        )
+    }
+
+    private func measureReadViewHeight(markdown: String) -> CGFloat {
+        let view = MarkdownReadView(
+            markdown: markdown,
+            accentColor: .blue,
+            appearance: .default,
+            workspaceRevisionTick: 0,
+            liveMarkers: [],
+            liveHighlights: [],
+            resolveLinkedEntry: { _ in nil },
+            onOpenLink: { _ in },
+            onOpenTag: { _ in }
+        )
+        let host = UIHostingController(rootView: view)
+        let fitting = host.sizeThatFits(in: CGSize(width: 390, height: CGFloat.greatestFiniteMagnitude))
+        return fitting.height
+    }
+
+    private func titleLabelMinX(
+        in root: UIView,
+        matching text: String,
+        relativeTo coordinateSpace: UIView
+    ) -> CGFloat? {
+        if let label = root as? UILabel, label.text == text {
+            return label.convert(label.bounds, to: coordinateSpace).minX
+        }
+        for subview in root.subviews {
+            if let x = titleLabelMinX(in: subview, matching: text, relativeTo: coordinateSpace) {
+                return x
+            }
+        }
+        return nil
+    }
 }

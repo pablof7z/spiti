@@ -1,3 +1,5 @@
+mod spiti_commands;
+
 use std::{
     env, fs,
     io::{Read, Write, stdin, stdout},
@@ -25,7 +27,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const MAX_STDIN_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_STDIN_BYTES: u64 = 4 * 1024 * 1024;
 
 const USAGE: &str = "Usage:
   spiti [--config PATH] [--state-dir PATH] [--socket PATH] daemon
@@ -37,7 +39,10 @@ const USAGE: &str = "Usage:
   spiti [--socket PATH] [--group GROUP] list [PREFIX] [--json]
   spiti [--socket PATH] [--group GROUP] read PATH [--json]
   spiti [--socket PATH] [--group GROUP] edit --json
+  spiti [--socket PATH] [--group GROUP] edit --manifest FILE
   spiti [--socket PATH] [--group GROUP] edit PATH (--replace-file FILE [--base-sha256 HEX] | --append TEXT | --create --content-file FILE)
+  spiti [--socket PATH] --group GROUP properties ...
+  spiti [--socket PATH] --group GROUP search ...
 
 Config defaults to ~/.spiti/daemon/config.json (state_dir: ~/spiti, socket_path: ~/.spiti/daemon/spiti.sock).
 Override with SPITI_DAEMON_CONFIG, SPITI_STATE_DIR, SPITI_PEER_SOCKET, or SPITI_GROUP.";
@@ -108,12 +113,19 @@ async fn run() -> Result<()> {
         return Ok(());
     }
     if args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h") {
-        println!("{USAGE}");
+        if args[0] == "properties" {
+            println!("{}", spiti_commands::PROPERTY_USAGE);
+        } else {
+            println!("{USAGE}");
+        }
         return Ok(());
     }
 
     // Socket-only commands do not need state_dir or config.json when --socket / SPITI_PEER_SOCKET is given.
-    if matches!(args[0].as_str(), "list" | "read" | "edit") {
+    if matches!(
+        args[0].as_str(),
+        "list" | "read" | "edit" | "properties" | "search"
+    ) {
         let socket_path = if let Some(p) = socket_override.as_deref() {
             spiti::config::expand_tilde(&p.to_string_lossy())?
         } else if let Some(env_sock) = env::var_os("SPITI_PEER_SOCKET").filter(|v| !v.is_empty()) {
@@ -125,6 +137,24 @@ async fn run() -> Result<()> {
         return match args[0].as_str() {
             "list" => run_list(&socket_path, group_override, &args[1..]).await,
             "read" => run_read(&socket_path, group_override, &args[1..]).await,
+            "search" => {
+                let group = group_override
+                    .as_deref()
+                    .context("specify --group NAME_OR_UUID")?;
+                spiti_commands::search(&socket_path, group, &args[1..]).await
+            }
+            "properties" => {
+                let group = group_override
+                    .as_deref()
+                    .context("specify --group NAME_OR_UUID")?;
+                spiti_commands::guarded(&socket_path, group, "properties", &args[1..]).await
+            }
+            "edit" if args.get(1).is_some_and(|arg| arg == "--manifest") => {
+                let group = group_override
+                    .as_deref()
+                    .context("specify --group NAME_OR_UUID")?;
+                spiti_commands::guarded(&socket_path, group, "edit", &args[1..]).await
+            }
             "edit" => run_edit(&socket_path, group_override, &args[1..]).await,
             _ => unreachable!(),
         };
@@ -147,6 +177,26 @@ async fn run() -> Result<()> {
         "group" => run_group(&cfg, &args[1..]).await,
         _ => bail!("{USAGE}"),
     }
+}
+
+pub(crate) fn env_session() -> Option<EditSession> {
+    let id = env::var("SPITI_SESSION_ID").ok()?;
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let title = env::var("SPITI_SESSION_TITLE")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    Some(EditSession {
+        id: trimmed.to_owned(),
+        title,
+    })
+}
+
+pub(crate) async fn send_rpc(socket: &Path, request: &ControlRequest) -> Result<serde_json::Value> {
+    rpc_call(socket, request).await
 }
 
 async fn run_daemon(cfg: &ResolvedConfig) -> Result<()> {
@@ -205,7 +255,6 @@ async fn run_join(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
         group_name
     );
 
-    // Enroll into a staging directory first so a failed join never leaves a partial group dir.
     let staging_dir = cfg
         .groups_dir
         .join(format!(".join-{group_id}-{}", std::process::id()));
@@ -229,7 +278,6 @@ async fn run_join(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
             peer.set_member_hidden(person_id, true)?;
             auto_hidden = true;
         }
-        // If daemon is offline, push the hidden flag immediately on a best-effort sync.
         if !cfg.socket_path.exists() {
             let _ = timeout(Duration::from_secs(10), peer.synchronize()).await;
         }
@@ -250,12 +298,8 @@ async fn run_join(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
         let _ = fs::remove_dir_all(&staging_dir);
         bail!("already joined group '{}' ({group_id})", group_name);
     }
-    fs::rename(&staging_dir, &final_dir).with_context(|| {
-        format!(
-            "move enrolled group into {}",
-            final_dir.display()
-        )
-    })?;
+    fs::rename(&staging_dir, &final_dir)
+        .with_context(|| format!("move enrolled group into {}", final_dir.display()))?;
 
     refresh_disk_symlinks(&cfg.groups_dir)?;
 
@@ -386,9 +430,7 @@ async fn run_leave(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
                 .await
                 .context("stop group in running spiti daemon before removing files")?;
             }
-            Err(_) => {
-                // Stale socket file with no live daemon; safe to remove offline.
-            }
+            Err(_) => {}
         }
     }
     let dir = cfg.groups_dir.join(group_id.to_string());
@@ -418,6 +460,11 @@ async fn run_group(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
             fs::create_dir_all(staging.join("markdown"))?;
             let db_path = staging.join("workspace.sqlite");
             let peer = LocalNotes::open(db_path.to_string_lossy().into_owned())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&db_path, fs::Permissions::from_mode(0o600));
+            }
             peer.create_group(name.to_owned(), display_name.to_owned(), false)?;
             let group_id = peer
                 .group_id()?
@@ -512,7 +559,6 @@ fn resolve_disk_group_id(groups_dir: &Path, selector: &str) -> Result<Uuid> {
         );
         return Ok(id);
     }
-    // Check direct symlink first.
     let link = groups_dir.join(trimmed);
     if let Ok(target) = fs::read_link(&link)
         && let Ok(id) = Uuid::parse_str(&target.to_string_lossy())
@@ -672,10 +718,10 @@ async fn run_edit(socket: &Path, group: Option<String>, args: &[String]) -> Resu
         }
     }
 
-    let session = EditSession {
-        id: env::var("SPITI_SESSION_ID").unwrap_or_else(|_| Uuid::new_v4().to_string()),
-        title: Some(env::var("SPITI_SESSION_TITLE").unwrap_or_else(|_| "CLI".to_owned())),
-    };
+    let session = env_session().unwrap_or_else(|| EditSession {
+        id: Uuid::new_v4().to_string(),
+        title: Some("CLI".to_owned()),
+    });
 
     let (base, after) = if create_flag {
         let file = content_file.context("--create requires --content-file FILE")?;

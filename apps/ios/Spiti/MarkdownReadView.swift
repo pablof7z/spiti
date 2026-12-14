@@ -39,6 +39,15 @@ struct MarkdownReadView: View {
         return participants
     }
 
+    private var blankLineHeight: CGFloat {
+        let bodyFont = AppearanceTypography.uiFont(
+            for: appearance.bodyFont,
+            textStyle: .body,
+            fontSize: appearance.fontSize
+        )
+        return ceil(bodyFont.lineHeight + 4)
+    }
+
     var body: some View {
         let _ = workspaceRevisionTick
         VStack(alignment: .leading, spacing: 10) {
@@ -46,9 +55,7 @@ struct MarkdownReadView: View {
                 livePresenceBar
             }
 
-            ForEach(blocks) { block in
-                renderBlock(block)
-            }
+            renderBlockList(blocks, spacing: 10)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -103,6 +110,22 @@ struct MarkdownReadView: View {
         }
     }
 
+    @ViewBuilder
+    private func renderBlockList(_ blocks: [MarkdownReadBlock], spacing: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+                renderBlock(block)
+                    .padding(.top, topSpacing(for: block, at: index, defaultSpacing: spacing))
+            }
+        }
+    }
+
+    private func topSpacing(for block: MarkdownReadBlock, at index: Int, defaultSpacing: CGFloat) -> CGFloat {
+        guard index > 0 else { return 0 }
+        if case .blankLines = block { return 0 }
+        return defaultSpacing
+    }
+
     private func renderBlock(_ block: MarkdownReadBlock) -> AnyView {
         switch block {
         case .heading(_, let level, let inlines):
@@ -153,13 +176,9 @@ struct MarkdownReadView: View {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
                         .fill(Color(uiColor: .separator))
                         .frame(width: 3)
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(children) { child in
-                            renderBlock(child)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    renderBlockList(children, spacing: 6)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.vertical, 2)
             )
@@ -171,8 +190,8 @@ struct MarkdownReadView: View {
                 resolveEntryIconImage: resolveEntryIconImage
             )
             return AnyView(
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(runs.enumerated()), id: \.offset) { _, run in
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(runs.enumerated()), id: \.offset) { index, run in
                         switch run {
                         case .linkList(let linkItems):
                             MarkdownLinkListContainer(
@@ -181,12 +200,18 @@ struct MarkdownReadView: View {
                                 onOpenLink: onOpenLink,
                                 onRemove: onRemoveBullet == nil ? nil : { confirmsBulletRemoval = $0 }
                             )
+                            .padding(.top, index > 0 ? 6 : 0)
                         case .bullets(let bulletItems):
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(bulletItems) { item in
                                     bulletRow(item)
                                 }
                             }
+                            .padding(.top, index > 0 ? 6 : 0)
+                        case .blankLines(let count):
+                            Color.clear
+                                .frame(height: CGFloat(count) * blankLineHeight)
+                                .accessibilityHidden(true)
                         }
                     }
                 }
@@ -200,13 +225,10 @@ struct MarkdownReadView: View {
                             Text("\(startIndex + idx).")
                                 .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize).monospacedDigit())
                                 .foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 4) {
-                                ForEach(item.blocks) { child in
-                                    renderBlock(child)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            renderBlockList(item.blocks, spacing: 4)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .padding(.top, idx > 0 && item.extraLeadingBlankLines > 0 ? CGFloat(item.extraLeadingBlankLines) * blankLineHeight : 0)
                     }
                 }
             )
@@ -233,6 +255,13 @@ struct MarkdownReadView: View {
                     .font(AppearanceTypography.monospacedSwiftUIFont(textStyle: .callout, fontSize: appearance.fontSize))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
+            )
+
+        case .blankLines(_, let count):
+            return AnyView(
+                Color.clear
+                    .frame(height: CGFloat(count) * blankLineHeight)
+                    .accessibilityHidden(true)
             )
         }
     }
@@ -306,9 +335,7 @@ struct MarkdownReadView: View {
                 .foregroundStyle(.primary)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(item.blocks) { child in
-                    renderBlock(child)
-                }
+                renderBlockList(item.blocks, spacing: 4)
                 if let preview = standaloneBulletPreview(for: item) {
                     Text(preview)
                         .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .subheadline, fontSize: appearance.fontSize))
@@ -337,6 +364,10 @@ struct MarkdownReadView: View {
         let isExternal: Bool
         var sourceLines: Range<Int>? = nil
 
+        var hasIcon: Bool {
+            iconImage != nil || emojiIcon != nil
+        }
+
         static func == (lhs: LinkListItem, rhs: LinkListItem) -> Bool {
             lhs.id == rhs.id
                 && lhs.target == rhs.target
@@ -352,9 +383,48 @@ struct MarkdownReadView: View {
     enum UnorderedListRun: Equatable {
         case linkList([LinkListItem])
         case bullets([MarkdownReadListItem])
+        case blankLines(Int)
     }
 
     static func partitionUnorderedList(
+        _ items: [MarkdownReadListItem],
+        resolveLinkedEntry: (String) -> WorkspaceEntrySummary?,
+        resolveEntryIconImage: (WorkspaceEntrySummary) -> UIImage? = { _ in nil }
+    ) -> [UnorderedListRun] {
+        guard !items.isEmpty else { return [] }
+
+        var groups: [(extraLeadingBlankLines: Int, items: [MarkdownReadListItem])] = []
+        var currentGroup: [MarkdownReadListItem] = []
+        var currentLeadingBlankLines = 0
+        for (index, item) in items.enumerated() {
+            if index > 0 && item.extraLeadingBlankLines > 0 {
+                if !currentGroup.isEmpty {
+                    groups.append((currentLeadingBlankLines, currentGroup))
+                    currentGroup = []
+                }
+                currentLeadingBlankLines = item.extraLeadingBlankLines
+            }
+            currentGroup.append(item)
+        }
+        if !currentGroup.isEmpty {
+            groups.append((currentLeadingBlankLines, currentGroup))
+        }
+
+        var runs: [UnorderedListRun] = []
+        for group in groups {
+            if group.extraLeadingBlankLines > 0 {
+                runs.append(.blankLines(group.extraLeadingBlankLines))
+            }
+            runs.append(contentsOf: partitionContiguousUnorderedList(
+                group.items,
+                resolveLinkedEntry: resolveLinkedEntry,
+                resolveEntryIconImage: resolveEntryIconImage
+            ))
+        }
+        return runs
+    }
+
+    private static func partitionContiguousUnorderedList(
         _ items: [MarkdownReadListItem],
         resolveLinkedEntry: (String) -> WorkspaceEntrySummary?,
         resolveEntryIconImage: (WorkspaceEntrySummary) -> UIImage? = { _ in nil }
@@ -663,7 +733,7 @@ struct MarkdownReadView: View {
     }
 }
 
-private struct MarkdownLinkListContainer: View {
+struct MarkdownLinkListContainer: View {
     let items: [MarkdownReadView.LinkListItem]
     let appearance: AppearanceSettings
     let onOpenLink: (String) -> Void
@@ -696,6 +766,21 @@ private final class SelfSizingLinkListCollectionView: UICollectionView {
     override var intrinsicContentSize: CGSize {
         let contentHeight = ceil(collectionViewLayout.collectionViewContentSize.height)
         return CGSize(width: UIView.noIntrinsicMetric, height: max(1, contentHeight))
+    }
+}
+
+private final class MarkdownLinkListCell: UICollectionViewListCell {
+    private var minHeightConstraint: NSLayoutConstraint?
+
+    func setMinimumContentHeight(_ height: CGFloat) {
+        if let minHeightConstraint {
+            minHeightConstraint.constant = height
+        } else {
+            let constraint = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: height)
+            constraint.priority = UILayoutPriority(999)
+            constraint.isActive = true
+            minHeightConstraint = constraint
+        }
     }
 }
 
@@ -815,11 +900,12 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
         }
 
         func configureDataSource(for collectionView: UICollectionView) {
-            let registration = UICollectionView.CellRegistration<UICollectionViewListCell, Int> { [weak self] cell, indexPath, _ in
+            let registration = UICollectionView.CellRegistration<MarkdownLinkListCell, Int> { [weak self] cell, indexPath, _ in
                 guard let self, indexPath.item < self.items.count else { return }
                 let item = self.items[indexPath.item]
                 let appearance = self.appearance
                 let isAccessibilitySize = self.isAccessibilitySize
+                let listHasAnyIcon = self.items.contains(where: \.hasIcon)
 
                 var content = UIListContentConfiguration.subtitleCell()
                 content.text = item.title
@@ -844,26 +930,32 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
                 }
                 content.textToSecondaryTextVerticalPadding = 3
 
-                let iconPointSize: CGFloat = isAccessibilitySize ? 34 : 28
+                let iconPointSize = Self.iconPointSize(isAccessibilitySize: isAccessibilitySize)
+                let iconSize = CGSize(width: iconPointSize, height: iconPointSize)
                 if let iconImage = item.iconImage {
                     content.image = Self.scaledIcon(iconImage, pointSize: iconPointSize, cornerRadius: 6)
-                    content.imageProperties.maximumSize = CGSize(width: iconPointSize, height: iconPointSize)
-                    content.imageProperties.reservedLayoutSize = CGSize(width: iconPointSize, height: iconPointSize)
+                    content.imageProperties.maximumSize = iconSize
+                    content.imageProperties.reservedLayoutSize = iconSize
                 } else if let emojiIcon = item.emojiIcon {
                     content.image = Self.emojiImage(emojiIcon, pointSize: iconPointSize * 0.82)
-                    content.imageProperties.maximumSize = CGSize(width: iconPointSize, height: iconPointSize)
-                    content.imageProperties.reservedLayoutSize = CGSize(width: iconPointSize, height: iconPointSize)
+                    content.imageProperties.maximumSize = iconSize
+                    content.imageProperties.reservedLayoutSize = iconSize
+                } else if listHasAnyIcon {
+                    content.image = Self.placeholderIcon(pointSize: iconPointSize)
+                    content.imageProperties.maximumSize = iconSize
+                    content.imageProperties.reservedLayoutSize = iconSize
                 } else {
                     content.image = nil
                 }
 
                 content.directionalLayoutMargins = NSDirectionalEdgeInsets(
-                    top: 10,
+                    top: Self.verticalRowPadding,
                     leading: 20,
-                    bottom: 10,
+                    bottom: Self.verticalRowPadding,
                     trailing: 20
                 )
                 cell.contentConfiguration = content
+                cell.setMinimumContentHeight(Self.minimumRowHeight(isAccessibilitySize: isAccessibilitySize))
 
                 if item.isExternal {
                     let symbolConfig = UIImage.SymbolConfiguration(textStyle: .footnote, scale: .medium)
@@ -933,6 +1025,22 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
             collectionView.deselectItem(at: indexPath, animated: true)
             guard indexPath.item < items.count else { return }
             onOpenLink(items[indexPath.item].target)
+        }
+
+        private static let verticalRowPadding: CGFloat = 10
+
+        static func iconPointSize(isAccessibilitySize: Bool) -> CGFloat {
+            isAccessibilitySize ? 34 : 28
+        }
+
+        static func minimumRowHeight(isAccessibilitySize: Bool) -> CGFloat {
+            iconPointSize(isAccessibilitySize: isAccessibilitySize) + verticalRowPadding * 2
+        }
+
+        private static func placeholderIcon(pointSize: CGFloat) -> UIImage {
+            let size = CGSize(width: pointSize, height: pointSize)
+            return UIGraphicsImageRenderer(size: size).image { _ in }
+                .withRenderingMode(.alwaysOriginal)
         }
 
         private static func emojiImage(_ icon: String, pointSize: CGFloat) -> UIImage {
