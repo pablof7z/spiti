@@ -1190,14 +1190,17 @@ struct SaveViewNameSheet: View {
     }
 
     private var trimmedTitle: String {
-        title.trimmingCharacters(in: .whitespacesAndNewlines)
+        title.split(whereSeparator: \.isNewline)
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Name", text: $title)
+                    TextField("Name", text: $title, axis: .vertical)
+                        .lineLimit(1...3)
                         .accessibilityIdentifier("save-view-title-field")
                 }
 
@@ -1226,7 +1229,7 @@ struct SaveViewNameSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
 }

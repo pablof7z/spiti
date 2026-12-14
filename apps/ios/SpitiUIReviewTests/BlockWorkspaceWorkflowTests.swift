@@ -2997,7 +2997,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let saveView = app.buttons["search-save-view-button"]
         XCTAssertTrue(saveView.waitForExistence(timeout: 5), app.debugDescription)
         saveView.tap()
-        let title = app.textFields["save-view-title-field"]
+        let title = app.descendants(matching: .any)["save-view-title-field"].firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
         capture("Save View", in: app)
         XCTAssertEqual(title.value as? String, "Tagged #home")
