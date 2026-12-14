@@ -559,7 +559,8 @@ struct SavedViewResultsView<FilterBar: View>: View {
                     hasFilters: hasActiveFilters,
                     layout: $calendarLayout,
                     onOpenPage: onOpenPage,
-                    newEventTrigger: calendarNewEventTrigger
+                    newEventTrigger: calendarNewEventTrigger,
+                    defaultDestinationDirectory: Self.defaultCalendarDestinationDirectory(from: activeView.filter)
                 )
                 .id(activeView.id)
             } else {
@@ -749,6 +750,23 @@ struct SavedViewResultsView<FilterBar: View>: View {
         case .updatedAt, .createdAt:
             return sort.direction == .ascending ? .oldestFirst : .mostRecent
         }
+    }
+
+    static func defaultCalendarDestinationDirectory(from filter: FilterGroup) -> String {
+        guard filter.match == .all else { return "" }
+        let positivePathRules = filter.children.compactMap { node -> FilterRule? in
+            guard case .rule(let rule) = node,
+                  rule.field == .path,
+                  rule.op == .equals || rule.op == .inList || rule.op == .startsWith
+            else { return nil }
+            return rule
+        }
+        guard positivePathRules.count == 1 else { return "" }
+        let candidates = positivePathRules[0].value.listValue
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " /\n\t")) }
+            .filter { !$0.isEmpty }
+        guard candidates.count == 1 else { return "" }
+        return CalendarDestinationPickerModel.normalizeDestinationDirectory(candidates[0]) ?? ""
     }
 }
 
