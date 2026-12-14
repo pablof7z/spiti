@@ -1340,8 +1340,12 @@ struct CalendarView: View {
                         .padding(.vertical, 3)
                         .frame(width: max(0, columnWidth - 2), height: height, alignment: .topLeading)
                         .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color.spitiAccent.opacity(0.14))
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(Color(.systemBackground))
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(Color.spitiAccent.opacity(0.14))
+                            }
                         )
                         .overlay(alignment: .leading) {
                             RoundedRectangle(cornerRadius: 2, style: .continuous)
@@ -1398,6 +1402,8 @@ struct CalendarView: View {
                 }
             }
             .contentShape(Rectangle())
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(day.formatted(.dateTime.weekday(.wide).month(.wide).day()))
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .named("calendar-root-space"))
             } action: { rect in
@@ -1414,6 +1420,12 @@ struct CalendarView: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    if sections.isEmpty {
+                        agendaHeading(selectedDate, now: now, calendar: calendar)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 16)
+                            .accessibilityIdentifier("calendar-empty-agenda-date")
+                    }
                     calendarStatus
                     ForEach(sections) { section in
                         VStack(alignment: .leading, spacing: 0) {

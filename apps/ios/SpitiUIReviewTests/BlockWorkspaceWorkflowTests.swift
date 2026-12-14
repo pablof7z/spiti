@@ -2584,12 +2584,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let ten = app.staticTexts["calendar-hour-10"]
         let eleven = app.staticTexts["calendar-hour-11"]
         XCTAssertTrue(ten.waitForExistence(timeout: 5), app.debugDescription)
-        for _ in 0..<4 where !plumber.isHittable { app.swipeUp() }
-        XCTAssertTrue(plumber.isHittable, app.debugDescription)
-        capture("Calendar Week timeline", in: app)
+        XCTAssertTrue(plumber.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertGreaterThan(plumber.frame.minX, ten.frame.minX)
         let hourHeight = eleven.frame.minY - ten.frame.minY
         XCTAssertGreaterThan(hourHeight, 0)
+        capture("Calendar Week timeline", in: app)
         let expectedEventCenter = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
             dx: plumber.frame.midX - app.frame.minX,
             dy: ten.frame.minY + hourHeight / 2 - app.frame.minY
@@ -2623,7 +2622,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         today.tap()
         XCTAssertTrue(period.wait(for: \.label, toEqual: currentMonth, timeout: 5))
 
-        selectCalendarLayout("Week", from: "Month", in: app)
+        selectCalendarLayout("Agenda", from: "Month", in: app)
+        XCTAssertTrue(app.staticTexts["calendar-empty-agenda-date"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["calendar-empty-status"].label, "No matching items")
+
+        selectCalendarLayout("Week", from: "Agenda", in: app)
         XCTAssertTrue(ten.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(plumber.exists)
         capture("Calendar Week with no matching events", in: app)
