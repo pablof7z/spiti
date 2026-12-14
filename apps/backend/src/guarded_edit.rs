@@ -14,8 +14,8 @@ use serde_json::Value;
 use crate::{
     frontmatter::{Frontmatter, Property, normalized_key},
     live_edit::{
-        EditSession, MAX_NOTE_BYTES, ProjectionChanged, has_frontmatter_lock, save_live_note,
-        sha256_hex,
+        EditSession, MAX_NOTE_BYTES, PathLocks, ProjectionChanged, has_frontmatter_lock,
+        save_live_note, sha256_hex,
     },
     workspace_peer::FolderWorkspace,
 };
@@ -169,9 +169,10 @@ fn validate_hash(hash: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn execute(
+pub(crate) async fn execute(
     workspace: &FolderWorkspace,
     peer: &LocalNotes,
+    path_locks: &PathLocks,
     group_id: &str,
     request: GuardedRequest,
 ) -> Result<Value> {
@@ -207,6 +208,8 @@ pub(crate) fn execute(
             let message = commit_message(session.as_ref());
             let mut results = Vec::with_capacity(entries.len());
             for (path, entry) in paths.iter().zip(entries) {
+                let lock = path_locks.for_path(&path.comparison_key());
+                let _guard = lock.lock().await;
                 let result = workspace
                     .with_checkpoint(|store, files| {
                         apply_page(store, files, path, entry, dry_run, message.as_deref())
@@ -225,6 +228,8 @@ pub(crate) fn execute(
             session,
         } => {
             let path = WorkspacePath::parse(&path)?;
+            let lock = path_locks.for_path(&path.comparison_key());
+            let _guard = lock.lock().await;
             let message = commit_message(session.as_ref());
             let result = workspace
                 .with_checkpoint(|store, files| {

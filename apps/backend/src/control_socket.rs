@@ -207,7 +207,7 @@ async fn dispatch(
             if let Some(error) = group_mismatch(peer, &group_id) {
                 return error;
             }
-            match guarded_edit::execute(workspace, peer, &group_id, request) {
+            match guarded_edit::execute(workspace, peer, path_locks, &group_id, request).await {
                 Ok(body) => ControlResponse::Ok { ok: true, body },
                 Err(error) => ControlResponse::Error {
                     ok: false,
