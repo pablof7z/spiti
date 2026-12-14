@@ -145,7 +145,6 @@ final class SegmentedEditorTests: XCTestCase {
             onSpawnChecklist: onSpawnChecklist,
             onInsertPhoto: {},
             onPasteImage: { _ in },
-            onDismissKeyboard: {},
             onBackspaceAtStart: { false }
         )
         let coord = view.makeCoordinator()
