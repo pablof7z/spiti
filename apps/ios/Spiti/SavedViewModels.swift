@@ -371,6 +371,14 @@ enum DateFilterPreset: String, Codable, CaseIterable, Identifiable, Hashable, Se
 
     var id: String { rawValue }
 
+    var legacyWindow: RelativeDateWindow? {
+        switch self {
+        case .past7Days: RelativeDateWindow(direction: .past, days: 7)
+        case .next7Days: RelativeDateWindow(direction: .next, days: 7)
+        default: nil
+        }
+    }
+
     var label: String {
         switch self {
         case .overdue: return "Overdue"
@@ -382,9 +390,32 @@ enum DateFilterPreset: String, Codable, CaseIterable, Identifiable, Hashable, Se
     }
 }
 
+struct RelativeDateWindow: Codable, Equatable, Hashable, Sendable {
+    enum Direction: String, Codable, CaseIterable, Identifiable, Sendable {
+        case past
+        case next
+
+        var id: String { rawValue }
+        var label: String { self == .past ? "Past" : "Next" }
+    }
+
+    let direction: Direction
+    let days: Int
+
+    var bounds: ClosedRange<Int> {
+        let amount = max(days, 0)
+        return direction == .past ? -amount...0 : 0...amount
+    }
+
+    var label: String {
+        "\(direction.label) \(days) \(days == 1 ? "day" : "days")"
+    }
+}
+
 enum FilterDateValue: Codable, Equatable, Hashable, Sendable {
     case absolute(String)
     case relativeDays(Int)
+    case window(RelativeDateWindow)
     case preset(DateFilterPreset)
 
     var displayLabel: String {
@@ -397,6 +428,8 @@ enum FilterDateValue: Codable, Equatable, Hashable, Sendable {
             if days == -1 { return "Yesterday" }
             if days > 0 { return "\(days) days from now" }
             return "\(abs(days)) days ago"
+        case .window(let window):
+            return window.label
         case .preset(let preset):
             return preset.label
         }
@@ -526,7 +559,12 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
             case .group(let group): self = .group(group)
             }
         } else {
-            self = .group(try FilterGroup(from: decoder))
+            let group = try FilterGroup(from: decoder)
+            if !decoder.requiresCanonicalSavedQuery, let window = Self.editableDateWindow(in: group) {
+                self = .rule(window)
+            } else {
+                self = .group(group)
+            }
         }
     }
 
@@ -535,7 +573,7 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
         case .group(let group):
             try group.encode(to: encoder)
         case .rule(let rule):
-            if let expanded = Self.expandDatePreset(rule) {
+            if let expanded = Self.expandDateRule(rule) {
                 try expanded.encode(to: encoder)
                 return
             }
@@ -547,8 +585,8 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
             case .string(let value): try values.encode(value)
             case .stringList(let list): try values.encode(list)
             case .date(.absolute(let date)): try values.encode(date)
-            case .date(.preset):
-                throw SavedQueryError.invalid("Date presets require a date field.")
+            case .date(.preset), .date(.window):
+                throw SavedQueryError.invalid("Date presets and windows require a date field.")
             case .date(.relativeDays(let days)):
                 var relative = values.nestedUnkeyedContainer()
                 try relative.encode(days.magnitude)
@@ -558,8 +596,11 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
         }
     }
 
-    private static func expandDatePreset(_ rule: FilterRule) -> FilterNode? {
+    private static func expandDateRule(_ rule: FilterRule) -> FilterNode? {
         guard rule.field.isDateField else { return nil }
+        if case .date(.window(let window)) = rule.value {
+            return expandDateWindow(window, rule: rule)
+        }
         let preset: DateFilterPreset
         switch rule.value {
         case .date(.preset(let value)):
@@ -590,13 +631,53 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
             }
             return bound(.lessThan, 0)
         case .past7Days, .next7Days:
-            let start = preset == .past7Days ? -7 : 0
-            let end = preset == .next7Days ? 7 : 0
-            if negated {
-                return .group(FilterGroup(match: .any, children: [missing, bound(.lessThan, start), bound(.greaterThan, end)]))
-            }
-            return .group(FilterGroup(children: [bound(.greaterThanOrEqual, start), bound(.lessThanOrEqual, end)]))
+            return preset.legacyWindow.map { expandDateWindow($0, rule: rule) }
         }
+    }
+
+    private static func expandDateWindow(_ window: RelativeDateWindow, rule: FilterRule) -> FilterNode {
+        let bounds = window.bounds
+        func bound(_ op: FilterOperator, _ days: Int) -> FilterNode {
+            .rule(FilterRule(field: rule.field, op: op, value: .date(.relativeDays(days))))
+        }
+        if rule.op == .notEquals {
+            let missing = FilterNode.rule(FilterRule(field: rule.field, op: .isEmpty))
+            return .group(FilterGroup(match: .any, children: [
+                missing, bound(.lessThan, bounds.lowerBound), bound(.greaterThan, bounds.upperBound)
+            ]))
+        }
+        return .group(FilterGroup(children: [
+            bound(.greaterThanOrEqual, bounds.lowerBound), bound(.lessThanOrEqual, bounds.upperBound)
+        ]))
+    }
+
+    private static func editableDateWindow(in group: FilterGroup) -> FilterRule? {
+        let negated = group.match == .any
+        let first = negated ? 1 : 0
+        guard group.children.count == first + 2,
+              case .rule(let lower) = group.children[first],
+              case .rule(let upper) = group.children[first + 1],
+              lower.field.isDateField, lower.field == upper.field,
+              lower.op == (negated ? .lessThan : .greaterThanOrEqual),
+              upper.op == (negated ? .greaterThan : .lessThanOrEqual),
+              case .date(.relativeDays(let start)) = lower.value,
+              case .date(.relativeDays(let end)) = upper.value
+        else { return nil }
+
+        if negated {
+            guard case .rule(let missing) = group.children[0],
+                  missing.field == lower.field, missing.op == .isEmpty
+            else { return nil }
+        }
+        let window: RelativeDateWindow
+        if start == 0, end > 0 {
+            window = RelativeDateWindow(direction: .next, days: end)
+        } else if end == 0, start < 0, start != Int.min {
+            window = RelativeDateWindow(direction: .past, days: -start)
+        } else {
+            return nil
+        }
+        return FilterRule(id: group.id, field: lower.field, op: negated ? .notEquals : .equals, value: .date(.window(window)))
     }
 
     private static let operators: [String: FilterOperator] = [
@@ -998,7 +1079,9 @@ enum SavedViewRuleFormatter {
                 switch d {
                 case .preset(let preset):
                     return datePresetPhrase(field: rule.field, fieldName: fieldName, preset: preset, isNegated: isNegated)
-                case .relativeDays(let days):
+                case .window(let window):
+                    return dateWindowPhrase(fieldName: fieldName, window: window, isNegated: isNegated)
+                case .relativeDays:
                     let when = d.displayLabel.lowercased()
                     return "\(fieldName) \(humanDateOperator(rule.op)) \(when)"
                 case .absolute(let iso):
@@ -1047,14 +1130,20 @@ enum SavedViewRuleFormatter {
             return isNegated ? "Not overdue" : "Overdue"
         case .today:
             return isNegated ? "Not \(fieldName.lowercased()) today" : "\(fieldName) today"
-        case .next7Days:
-            return isNegated ? "Not \(fieldName.lowercased()) in next 7 days" : "\(fieldName) in next 7 days"
-        case .past7Days:
-            return isNegated ? "Not \(fieldName.lowercased()) in past 7 days" : "\(fieldName) in past 7 days"
+        case .next7Days, .past7Days:
+            if let window = preset.legacyWindow {
+                return dateWindowPhrase(fieldName: fieldName, window: window, isNegated: isNegated)
+            }
+            return preset.label
         case .hasDate:
             let noun = (field == .due) ? "due date" : "date"
             return isNegated ? "No \(noun)" : "Has a \(noun)"
         }
+    }
+
+    private static func dateWindowPhrase(fieldName: String, window: RelativeDateWindow, isNegated: Bool) -> String {
+        let prefix = isNegated ? "Not \(fieldName.lowercased())" : fieldName
+        return "\(prefix) in the \(window.label.lowercased())"
     }
 
     private static func humanDateOperator(_ op: FilterOperator) -> String {
