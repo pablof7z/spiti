@@ -29,7 +29,6 @@ struct SavedViewDetailView: View {
     @State private var isShowingFilterPills = false
     @State private var showingFilterPopover = false
     @State private var compactFilterEditor: CompactFilterEditor?
-    @State private var dummyNavPath: [WorkspaceDestination] = []
     @State private var stickyRetention = SavedViewStickyRetention()
     @State private var appleCalendarErrorMessage: String?
     @State private var appleCalendarNeedsSettings = false
@@ -68,6 +67,10 @@ struct SavedViewDetailView: View {
             || draftCalendarLayout != original.calendarLayout
             || draftShowCount != original.showMatchingCount
             || draftShowUnread != original.showUnreadIndicator
+    }
+
+    private var canToggleScope: Bool {
+        !sync.isLinked || sync.canRenameGroup
     }
 
     var body: some View {
@@ -196,6 +199,21 @@ struct SavedViewDetailView: View {
                             showUnreadIndicator: $draftShowUnread,
                             showFilterPillsToggle: !draftFilter.isEmpty,
                             isShowingFilterPills: $isShowingFilterPills,
+                            viewScope: original.scope,
+                            canToggleViewScope: canToggleScope,
+                            onToggleViewScope: {
+                                do {
+                                    let converted = try Self.convertScope(
+                                        of: activeView,
+                                        to: original.scope.toggled,
+                                        store: store,
+                                        sync: sync
+                                    )
+                                    lastSyncedView = converted
+                                } catch {
+                                    saveErrorMessage = error.localizedDescription
+                                }
+                            },
                             onRenameCalendar: activeView.viewAs == .calendar ? {
                                 calendarRenameTitle = activeView.title
                                 isRenamingCalendar = true
@@ -379,121 +397,28 @@ struct SavedViewDetailView: View {
         let editableTitle = SavedViewInlineTitle(title: $draftTitle, emoji: activeView.emojiIcon) {
             showsIconEditor = true
         }
-        switch activeView.viewAs {
-        case .todos:
-            let includesCompleted = evaluation.todoGroups.contains { $0.items.contains(where: \.isChecked) }
-            TodosView(
+        SavedViewResultsView(
+            store: store,
+            sync: sync,
+            activeView: activeView,
+            evaluation: evaluation,
+            resolved: resolved,
+            hasActiveFilters: !activeView.filter.isEmpty || !inlineSearchQuery.isEmpty,
+            calendarLayout: $draftCalendarLayout,
+            calendarNewEventTrigger: calendarNewEventTrigger,
+            editableTitle: editableTitle,
+            onOpenPage: onOpenPage,
+            onOpenSubNote: onOpenSubNote,
+            onJumpToHome: onJumpToHome,
+            onOpenTagSearch: onOpenTagSearch,
+            showsFilterBar: isShowingFilterPills && !draftFilter.isEmpty
+        ) {
+            ActiveFilterPillsBar(
                 store: store,
-                sync: sync,
-                activeScope: .home,
-                onOpenPage: onOpenPage,
-                onOpenSubNote: onOpenSubNote,
-                onJumpToNotes: onJumpToHome,
-                onOpenTreeSheet: nil,
-                customTitle: activeView.title,
-                allowedItemIDs: resolved.allowedTodoItemIDs,
-                nonMatchingItemIDs: resolved.nonMatchingTodoItemIDs,
-                nonMatchingGroupPaths: resolved.nonMatchingTodoGroupPaths,
-                includeMatchedCompletedInSections: includesCompleted,
-                initialSortOption: Self.todoSortOption(for: activeView.sort),
-                todoLayout: activeView.todoLayout,
-                embeddedInSavedView: true,
-                editableTitle: editableTitle
+                filter: $draftFilter,
+                openCompactCriterion: { compactFilterEditor = .criterion($0) },
+                openCompactGroup: { compactFilterEditor = .group($0) }
             )
-        case .calendar:
-            CalendarView(
-                store: store,
-                sync: sync,
-                items: resolved.calendarItems,
-                nonMatchingItemIDs: resolved.nonMatchingCalendarItemIDs,
-                hasFilters: !activeView.filter.isEmpty || !inlineSearchQuery.isEmpty,
-                layout: $draftCalendarLayout,
-                onOpenPage: onOpenPage,
-                newEventTrigger: calendarNewEventTrigger
-            )
-            .id(activeView.id)
-        case .contacts:
-            ContactsTabView(
-                store: store,
-                sync: sync,
-                navPath: $dummyNavPath,
-                activeScope: .home,
-                onOpenTagSearch: onOpenTagSearch,
-                onOpenTreeSheet: nil,
-                embedInNavigationStack: false,
-                customTitle: activeView.title,
-                overrideContacts: resolved.entries,
-                nonMatchingPaths: resolved.nonMatchingEntryPaths,
-                embeddedInSavedView: true,
-                editableTitle: editableTitle,
-                onSelectContact: onOpenPage
-            )
-        case .notes:
-            if activeView.notesLayout == .cards {
-                ScrollView {
-                    editableTitle
-                        .padding(.horizontal, 20)
-                        .padding(.top, 4)
-                    if isShowingFilterPills && !draftFilter.isEmpty {
-                        ActiveFilterPillsBar(
-                            store: store,
-                            filter: $draftFilter,
-                            openCompactCriterion: { compactFilterEditor = .criterion($0) },
-                            openCompactGroup: { compactFilterEditor = .group($0) }
-                        )
-                        .padding(.horizontal, 20)
-                        .padding(.top, 4)
-                    }
-                    if resolved.entries.isEmpty {
-                        ContentUnavailableView {
-                            Label("No Matching Notes", systemImage: activeView.systemIcon)
-                        }
-                        .padding(.top, 40)
-                    } else {
-                        NotesCardGridView(
-                            entries: resolved.entries,
-                            nonMatchingPaths: resolved.nonMatchingEntryPaths,
-                            onSelectPath: onOpenPage
-                        )
-                    }
-                }
-            } else {
-                List {
-                    editableTitle
-                        .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
-                        .listRowSeparator(.hidden)
-                    if isShowingFilterPills && !draftFilter.isEmpty {
-                        ActiveFilterPillsBar(
-                            store: store,
-                            filter: $draftFilter,
-                            openCompactCriterion: { compactFilterEditor = .criterion($0) },
-                            openCompactGroup: { compactFilterEditor = .group($0) }
-                        )
-                        .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 20))
-                        .listRowSeparator(.hidden)
-                    }
-                    if resolved.entries.isEmpty {
-                        ContentUnavailableView {
-                            Label("No Matching Notes", systemImage: activeView.systemIcon)
-                        }
-                        .listRowSeparator(.hidden)
-                    } else {
-                        ForEach(resolved.entries) { entry in
-                            let isNonMatching = resolved.nonMatchingEntryPaths.contains(entry.path.lowercased())
-                            Button {
-                                onOpenPage(entry.path)
-                            } label: {
-                                WorkspaceEntryRow(entry: entry)
-                                    .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
-                            .accessibilityIdentifier("saved-view-note-\(entry.path)")
-                        }
-                    }
-                }
-                .listStyle(.plain)
-            }
         }
     }
 
@@ -532,6 +457,28 @@ struct SavedViewDetailView: View {
         }
     }
 
+    @MainActor
+    static func convertScope(
+        of view: SavedView,
+        to targetScope: SavedViewScope,
+        store: WorkspaceStore,
+        sync: WorkspaceSyncCoordinator
+    ) throws -> SavedView {
+        guard view.scope != targetScope else { return view }
+        var converted = view
+        converted.scope = targetScope
+        switch targetScope {
+        case .household:
+            try sync.upsertHouseholdSavedView(converted)
+            store.deletePersonalSavedView(id: converted.id)
+            store.reconcileAppleCalendarMirrorsIfNeeded()
+        case .personal:
+            try sync.deleteHouseholdSavedView(id: converted.id)
+            store.upsertPersonalSavedView(converted)
+        }
+        return converted
+    }
+
     private func enableAppleCalendarMirror(view: SavedView, items: [WorkspaceCalendarItem]) {
         Task {
             do {
@@ -550,8 +497,251 @@ struct SavedViewDetailView: View {
             }
         }
     }
+}
 
-    private static func todoSortOption(for sort: SavedViewSort) -> TodoSortOption {
+/// Shared WYSIWYG results presentation view used by both `SavedViewDetailView` and `WorkspaceSearchView`
+/// so Todos, Calendar, Contacts, and Notes (list/cards) render with their real native views and layouts.
+struct SavedViewResultsView<FilterBar: View>: View {
+    @ObservedObject var store: WorkspaceStore
+    var sync: WorkspaceSyncCoordinator?
+    let activeView: SavedView
+    let evaluation: SavedViewEvaluationResult
+    let resolved: SavedViewStickyRetention.Resolved
+    let hasActiveFilters: Bool
+    @Binding var calendarLayout: CalendarViewLayout
+    var calendarNewEventTrigger: Int = 0
+    var editableTitle: SavedViewInlineTitle? = nil
+    var emptyNotesTitle: String = "No Matching Notes"
+    var emptyNotesSearchText: String? = nil
+    var noteRowAccessibilityIDPrefix: String = "saved-view-note-"
+    let onOpenPage: (String) -> Void
+    var onOpenSubNote: ((PendingSubNote) -> Void)? = nil
+    var onJumpToHome: () -> Void = {}
+    var onOpenTagSearch: (String) -> Void = { _ in }
+    var showsFilterBar: Bool = false
+    @ViewBuilder let filterBar: () -> FilterBar
+
+    @State private var dummyNavPath: [WorkspaceDestination] = []
+
+    var body: some View {
+        switch activeView.viewAs {
+        case .todos:
+            if let sync {
+                let includesCompleted = evaluation.todoGroups.contains { $0.items.contains(where: \.isChecked) }
+                TodosView(
+                    store: store,
+                    sync: sync,
+                    activeScope: .home,
+                    onOpenPage: onOpenPage,
+                    onOpenSubNote: onOpenSubNote,
+                    onJumpToNotes: onJumpToHome,
+                    onOpenTreeSheet: nil,
+                    customTitle: activeView.title,
+                    allowedItemIDs: resolved.allowedTodoItemIDs,
+                    nonMatchingItemIDs: resolved.nonMatchingTodoItemIDs,
+                    nonMatchingGroupPaths: resolved.nonMatchingTodoGroupPaths,
+                    includeMatchedCompletedInSections: includesCompleted,
+                    initialSortOption: Self.todoSortOption(for: activeView.sort),
+                    todoLayout: activeView.todoLayout,
+                    embeddedInSavedView: true,
+                    editableTitle: editableTitle
+                )
+            } else {
+                fallbackTodosList
+            }
+        case .calendar:
+            if let sync {
+                CalendarView(
+                    store: store,
+                    sync: sync,
+                    items: resolved.calendarItems,
+                    nonMatchingItemIDs: resolved.nonMatchingCalendarItemIDs,
+                    hasFilters: hasActiveFilters,
+                    layout: $calendarLayout,
+                    onOpenPage: onOpenPage,
+                    newEventTrigger: calendarNewEventTrigger
+                )
+                .id(activeView.id)
+            } else {
+                fallbackCalendarList
+            }
+        case .contacts:
+            if let sync {
+                ContactsTabView(
+                    store: store,
+                    sync: sync,
+                    navPath: $dummyNavPath,
+                    activeScope: .home,
+                    onOpenTagSearch: onOpenTagSearch,
+                    onOpenTreeSheet: nil,
+                    embedInNavigationStack: false,
+                    customTitle: activeView.title,
+                    overrideContacts: resolved.entries,
+                    nonMatchingPaths: resolved.nonMatchingEntryPaths,
+                    embeddedInSavedView: true,
+                    editableTitle: editableTitle,
+                    onSelectContact: onOpenPage
+                )
+            } else {
+                notesListBody
+            }
+        case .notes:
+            if activeView.notesLayout == .cards {
+                notesCardsBody
+            } else {
+                notesListBody
+            }
+        }
+    }
+
+    private var notesCardsBody: some View {
+        ScrollView {
+            if let editableTitle {
+                editableTitle
+                    .padding(.horizontal, 20)
+                    .padding(.top, 4)
+            }
+            if showsFilterBar {
+                filterBar()
+                    .padding(.horizontal, editableTitle != nil ? 20 : 16)
+                    .padding(.top, editableTitle != nil ? 4 : 8)
+            }
+            if resolved.entries.isEmpty {
+                emptyNotesView
+                    .padding(.top, 40)
+            } else {
+                NotesCardGridView(
+                    entries: resolved.entries,
+                    nonMatchingPaths: resolved.nonMatchingEntryPaths,
+                    onSelectPath: onOpenPage
+                )
+            }
+        }
+    }
+
+    private var notesListBody: some View {
+        List {
+            if let editableTitle {
+                editableTitle
+                    .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
+                    .listRowSeparator(.hidden)
+            }
+            if showsFilterBar {
+                filterBar()
+                    .listRowInsets(
+                        editableTitle != nil
+                            ? EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 20)
+                            : EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
+                    )
+                    .listRowSeparator(.hidden)
+            }
+            if resolved.entries.isEmpty {
+                emptyNotesView
+                    .listRowSeparator(.hidden)
+            } else {
+                ForEach(resolved.entries) { entry in
+                    let isNonMatching = resolved.nonMatchingEntryPaths.contains(entry.path.lowercased())
+                    Button {
+                        onOpenPage(entry.path)
+                    } label: {
+                        WorkspaceEntryRow(entry: entry)
+                            .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
+                    .accessibilityIdentifier("\(noteRowAccessibilityIDPrefix)\(entry.path)")
+                }
+            }
+        }
+        .listStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var emptyNotesView: some View {
+        if let emptyNotesSearchText {
+            ContentUnavailableView.search(text: emptyNotesSearchText)
+        } else {
+            ContentUnavailableView {
+                Label(emptyNotesTitle, systemImage: activeView.systemIcon)
+            }
+        }
+    }
+
+    private var fallbackTodosList: some View {
+        List {
+            if resolved.todoGroups.isEmpty {
+                emptyNotesView
+                    .listRowSeparator(.hidden)
+            } else {
+                ForEach(resolved.todoGroups) { group in
+                    let isNonMatching = resolved.nonMatchingTodoGroupPaths.contains(group.pagePath.lowercased())
+                    Button {
+                        onOpenPage(group.pagePath)
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(group.title)
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                if let first = group.items.first {
+                                    Text(first.displayText)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Text("\(isNonMatching ? 0 : group.items.count)")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 44)
+                        .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
+                    .accessibilityIdentifier("\(noteRowAccessibilityIDPrefix)\(group.pagePath)")
+                }
+            }
+        }
+        .listStyle(.plain)
+    }
+
+    private var fallbackCalendarList: some View {
+        List {
+            if resolved.calendarItems.isEmpty {
+                emptyNotesView
+                    .listRowSeparator(.hidden)
+            } else {
+                ForEach(resolved.calendarItems) { item in
+                    let isNonMatching = resolved.nonMatchingCalendarItemIDs.contains(item.id)
+                    Button {
+                        onOpenPage(item.pagePath)
+                    } label: {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                Text(item.kind.badgeLabel)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .frame(minHeight: 44)
+                        .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
+                    .accessibilityIdentifier("\(noteRowAccessibilityIDPrefix)\(item.pagePath)")
+                }
+            }
+        }
+        .listStyle(.plain)
+    }
+
+    static func todoSortOption(for sort: SavedViewSort) -> TodoSortOption {
         switch sort.field {
         case .due: return .dueDate
         case .title: return .pageName

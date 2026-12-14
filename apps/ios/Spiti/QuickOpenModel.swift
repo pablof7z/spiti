@@ -212,6 +212,26 @@ enum QuickOpenPathFormatting {
         return path
     }
 
+    /// Normalizes a path for canonical filter comparison: trimmed, lowercase,
+    /// no `.md` suffix, no trailing slash, guaranteed leading `/` (root is `"/"`).
+    static func normalizedFilterPath(_ raw: String) -> String {
+        let trimmed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .lowercased()
+        let stem = stripMarkdownExtension(trimmed)
+        return stem.isEmpty ? "/" : "/\(stem)"
+    }
+
+    /// Normalizes a path or query for case-preserving fuzzy matching:
+    /// trims whitespace and leading/trailing slashes, and strips `.md`.
+    static func normalizedMatchPath(_ raw: String) -> String {
+        let trimmed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return stripMarkdownExtension(trimmed)
+    }
+
     static func split(notePath: String) -> SplitPath {
         let stripped = stripMarkdownExtension(notePath)
         guard let lastSlash = stripped.lastIndex(of: "/") else {
@@ -403,7 +423,10 @@ enum QuickOpenRanker {
         }
 
         let foldedQuery = query.lowercased()
-        let strippedQuery = QuickOpenPathFormatting.stripMarkdownExtension(query)
+        let normalizedQuery = QuickOpenPathFormatting.normalizedMatchPath(query)
+        let strippedQuery = normalizedQuery.isEmpty
+            ? QuickOpenPathFormatting.stripMarkdownExtension(query)
+            : normalizedQuery
         let foldedStrippedQuery = strippedQuery.lowercased()
         let existingLowerPaths = Set(entries.map { $0.path.lowercased() })
 
@@ -565,7 +588,8 @@ enum QuickOpenRanker {
             if foldedQuery.hasSuffix("/") && folder.lowercased() == foldedQuery {
                 continue
             }
-            guard let match = QuickOpenFuzzyMatcher.match(query: query, candidate: folder) else { continue }
+            let matchFolder = QuickOpenPathFormatting.normalizedMatchPath(folder)
+            guard let match = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: matchFolder) else { continue }
             let split = QuickOpenPathFormatting.split(folderPath: folder)
             let leafName = split.leafFolder.hasSuffix("/") ? String(split.leafFolder.dropLast()) : split.leafFolder
             let foldedLeaf = leafName.lowercased()
@@ -574,7 +598,7 @@ enum QuickOpenRanker {
             let tier: Int
             let score: Int
             let matchedIndices: Set<Int>
-            if foldedFolder == foldedQuery + "/" || foldedLeaf == foldedStrippedQuery {
+            if foldedFolder == foldedStrippedQuery + "/" || foldedLeaf == foldedStrippedQuery {
                 tier = 2
                 score = 9_050 - min(folder.count, 100)
                 if let range = foldedFolder.range(of: foldedStrippedQuery) {
@@ -583,7 +607,7 @@ enum QuickOpenRanker {
                 } else {
                     matchedIndices = Set(match.matchedIndices)
                 }
-            } else if foldedLeaf.hasPrefix(foldedStrippedQuery) || foldedFolder.hasPrefix(foldedQuery) {
+            } else if foldedLeaf.hasPrefix(foldedStrippedQuery) || foldedFolder.hasPrefix(foldedStrippedQuery) {
                 tier = 3
                 score = (foldedLeaf.hasPrefix(foldedStrippedQuery) ? 8_050 : 7_950) - min(folder.count, 100)
                 if let range = foldedFolder.range(of: foldedStrippedQuery) {

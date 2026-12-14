@@ -10,6 +10,34 @@ enum SavedViewScope: String, Codable, CaseIterable, Hashable, Sendable {
         case .personal: return "Personal"
         }
     }
+
+    var visibilityLabel: String {
+        switch self {
+        case .household: return "Shared with group"
+        case .personal: return "Only for me"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .household: return "person.2"
+        case .personal: return "person"
+        }
+    }
+
+    var toggleActionLabel: String {
+        switch self {
+        case .household: return "Make Only for Me"
+        case .personal: return "Share with Group"
+        }
+    }
+
+    var toggled: SavedViewScope {
+        switch self {
+        case .household: return .personal
+        case .personal: return .household
+        }
+    }
 }
 
 enum SavedViewPresentation: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {

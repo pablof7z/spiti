@@ -485,6 +485,9 @@ struct ViewDisplayToolbarControls: View {
     @Binding var showUnreadIndicator: Bool
     var showFilterPillsToggle: Bool = false
     @Binding var isShowingFilterPills: Bool
+    var viewScope: SavedViewScope? = nil
+    var canToggleViewScope: Bool = true
+    var onToggleViewScope: (() -> Void)? = nil
     var onRenameCalendar: (() -> Void)?
     var onEditCalendarIcon: (() -> Void)?
     var isAppleCalendarMirrored: Bool = false
@@ -503,6 +506,9 @@ struct ViewDisplayToolbarControls: View {
         showUnreadIndicator: Binding<Bool> = .constant(false),
         showFilterPillsToggle: Bool = false,
         isShowingFilterPills: Binding<Bool> = .constant(false),
+        viewScope: SavedViewScope? = nil,
+        canToggleViewScope: Bool = true,
+        onToggleViewScope: (() -> Void)? = nil,
         onRenameCalendar: (() -> Void)? = nil,
         onEditCalendarIcon: (() -> Void)? = nil,
         isAppleCalendarMirrored: Bool = false,
@@ -520,6 +526,9 @@ struct ViewDisplayToolbarControls: View {
         self._showUnreadIndicator = showUnreadIndicator
         self.showFilterPillsToggle = showFilterPillsToggle
         self._isShowingFilterPills = isShowingFilterPills
+        self.viewScope = viewScope
+        self.canToggleViewScope = canToggleViewScope
+        self.onToggleViewScope = onToggleViewScope
         self.onRenameCalendar = onRenameCalendar
         self.onEditCalendarIcon = onEditCalendarIcon
         self.isAppleCalendarMirrored = isAppleCalendarMirrored
@@ -671,6 +680,21 @@ struct ViewDisplayToolbarControls: View {
                 Divider()
                 Toggle("Show Count", isOn: $showMatchingCount)
                 Toggle("Unread Dot", isOn: $showUnreadIndicator)
+            }
+
+            if let viewScope {
+                Section(viewScope.visibilityLabel) {
+                    if let onToggleViewScope {
+                        Button(action: onToggleViewScope) {
+                            Label(
+                                viewScope.toggleActionLabel,
+                                systemImage: viewScope.toggled.systemImage
+                            )
+                        }
+                        .disabled(!canToggleViewScope)
+                        .accessibilityIdentifier("saved-view-toggle-scope-button")
+                    }
+                }
             }
         } label: {
             Label("View Options", systemImage: "ellipsis.circle")
@@ -1260,15 +1284,29 @@ struct FilterCriterionEditorView: View {
 
     // MARK: - Tags
 
+    static func filterTags(
+        _ tags: [WorkspaceTagSummary],
+        matching rawQuery: String
+    ) -> [WorkspaceTagSummary] {
+        let trimmed = rawQuery.trimmingCharacters(in: CharacterSet(charactersIn: "# \t\n"))
+        guard !trimmed.isEmpty else { return tags }
+        return tags
+            .compactMap { summary -> (summary: WorkspaceTagSummary, score: Int)? in
+                guard let match = QuickOpenFuzzyMatcher.match(query: trimmed, candidate: summary.tag) else {
+                    return nil
+                }
+                return (summary, match.score)
+            }
+            .sorted { lhs, rhs in
+                if lhs.score != rhs.score { return lhs.score > rhs.score }
+                if lhs.summary.count != rhs.summary.count { return lhs.summary.count > rhs.summary.count }
+                return lhs.summary.tag.localizedCaseInsensitiveCompare(rhs.summary.tag) == .orderedAscending
+            }
+            .map(\.summary)
+    }
+
     private var filteredTags: [WorkspaceTagSummary] {
-        let all = store.index.allTags
-        let trimmed = searchText.trimmingCharacters(in: CharacterSet(charactersIn: "# \t\n")).lowercased()
-        guard !trimmed.isEmpty else { return all }
-        let typo = TypoQuery(trimmed)
-        return all.filter { summary in
-            summary.tag.localizedCaseInsensitiveContains(trimmed)
-                || (typo?.matches(summary.tag) ?? false)
-        }
+        Self.filterTags(store.index.allTags, matching: searchText)
     }
 
     private var tagsPickerSection: some View {

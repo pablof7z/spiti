@@ -835,4 +835,28 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(collectionView?.numberOfItems(inSection: 1), 3)
         XCTAssertEqual(collectionView?.numberOfItems(inSection: 2), 1)
     }
+
+    func testFilteredMatchesFolderAbbreviationsWithQuickOpenFuzzyMatcher() {
+        let entries = [
+            makeEntry(path: "projects/kitchen/README.md", title: "Kitchen"),
+            makeEntry(path: "projects/kitchen/tiles.md", title: "Tiles"),
+            makeEntry(path: "projects/garden/README.md", title: "Garden"),
+            makeEntry(path: "errands/groceries.md", title: "Groceries"),
+        ]
+        let tree = WorkspaceSidebarTree.build(from: entries)
+
+        let abbr = WorkspaceSidebarTree.filtered(tree, matching: "projkit")
+        XCTAssertEqual(abbr.nodes.map(\.title), ["Projects"])
+        XCTAssertEqual(abbr.nodes.first?.children?.map(\.title), ["Kitchen"])
+        XCTAssertFalse(abbr.expandedIDs.isEmpty)
+
+        let leadingSlash = WorkspaceSidebarTree.filtered(tree, matching: "/projkit")
+        XCTAssertEqual(leadingSlash.nodes.map(\.title), ["Projects"])
+        XCTAssertEqual(leadingSlash.nodes.first?.children?.map(\.title), ["Kitchen"])
+
+        XCTAssertEqual(
+            WorkspaceSidebarTree.normalizeFilterPath("/Projects/Kitchen.md"),
+            QuickOpenPathFormatting.normalizedFilterPath("/Projects/Kitchen.md")
+        )
+    }
 }

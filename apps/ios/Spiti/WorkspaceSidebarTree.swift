@@ -488,15 +488,16 @@ enum WorkspaceSidebarTree {
     ) -> (nodes: [WorkspaceSidebarNode], expandedIDs: Set<String>) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return (nodes, []) }
-        let typo = TypoQuery(trimmed)
+        let normalizedQuery = QuickOpenPathFormatting.normalizedMatchPath(trimmed)
+        let effectiveQuery = normalizedQuery.isEmpty ? trimmed : normalizedQuery
         var expanded: Set<String> = []
 
         func prune(_ list: [WorkspaceSidebarNode]) -> [WorkspaceSidebarNode] {
             var out: [WorkspaceSidebarNode] = []
             for node in list {
-                let directMatch = node.title.localizedCaseInsensitiveContains(trimmed)
-                    || node.canonicalFilterPath.localizedCaseInsensitiveContains(trimmed)
-                    || (typo?.matches(node.title) ?? false)
+                let normalizedPath = QuickOpenPathFormatting.normalizedMatchPath(node.canonicalFilterPath)
+                let directMatch = QuickOpenFuzzyMatcher.match(query: effectiveQuery, candidate: node.title) != nil
+                    || QuickOpenFuzzyMatcher.match(query: effectiveQuery, candidate: normalizedPath) != nil
                 let prunedChildren = node.children.map { prune($0) } ?? []
                 if directMatch {
                     // Keep matching node and its filtered children (or full children if user matched the parent)
@@ -541,12 +542,7 @@ enum WorkspaceSidebarTree {
     }
 
     static func normalizeFilterPath(_ raw: String) -> String {
-        let trimmed = raw
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .lowercased()
-        let stem = trimmed.hasSuffix(".md") ? String(trimmed.dropLast(3)) : trimmed
-        return stem.isEmpty ? "/" : "/\(stem)"
+        QuickOpenPathFormatting.normalizedFilterPath(raw)
     }
 
     static func node(forNotePath targetPath: String, in nodes: [WorkspaceSidebarNode]) -> WorkspaceSidebarNode? {

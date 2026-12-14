@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Spiti
 
@@ -969,5 +970,86 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(beforeRename.displaySummary(roster: initialRoster), "Assigned to Alice")
         XCTAssertEqual(beforeRename.displaySummary(roster: renamedRoster), "Assigned to Alicia")
         XCTAssertEqual(beforeRename.semanticKey, afterRename.semanticKey)
+    }
+
+    func testSavedViewScopeLabelsAndConversionBetweenPersonalAndHousehold() throws {
+        XCTAssertEqual(SavedViewScope.household.visibilityLabel, "Shared with group")
+        XCTAssertEqual(SavedViewScope.personal.visibilityLabel, "Only for me")
+        XCTAssertEqual(SavedViewScope.household.toggleActionLabel, "Make Only for Me")
+        XCTAssertEqual(SavedViewScope.personal.toggleActionLabel, "Share with Group")
+        XCTAssertEqual(SavedViewScope.household.toggled, .personal)
+        XCTAssertEqual(SavedViewScope.personal.toggled, .household)
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+
+        let personal = SavedView(
+            id: "scope-test-view",
+            title: "Kitchen Todos",
+            scope: .personal,
+            viewAs: .todos,
+            todoLayout: .grouped
+        )
+        store.upsertPersonalSavedView(personal)
+        XCTAssertTrue(store.personalSavedViews.contains(where: { $0.id == personal.id }))
+        XCTAssertFalse(store.householdSavedViews.contains(where: { $0.id == personal.id }))
+
+        let shared = try SavedViewDetailView.convertScope(
+            of: personal,
+            to: .household,
+            store: store,
+            sync: sync
+        )
+        XCTAssertEqual(shared.id, personal.id)
+        XCTAssertEqual(shared.scope, .household)
+        XCTAssertEqual(shared.todoLayout, .grouped)
+        XCTAssertTrue(store.householdSavedViews.contains(where: { $0.id == personal.id && $0.scope == .household }))
+        XCTAssertFalse(store.personalSavedViews.contains(where: { $0.id == personal.id }))
+
+        let backToPersonal = try SavedViewDetailView.convertScope(
+            of: shared,
+            to: .personal,
+            store: store,
+            sync: sync
+        )
+        XCTAssertEqual(backToPersonal.id, personal.id)
+        XCTAssertEqual(backToPersonal.scope, .personal)
+        XCTAssertTrue(store.personalSavedViews.contains(where: { $0.id == personal.id && $0.scope == .personal }))
+        XCTAssertFalse(store.householdSavedViews.contains(where: { $0.id == personal.id }))
+    }
+
+    func testFilterTagsUsesQuickOpenFuzzyMatcher() {
+        let tags = [
+            WorkspaceTagSummary(tag: "errands", count: 5),
+            WorkspaceTagSummary(tag: "project-kitchen", count: 3),
+            WorkspaceTagSummary(tag: "plumbing-repair-overhaul-job-kit", count: 8),
+            WorkspaceTagSummary(tag: "kitchen", count: 2),
+        ]
+
+        let abbrMatches = FilterCriterionEditorView.filterTags(tags, matching: "#projkit")
+        XCTAssertEqual(abbrMatches.first?.tag, "project-kitchen")
+        XCTAssertFalse(abbrMatches.contains(where: { $0.tag == "errands" }))
+
+        let exactPrefix = FilterCriterionEditorView.filterTags(tags, matching: "kit")
+        XCTAssertEqual(exactPrefix.first?.tag, "kitchen")
+    }
+
+    func testSavedViewResultsViewMapsTodoSortOptions() {
+        XCTAssertEqual(SavedViewResultsView<EmptyView>.todoSortOption(for: .defaultDueAscending), .dueDate)
+        XCTAssertEqual(SavedViewResultsView<EmptyView>.todoSortOption(for: .defaultTitle), .pageName)
+        XCTAssertEqual(
+            SavedViewResultsView<EmptyView>.todoSortOption(for: SavedViewSort(field: .matchingCount, direction: .descending)),
+            .mostTodos
+        )
+        XCTAssertEqual(
+            SavedViewResultsView<EmptyView>.todoSortOption(for: SavedViewSort(field: .updatedAt, direction: .ascending)),
+            .oldestFirst
+        )
+        XCTAssertEqual(
+            SavedViewResultsView<EmptyView>.todoSortOption(for: SavedViewSort(field: .updatedAt, direction: .descending)),
+            .mostRecent
+        )
     }
 }

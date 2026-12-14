@@ -73,6 +73,8 @@ struct WorkspaceSearchView: View {
             || !filterGroup.isEmpty
             || viewAs != .notes
             || notesLayout != .list
+            || todoLayout != .nested
+            || calendarLayout != .month
             || sort != .defaultRecent
     }
 
@@ -111,7 +113,7 @@ struct WorkspaceSearchView: View {
 
         Group {
             if hasActiveSearch {
-                activeResultsBody(resolved: resolved)
+                activeResultsBody(previewView: previewView, evaluation: evaluation, resolved: resolved)
             } else {
                 recentSearchesList
             }
@@ -353,127 +355,51 @@ struct WorkspaceSearchView: View {
     }
 
     @ViewBuilder
-    private func activeResultsBody(resolved: SavedViewStickyRetention.Resolved) -> some View {
-        if viewAs == .notes && notesLayout == .cards {
-            ScrollView {
-                if !filterGroup.isEmpty {
-                    ActiveFilterPillsBar(
-                        store: store,
-                        filter: $filterGroup,
-                        openCompactCriterion: { compactFilterEditor = .criterion($0) },
-                        openCompactGroup: { compactFilterEditor = .group($0) },
-                        onFilterChanged: { recordCurrentSearchIfMeaningful() }
-                    )
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                }
-                if resolved.isEmpty(for: viewAs) {
-                    ContentUnavailableView.search(text: englishSummary.isEmpty ? query : englishSummary)
-                        .padding(.top, 40)
-                } else {
-                    NotesCardGridView(
-                        entries: resolved.entries,
-                        nonMatchingPaths: resolved.nonMatchingEntryPaths
-                    ) { path in
-                        recordCurrentSearchIfMeaningful()
-                        onSelectPath(path)
-                    }
-                }
+    private func activeResultsBody(
+        previewView: SavedView,
+        evaluation: SavedViewEvaluationResult,
+        resolved: SavedViewStickyRetention.Resolved
+    ) -> some View {
+        VStack(spacing: 0) {
+            if !filterGroup.isEmpty && viewAs != .notes {
+                ActiveFilterPillsBar(
+                    store: store,
+                    filter: $filterGroup,
+                    openCompactCriterion: { compactFilterEditor = .criterion($0) },
+                    openCompactGroup: { compactFilterEditor = .group($0) },
+                    onFilterChanged: { recordCurrentSearchIfMeaningful() }
+                )
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                Divider()
             }
-        } else {
-            List {
-                if !filterGroup.isEmpty {
-                    Section {
-                        ActiveFilterPillsBar(
-                            store: store,
-                            filter: $filterGroup,
-                            openCompactCriterion: { compactFilterEditor = .criterion($0) },
-                            openCompactGroup: { compactFilterEditor = .group($0) },
-                            onFilterChanged: { recordCurrentSearchIfMeaningful() }
-                        )
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                        .listRowSeparator(.hidden)
-                    }
-                }
-                if resolved.isEmpty(for: viewAs) {
-                    ContentUnavailableView.search(text: englishSummary.isEmpty ? query : englishSummary)
-                        .listRowSeparator(.hidden)
-                } else {
-                    switch viewAs {
-                    case .todos:
-                        ForEach(resolved.todoGroups) { group in
-                            let isNonMatching = resolved.nonMatchingTodoGroupPaths.contains(group.pagePath.lowercased())
-                            Button {
-                                recordCurrentSearchIfMeaningful()
-                                onSelectPath(group.pagePath)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(group.title)
-                                            .font(.body)
-                                            .foregroundStyle(.primary)
-                                        if let first = group.items.first {
-                                            Text(first.displayText)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                    Spacer(minLength: 8)
-                                    Text("\(isNonMatching ? 0 : group.items.count)")
-                                        .font(.subheadline.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                                .frame(minHeight: 44)
-                                .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
-                            .accessibilityIdentifier("search-result-\(group.pagePath)")
-                        }
-                    case .calendar:
-                        ForEach(resolved.calendarItems) { item in
-                            let isNonMatching = resolved.nonMatchingCalendarItemIDs.contains(item.id)
-                            Button {
-                                recordCurrentSearchIfMeaningful()
-                                onSelectPath(item.pagePath)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.title)
-                                            .font(.body)
-                                            .foregroundStyle(.primary)
-                                        Text(item.kind.badgeLabel)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                }
-                                .frame(minHeight: 44)
-                                .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
-                            .accessibilityIdentifier("search-result-\(item.pagePath)")
-                        }
-                    case .notes, .contacts:
-                        ForEach(resolved.entries) { entry in
-                            let isNonMatching = resolved.nonMatchingEntryPaths.contains(entry.path.lowercased())
-                            Button {
-                                recordCurrentSearchIfMeaningful()
-                                onSelectPath(entry.path)
-                            } label: {
-                                WorkspaceEntryRow(entry: entry)
-                                    .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
-                            .accessibilityIdentifier("search-result-\(entry.path)")
-                        }
-                    }
-                }
+            SavedViewResultsView(
+                store: store,
+                sync: sync,
+                activeView: previewView,
+                evaluation: evaluation,
+                resolved: resolved,
+                hasActiveFilters: !previewView.filter.isEmpty || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                calendarLayout: $calendarLayout,
+                emptyNotesSearchText: englishSummary.isEmpty ? query : englishSummary,
+                noteRowAccessibilityIDPrefix: "search-result-",
+                onOpenPage: { path in
+                    recordCurrentSearchIfMeaningful()
+                    onSelectPath(path)
+                },
+                onOpenTagSearch: { tag in
+                    selectedTags.insert(tag)
+                },
+                showsFilterBar: !filterGroup.isEmpty
+            ) {
+                ActiveFilterPillsBar(
+                    store: store,
+                    filter: $filterGroup,
+                    openCompactCriterion: { compactFilterEditor = .criterion($0) },
+                    openCompactGroup: { compactFilterEditor = .group($0) },
+                    onFilterChanged: { recordCurrentSearchIfMeaningful() }
+                )
             }
-            .listStyle(.plain)
         }
     }
 }
