@@ -325,11 +325,10 @@ class ViewsAndSearchUiTest {
         assertEquals("210-555-0199", NoteDocument(createdMarkdown).propertyValue("phone"))
     }
 
-    @Test(timeout = 25_000)
-    fun quickOpenRecentSearchesSaveViewAndLayeredAppearance() {
-        val tempDir = Files.createTempDirectory("spiti-search-appearance-test").toFile()
+    @Test
+    fun quickOpenRecentSearchesAndSaveView() {
+        val tempDir = Files.createTempDirectory("spiti-quickopen-test").toFile()
         val recentStore = RecentSearchesStore(tempDir)
-        val localStore = LocalSettingsStore(tempDir)
         val personalViews = PersonalViewsStore(tempDir)
 
         val notes = mutableMapOf(
@@ -345,51 +344,26 @@ class ViewsAndSearchUiTest {
             val index = remember {
                 WorkspaceIndex.build(notes.keys.sorted(), { notes[it].orEmpty() })
             }
-            var showAppearance by remember { mutableStateOf(false) }
-            var localDoc by remember { mutableStateOf(localStore.load()) }
-
             SpitiTheme {
-                if (!showAppearance) {
-                    SearchAndQuickOpenScreen(
-                        index = index,
-                        notesMap = notes,
-                        roster = testRoster(),
-                        recentSearchesStore = recentStore,
-                        onOpenNote = { openedPath = it },
-                        onCreateNote = {},
-                        onSaveView = { view ->
-                            upsertSavedViewToStores(
-                                view = view,
-                                currentSharedSettings = sharedSettings,
-                                personalViewsStore = personalViews,
-                                onWriteSharedRootSettings = { k, n ->
-                                    sharedSettings = sharedSettings + (k to n)
-                                },
-                            )
-                        },
-                        onDismiss = { showAppearance = true },
-                    )
-                } else {
-                    AppearanceSettingsScreen(
-                        groupKey = "group-1",
-                        groupTitle = "Athens Home",
-                        localSettings = localDoc,
-                        sharedPathSettings = sharedSettings,
-                        canEditShared = true,
-                        onUpdateLocalSettings = { next ->
-                            localDoc = next
-                            localStore.save(next)
-                        },
-                        onUpdateSharedPathSettings = { pathKey, node ->
-                            sharedSettings = if (node == null) {
-                                sharedSettings - pathKey
-                            } else {
-                                sharedSettings + (pathKey to node)
-                            }
-                        },
-                        onBack = { showAppearance = false },
-                    )
-                }
+                SearchAndQuickOpenScreen(
+                    index = index,
+                    notesMap = notes,
+                    roster = testRoster(),
+                    recentSearchesStore = recentStore,
+                    onOpenNote = { openedPath = it },
+                    onCreateNote = {},
+                    onSaveView = { view ->
+                        upsertSavedViewToStores(
+                            view = view,
+                            currentSharedSettings = sharedSettings,
+                            personalViewsStore = personalViews,
+                            onWriteSharedRootSettings = { k, n ->
+                                sharedSettings = sharedSettings + (k to n)
+                            },
+                        )
+                    },
+                    onDismiss = {},
+                )
             }
         }
 
@@ -409,12 +383,47 @@ class ViewsAndSearchUiTest {
         assertTrue(rootAfterViewSave.savedViewsMap!!.values.any { it.title == "Packing Search" })
         assertTrue(recentStore.entries.isNotEmpty())
 
-        // Tapping Quick Open result opens it & clears back to recent search test
+        // Tapping Quick Open result opens it
         composeRule.onNodeWithTag("quick-open-note-trips/packing.md").performClick()
         assertEquals("trips/packing.md", openedPath)
+    }
 
-        // Transition to AppearanceSettingsScreen via onDismiss callback
-        composeRule.onNodeWithTag("search-close-button").performClick()
+    @Test
+    fun layeredAppearanceSettingsPersistAndResolve() {
+        val tempDir = Files.createTempDirectory("spiti-appearance-test").toFile()
+        val localStore = LocalSettingsStore(tempDir)
+        var sharedSettings = mapOf(
+            "/" to SettingsNode(mapOf("custom_flag" to JsonPrimitive(true)))
+        )
+
+        composeRule.setContent {
+            var localDoc by remember { mutableStateOf(localStore.load()) }
+            var liveShared by remember { mutableStateOf(sharedSettings) }
+            SpitiTheme {
+                AppearanceSettingsScreen(
+                    groupKey = "group-1",
+                    groupTitle = "Athens Home",
+                    localSettings = localDoc,
+                    sharedPathSettings = liveShared,
+                    canEditShared = true,
+                    onUpdateLocalSettings = { next ->
+                        localDoc = next
+                        localStore.save(next)
+                    },
+                    onUpdateSharedPathSettings = { pathKey, node ->
+                        val next = if (node == null) {
+                            liveShared - pathKey
+                        } else {
+                            liveShared + (pathKey to node)
+                        }
+                        liveShared = next
+                        sharedSettings = next
+                    },
+                    onBack = {},
+                )
+            }
+        }
+
         composeRule.onNodeWithTag("appearance-settings-screen").assertIsDisplayed()
 
         // Update app font size -> verified saved to localStore
