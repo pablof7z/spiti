@@ -32,6 +32,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     let onMoveNode: (WorkspaceSidebarNode, String, String?) -> Void
     var onMarkSeen: (([String]) -> Void)? = nil
     var onOpenAppearance: ((String, String) -> Void)? = nil
+    var onOpenInSplit: ((WorkspaceSidebarSelection, SplitAxis) -> Void)? = nil
+    var onOpenInNewTab: ((WorkspaceSidebarSelection) -> Void)? = nil
     var extraContentInsets: UIEdgeInsets = .zero
 
     func makeUIViewController(context: Context) -> WorkspaceSidebarOutlineController {
@@ -46,6 +48,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onMoveNode = onMoveNode
         controller.onMarkSeen = onMarkSeen
         controller.onOpenAppearance = onOpenAppearance
+        controller.onOpenInSplit = onOpenInSplit
+        controller.onOpenInNewTab = onOpenInNewTab
         controller.onExpandedChange = { updated in
             if expandedNodeIDs != updated {
                 expandedNodeIDs = updated
@@ -81,6 +85,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onMoveNode = onMoveNode
         controller.onMarkSeen = onMarkSeen
         controller.onOpenAppearance = onOpenAppearance
+        controller.onOpenInSplit = onOpenInSplit
+        controller.onOpenInNewTab = onOpenInNewTab
         controller.folderIconImage = folderIconImage
         controller.noteIconImage = noteIconImage
         controller.onExpandedChange = { updated in
@@ -743,6 +749,41 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var onExpandedChange: ((Set<String>) -> Void)?
     var onMarkSeen: (([String]) -> Void)?
     var onOpenAppearance: ((String, String) -> Void)?
+    var onOpenInSplit: ((WorkspaceSidebarSelection, SplitAxis) -> Void)?
+    var onOpenInNewTab: ((WorkspaceSidebarSelection) -> Void)?
+
+    func splitMenuActions(for target: WorkspaceSidebarSelection) -> [UIAction] {
+        var actions: [UIAction] = []
+        if let onOpenInSplit {
+            actions.append(
+                UIAction(
+                    title: "Open in Split Right",
+                    image: UIImage(systemName: "rectangle.split.2x1")
+                ) { _ in
+                    onOpenInSplit(target, .vertical)
+                }
+            )
+            actions.append(
+                UIAction(
+                    title: "Open in Split Below",
+                    image: UIImage(systemName: "rectangle.split.1x2")
+                ) { _ in
+                    onOpenInSplit(target, .horizontal)
+                }
+            )
+        }
+        if let onOpenInNewTab {
+            actions.append(
+                UIAction(
+                    title: "Open in New Tab",
+                    image: UIImage(systemName: "plus.rectangle.on.rectangle")
+                ) { _ in
+                    onOpenInNewTab(target)
+                }
+            )
+        }
+        return actions
+    }
 
     private var collectionView: SidebarTreeCollectionView!
     private var desiredExtraContentInsets: UIEdgeInsets = .zero
@@ -2579,8 +2620,20 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         guard mode != .pathMultiPicker else { return nil }
         guard let itemID = dataSource.itemIdentifier(for: indexPath) else { return nil }
         switch itemID {
-        case .agent, .search, .pinnedDropPlaceholder:
+        case .pinnedDropPlaceholder:
             return nil
+        case .agent:
+            let splitActions = splitMenuActions(for: .agent)
+            guard !splitActions.isEmpty else { return nil }
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+                UIMenu(children: splitActions)
+            }
+        case .search:
+            let splitActions = splitMenuActions(for: .search)
+            guard !splitActions.isEmpty else { return nil }
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+                UIMenu(children: splitActions)
+            }
         case .savedView(let id):
             guard let summary = savedViewByID[id] else { return nil }
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
@@ -2591,7 +2644,12 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 let delete = UIAction(title: deleteTitle, image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
                     self?.onDeleteSavedView?(summary.view)
                 }
-                return UIMenu(children: [open, delete])
+                var children: [UIMenuElement] = [open]
+                if let splitActions = self?.splitMenuActions(for: .savedView(id: id)), !splitActions.isEmpty {
+                    children.append(UIMenu(options: .displayInline, children: splitActions))
+                }
+                children.append(delete)
+                return UIMenu(children: children)
             }
         case .pinned(let path):
             guard let entry = pinnedByPath[path] else { return nil }
@@ -2600,7 +2658,10 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     self?.lastSelectedPinnedPath = path
                     self?.onOpenPinned?(entry)
                 }
-                var actions = [open]
+                var actions: [UIMenuElement] = [open]
+                if let splitActions = self?.splitMenuActions(for: .note(path: path)), !splitActions.isEmpty {
+                    actions.append(UIMenu(options: .displayInline, children: splitActions))
+                }
                 if self?.unseenPathsLower.contains(path.lowercased()) == true {
                     actions.append(
                         UIAction(title: "Mark as Seen", image: UIImage(systemName: "checkmark.circle")) { _ in
@@ -2616,7 +2677,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }
         case .home:
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-                var actions: [UIAction] = [
+                var actions: [UIMenuElement] = [
                     UIAction(
                         title: "New Note",
                         image: UIImage(systemName: "square.and.pencil")
@@ -2624,6 +2685,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         self?.onCreateNote?("")
                     },
                 ]
+                if let splitActions = self?.splitMenuActions(for: .home), !splitActions.isEmpty {
+                    actions.append(UIMenu(options: .displayInline, children: splitActions))
+                }
                 if self?.unseenPathsLower.contains(WorkspacePath.rootReadme.lowercased()) == true {
                     actions.append(
                         UIAction(title: "Mark as Seen", image: UIImage(systemName: "checkmark.circle")) { _ in
@@ -2654,12 +2718,15 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             let hasChildren = !(node.children?.isEmpty ?? true)
             let isExpanded = expandedNodeIDs.contains(node.id)
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-                var actions: [UIAction] = [
+                var actions: [UIMenuElement] = [
                     UIAction(title: "Open", image: UIImage(systemName: node.systemImage)) { _ in
                         self?.lastSelectedPinnedPath = nil
                         self?.onSelect?(.note(path: node.notePath))
                     },
                 ]
+                if let splitActions = self?.splitMenuActions(for: .note(path: node.notePath)), !splitActions.isEmpty {
+                    actions.append(UIMenu(options: .displayInline, children: splitActions))
+                }
                 if hasChildren {
                     actions.append(
                         UIAction(

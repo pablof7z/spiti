@@ -31,6 +31,7 @@ final class WorkspaceStore: ObservableObject {
     let profileStore: UserProfileStore
     let localSettingsStore: LocalSettingsStore
     let quickOpenHistory: QuickOpenHistoryStore
+    let layoutStore: WorkspaceLayoutStore
     let appleCalendarMirror: AppleCalendarMirrorCoordinator
     @Published private(set) var folderUnavailable = false
     private let seenStore: SeenChangeStore
@@ -118,6 +119,7 @@ final class WorkspaceStore: ObservableObject {
         let resolvedRecentSearches = RecentSearchesStore(rootDirectory: directory)
         self.recentSearchesStore = resolvedRecentSearches
         self.recentSearches = resolvedRecentSearches.entries
+        self.layoutStore = WorkspaceLayoutStore(rootDirectory: directory)
         self.appleCalendarMirror = AppleCalendarMirrorCoordinator(
             rootDirectory: directory,
             client: appleCalendarClient

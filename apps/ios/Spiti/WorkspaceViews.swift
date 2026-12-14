@@ -54,9 +54,21 @@ struct WorkspaceRootView: View {
         self.openSettings = openSettings
         self._pendingDeepLink = pendingDeepLink
         self.onDeepLinkNoteMissing = onDeepLinkNoteMissing
+        #if targetEnvironment(macCatalyst)
+        let controller = WorkspaceLayoutController(layoutStore: store.layoutStore)
+        self._layoutController = StateObject(wrappedValue: controller)
+        self._sidebarSelection = State(initialValue: controller.activeSelection)
+        #else
+        self._layoutController = StateObject(wrappedValue: WorkspaceLayoutController(layoutStore: nil))
+        #endif
     }
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
+
+    @StateObject private var layoutController: WorkspaceLayoutController
+    @State private var macPaneFrames: [UUID: CGRect] = [:]
+    @State private var macSplitContainerSize: CGSize = .zero
 
     @State private var showingTreeSheet = false
     @State private var showingAgentSheet = false
@@ -81,11 +93,19 @@ struct WorkspaceRootView: View {
     }
 
     private var canGoBack: Bool {
+        #if targetEnvironment(macCatalyst)
+        layoutController.canGoBackInActivePane
+        #else
         usesSidebarNavigation && sidebarHistoryIndex > 0
+        #endif
     }
 
     private var canGoForward: Bool {
+        #if targetEnvironment(macCatalyst)
+        layoutController.canGoForwardInActivePane
+        #else
         usesSidebarNavigation && sidebarHistoryIndex < sidebarHistory.count - 1
+        #endif
     }
 
     private var isAtCompactRoot: Bool {
@@ -125,8 +145,14 @@ struct WorkspaceRootView: View {
                     agentStore: agentStore,
                     joinedGroups: joinedGroups,
                     activeGroupLocation: activeGroupLocation,
-                    onSwitchGroup: switchGroup,
-                    selection: $sidebarSelection,
+                    onSwitchGroup: { entry in
+                        #if targetEnvironment(macCatalyst)
+                        layoutController.flushAllPanes()
+                        layoutController.persistImmediately()
+                        #endif
+                        try await switchGroup(entry)
+                    },
+                    selection: macSyncedSelectionBinding,
                     detailNavPath: $splitDetailNavPath,
                     pendingAutoFocusPath: $pendingAutoFocusPath,
                     searchQuery: $searchQuery,
@@ -140,7 +166,10 @@ struct WorkspaceRootView: View {
                     canGoBack: canGoBack,
                     canGoForward: canGoForward,
                     onGoBack: goBackInSidebar,
-                    onGoForward: goForwardInSidebar
+                    onGoForward: goForwardInSidebar,
+                    layoutController: macLayoutController,
+                    onPaneFramesChange: { macPaneFrames = $0 },
+                    onSplitContainerSizeChange: { macSplitContainerSize = $0 }
                 )
             } else {
                 ZStack {
@@ -209,6 +238,10 @@ struct WorkspaceRootView: View {
         .onChange(of: agentStore.isEnabled) { _, enabled in
             guard !enabled else { return }
             showingAgentSheet = false
+            #if targetEnvironment(macCatalyst)
+            layoutController.handleAgentDisabled()
+            sidebarSelection = layoutController.activeSelection
+            #else
             let previousAgentEntries = sidebarHistory.prefix(sidebarHistoryIndex + 1).filter { $0 == .agent }
             sidebarHistory.removeAll { $0 == .agent }
             if sidebarHistory.isEmpty {
@@ -220,7 +253,21 @@ struct WorkspaceRootView: View {
             if sidebarSelection == .agent {
                 navigateSidebar(to: .home)
             }
+            #endif
         }
+        #if targetEnvironment(macCatalyst)
+        .onChange(of: layoutController.activeSelection) { _, next in
+            if sidebarSelection != next {
+                sidebarSelection = next
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                layoutController.flushAllPanes()
+                layoutController.persistImmediately()
+            }
+        }
+        #endif
         .onChange(of: usesSidebarNavigation) { _, isSidebar in
             if isSidebar {
                 if showingAgentSheet {
@@ -257,7 +304,14 @@ struct WorkspaceRootView: View {
             },
             showSettings: openSettings,
             goBack: canGoBack ? goBackInSidebar : nil,
-            goForward: canGoForward ? goForwardInSidebar : nil
+            goForward: canGoForward ? goForwardInSidebar : nil,
+            newTab: macNewTabAction,
+            splitVertically: macSplitVerticallyAction,
+            splitHorizontally: macSplitHorizontallyAction,
+            closePaneOrTab: macClosePaneOrTabAction,
+            focusPane: macFocusPaneAction,
+            previousTab: macPreviousTabAction,
+            nextTab: macNextTabAction
         ))
         .sheet(isPresented: $showingAgentSheet) {
             NavigationStack {
@@ -277,6 +331,10 @@ struct WorkspaceRootView: View {
             createNewNote(inDirectory: activeNewNoteDirectory)
         }
         .onAppear {
+            #if targetEnvironment(macCatalyst)
+            layoutController.sanitizeAgainstStore(store, agentEnabled: agentStore.isEnabled)
+            sidebarSelection = layoutController.activeSelection
+            #endif
             consumePendingDeepLink()
         }
         .onChange(of: pendingDeepLink) { _, _ in
@@ -526,11 +584,121 @@ struct WorkspaceRootView: View {
         }
     }
 
+    private var macLayoutController: WorkspaceLayoutController? {
+        #if targetEnvironment(macCatalyst)
+        layoutController
+        #else
+        nil
+        #endif
+    }
+
+    private var macSyncedSelectionBinding: Binding<WorkspaceSidebarSelection?> {
+        #if targetEnvironment(macCatalyst)
+        Binding(
+            get: { layoutController.activeSelection },
+            set: { newValue in
+                guard let newValue else { return }
+                navigateSidebar(to: newValue)
+            }
+        )
+        #else
+        $sidebarSelection
+        #endif
+    }
+
+    private var macNewTabAction: (() -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        {
+            layoutController.createTab(opening: .home)
+            sidebarSelection = layoutController.activeSelection
+        }
+        #else
+        nil
+        #endif
+    }
+
+    private var macSplitVerticallyAction: (() -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        {
+            let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+            if layoutController.splitActivePane(axis: .vertical, availableSize: size) {
+                sidebarSelection = layoutController.activeSelection
+            }
+        }
+        #else
+        nil
+        #endif
+    }
+
+    private var macSplitHorizontallyAction: (() -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        {
+            let size = macSplitContainerSize.height > 0 ? macSplitContainerSize : nil
+            if layoutController.splitActivePane(axis: .horizontal, availableSize: size) {
+                sidebarSelection = layoutController.activeSelection
+            }
+        }
+        #else
+        nil
+        #endif
+    }
+
+    private var macClosePaneOrTabAction: (() -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        layoutController.canClosePaneOrTab ? {
+            if layoutController.closeActivePaneOrTab() {
+                sidebarSelection = layoutController.activeSelection
+            }
+        } : nil
+        #else
+        nil
+        #endif
+    }
+
+    private var macFocusPaneAction: ((SplitDirection) -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        layoutController.hasMultiplePanesInActiveTab ? { direction in
+            if layoutController.focusPane(in: direction, rects: macPaneFrames) {
+                sidebarSelection = layoutController.activeSelection
+            }
+        } : nil
+        #else
+        nil
+        #endif
+    }
+
+    private var macPreviousTabAction: (() -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        layoutController.hasMultipleTabs ? {
+            layoutController.selectAdjacentTab(delta: -1)
+            sidebarSelection = layoutController.activeSelection
+        } : nil
+        #else
+        nil
+        #endif
+    }
+
+    private var macNextTabAction: (() -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        layoutController.hasMultipleTabs ? {
+            layoutController.selectAdjacentTab(delta: 1)
+            sidebarSelection = layoutController.activeSelection
+        } : nil
+        #else
+        nil
+        #endif
+    }
+
     private func navigateSidebar(to target: WorkspaceSidebarSelection) {
         if target.activeNotePath != pendingAutoFocusPath {
             pendingAutoFocusPath = nil
         }
+        #if targetEnvironment(macCatalyst)
+        layoutController.navigateActivePane(to: target)
+        sidebarSelection = layoutController.activeSelection
+        #else
         sidebarSelection = target
+        #endif
     }
 
     private func recordSidebarHistoryIfNeeded(_ target: WorkspaceSidebarSelection) {
@@ -548,6 +716,11 @@ struct WorkspaceRootView: View {
 
     private func goBackInSidebar() {
         pendingAutoFocusPath = nil
+        #if targetEnvironment(macCatalyst)
+        if layoutController.goBackInActivePane() {
+            sidebarSelection = layoutController.activeSelection
+        }
+        #else
         if sidebarHistoryIndex > 0 {
             isNavigatingSidebarHistory = true
             sidebarHistoryIndex -= 1
@@ -560,15 +733,23 @@ struct WorkspaceRootView: View {
             sidebarSelection = .home
             isNavigatingSidebarHistory = false
         }
+        #endif
     }
 
     private func goForwardInSidebar() {
+        #if targetEnvironment(macCatalyst)
+        pendingAutoFocusPath = nil
+        if layoutController.goForwardInActivePane() {
+            sidebarSelection = layoutController.activeSelection
+        }
+        #else
         guard sidebarHistoryIndex < sidebarHistory.count - 1 else { return }
         pendingAutoFocusPath = nil
         isNavigatingSidebarHistory = true
         sidebarHistoryIndex += 1
         sidebarSelection = sidebarHistory[sidebarHistoryIndex]
         isNavigatingSidebarHistory = false
+        #endif
     }
 }
 
@@ -696,6 +877,9 @@ struct WorkspaceDocumentScreen: View {
     let onDraftCommitted: ((String) -> Void)?
     let onOpenTreeSheet: (() -> Void)?
     let onOpenSearch: (() -> Void)?
+    let isActivePane: Bool
+    let onRegisterFlush: ((@escaping () -> Void) -> Void)?
+    let onRequestFocusPane: (() -> Void)?
 
     @State private var activePath: String?
     @State private var draftBody: String
@@ -750,7 +934,10 @@ struct WorkspaceDocumentScreen: View {
         onOpenTagSearch: @escaping (String) -> Void,
         onDraftCommitted: ((String) -> Void)? = nil,
         onOpenTreeSheet: (() -> Void)? = nil,
-        onOpenSearch: (() -> Void)? = nil
+        onOpenSearch: (() -> Void)? = nil,
+        isActivePane: Bool = true,
+        onRegisterFlush: ((@escaping () -> Void) -> Void)? = nil,
+        onRequestFocusPane: (() -> Void)? = nil
     ) {
         self.initialPath = path
         self.draftDirectory = draftDirectory
@@ -767,6 +954,9 @@ struct WorkspaceDocumentScreen: View {
         self.onDraftCommitted = onDraftCommitted
         self.onOpenTreeSheet = onOpenTreeSheet
         self.onOpenSearch = onOpenSearch
+        self.isActivePane = isActivePane
+        self.onRegisterFlush = onRegisterFlush
+        self.onRequestFocusPane = onRequestFocusPane
         let isUnwrittenSubNote = pendingSubNote != nil
             && !(path.map { store.exists($0) || store.didFailSave($0) } ?? false)
         _activePath = State(initialValue: isUnwrittenSubNote ? nil : path)
@@ -1132,11 +1322,28 @@ struct WorkspaceDocumentScreen: View {
             PhotoLightboxView(image: store.image(for: item.assetPath), title: item.alt)
         }
         .onAppear {
+            onRegisterFlush? {
+                editorFlushHandle.flush?()
+                if isDraft { commitDraftIfReady(force: true) }
+            }
             reconcileUnlinkedDescendants()
             if let activePath {
                 scheduleBeginViewing(path: activePath)
-                if !isLocked {
+                if isActivePane && !isLocked {
                     sync.showNote(activePath, editing: isEditorFocused)
+                }
+            }
+        }
+        .onChange(of: isActivePane) { _, active in
+            if active {
+                if let activePath, !isLocked {
+                    sync.showNote(activePath, editing: isEditorFocused)
+                }
+            } else {
+                editorFlushHandle.flush?()
+                if isDraft { commitDraftIfReady(force: true) }
+                if let activePath {
+                    sync.hideNote(activePath)
                 }
             }
         }
@@ -1168,7 +1375,7 @@ struct WorkspaceDocumentScreen: View {
             activePath = nextActivePath
             draftBody = nextDraftBody
             isEditing = nextIsEditing
-            if let nextActivePath, !nextIsLocked {
+            if let nextActivePath, isActivePane, !nextIsLocked {
                 sync.showNote(nextActivePath, editing: false)
             }
             if nextActivePath == nil && autoFocus && !nextIsLocked {
@@ -1194,7 +1401,7 @@ struct WorkspaceDocumentScreen: View {
             guard let activePath else { return }
             if locked {
                 sync.hideNote(activePath)
-            } else {
+            } else if isActivePane {
                 sync.showNote(activePath, editing: isEditorFocused)
             }
         }
@@ -1210,6 +1417,7 @@ struct WorkspaceDocumentScreen: View {
             }
         }
         .onDisappear {
+            editorFlushHandle.flush?()
             cancelPendingBeginViewing()
             store.endViewing(token: viewVisibilityToken)
             reconciledUnlinkedPath = nil
@@ -1337,10 +1545,13 @@ struct WorkspaceDocumentScreen: View {
             },
             onFocusChange: { focused in
                 isEditorFocused = focused
+                if focused {
+                    onRequestFocusPane?()
+                }
                 if !focused && isDraft {
                     commitDraftIfReady(force: true)
                 }
-                if let activePath, !isLocked {
+                if let activePath, isActivePane, !isLocked {
                     sync.showNote(activePath, editing: focused)
                 }
             },

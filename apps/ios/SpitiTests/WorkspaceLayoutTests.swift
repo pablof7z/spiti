@@ -1,0 +1,290 @@
+import XCTest
+@testable import Spiti
+
+@MainActor
+final class WorkspaceLayoutTests: XCTestCase {
+    private func makeTempDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SpitiLayoutTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir
+    }
+
+    func testRecursiveSplitsAndMinimumSizeClamping() {
+        let controller = WorkspaceLayoutController(initialSelection: .home)
+        XCTAssertTrue(controller.isSingleTabSinglePane)
+        XCTAssertEqual(controller.activeTab.paneCount, 1)
+
+        // Split vertically into 2 panes (900x700 has room for 2x280)
+        XCTAssertTrue(
+            controller.splitActivePane(
+                axis: .vertical,
+                opening: .note(path: "notes/a.md"),
+                availableSize: CGSize(width: 900, height: 700)
+            )
+        )
+        XCTAssertFalse(controller.isSingleTabSinglePane)
+        XCTAssertEqual(controller.activeTab.paneCount, 2)
+        XCTAssertEqual(controller.activeSelection, .note(path: "notes/a.md"))
+
+        // Split right pane horizontally into 3 panes (700 height has room for 2x200)
+        XCTAssertTrue(
+            controller.splitActivePane(
+                axis: .horizontal,
+                opening: .savedView(id: SavedView.defaultTodosID),
+                availableSize: CGSize(width: 900, height: 700)
+            )
+        )
+        XCTAssertEqual(controller.activeTab.paneCount, 3)
+        XCTAssertEqual(controller.activeSelection, .savedView(id: SavedView.defaultTodosID))
+
+        // Reject split when pane width is too small for 2x280
+        XCTAssertFalse(
+            controller.splitActivePane(
+                axis: .vertical,
+                opening: .search,
+                availableSize: CGSize(width: 600, height: 700)
+            )
+        )
+        XCTAssertEqual(controller.activeTab.paneCount, 3)
+
+        // Ratio clamping
+        guard case .split(let rootSplitID, _, _, _, _) = controller.activeTab.root else {
+            return XCTFail("Expected root split")
+        }
+        controller.updateSplitRatio(splitID: rootSplitID, ratio: 0.99)
+        if case .split(_, _, let ratio, _, _) = controller.activeTab.root {
+            XCTAssertEqual(ratio, SplitNode.maxRatio, accuracy: 0.0001)
+        }
+        controller.updateSplitRatio(splitID: rootSplitID, ratio: 0.01)
+        if case .split(_, _, let ratio, _, _) = controller.activeTab.root {
+            XCTAssertEqual(ratio, SplitNode.minRatio, accuracy: 0.0001)
+        }
+    }
+
+    func testClosePaneCollapsesSiblingAndRestoresSinglePane() {
+        let controller = WorkspaceLayoutController(initialSelection: .home)
+        let firstPaneID = controller.activePaneID
+
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "a.md")))
+        let secondPaneID = controller.activePaneID
+        XCTAssertTrue(controller.splitActivePane(axis: .horizontal, opening: .note(path: "b.md")))
+        let thirdPaneID = controller.activePaneID
+        XCTAssertEqual(controller.activeTab.paneCount, 3)
+
+        // Close third pane -> focus falls back to second pane
+        XCTAssertTrue(controller.closeActivePaneOrTab())
+        XCTAssertEqual(controller.activeTab.paneCount, 2)
+        XCTAssertEqual(controller.activePaneID, secondPaneID)
+        XCTAssertNotEqual(controller.activePaneID, thirdPaneID)
+
+        // Close second pane -> back to single pane (firstPaneID)
+        XCTAssertTrue(controller.closeActivePaneOrTab())
+        XCTAssertEqual(controller.activeTab.paneCount, 1)
+        XCTAssertEqual(controller.activePaneID, firstPaneID)
+        XCTAssertTrue(controller.isSingleTabSinglePane)
+
+        // At 1 tab x 1 pane, closeActivePaneOrTab returns false (defer to window close)
+        XCTAssertFalse(controller.closeActivePaneOrTab())
+    }
+
+    func testSpatialFocusNavigationInLShapedThreePaneLayout() {
+        let controller = WorkspaceLayoutController(initialSelection: .home)
+        let leftID = controller.activePaneID
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "top-right.md")))
+        let topRightID = controller.activePaneID
+        XCTAssertTrue(controller.splitActivePane(axis: .horizontal, opening: .note(path: "bottom-right.md")))
+        let bottomRightID = controller.activePaneID
+
+        let frames = controller.activeTab.root.layoutFrames(in: CGRect(x: 0, y: 0, width: 1000, height: 800))
+        XCTAssertEqual(frames.count, 3)
+
+        // Currently focused: bottomRight -> up goes to topRight
+        XCTAssertTrue(controller.focusPane(in: .up, rects: frames))
+        XCTAssertEqual(controller.activePaneID, topRightID)
+
+        // topRight -> left goes to left
+        XCTAssertTrue(controller.focusPane(in: .left, rects: frames))
+        XCTAssertEqual(controller.activePaneID, leftID)
+
+        // left -> left has no neighbor
+        XCTAssertFalse(controller.focusPane(in: .left, rects: frames))
+        XCTAssertEqual(controller.activePaneID, leftID)
+
+        // left -> right goes to topRight or bottomRight; from topRight -> down goes to bottomRight
+        XCTAssertTrue(controller.focusPane(in: .right, rects: frames))
+        XCTAssertTrue([topRightID, bottomRightID].contains(controller.activePaneID))
+        controller.focusPane(id: topRightID)
+        XCTAssertTrue(controller.focusPane(in: .down, rects: frames))
+        XCTAssertEqual(controller.activePaneID, bottomRightID)
+    }
+
+    func testIndependentPerPaneBackForwardHistory() {
+        let controller = WorkspaceLayoutController(initialSelection: .home)
+        let leftID = controller.activePaneID
+        controller.navigateActivePane(to: .note(path: "left-1.md"))
+
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "right-1.md")))
+        let rightID = controller.activePaneID
+        controller.navigateActivePane(to: .note(path: "right-2.md"))
+
+        XCTAssertEqual(controller.activeSelection, .note(path: "right-2.md"))
+        XCTAssertTrue(controller.goBackInActivePane())
+        XCTAssertEqual(controller.activeSelection, .note(path: "right-1.md"))
+        // Left pane is untouched
+        XCTAssertEqual(controller.activeTab.root.pane(id: leftID)?.selection, .note(path: "left-1.md"))
+
+        XCTAssertTrue(controller.goForwardInActivePane())
+        XCTAssertEqual(controller.activeSelection, .note(path: "right-2.md"))
+
+        // Switch focus to left and step back independently
+        controller.focusPane(id: leftID)
+        XCTAssertTrue(controller.goBackInActivePane())
+        XCTAssertEqual(controller.activeSelection, .home)
+        XCTAssertEqual(controller.activeTab.root.pane(id: rightID)?.selection, .note(path: "right-2.md"))
+    }
+
+    func testWorkspaceTabsLifecycleAndIndependentTrees() {
+        let controller = WorkspaceLayoutController(initialSelection: .home)
+        let tab1ID = controller.activeTabID
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "tab1-right.md")))
+        XCTAssertEqual(controller.activeTab.paneCount, 2)
+
+        let tab2ID = controller.createTab(opening: .savedView(id: SavedView.defaultCalendarID))
+        XCTAssertTrue(controller.hasMultipleTabs)
+        XCTAssertEqual(controller.tabs.count, 2)
+        XCTAssertEqual(controller.activeTabID, tab2ID)
+        XCTAssertEqual(controller.activeTab.paneCount, 1)
+        XCTAssertEqual(controller.activeSelection, .savedView(id: SavedView.defaultCalendarID))
+
+        // Cycle back to tab 1
+        controller.selectAdjacentTab(delta: -1)
+        XCTAssertEqual(controller.activeTabID, tab1ID)
+        XCTAssertEqual(controller.activeTab.paneCount, 2)
+
+        // Cycle forward to tab 2, then close tab 2 via Cmd+W
+        controller.selectAdjacentTab(delta: 1)
+        XCTAssertEqual(controller.activeTabID, tab2ID)
+        XCTAssertTrue(controller.closeActivePaneOrTab())
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertEqual(controller.activeTabID, tab1ID)
+        XCTAssertFalse(controller.hasMultipleTabs)
+
+        // Create two more tabs and test closeOtherTabs
+        _ = controller.createTab(opening: .search)
+        let tab3ID = controller.createTab(opening: .agent)
+        XCTAssertEqual(controller.tabs.count, 3)
+        controller.closeOtherTabs(keeping: tab3ID)
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertEqual(controller.activeTabID, tab3ID)
+    }
+
+    func testFlushHandlersInvokedOnFocusChangeCloseAndTabSwitch() {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
+        let pane1 = controller.activePaneID
+        var flushed: [UUID] = []
+        controller.registerFlushHandler(for: pane1) { flushed.append(pane1) }
+
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "a.md")))
+        XCTAssertEqual(flushed, [pane1])
+
+        let pane2 = controller.activePaneID
+        controller.registerFlushHandler(for: pane2) { flushed.append(pane2) }
+
+        controller.focusPane(id: pane1)
+        XCTAssertEqual(flushed, [pane1, pane2])
+
+        _ = controller.createTab(opening: .home)
+        XCTAssertEqual(flushed, [pane1, pane2, pane1])
+    }
+
+    func testSameNoteLiveSyncBetweenTwoEditorSessions() throws {
+        let dir = try makeTempDirectory()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("shared.md", text: "# Shared\n\nInitial line\n- [ ] Milk\n")
+
+        let sessionA = SegmentedEditorSession()
+        sessionA.persistDebounceNanoseconds = 0
+        sessionA.store = store
+        sessionA.path = "shared.md"
+        sessionA.onEdit = { _, updated in
+            store.edit("shared.md", text: updated)
+            return true
+        }
+        sessionA.loadFromBody(store.text(for: "shared.md"))
+
+        let sessionB = SegmentedEditorSession()
+        sessionB.persistDebounceNanoseconds = 0
+        sessionB.store = store
+        sessionB.path = "shared.md"
+        sessionB.loadFromBody(store.text(for: "shared.md"))
+
+        // Edit in pane A
+        sessionA.updateTitle("Shared Updated")
+        let latest = store.text(for: "shared.md")
+        XCTAssertEqual(sessionA.persistedBody, latest)
+        XCTAssertNotEqual(sessionB.persistedBody, latest)
+
+        // Pane B observes new bodyText and reloads cleanly
+        sessionB.loadFromBody(latest)
+        XCTAssertEqual(sessionB.parsed.title, "Shared Updated")
+        XCTAssertEqual(sessionB.persistedBody, latest)
+    }
+
+    func testPersistenceRoundTripCorruptFallbackAndStoreReconciliation() throws {
+        let dir = try makeTempDirectory()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("keep.md", text: "# Keep\n")
+        store.edit("delete-me.md", text: "# Delete Me\n")
+        store.edit("move-me.md", text: "# Move Me\n")
+
+        let layoutStore = WorkspaceLayoutStore(rootDirectory: dir)
+        let controller = WorkspaceLayoutController(layoutStore: layoutStore, initialSelection: .note(path: "keep.md"))
+        controller.ratioSaveDebounceNanoseconds = 0
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "delete-me.md")))
+        _ = controller.createTab(opening: .note(path: "move-me.md"))
+        XCTAssertTrue(controller.splitActivePane(axis: .horizontal, opening: .agent))
+
+        // Restore into a fresh controller
+        let restored = WorkspaceLayoutController(layoutStore: layoutStore)
+        XCTAssertEqual(restored.tabs.count, 2)
+        XCTAssertEqual(restored.tabs[0].paneCount, 2)
+        XCTAssertEqual(restored.tabs[1].paneCount, 2)
+
+        // Move/rename remaps across all tabs
+        restored.remapMovedPaths(["move-me.md": "archive/moved.md"])
+        XCTAssertTrue(restored.tabs[1].root.allLeaves.contains { $0.selection == .note(path: "archive/moved.md") })
+
+        // Delete & Agent disable fall back cleanly to Home
+        restored.handleDeletedNotes(["delete-me.md"])
+        XCTAssertTrue(restored.tabs[0].root.allLeaves.contains { $0.selection == .home })
+        restored.handleAgentDisabled()
+        XCTAssertFalse(restored.tabs[1].root.allLeaves.contains { $0.selection == .agent })
+
+        // Sanitize against store removes non-existent notes
+        restored.sanitizeAgainstStore(store, agentEnabled: false)
+        XCTAssertFalse(restored.tabs[1].root.allLeaves.contains { $0.selection == .note(path: "archive/moved.md") })
+
+        // Corrupt JSON recovers safely to single-tab Home
+        try Data("not valid json".utf8).write(to: layoutStore.fileURL)
+        let recovered = WorkspaceLayoutController(layoutStore: layoutStore)
+        XCTAssertTrue(recovered.isSingleTabSinglePane)
+        XCTAssertEqual(recovered.activeSelection, .home)
+    }
+
+    func testSidebarSplitMenuActionsRouteToController() {
+        let sidebarController = WorkspaceSidebarOutlineController()
+        let layoutController = WorkspaceLayoutController(initialSelection: .home)
+
+        sidebarController.onOpenInSplit = { target, axis in
+            layoutController.splitActivePane(axis: axis, opening: target)
+        }
+        sidebarController.onOpenInNewTab = { target in
+            layoutController.createTab(opening: target)
+        }
+
+        let actions = sidebarController.splitMenuActions(for: .note(path: "kitchen.md"))
+        XCTAssertEqual(actions.map(\.title), ["Open in Split Right", "Open in Split Below", "Open in New Tab"])
+    }
+}

@@ -1,0 +1,456 @@
+import SwiftUI
+import UIKit
+
+// MARK: - Pane Frame Reporting for Spatial Focus Navigation
+
+struct WorkspacePaneFramesPreferenceKey: PreferenceKey {
+    static let defaultValue: [UUID: CGRect] = [:]
+
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
+// MARK: - Native UIKit Split Divider Handle (UIPanGestureRecognizer + UIPointerInteraction)
+
+final class SplitDividerUIView: UIView, UIPointerInteractionDelegate {
+    var axis: SplitAxis
+    var onDragDelta: (CGFloat) -> Void
+    var onDragEnded: () -> Void
+    private var panRecognizer: UIPanGestureRecognizer?
+
+    init(
+        axis: SplitAxis,
+        onDragDelta: @escaping (CGFloat) -> Void,
+        onDragEnded: @escaping () -> Void
+    ) {
+        self.axis = axis
+        self.onDragDelta = onDragDelta
+        self.onDragEnded = onDragEnded
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        isUserInteractionEnabled = true
+        isAccessibilityElement = true
+        accessibilityTraits = [.adjustable]
+        updateAccessibilityLabel()
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        addGestureRecognizer(pan)
+        self.panRecognizer = pan
+
+        let pointer = UIPointerInteraction(delegate: self)
+        addInteraction(pointer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func updateAccessibilityLabel() {
+        accessibilityLabel = axis == .vertical ? "Resize vertical split" : "Resize horizontal split"
+    }
+
+    @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+        let translation = recognizer.translation(in: window)
+        let delta = axis == .vertical ? translation.x : translation.y
+        switch recognizer.state {
+        case .began, .changed:
+            onDragDelta(delta)
+        case .ended, .cancelled, .failed:
+            onDragEnded()
+        default:
+            break
+        }
+    }
+
+    override func accessibilityIncrement() {
+        onDragDelta(40)
+        onDragEnded()
+    }
+
+    override func accessibilityDecrement() {
+        onDragDelta(-40)
+        onDragEnded()
+    }
+
+    func pointerInteraction(
+        _ interaction: UIPointerInteraction,
+        styleFor region: UIPointerRegion
+    ) -> UIPointerStyle? {
+        let length: CGFloat = 20
+        let thickness: CGFloat = 3
+        let shape: UIPointerShape = axis == .vertical
+            ? .verticalBeam(length: length)
+            : .horizontalBeam(length: length)
+        let axes: UIAxis = axis == .vertical ? .horizontal : .vertical
+        _ = thickness
+        return UIPointerStyle(shape: shape, constrainedAxes: axes)
+    }
+}
+
+struct SplitDividerHandleView: UIViewRepresentable {
+    let axis: SplitAxis
+    let onDragDelta: (CGFloat) -> Void
+    let onDragEnded: () -> Void
+
+    func makeUIView(context: Context) -> SplitDividerUIView {
+        SplitDividerUIView(axis: axis, onDragDelta: onDragDelta, onDragEnded: onDragEnded)
+    }
+
+    func updateUIView(_ uiView: SplitDividerUIView, context: Context) {
+        uiView.axis = axis
+        uiView.onDragDelta = onDragDelta
+        uiView.onDragEnded = onDragEnded
+        uiView.updateAccessibilityLabel()
+    }
+}
+
+// MARK: - Recursive Split Tree View
+
+struct WorkspaceSplitTreeView<LeafContent: View>: View {
+    let node: SplitNode
+    let activePaneID: UUID
+    let showsFocusIndicator: Bool
+    let onFocusPane: (UUID) -> Void
+    let onUpdateRatio: (UUID, Double) -> Void
+    let leafContent: (WorkspacePaneState, Bool) -> LeafContent
+
+    @State private var dragStartRatios: [UUID: Double] = [:]
+
+    var body: some View {
+        renderNode(node)
+    }
+
+    private func renderNode(_ current: SplitNode) -> AnyView {
+        switch current {
+        case .leaf(let pane):
+            let isActive = pane.id == activePaneID
+            return AnyView(
+                leafContent(pane, isActive)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear.preference(
+                                key: WorkspacePaneFramesPreferenceKey.self,
+                                value: [pane.id: geo.frame(in: .named("workspace-split-tree"))]
+                            )
+                        }
+                    )
+                    .overlay {
+                        if showsFocusIndicator && isActive {
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(Color.accentColor.opacity(0.65), lineWidth: 1.5)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .simultaneousGesture(
+                        TapGesture().onEnded {
+                            onFocusPane(pane.id)
+                        }
+                    )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("workspace-pane-\(pane.id.uuidString)")
+            )
+
+        case .split(let splitID, let axis, let ratio, let first, let second):
+            return AnyView(
+                GeometryReader { geo in
+                    let totalLength = axis == .vertical ? geo.size.width : geo.size.height
+                    let minChild = axis == .vertical ? SplitNode.minPaneWidth : SplitNode.minPaneHeight
+                    let lengths = SplitNode.resolvedChildLengths(
+                        totalLength: totalLength,
+                        ratio: ratio,
+                        minChildLength: minChild
+                    )
+                    let usable = max(1, totalLength - SplitNode.dividerThickness)
+
+                    let divider = ZStack {
+                        Divider()
+                        SplitDividerHandleView(
+                            axis: axis,
+                            onDragDelta: { delta in
+                                let baseRatio = dragStartRatios[splitID] ?? ratio
+                                if dragStartRatios[splitID] == nil {
+                                    dragStartRatios[splitID] = ratio
+                                }
+                                let nextRatio = baseRatio + Double(delta / usable)
+                                onUpdateRatio(splitID, SplitNode.clampedRatio(nextRatio))
+                            },
+                            onDragEnded: {
+                                dragStartRatios.removeValue(forKey: splitID)
+                            }
+                        )
+                        .frame(
+                            width: axis == .vertical ? 9 : nil,
+                            height: axis == .horizontal ? 9 : nil
+                        )
+                    }
+                    .frame(
+                        width: axis == .vertical ? SplitNode.dividerThickness : geo.size.width,
+                        height: axis == .horizontal ? SplitNode.dividerThickness : geo.size.height
+                    )
+                    .zIndex(1)
+
+                    if axis == .vertical {
+                        HStack(spacing: 0) {
+                            renderNode(first)
+                                .frame(width: lengths.first, height: geo.size.height)
+                            divider
+                            renderNode(second)
+                                .frame(width: lengths.second, height: geo.size.height)
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            renderNode(first)
+                                .frame(width: geo.size.width, height: lengths.first)
+                            divider
+                            renderNode(second)
+                                .frame(width: geo.size.width, height: lengths.second)
+                        }
+                    }
+                }
+            )
+        }
+    }
+}
+
+// MARK: - Native UIKit Workspace Tab Strip (UICollectionView + UIButton + UIContextMenuConfiguration)
+
+struct WorkspaceTabStripItem: Equatable, Hashable {
+    let id: UUID
+    let title: String
+    let isActive: Bool
+}
+
+final class WorkspaceTabCollectionViewCell: UICollectionViewCell {
+    static let reuseIdentifier = "WorkspaceTabCollectionViewCell"
+
+    private let titleLabel = UILabel()
+    private let closeButton: UIButton
+    private var onClose: (() -> Void)?
+
+    override init(frame: CGRect) {
+        var buttonConfig = UIButton.Configuration.plain()
+        buttonConfig.image = UIImage(
+            systemName: "xmark",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        )
+        buttonConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)
+        buttonConfig.baseForegroundColor = .secondaryLabel
+        self.closeButton = UIButton(configuration: buttonConfig)
+        super.init(frame: frame)
+
+        titleLabel.font = UIFont.preferredFont(forTextStyle: .footnote)
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        closeButton.accessibilityLabel = "Close Tab"
+        closeButton.accessibilityIdentifier = "workspace-tab-close"
+        closeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        closeButton.setContentHuggingPriority(.required, for: .horizontal)
+        closeButton.addTarget(self, action: #selector(handleCloseTap), for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [titleLabel, closeButton])
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(item: WorkspaceTabStripItem, onClose: @escaping () -> Void) {
+        self.onClose = onClose
+        titleLabel.text = item.title
+        titleLabel.textColor = item.isActive ? .label : .secondaryLabel
+        titleLabel.font = item.isActive
+            ? UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .semibold)
+            : UIFont.preferredFont(forTextStyle: .footnote)
+
+        var bg = UIBackgroundConfiguration.listPlainCell()
+        bg.cornerRadius = 6
+        bg.backgroundColor = item.isActive ? .tertiarySystemFill : .clear
+        backgroundConfiguration = bg
+
+        accessibilityLabel = item.title
+        accessibilityTraits = item.isActive ? [.button, .selected] : [.button]
+        accessibilityIdentifier = "workspace-tab-\(item.id.uuidString)"
+    }
+
+    @objc private func handleCloseTap() {
+        onClose?()
+    }
+}
+
+struct WorkspaceTabStripCollectionView: UIViewRepresentable {
+    let items: [WorkspaceTabStripItem]
+    let onSelectTab: (UUID) -> Void
+    let onCloseTab: (UUID) -> Void
+    let onCloseOtherTabs: (UUID) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            items: items,
+            onSelectTab: onSelectTab,
+            onCloseTab: onCloseTab,
+            onCloseOtherTabs: onCloseOtherTabs
+        )
+    }
+
+    func makeUIView(context: Context) -> UICollectionView {
+        let itemSize = NSCollectionLayoutSize(
+            widthDimension: .estimated(150),
+            heightDimension: .absolute(28)
+        )
+        let layoutItem = NSCollectionLayoutItem(layoutSize: itemSize)
+        let groupSize = NSCollectionLayoutSize(
+            widthDimension: .estimated(150),
+            heightDimension: .absolute(28)
+        )
+        let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitems: [layoutItem])
+        let section = NSCollectionLayoutSection(group: group)
+        section.interGroupSpacing = 4
+        section.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 4)
+
+        let config = UICollectionViewCompositionalLayoutConfiguration()
+        config.scrollDirection = .horizontal
+        let layout = UICollectionViewCompositionalLayout(section: section, configuration: config)
+
+        let collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        collectionView.backgroundColor = .clear
+        collectionView.showsHorizontalScrollIndicator = false
+        collectionView.showsVerticalScrollIndicator = false
+        collectionView.alwaysBounceVertical = false
+        collectionView.register(
+            WorkspaceTabCollectionViewCell.self,
+            forCellWithReuseIdentifier: WorkspaceTabCollectionViewCell.reuseIdentifier
+        )
+        collectionView.dataSource = context.coordinator
+        collectionView.delegate = context.coordinator
+        collectionView.accessibilityIdentifier = "workspace-tab-strip"
+        return collectionView
+    }
+
+    func updateUIView(_ uiView: UICollectionView, context: Context) {
+        let changed = context.coordinator.items != items
+        context.coordinator.items = items
+        context.coordinator.onSelectTab = onSelectTab
+        context.coordinator.onCloseTab = onCloseTab
+        context.coordinator.onCloseOtherTabs = onCloseOtherTabs
+        if changed {
+            uiView.reloadData()
+        }
+    }
+
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
+        var items: [WorkspaceTabStripItem]
+        var onSelectTab: (UUID) -> Void
+        var onCloseTab: (UUID) -> Void
+        var onCloseOtherTabs: (UUID) -> Void
+
+        init(
+            items: [WorkspaceTabStripItem],
+            onSelectTab: @escaping (UUID) -> Void,
+            onCloseTab: @escaping (UUID) -> Void,
+            onCloseOtherTabs: @escaping (UUID) -> Void
+        ) {
+            self.items = items
+            self.onSelectTab = onSelectTab
+            self.onCloseTab = onCloseTab
+            self.onCloseOtherTabs = onCloseOtherTabs
+        }
+
+        func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+            items.count
+        }
+
+        func collectionView(
+            _ collectionView: UICollectionView,
+            cellForItemAt indexPath: IndexPath
+        ) -> UICollectionViewCell {
+            guard let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: WorkspaceTabCollectionViewCell.reuseIdentifier,
+                for: indexPath
+            ) as? WorkspaceTabCollectionViewCell else {
+                return UICollectionViewCell()
+            }
+            let item = items[indexPath.item]
+            cell.configure(item: item) { [weak self] in
+                self?.onCloseTab(item.id)
+            }
+            return cell
+        }
+
+        func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+            guard indexPath.item < items.count else { return }
+            onSelectTab(items[indexPath.item].id)
+        }
+
+        func collectionView(
+            _ collectionView: UICollectionView,
+            contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
+            point: CGPoint
+        ) -> UIContextMenuConfiguration? {
+            guard let first = indexPaths.first, first.item < items.count else { return nil }
+            let item = items[first.item]
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let close = UIAction(title: "Close Tab", image: UIImage(systemName: "xmark")) { _ in
+                    self?.onCloseTab(item.id)
+                }
+                let closeOthers = UIAction(title: "Close Other Tabs", image: UIImage(systemName: "xmark.square")) { _ in
+                    self?.onCloseOtherTabs(item.id)
+                }
+                return UIMenu(children: [close, closeOthers])
+            }
+        }
+    }
+}
+
+struct WorkspaceTabStripView: View {
+    let items: [WorkspaceTabStripItem]
+    let onSelectTab: (UUID) -> Void
+    let onCloseTab: (UUID) -> Void
+    let onCloseOtherTabs: (UUID) -> Void
+    let onNewTab: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                WorkspaceTabStripCollectionView(
+                    items: items,
+                    onSelectTab: onSelectTab,
+                    onCloseTab: onCloseTab,
+                    onCloseOtherTabs: onCloseOtherTabs
+                )
+                .frame(height: 36)
+
+                Button(action: onNewTab) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.borderless)
+                .padding(.trailing, 8)
+                .help("New Tab")
+                .accessibilityLabel("New Tab")
+                .accessibilityIdentifier("workspace-new-tab-button")
+            }
+            Divider()
+        }
+        .background(Color(.secondarySystemBackground))
+    }
+}

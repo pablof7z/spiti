@@ -42,6 +42,9 @@ struct WorkspaceSplitView: View {
     let canGoForward: Bool
     let onGoBack: () -> Void
     let onGoForward: () -> Void
+    var layoutController: WorkspaceLayoutController? = nil
+    var onPaneFramesChange: (([UUID: CGRect]) -> Void)? = nil
+    var onSplitContainerSizeChange: ((CGSize) -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
@@ -69,10 +72,16 @@ struct WorkspaceSplitView: View {
                     max: 400
                 )
         } detail: {
+            #if targetEnvironment(macCatalyst)
+            if let layoutController {
+                macDetailContainer(controller: layoutController)
+            } else {
+                detailPane
+                    .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: rootBreadcrumbDestination))
+            }
+            #else
             detailPane
-                #if targetEnvironment(macCatalyst)
-                .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: rootBreadcrumbDestination))
-                #endif
+            #endif
         }
         .navigationSplitViewStyle(.balanced)
         .onChange(of: selection) { _, newValue in
@@ -254,6 +263,7 @@ struct WorkspaceSplitView: View {
                 } else {
                     store.deletePersonalSavedView(id: view.id)
                 }
+                layoutController?.handleDeletedSavedView(id: view.id)
                 if selection == .savedView(id: view.id) {
                     onSelectHistoryTarget(.home)
                 }
@@ -281,6 +291,16 @@ struct WorkspaceSplitView: View {
             },
             onOpenAppearance: { path, title in
                 appearanceTarget = LayeredSettingsResolver.target(forNotePath: path, title: title)
+            },
+            onOpenInSplit: layoutController.map { controller in
+                { target, axis in
+                    controller.splitActivePane(axis: axis, opening: target)
+                }
+            },
+            onOpenInNewTab: layoutController.map { controller in
+                { target in
+                    controller.createTab(opening: target)
+                }
             },
             extraContentInsets: extraInsets
         )
@@ -730,6 +750,7 @@ struct WorkspaceSplitView: View {
         }
         expandedNodeIDs = updatedExpanded
 
+        layoutController?.remapMovedPaths(result.pathMapping)
         if case .note(let activePath) = selection,
            let movedActive = mappedByLower[activePath.lowercased()] {
             selection = .note(path: movedActive)
@@ -739,6 +760,7 @@ struct WorkspaceSplitView: View {
     private func performSidebarDelete(_ paths: [String]) {
         do {
             try store.softDelete(paths)
+            layoutController?.handleDeletedNotes(Set(paths))
             let deletedLower = Set(paths.map { $0.lowercased() })
             if case .note(let activePath) = selection, deletedLower.contains(activePath.lowercased()) {
                 selection = .home
@@ -747,6 +769,321 @@ struct WorkspaceSplitView: View {
             deleteErrorMessage = error.localizedDescription
         }
     }
+
+    #if targetEnvironment(macCatalyst)
+    @ViewBuilder
+    private func macDetailContainer(controller: WorkspaceLayoutController) -> some View {
+        let baseContent = Group {
+            if controller.isSingleTabSinglePane {
+                detailPane
+                    .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: rootBreadcrumbDestination))
+            } else {
+                WorkspaceSplitTreeView(
+                    node: controller.activeTab.root,
+                    activePaneID: controller.activePaneID,
+                    showsFocusIndicator: controller.hasMultiplePanesInActiveTab,
+                    onFocusPane: { paneID in
+                        controller.focusPane(id: paneID)
+                    },
+                    onUpdateRatio: { splitID, ratio in
+                        controller.updateSplitRatio(splitID: splitID, ratio: ratio)
+                    },
+                    leafContent: { pane, isActive in
+                        macSplitLeafView(pane: pane, isActive: isActive, controller: controller)
+                    }
+                )
+                .coordinateSpace(name: "workspace-split-tree")
+                .onPreferenceChange(WorkspacePaneFramesPreferenceKey.self) { frames in
+                    onPaneFramesChange?(frames)
+                }
+            }
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            onSplitContainerSizeChange?(size)
+        }
+        .environment(\.workspaceOpenLinkInSplit) { target, mode in
+            let fromPath = controller.activeSelection.activeNotePath ?? WorkspacePath.rootReadme
+            guard let resolved = WorkspacePath.resolveLink(target, from: fromPath) else { return }
+            let targetSelection: WorkspaceSidebarSelection = resolved.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                ? .home
+                : .note(path: resolved)
+            switch mode {
+            case .splitVertical:
+                controller.splitActivePane(axis: .vertical, opening: targetSelection)
+            case .splitHorizontal:
+                controller.splitActivePane(axis: .horizontal, opening: targetSelection)
+            case .newTab:
+                controller.createTab(opening: targetSelection)
+            }
+        }
+
+        if controller.hasMultipleTabs {
+            let tabItems = controller.tabs.map { tab in
+                WorkspaceTabStripItem(
+                    id: tab.id,
+                    title: tab.displayTitle(using: store),
+                    isActive: tab.id == controller.activeTabID
+                )
+            }
+            baseContent
+                .safeAreaBar(edge: .top, spacing: 0) {
+                    WorkspaceTabStripView(
+                        items: tabItems,
+                        onSelectTab: { controller.selectTab(id: $0) },
+                        onCloseTab: { _ = controller.closeTab(id: $0) },
+                        onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) },
+                        onNewTab: { controller.createTab(opening: .home) }
+                    )
+                }
+        } else {
+            baseContent
+        }
+    }
+
+    @ViewBuilder
+    private func macSplitLeafView(
+        pane: WorkspacePaneState,
+        isActive: Bool,
+        controller: WorkspaceLayoutController
+    ) -> some View {
+        let navPathBinding = Binding<[WorkspaceDestination]>(
+            get: { controller.activeTab.root.pane(id: pane.id)?.detailNavPath ?? [] },
+            set: { updated in
+                controller.updatePane(id: pane.id) { $0.detailNavPath = updated }
+            }
+        )
+        let agentPathBinding = Binding<[AgentSessionsView.AgentSessionRoute]>(
+            get: { controller.activeTab.root.pane(id: pane.id)?.agentNavPath ?? [] },
+            set: { updated in
+                controller.updatePane(id: pane.id) { $0.agentNavPath = updated }
+            }
+        )
+        let showsCloseButton = controller.hasMultiplePanesInActiveTab
+        let paneTitle = pane.displayTitle(using: store)
+
+        if case .agent = pane.selection {
+            NavigationStack(path: agentPathBinding) {
+                AgentSessionsView(
+                    agentStore: agentStore,
+                    groupName: store.groupName,
+                    onOpenNote: { path in
+                        controller.navigatePane(id: pane.id, to: .note(path: path))
+                    },
+                    onShowSettings: nil,
+                    onOpenSession: { route in
+                        controller.focusPane(id: pane.id)
+                        controller.updatePane(id: pane.id) { $0.agentNavPath.append(route) }
+                    }
+                )
+                .navigationTitle(paneTitle)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    if showsCloseButton {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button {
+                                controller.closePane(id: pane.id)
+                            } label: {
+                                Label("Close Pane", systemImage: "xmark")
+                            }
+                            .help("Close Pane")
+                            .accessibilityIdentifier("pane-close-\(pane.id.uuidString)")
+                        }
+                    }
+                }
+                .navigationDestination(for: AgentSessionsView.AgentSessionRoute.self) { route in
+                    AgentChatView(
+                        agentStore: agentStore,
+                        initialSessionID: {
+                            if case .existing(let id) = route { return id }
+                            return nil
+                        }(),
+                        onOpenNote: { path in
+                            controller.navigatePane(id: pane.id, to: .note(path: path))
+                        }
+                    )
+                }
+            }
+            .id(pane.id)
+        } else {
+            NavigationStack(path: navPathBinding) {
+                macSplitLeafRootContent(pane: pane, isActive: isActive, controller: controller)
+                    .navigationTitle(paneTitle)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        if showsCloseButton {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button {
+                                    controller.closePane(id: pane.id)
+                                } label: {
+                                    Label("Close Pane", systemImage: "xmark")
+                                }
+                                .help("Close Pane")
+                                .accessibilityIdentifier("pane-close-\(pane.id.uuidString)")
+                            }
+                        }
+                    }
+                    .navigationDestination(for: WorkspaceDestination.self) { destination in
+                        WorkspaceDestinationRouter(
+                            destination: destination,
+                            store: store,
+                            sync: sync,
+                            onNavigate: { next in
+                                controller.focusPane(id: pane.id)
+                                controller.updatePane(id: pane.id) { $0.detailNavPath.append(next) }
+                            },
+                            onNavigateBack: {
+                                controller.updatePane(id: pane.id) {
+                                    if !$0.detailNavPath.isEmpty { $0.detailNavPath.removeLast() }
+                                }
+                            },
+                            onJumpToHierarchy: { target in
+                                switch target {
+                                case .note(let path):
+                                    controller.navigatePane(id: pane.id, to: .note(path: path))
+                                case .contactsRoot:
+                                    controller.navigatePane(id: pane.id, to: .savedView(id: SavedView.defaultContactsID))
+                                }
+                            },
+                            onOpenTagSearch: { tag in
+                                controller.focusPane(id: pane.id)
+                                onShowSearch(tag, false)
+                            }
+                        )
+                    }
+            }
+            .id(pane.id)
+        }
+    }
+
+    @ViewBuilder
+    private func macSplitLeafRootContent(
+        pane: WorkspacePaneState,
+        isActive: Bool,
+        controller: WorkspaceLayoutController
+    ) -> some View {
+        switch pane.selection {
+        case .home, .note, .newDraft:
+            let route: (path: String?, draftDirectory: String?, isRoot: Bool, autoFocus: Bool, onDraftCommitted: ((String) -> Void)?) = {
+                switch pane.selection {
+                case .home:
+                    return (WorkspacePath.rootReadme, nil, true, pane.pendingAutoFocusPath == WorkspacePath.rootReadme, nil)
+                case .note(let path):
+                    return (path, nil, false, pane.pendingAutoFocusPath == path, nil)
+                case .newDraft(let directory):
+                    return (
+                        nil,
+                        directory,
+                        false,
+                        true,
+                        { createdPath in
+                            controller.updatePane(id: pane.id) { $0.pendingAutoFocusPath = createdPath }
+                            controller.navigatePane(id: pane.id, to: .note(path: createdPath))
+                        }
+                    )
+                default:
+                    return (WorkspacePath.rootReadme, nil, true, false, nil)
+                }
+            }()
+            WorkspaceDocumentScreen(
+                path: route.path,
+                draftDirectory: route.draftDirectory,
+                isRoot: route.isRoot,
+                autoFocus: route.autoFocus,
+                showsBackButton: false,
+                store: store,
+                sync: sync,
+                onNavigate: { destination in
+                    controller.focusPane(id: pane.id)
+                    switch destination {
+                    case .file(_, _, .some):
+                        controller.updatePane(id: pane.id) { $0.detailNavPath.append(destination) }
+                    case .file(let path, let autoFocus, nil):
+                        controller.updatePane(id: pane.id) { $0.pendingAutoFocusPath = autoFocus ? path : nil }
+                        if path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+                            controller.navigatePane(id: pane.id, to: .home)
+                        } else {
+                            controller.navigatePane(id: pane.id, to: .note(path: path))
+                        }
+                    case .newDraft(let directory):
+                        controller.navigatePane(id: pane.id, to: .newDraft(directory: directory))
+                    case .search:
+                        controller.navigatePane(id: pane.id, to: .search)
+                    }
+                },
+                onNavigateBack: { _ = controller.goBack(inPane: pane.id) },
+                onJumpToHierarchy: { target in
+                    switch target {
+                    case .note(let path):
+                        controller.navigatePane(id: pane.id, to: .note(path: path))
+                    case .contactsRoot:
+                        controller.navigatePane(id: pane.id, to: .savedView(id: SavedView.defaultContactsID))
+                    }
+                },
+                onOpenTagSearch: { tag in
+                    controller.focusPane(id: pane.id)
+                    onShowSearch(tag, false)
+                },
+                onDraftCommitted: route.onDraftCommitted,
+                isActivePane: isActive,
+                onRegisterFlush: { handler in
+                    controller.registerFlushHandler(for: pane.id, handler: handler)
+                },
+                onRequestFocusPane: {
+                    controller.focusPane(id: pane.id)
+                }
+            )
+
+        case .savedView(let id):
+            SavedViewDetailView(
+                store: store,
+                sync: sync,
+                viewID: id,
+                onOpenPage: { path in
+                    controller.focusPane(id: pane.id)
+                    controller.updatePane(id: pane.id) {
+                        $0.detailNavPath.append(.file(path: path, autoFocus: false))
+                    }
+                },
+                onOpenSubNote: { draft in
+                    controller.focusPane(id: pane.id)
+                    controller.updatePane(id: pane.id) {
+                        $0.detailNavPath.append(.file(
+                            path: store.proposedSubNotePath(for: draft),
+                            autoFocus: true,
+                            pendingSubNote: draft
+                        ))
+                    }
+                },
+                onJumpToHome: {
+                    controller.navigatePane(id: pane.id, to: .home)
+                },
+                onOpenTagSearch: { tag in
+                    controller.focusPane(id: pane.id)
+                    onShowSearch(tag, false)
+                },
+                onOpenTreeSheet: nil
+            )
+
+        case .search:
+            WorkspaceSearchView(
+                store: store,
+                sync: sync,
+                query: $searchQuery,
+                selectedTags: $searchSelectedTags,
+                pendingFocus: $pendingSearchFocus,
+                onSelectPath: { path in
+                    controller.navigatePane(id: pane.id, to: .note(path: path))
+                },
+                onSavedViewCreated: { created in
+                    controller.navigatePane(id: pane.id, to: .savedView(id: created.id))
+                }
+            )
+
+        case .agent:
+            EmptyView()
+        }
+    }
+    #endif
 }
 
 #if targetEnvironment(macCatalyst)
@@ -762,6 +1099,9 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
     let canGoForward: Bool
     let onGoBack: () -> Void
     let onGoForward: () -> Void
+    var layoutController: WorkspaceLayoutController? = nil
+    var onPaneFramesChange: (([UUID: CGRect]) -> Void)? = nil
+    var onSplitContainerSizeChange: ((CGSize) -> Void)? = nil
 
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle

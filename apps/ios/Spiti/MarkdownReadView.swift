@@ -3,6 +3,18 @@ import UIKit
 
 /// Native SwiftUI GitHub Flavored Markdown renderer for `.reading` and `.locked` modes.
 /// Backed by `MarkdownProseParser` (`swift-markdown` / `cmark-gfm`).
+#if targetEnvironment(macCatalyst)
+enum WorkspaceLinkOpenMode {
+    case splitVertical
+    case splitHorizontal
+    case newTab
+}
+
+extension EnvironmentValues {
+    @Entry var workspaceOpenLinkInSplit: ((_ target: String, _ mode: WorkspaceLinkOpenMode) -> Void)? = nil
+}
+#endif
+
 struct MarkdownReadView: View {
     let markdown: String
     let accentColor: Color
@@ -59,8 +71,11 @@ struct MarkdownReadView: View {
 
     @State private var confirmsBulletRemoval: Range<Int>?
     @State private var blockCache = BlockCache()
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
+    #endif
 
-    private static let linkScheme = "spiti-md-link"
+    fileprivate static let linkScheme = "spiti-md-link"
     private static let tagScheme = "spiti-md-tag"
 
     private var blocks: [MarkdownReadBlock] {
@@ -167,6 +182,7 @@ struct MarkdownReadView: View {
                     MacSelectableLinkTextView(
                         attributedText: attributedText,
                         onURL: handleMarkdownURL,
+                        onOpenLinkInSplit: openLinkInSplit,
                         onDoubleTap: onDoubleTap
                     )
                     .padding(.top, topPadding)
@@ -1213,7 +1229,7 @@ struct MarkdownReadView: View {
         return components.url
     }
 
-    private static func decodePayload(from url: URL) -> String? {
+    fileprivate static func decodePayload(from url: URL) -> String? {
         URLComponents(url: url, resolvingAgainstBaseURL: false)?
             .queryItems?
             .first(where: { $0.name == "v" })?
@@ -1635,10 +1651,11 @@ private extension String {
 private struct MacSelectableLinkTextView: UIViewRepresentable {
     let attributedText: NSAttributedString
     let onURL: (URL) -> Void
+    var onOpenLinkInSplit: ((String, WorkspaceLinkOpenMode) -> Void)? = nil
     var onDoubleTap: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onURL: onURL, onDoubleTap: onDoubleTap)
+        Coordinator(onURL: onURL, onOpenLinkInSplit: onOpenLinkInSplit, onDoubleTap: onDoubleTap)
     }
 
     func makeUIView(context: Context) -> UITextView {
@@ -1666,6 +1683,7 @@ private struct MacSelectableLinkTextView: UIViewRepresentable {
 
     func updateUIView(_ tv: UITextView, context: Context) {
         context.coordinator.onURL = onURL
+        context.coordinator.onOpenLinkInSplit = onOpenLinkInSplit
         context.coordinator.onDoubleTap = onDoubleTap
         if context.coordinator.lastAttributedText !== attributedText,
            !tv.attributedText.isEqual(to: attributedText) {
@@ -1698,12 +1716,18 @@ private struct MacSelectableLinkTextView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var onURL: (URL) -> Void
+        var onOpenLinkInSplit: ((String, WorkspaceLinkOpenMode) -> Void)?
         var onDoubleTap: (() -> Void)?
         var lastAttributedText: NSAttributedString?
         var cachedSizes: [Int: CGSize] = [:]
 
-        init(onURL: @escaping (URL) -> Void, onDoubleTap: (() -> Void)?) {
+        init(
+            onURL: @escaping (URL) -> Void,
+            onOpenLinkInSplit: ((String, WorkspaceLinkOpenMode) -> Void)?,
+            onDoubleTap: (() -> Void)?
+        ) {
             self.onURL = onURL
+            self.onOpenLinkInSplit = onOpenLinkInSplit
             self.onDoubleTap = onDoubleTap
         }
 
@@ -1742,6 +1766,32 @@ private struct MacSelectableLinkTextView: UIViewRepresentable {
                 }
             }
             return defaultAction
+        }
+
+        func textView(
+            _ textView: UITextView,
+            menuConfigurationFor textItem: UITextItem,
+            defaultMenu: UIMenu
+        ) -> UITextItem.MenuConfiguration? {
+            guard case .link(let url) = textItem.content,
+                  url.scheme == MarkdownReadView.linkScheme,
+                  let target = MarkdownReadView.decodePayload(from: url),
+                  let onOpenLinkInSplit else {
+                return UITextItem.MenuConfiguration(menu: defaultMenu)
+            }
+            let splitActions = [
+                UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
+                    onOpenLinkInSplit(target, .splitVertical)
+                },
+                UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
+                    onOpenLinkInSplit(target, .splitHorizontal)
+                },
+                UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
+                    onOpenLinkInSplit(target, .newTab)
+                },
+            ]
+            let menu = UIMenu(children: [UIMenu(options: .displayInline, children: splitActions)] + defaultMenu.children)
+            return UITextItem.MenuConfiguration(menu: menu)
         }
     }
 }

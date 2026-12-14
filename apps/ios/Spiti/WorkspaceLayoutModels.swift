@@ -1,0 +1,650 @@
+import CoreGraphics
+import Foundation
+
+enum SplitAxis: String, Codable, Equatable, Hashable, Sendable {
+    /// Side-by-side panes separated by a vertical divider (iTerm2 `⌘D`).
+    case vertical
+    /// Stacked top-and-bottom panes separated by a horizontal divider (iTerm2 `⇧⌘D`).
+    case horizontal
+}
+
+enum SplitDirection: Equatable, Hashable, Sendable {
+    case left
+    case right
+    case up
+    case down
+}
+
+enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
+    case home
+    case agent
+    case savedView(id: String)
+    case search
+    case note(path: String)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case id
+        case path
+    }
+
+    private enum Kind: String, Codable {
+        case home
+        case agent
+        case savedView
+        case search
+        case note
+    }
+
+    init(from selection: WorkspaceSidebarSelection) {
+        switch selection {
+        case .home, .newDraft:
+            self = .home
+        case .agent:
+            self = .agent
+        case .savedView(let id):
+            self = .savedView(id: id)
+        case .search:
+            self = .search
+        case .note(let path):
+            self = .note(path: path)
+        }
+    }
+
+    var sidebarSelection: WorkspaceSidebarSelection {
+        switch self {
+        case .home:
+            return .home
+        case .agent:
+            return .agent
+        case .savedView(let id):
+            return .savedView(id: id)
+        case .search:
+            return .search
+        case .note(let path):
+            return .note(path: path)
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(Kind.self, forKey: .kind)
+        switch kind {
+        case .home:
+            self = .home
+        case .agent:
+            self = .agent
+        case .savedView:
+            let id = try container.decode(String.self, forKey: .id)
+            self = .savedView(id: id)
+        case .search:
+            self = .search
+        case .note:
+            let path = try container.decode(String.self, forKey: .path)
+            self = .note(path: path)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .home:
+            try container.encode(Kind.home, forKey: .kind)
+        case .agent:
+            try container.encode(Kind.agent, forKey: .kind)
+        case .savedView(let id):
+            try container.encode(Kind.savedView, forKey: .kind)
+            try container.encode(id, forKey: .id)
+        case .search:
+            try container.encode(Kind.search, forKey: .kind)
+        case .note(let path):
+            try container.encode(Kind.note, forKey: .kind)
+            try container.encode(path, forKey: .path)
+        }
+    }
+}
+
+struct WorkspacePaneState: Equatable, Identifiable {
+    let id: UUID
+    var selection: WorkspaceSidebarSelection
+    var detailNavPath: [WorkspaceDestination] = []
+    var agentNavPath: [AgentSessionsView.AgentSessionRoute] = []
+    var history: [WorkspaceSidebarSelection]
+    var historyIndex: Int
+    var pendingAutoFocusPath: String?
+
+    init(
+        id: UUID = UUID(),
+        selection: WorkspaceSidebarSelection = .home,
+        detailNavPath: [WorkspaceDestination] = [],
+        agentNavPath: [AgentSessionsView.AgentSessionRoute] = [],
+        history: [WorkspaceSidebarSelection]? = nil,
+        historyIndex: Int? = nil,
+        pendingAutoFocusPath: String? = nil
+    ) {
+        self.id = id
+        self.selection = selection
+        self.detailNavPath = detailNavPath
+        self.agentNavPath = agentNavPath
+        let resolvedHistory: [WorkspaceSidebarSelection]
+        if let history, !history.isEmpty {
+            resolvedHistory = history
+        } else if case .newDraft = selection {
+            resolvedHistory = [.home]
+        } else {
+            resolvedHistory = [selection]
+        }
+        self.history = resolvedHistory
+        let defaultIndex = resolvedHistory.count - 1
+        self.historyIndex = min(max(0, historyIndex ?? defaultIndex), resolvedHistory.count - 1)
+        self.pendingAutoFocusPath = pendingAutoFocusPath
+    }
+
+    var canGoBack: Bool {
+        historyIndex > 0
+    }
+
+    var canGoForward: Bool {
+        historyIndex < history.count - 1
+    }
+
+    mutating func navigate(to target: WorkspaceSidebarSelection, recordHistory: Bool = true) {
+        if target.activeNotePath != pendingAutoFocusPath {
+            pendingAutoFocusPath = nil
+        }
+        selection = target
+        detailNavPath = []
+        agentNavPath = []
+        guard recordHistory else { return }
+        if case .newDraft = target { return }
+        if historyIndex < history.count, history[historyIndex] == target {
+            return
+        }
+        if historyIndex < history.count - 1 {
+            history.removeSubrange((historyIndex + 1)...)
+        }
+        history.append(target)
+        historyIndex = history.count - 1
+    }
+
+    mutating func goBack() -> Bool {
+        pendingAutoFocusPath = nil
+        detailNavPath = []
+        agentNavPath = []
+        if historyIndex > 0 {
+            historyIndex -= 1
+            selection = history[historyIndex]
+            return true
+        } else if selection != .home {
+            history = [.home]
+            historyIndex = 0
+            selection = .home
+            return true
+        }
+        return false
+    }
+
+    mutating func goForward() -> Bool {
+        guard historyIndex < history.count - 1 else { return false }
+        pendingAutoFocusPath = nil
+        detailNavPath = []
+        agentNavPath = []
+        historyIndex += 1
+        selection = history[historyIndex]
+        return true
+    }
+
+    @MainActor
+    func displayTitle(using store: WorkspaceStore) -> String {
+        switch selection {
+        case .home:
+            return store.index.entry(forPath: WorkspacePath.rootReadme)?.title ?? "Home"
+        case .agent:
+            return "Agent"
+        case .search:
+            return "Search"
+        case .newDraft:
+            return "New Note"
+        case .savedView(let id):
+            return store.savedView(id: id)?.title ?? "View"
+        case .note(let path):
+            return store.index.entry(forPath: path)?.title ?? WorkspacePath.displayName(for: path)
+        }
+    }
+}
+
+indirect enum SplitNode: Equatable, Identifiable {
+    static let minRatio: Double = 0.15
+    static let maxRatio: Double = 0.85
+    static let minPaneWidth: CGFloat = 280
+    static let minPaneHeight: CGFloat = 200
+    static let dividerThickness: CGFloat = 1
+
+    case leaf(WorkspacePaneState)
+    case split(id: UUID, axis: SplitAxis, ratio: Double, first: SplitNode, second: SplitNode)
+
+    var id: UUID {
+        switch self {
+        case .leaf(let pane):
+            return pane.id
+        case .split(let id, _, _, _, _):
+            return id
+        }
+    }
+
+    static func clampedRatio(_ ratio: Double) -> Double {
+        guard ratio.isFinite else { return 0.5 }
+        return min(max(ratio, minRatio), maxRatio)
+    }
+
+    var paneCount: Int {
+        switch self {
+        case .leaf:
+            return 1
+        case .split(_, _, _, let first, let second):
+            return first.paneCount + second.paneCount
+        }
+    }
+
+    var allLeaves: [WorkspacePaneState] {
+        switch self {
+        case .leaf(let pane):
+            return [pane]
+        case .split(_, _, _, let first, let second):
+            return first.allLeaves + second.allLeaves
+        }
+    }
+
+    var firstLeafID: UUID {
+        switch self {
+        case .leaf(let pane):
+            return pane.id
+        case .split(_, _, _, let first, _):
+            return first.firstLeafID
+        }
+    }
+
+    var lastLeafID: UUID {
+        switch self {
+        case .leaf(let pane):
+            return pane.id
+        case .split(_, _, _, _, let second):
+            return second.lastLeafID
+        }
+    }
+
+    func pane(id: UUID) -> WorkspacePaneState? {
+        switch self {
+        case .leaf(let pane):
+            return pane.id == id ? pane : nil
+        case .split(_, _, _, let first, let second):
+            return first.pane(id: id) ?? second.pane(id: id)
+        }
+    }
+
+    func containsPane(id: UUID) -> Bool {
+        pane(id: id) != nil
+    }
+
+    func updatingPane(id: UUID, _ transform: (inout WorkspacePaneState) -> Void) -> SplitNode {
+        switch self {
+        case .leaf(var pane):
+            if pane.id == id {
+                transform(&pane)
+            }
+            return .leaf(pane)
+        case .split(let splitID, let axis, let ratio, let first, let second):
+            return .split(
+                id: splitID,
+                axis: axis,
+                ratio: ratio,
+                first: first.updatingPane(id: id, transform),
+                second: second.updatingPane(id: id, transform)
+            )
+        }
+    }
+
+    func mappingLeaves(_ transform: (WorkspacePaneState) -> WorkspacePaneState) -> SplitNode {
+        switch self {
+        case .leaf(let pane):
+            return .leaf(transform(pane))
+        case .split(let splitID, let axis, let ratio, let first, let second):
+            return .split(
+                id: splitID,
+                axis: axis,
+                ratio: ratio,
+                first: first.mappingLeaves(transform),
+                second: second.mappingLeaves(transform)
+            )
+        }
+    }
+
+    func splittingPane(
+        id targetID: UUID,
+        axis: SplitAxis,
+        newPane: WorkspacePaneState,
+        splitID: UUID = UUID(),
+        ratio: Double = 0.5
+    ) -> SplitNode {
+        switch self {
+        case .leaf(let pane):
+            guard pane.id == targetID else { return self }
+            return .split(
+                id: splitID,
+                axis: axis,
+                ratio: Self.clampedRatio(ratio),
+                first: .leaf(pane),
+                second: .leaf(newPane)
+            )
+        case .split(let id, let existingAxis, let existingRatio, let first, let second):
+            return .split(
+                id: id,
+                axis: existingAxis,
+                ratio: existingRatio,
+                first: first.splittingPane(id: targetID, axis: axis, newPane: newPane, splitID: splitID, ratio: ratio),
+                second: second.splittingPane(id: targetID, axis: axis, newPane: newPane, splitID: splitID, ratio: ratio)
+            )
+        }
+    }
+
+    func removingPane(id targetID: UUID) -> (node: SplitNode?, fallbackFocusID: UUID?) {
+        switch self {
+        case .leaf(let pane):
+            if pane.id == targetID {
+                return (nil, nil)
+            }
+            return (self, nil)
+        case .split(let id, let axis, let ratio, let first, let second):
+            if first.containsPane(id: targetID) {
+                let result = first.removingPane(id: targetID)
+                if let remainingFirst = result.node {
+                    return (
+                        .split(id: id, axis: axis, ratio: ratio, first: remainingFirst, second: second),
+                        result.fallbackFocusID ?? remainingFirst.lastLeafID
+                    )
+                } else {
+                    return (second, second.firstLeafID)
+                }
+            }
+            if second.containsPane(id: targetID) {
+                let result = second.removingPane(id: targetID)
+                if let remainingSecond = result.node {
+                    return (
+                        .split(id: id, axis: axis, ratio: ratio, first: first, second: remainingSecond),
+                        result.fallbackFocusID ?? remainingSecond.firstLeafID
+                    )
+                } else {
+                    return (first, first.lastLeafID)
+                }
+            }
+            return (self, nil)
+        }
+    }
+
+    func updatingRatio(splitID targetID: UUID, ratio newRatio: Double) -> SplitNode {
+        switch self {
+        case .leaf:
+            return self
+        case .split(let id, let axis, let ratio, let first, let second):
+            let resolvedRatio = (id == targetID) ? Self.clampedRatio(newRatio) : ratio
+            return .split(
+                id: id,
+                axis: axis,
+                ratio: resolvedRatio,
+                first: first.updatingRatio(splitID: targetID, ratio: newRatio),
+                second: second.updatingRatio(splitID: targetID, ratio: newRatio)
+            )
+        }
+    }
+
+    /// Computes effective split sizes along an axis, respecting minimum readable pane dimensions when space allows.
+    static func resolvedChildLengths(
+        totalLength: CGFloat,
+        ratio: Double,
+        minChildLength: CGFloat
+    ) -> (first: CGFloat, second: CGFloat) {
+        let usable = max(0, totalLength - dividerThickness)
+        guard usable > 0 else { return (0, 0) }
+        if usable <= minChildLength * 2 {
+            let half = usable / 2
+            return (half, usable - half)
+        }
+        let minAllowed = minChildLength
+        let maxAllowed = usable - minChildLength
+        let desired = usable * CGFloat(clampedRatio(ratio))
+        let first = min(max(desired, minAllowed), maxAllowed)
+        return (first, usable - first)
+    }
+
+    func layoutFrames(
+        in rect: CGRect,
+        minWidth: CGFloat = SplitNode.minPaneWidth,
+        minHeight: CGFloat = SplitNode.minPaneHeight
+    ) -> [UUID: CGRect] {
+        switch self {
+        case .leaf(let pane):
+            return [pane.id: rect]
+        case .split(_, let axis, let ratio, let first, let second):
+            switch axis {
+            case .vertical:
+                let lengths = Self.resolvedChildLengths(
+                    totalLength: rect.width,
+                    ratio: ratio,
+                    minChildLength: minWidth
+                )
+                let firstRect = CGRect(x: rect.minX, y: rect.minY, width: lengths.first, height: rect.height)
+                let secondRect = CGRect(
+                    x: rect.minX + lengths.first + Self.dividerThickness,
+                    y: rect.minY,
+                    width: lengths.second,
+                    height: rect.height
+                )
+                return first.layoutFrames(in: firstRect, minWidth: minWidth, minHeight: minHeight)
+                    .merging(second.layoutFrames(in: secondRect, minWidth: minWidth, minHeight: minHeight)) { _, new in new }
+            case .horizontal:
+                let lengths = Self.resolvedChildLengths(
+                    totalLength: rect.height,
+                    ratio: ratio,
+                    minChildLength: minHeight
+                )
+                let firstRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: lengths.first)
+                let secondRect = CGRect(
+                    x: rect.minX,
+                    y: rect.minY + lengths.first + Self.dividerThickness,
+                    width: rect.width,
+                    height: lengths.second
+                )
+                return first.layoutFrames(in: firstRect, minWidth: minWidth, minHeight: minHeight)
+                    .merging(second.layoutFrames(in: secondRect, minWidth: minWidth, minHeight: minHeight)) { _, new in new }
+            }
+        }
+    }
+
+    func canSplit(
+        paneID: UUID,
+        axis: SplitAxis,
+        in containerSize: CGSize,
+        minWidth: CGFloat = SplitNode.minPaneWidth,
+        minHeight: CGFloat = SplitNode.minPaneHeight
+    ) -> Bool {
+        guard containerSize.width > 0, containerSize.height > 0 else { return true }
+        let frames = layoutFrames(
+            in: CGRect(origin: .zero, size: containerSize),
+            minWidth: minWidth,
+            minHeight: minHeight
+        )
+        guard let targetFrame = frames[paneID] else { return false }
+        switch axis {
+        case .vertical:
+            return (targetFrame.width - Self.dividerThickness) >= minWidth * 2
+        case .horizontal:
+            return (targetFrame.height - Self.dividerThickness) >= minHeight * 2
+        }
+    }
+}
+
+struct WorkspaceTab: Equatable, Identifiable {
+    let id: UUID
+    var root: SplitNode
+    var activePaneID: UUID
+
+    init(
+        id: UUID = UUID(),
+        root: SplitNode,
+        activePaneID: UUID? = nil
+    ) {
+        self.id = id
+        self.root = root
+        if let activePaneID, root.containsPane(id: activePaneID) {
+            self.activePaneID = activePaneID
+        } else {
+            self.activePaneID = root.firstLeafID
+        }
+    }
+
+    init(id: UUID = UUID(), selection: WorkspaceSidebarSelection = .home) {
+        let pane = WorkspacePaneState(selection: selection)
+        self.id = id
+        self.root = .leaf(pane)
+        self.activePaneID = pane.id
+    }
+
+    var paneCount: Int {
+        root.paneCount
+    }
+
+    var activePane: WorkspacePaneState {
+        root.pane(id: activePaneID) ?? root.allLeaves[0]
+    }
+
+    @MainActor
+    func displayTitle(using store: WorkspaceStore) -> String {
+        let base = activePane.displayTitle(using: store)
+        if paneCount > 1 {
+            return "\(base) (\(paneCount))"
+        }
+        return base
+    }
+}
+
+// MARK: - Persistence Models
+
+indirect enum PersistedSplitNode: Codable, Equatable {
+    case leaf(id: UUID, selection: PersistedPaneSelection)
+    case split(id: UUID, axis: SplitAxis, ratio: Double, first: PersistedSplitNode, second: PersistedSplitNode)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case id
+        case selection
+        case axis
+        case ratio
+        case first
+        case second
+    }
+
+    private enum Kind: String, Codable {
+        case leaf
+        case split
+    }
+
+    init(from node: SplitNode) {
+        switch node {
+        case .leaf(let pane):
+            self = .leaf(id: pane.id, selection: PersistedPaneSelection(from: pane.selection))
+        case .split(let id, let axis, let ratio, let first, let second):
+            self = .split(
+                id: id,
+                axis: axis,
+                ratio: SplitNode.clampedRatio(ratio),
+                first: PersistedSplitNode(from: first),
+                second: PersistedSplitNode(from: second)
+            )
+        }
+    }
+
+    func toSplitNode() -> SplitNode {
+        switch self {
+        case .leaf(let id, let selection):
+            return .leaf(WorkspacePaneState(id: id, selection: selection.sidebarSelection))
+        case .split(let id, let axis, let ratio, let first, let second):
+            return .split(
+                id: id,
+                axis: axis,
+                ratio: SplitNode.clampedRatio(ratio),
+                first: first.toSplitNode(),
+                second: second.toSplitNode()
+            )
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(Kind.self, forKey: .kind)
+        let id = try container.decode(UUID.self, forKey: .id)
+        switch kind {
+        case .leaf:
+            let selection = try container.decode(PersistedPaneSelection.self, forKey: .selection)
+            self = .leaf(id: id, selection: selection)
+        case .split:
+            let axis = try container.decode(SplitAxis.self, forKey: .axis)
+            let ratio = try container.decode(Double.self, forKey: .ratio)
+            let first = try container.decode(PersistedSplitNode.self, forKey: .first)
+            let second = try container.decode(PersistedSplitNode.self, forKey: .second)
+            self = .split(
+                id: id,
+                axis: axis,
+                ratio: SplitNode.clampedRatio(ratio),
+                first: first,
+                second: second
+            )
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .leaf(let id, let selection):
+            try container.encode(Kind.leaf, forKey: .kind)
+            try container.encode(id, forKey: .id)
+            try container.encode(selection, forKey: .selection)
+        case .split(let id, let axis, let ratio, let first, let second):
+            try container.encode(Kind.split, forKey: .kind)
+            try container.encode(id, forKey: .id)
+            try container.encode(axis, forKey: .axis)
+            try container.encode(SplitNode.clampedRatio(ratio), forKey: .ratio)
+            try container.encode(first, forKey: .first)
+            try container.encode(second, forKey: .second)
+        }
+    }
+}
+
+struct PersistedWorkspaceTab: Codable, Equatable {
+    var id: UUID
+    var activePaneID: UUID
+    var root: PersistedSplitNode
+
+    init(from tab: WorkspaceTab) {
+        self.id = tab.id
+        self.activePaneID = tab.activePaneID
+        self.root = PersistedSplitNode(from: tab.root)
+    }
+
+    func toWorkspaceTab() -> WorkspaceTab {
+        WorkspaceTab(id: id, root: root.toSplitNode(), activePaneID: activePaneID)
+    }
+}
+
+struct WorkspaceLayoutSnapshot: Codable, Equatable {
+    static let currentVersion = 1
+
+    var version: Int = Self.currentVersion
+    var activeTabID: UUID
+    var tabs: [PersistedWorkspaceTab]
+
+    init(version: Int = Self.currentVersion, activeTabID: UUID, tabs: [PersistedWorkspaceTab]) {
+        self.version = version
+        self.activeTabID = activeTabID
+        self.tabs = tabs
+    }
+}

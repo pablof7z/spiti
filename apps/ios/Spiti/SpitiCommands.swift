@@ -9,6 +9,13 @@ struct WorkspaceCommandActions {
     let showSettings: () -> Void
     let goBack: (() -> Void)?
     let goForward: (() -> Void)?
+    var newTab: (() -> Void)? = nil
+    var splitVertically: (() -> Void)? = nil
+    var splitHorizontally: (() -> Void)? = nil
+    var closePaneOrTab: (() -> Void)? = nil
+    var focusPane: ((SplitDirection) -> Void)? = nil
+    var previousTab: (() -> Void)? = nil
+    var nextTab: (() -> Void)? = nil
 }
 
 private struct WorkspaceCommandActionsKey: FocusedValueKey {
@@ -50,6 +57,36 @@ struct SpitiCommands: Commands {
             }
             .keyboardShortcut("n", modifiers: .command)
             .disabled(actions == nil && createNewNote == nil)
+
+            #if targetEnvironment(macCatalyst)
+            Divider()
+
+            Button("New Tab") {
+                actions?.newTab?()
+            }
+            .keyboardShortcut("t", modifiers: .command)
+            .disabled(actions?.newTab == nil)
+
+            Button("Split Vertically") {
+                actions?.splitVertically?()
+            }
+            .keyboardShortcut("d", modifiers: .command)
+            .disabled(actions?.splitVertically == nil)
+
+            Button("Split Horizontally") {
+                actions?.splitHorizontally?()
+            }
+            .keyboardShortcut("d", modifiers: [.command, .shift])
+            .disabled(actions?.splitHorizontally == nil)
+
+            if let closePaneOrTab = actions?.closePaneOrTab {
+                Divider()
+                Button("Close Pane") {
+                    closePaneOrTab()
+                }
+                .keyboardShortcut("w", modifiers: .command)
+            }
+            #endif
         }
 
         CommandGroup(after: .textEditing) {
@@ -107,6 +144,48 @@ struct SpitiCommands: Commands {
             }
             .keyboardShortcut("]", modifiers: .command)
             .disabled(actions?.goForward == nil)
+
+            #if targetEnvironment(macCatalyst)
+            Divider()
+
+            Button("Focus Pane Left") {
+                actions?.focusPane?(.left)
+            }
+            .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+            .disabled(actions?.focusPane == nil)
+
+            Button("Focus Pane Right") {
+                actions?.focusPane?(.right)
+            }
+            .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+            .disabled(actions?.focusPane == nil)
+
+            Button("Focus Pane Up") {
+                actions?.focusPane?(.up)
+            }
+            .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+            .disabled(actions?.focusPane == nil)
+
+            Button("Focus Pane Down") {
+                actions?.focusPane?(.down)
+            }
+            .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+            .disabled(actions?.focusPane == nil)
+
+            Divider()
+
+            Button("Previous Tab") {
+                actions?.previousTab?()
+            }
+            .keyboardShortcut("[", modifiers: [.command, .shift])
+            .disabled(actions?.previousTab == nil)
+
+            Button("Next Tab") {
+                actions?.nextTab?()
+            }
+            .keyboardShortcut("]", modifiers: [.command, .shift])
+            .disabled(actions?.nextTab == nil)
+            #endif
         }
     }
 }
