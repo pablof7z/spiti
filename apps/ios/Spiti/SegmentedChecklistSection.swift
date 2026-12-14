@@ -33,7 +33,6 @@ struct SegmentedChecklistSection: View {
     let onToolbarToggleBullet: () -> Void
     let onToolbarCreatePage: () -> Void
     let onToolbarInsertPhoto: () -> Void
-    let onToolbarDismiss: () -> Void
     let onSetDueDate: (UUID, Date?) -> Void
     let onSelectMention: (UUID, HouseholdMember) -> Void
     let onIndent: (UUID, Int) -> Void
@@ -82,7 +81,6 @@ struct SegmentedChecklistSection: View {
                     onToolbarToggleBullet: onToolbarToggleBullet,
                     onToolbarCreatePage: onToolbarCreatePage,
                     onToolbarInsertPhoto: onToolbarInsertPhoto,
-                    onToolbarDismiss: onToolbarDismiss,
                     onSetDueDate: { onSetDueDate(item.id, $0) },
                     onSelectMention: { onSelectMention(item.id, $0) },
                     onIndent: { onIndent(item.id, $0) },
@@ -228,7 +226,6 @@ private struct SegmentedChecklistRow: View {
     let onToolbarToggleBullet: () -> Void
     let onToolbarCreatePage: () -> Void
     let onToolbarInsertPhoto: () -> Void
-    let onToolbarDismiss: () -> Void
     let onSetDueDate: (Date?) -> Void
     let onSelectMention: (HouseholdMember) -> Void
     let onIndent: (Int) -> Void
@@ -292,8 +289,7 @@ private struct SegmentedChecklistRow: View {
                         onToolbarToggleChecklist: onToolbarToggleChecklist,
                         onToolbarToggleBullet: onToolbarToggleBullet,
                         onToolbarCreatePage: onToolbarCreatePage,
-                        onToolbarInsertPhoto: onToolbarInsertPhoto,
-                        onToolbarDismiss: onToolbarDismiss
+                        onToolbarInsertPhoto: onToolbarInsertPhoto
                     )
                     .disabled(!allowsChecklistEditing)
                     .padding(.top, 10)
@@ -636,7 +632,6 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
     let onToolbarToggleBullet: () -> Void
     let onToolbarCreatePage: () -> Void
     let onToolbarInsertPhoto: () -> Void
-    let onToolbarDismiss: () -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -665,9 +660,8 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
             coord?.parent.onMoveFocus(1)
         }
         #if !targetEnvironment(macCatalyst)
-        tf.inputAccessoryView = context.coordinator.makeNativeKeyboardToolbar(allowsDocumentEditing: allowsDocumentEditing)
+        tf.inputAccessoryView = allowsDocumentEditing ? context.coordinator.makeNativeKeyboardToolbar() : nil
         #endif
-        context.coordinator.textField = tf
         context.coordinator.lastFocusToken = focusToken
         applyStyle(to: tf)
         if focusToken > 0 && isEditable {
@@ -693,7 +687,11 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
         }
         #if !targetEnvironment(macCatalyst)
         if context.coordinator.lastAllowsDocumentEditing != allowsDocumentEditing {
-            context.coordinator.updateKeyboardToolbar(allowsDocumentEditing: allowsDocumentEditing)
+            context.coordinator.lastAllowsDocumentEditing = allowsDocumentEditing
+            uiView.inputAccessoryView = allowsDocumentEditing ? context.coordinator.makeNativeKeyboardToolbar() : nil
+            if uiView.isFirstResponder {
+                uiView.reloadInputViews()
+            }
         }
         #endif
         let appearanceChanged = context.coordinator.lastAppearance != appearance
@@ -744,12 +742,10 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: ChecklistTitleTextField
-        weak var textField: UITextField?
         var lastFocusToken: Int = 0
         var lastChecked: Bool = false
         var lastAppearance: AppearanceSettings
         var lastAllowsDocumentEditing: Bool
-        weak var keyboardToolbar: UIToolbar?
 
         init(_ parent: ChecklistTitleTextField) {
             self.parent = parent
@@ -759,70 +755,44 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
         }
 
         #if !targetEnvironment(macCatalyst)
-        func makeNativeKeyboardToolbar(allowsDocumentEditing: Bool) -> UIToolbar {
-            let toolbar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 390, height: 44))
-            toolbar.sizeToFit()
-            self.keyboardToolbar = toolbar
-            updateKeyboardToolbar(allowsDocumentEditing: allowsDocumentEditing)
-            return toolbar
-        }
-
-        func updateKeyboardToolbar(allowsDocumentEditing: Bool) {
-            lastAllowsDocumentEditing = allowsDocumentEditing
-            guard let toolbar = keyboardToolbar else { return }
-
-            let spacer = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
-            let doneButton = UIBarButtonItem(
-                barButtonSystemItem: .done,
+        func makeNativeKeyboardToolbar() -> ScrollingKeyboardToolbar {
+            let headingMenu = UIMenu(title: "", children: [
+                UIAction(title: "Heading 1") { [weak self] _ in self?.parent.onToolbarHeading(.h1) },
+                UIAction(title: "Heading 2") { [weak self] _ in self?.parent.onToolbarHeading(.h2) },
+                UIAction(title: "Heading 3") { [weak self] _ in self?.parent.onToolbarHeading(.h3) },
+                UIAction(title: "Body") { [weak self] _ in self?.parent.onToolbarHeading(.body) }
+            ])
+            let aaButton = UIBarButtonItem(title: "Aa", menu: headingMenu)
+            aaButton.accessibilityLabel = "Text Style"
+            let checklistButton = UIBarButtonItem(
+                image: UIImage(systemName: "checklist.checked"),
+                style: .plain,
                 target: self,
-                action: #selector(toolbarDismiss)
+                action: #selector(toolbarToggleChecklist)
             )
-
-            if allowsDocumentEditing {
-                let headingMenu = UIMenu(title: "", children: [
-                    UIAction(title: "Heading 1") { [weak self] _ in self?.parent.onToolbarHeading(.h1) },
-                    UIAction(title: "Heading 2") { [weak self] _ in self?.parent.onToolbarHeading(.h2) },
-                    UIAction(title: "Heading 3") { [weak self] _ in self?.parent.onToolbarHeading(.h3) },
-                    UIAction(title: "Body") { [weak self] _ in self?.parent.onToolbarHeading(.body) }
-                ])
-                let aaButton = UIBarButtonItem(title: "Aa", menu: headingMenu)
-                aaButton.accessibilityLabel = "Text Style"
-                let checklistButton = UIBarButtonItem(
-                    image: UIImage(systemName: "checklist.checked"),
-                    style: .plain,
-                    target: self,
-                    action: #selector(toolbarToggleChecklist)
-                )
-                checklistButton.accessibilityLabel = "Checklist"
-                let bulletButton = UIBarButtonItem(
-                    image: UIImage(systemName: "list.bullet"),
-                    style: .plain,
-                    target: self,
-                    action: #selector(toolbarToggleBullet)
-                )
-                bulletButton.accessibilityLabel = "Bullet List"
-                let pageButton = UIBarButtonItem(
-                    image: UIImage(systemName: "doc.badge.plus"),
-                    style: .plain,
-                    target: self,
-                    action: #selector(toolbarCreatePage)
-                )
-                pageButton.accessibilityLabel = "Create Page"
-                let photoButton = UIBarButtonItem(
-                    image: UIImage(systemName: "photo"),
-                    style: .plain,
-                    target: self,
-                    action: #selector(toolbarInsertPhoto)
-                )
-                photoButton.accessibilityLabel = "Insert Photo"
-                toolbar.items = [aaButton, checklistButton, bulletButton, pageButton, photoButton, spacer, doneButton]
-            } else {
-                toolbar.items = [spacer, doneButton]
-            }
-
-            if textField?.isFirstResponder == true {
-                textField?.reloadInputViews()
-            }
+            checklistButton.accessibilityLabel = "Checklist"
+            let bulletButton = UIBarButtonItem(
+                image: UIImage(systemName: "list.bullet"),
+                style: .plain,
+                target: self,
+                action: #selector(toolbarToggleBullet)
+            )
+            bulletButton.accessibilityLabel = "Bullet List"
+            let pageButton = UIBarButtonItem(
+                image: UIImage(systemName: "doc.badge.plus"),
+                style: .plain,
+                target: self,
+                action: #selector(toolbarCreatePage)
+            )
+            pageButton.accessibilityLabel = "Create Page"
+            let photoButton = UIBarButtonItem(
+                image: UIImage(systemName: "photo"),
+                style: .plain,
+                target: self,
+                action: #selector(toolbarInsertPhoto)
+            )
+            photoButton.accessibilityLabel = "Insert Photo"
+            return ScrollingKeyboardToolbar(items: [aaButton, checklistButton, bulletButton, pageButton, photoButton])
         }
 
         @objc private func toolbarToggleChecklist() {
@@ -841,11 +811,6 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
 
         @objc private func toolbarInsertPhoto() {
             parent.onToolbarInsertPhoto()
-        }
-
-        @objc private func toolbarDismiss() {
-            textField?.resignFirstResponder()
-            parent.onToolbarDismiss()
         }
         #endif
 

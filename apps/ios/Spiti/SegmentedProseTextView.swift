@@ -155,7 +155,6 @@ struct SegmentedProseTextView: UIViewRepresentable {
     let onSpawnChecklist: (String, String, String) -> Void
     let onInsertPhoto: () -> Void
     let onPasteImage: (UIImage) -> Void
-    let onDismissKeyboard: () -> Void
     let onBackspaceAtStart: () -> Bool
     var liveMarkers: [LiveCollaboratorMarker] = []
     var liveHighlights: [AuthoredRange] = []
@@ -851,10 +850,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         // MARK: - Native System UIToolbar Keyboard Accessory
 
         #if !targetEnvironment(macCatalyst)
-        func makeNativeKeyboardToolbar() -> UIToolbar {
-            let toolbar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 390, height: 44))
-            toolbar.sizeToFit()
-
+        func makeNativeKeyboardToolbar() -> ScrollingKeyboardToolbar {
             let headingMenu = UIMenu(title: "", children: [
                 UIAction(title: "Heading 1") { [weak self] _ in self?.perform(action: .setHeading(.h1)) },
                 UIAction(title: "Heading 2") { [weak self] _ in self?.perform(action: .setHeading(.h2)) },
@@ -898,15 +894,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 action: #selector(toolbarInsertPhoto)
             )
             photoButton.accessibilityLabel = "Insert Photo"
-            let spacer = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
-            let doneButton = UIBarButtonItem(
-                barButtonSystemItem: .done,
-                target: self,
-                action: #selector(toolbarDismissKeyboard)
-            )
-
-            toolbar.items = [aaButton, boldButton, checklistButton, bulletButton, pageButton, photoButton, spacer, doneButton]
-            return toolbar
+            return ScrollingKeyboardToolbar(items: [aaButton, boldButton, checklistButton, bulletButton, pageButton, photoButton])
         }
 
         @objc private func toolbarToggleBold() {
@@ -930,11 +918,6 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         @objc private func toolbarInsertPhoto() {
             parent.onInsertPhoto()
-        }
-
-        @objc private func toolbarDismissKeyboard() {
-            textView?.resignFirstResponder()
-            parent.onDismissKeyboard()
         }
         #endif
     }
