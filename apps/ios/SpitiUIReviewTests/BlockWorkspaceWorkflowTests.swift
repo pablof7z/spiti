@@ -367,6 +367,131 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testSearchFiltersStayOpenForMultipleSelections() {
+        continueAfterFailure = false
+        let app = launchFilterReview()
+        let search = UIDevice.current.userInterfaceIdiom == .pad
+            ? app.cells["sidebar-search"]
+            : app.buttons["open-search-button"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
+        search.tap()
+        let closeKeyboard = app.buttons["close"].firstMatch
+        if closeKeyboard.waitForExistence(timeout: 2) {
+            let keyboardIntroduction = app.buttons["Continue"]
+            if keyboardIntroduction.isHittable { keyboardIntroduction.tap() }
+            closeKeyboard.tap()
+        }
+
+        let filters = app.buttons["add-filter-menu-button"]
+        XCTAssertTrue(filters.waitForExistence(timeout: 5), app.debugDescription)
+        filters.tap()
+        let tagsCategory = app.descendants(matching: .any)["filter-category-tags"].firstMatch
+        XCTAssertTrue(tagsCategory.waitForExistence(timeout: 5), app.debugDescription)
+        tagsCategory.tap()
+
+        let errands = app.descendants(matching: .any)["criterion-tag-errands"].firstMatch
+        let home = app.descendants(matching: .any)["criterion-tag-home"].firstMatch
+        revealFilterRow(errands, in: app)
+        capture("Tag filters before selection", in: app)
+        tapFilterOption(errands)
+        XCTAssertTrue(app.navigationBars["Tags"].waitForExistence(timeout: 3), app.debugDescription)
+        revealFilterRow(home, in: app)
+        tapFilterOption(home)
+
+        let preview = app.staticTexts["criterion-english-preview"]
+        revealFilterRow(preview, in: app, scrollingUp: true)
+        XCTAssertTrue(preview.label.contains("#errands"))
+        XCTAssertTrue(preview.label.contains("#home"))
+        XCTAssertEqual(app.switches["criterion-tag-home"].value as? String, "1")
+        capture("Two tag filters selected in one visit", in: app)
+
+        app.navigationBars["Tags"].buttons.firstMatch.tap()
+        let typeCategory = app.descendants(matching: .any)["filter-category-type"].firstMatch
+        revealFilterRow(typeCategory, in: app)
+        typeCategory.tap()
+        let notes = app.switches["criterion-option-note"]
+        let todos = app.switches["criterion-option-todo"]
+        revealFilterRow(notes, in: app)
+        tapFilterOption(notes)
+        revealFilterRow(todos, in: app)
+        tapFilterOption(todos)
+        XCTAssertEqual(notes.value as? String, "1")
+        XCTAssertEqual(todos.value as? String, "1")
+        capture("Two type filters selected with native switches", in: app)
+        app.navigationBars["Type"].buttons.firstMatch.tap()
+        app.buttons["filter-builder-done"].tap()
+        XCTAssertTrue(app.buttons["search-result-3.md"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testSavedViewFilterStaysOpenAfterRemovingLastOption() {
+        continueAfterFailure = false
+        let app = launchFilterReview()
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let sidebar = app.buttons["scope-title-button"]
+            XCTAssertTrue(sidebar.waitForExistence(timeout: 10), app.debugDescription)
+            sidebar.tap()
+        }
+        let contactsView = app.cells["sidebar-view-default-contacts"]
+        XCTAssertTrue(contactsView.waitForExistence(timeout: 5), app.debugDescription)
+        contactsView.tap()
+        let filters = app.buttons["saved-view-filter-button"]
+        XCTAssertTrue(filters.waitForExistence(timeout: 5), app.debugDescription)
+        filters.tap()
+        let existingType = app.buttons["Contacts"]
+        XCTAssertTrue(existingType.waitForExistence(timeout: 5), app.debugDescription)
+        existingType.tap()
+
+        let contacts = app.switches["criterion-option-contact"]
+        revealFilterRow(contacts, in: app)
+        XCTAssertEqual(contacts.value as? String, "1")
+        tapFilterOption(contacts)
+        XCTAssertTrue(app.navigationBars["Type"].exists, app.debugDescription)
+        XCTAssertEqual(contacts.value as? String, "0")
+        tapFilterOption(contacts)
+        XCTAssertEqual(contacts.value as? String, "1")
+        app.navigationBars["Type"].buttons.firstMatch.tap()
+        app.buttons["filter-builder-done"].tap()
+        XCTAssertTrue(app.buttons["contact-row-contacts/maria-garcia.md"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func launchFilterReview() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    private func tapFilterOption(_ option: XCUIElement) {
+        if option.elementType == .switch {
+            option.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                .withOffset(CGVector(dx: -24, dy: 0))
+                .tap()
+        } else {
+            option.tap()
+        }
+    }
+
+    @MainActor
+    private func revealFilterRow(
+        _ row: XCUIElement,
+        in app: XCUIApplication,
+        scrollingUp: Bool = false,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let criteria = app.collectionViews["filter-criteria-list"]
+        let list = criteria.exists ? criteria : app.collectionViews["filter-builder-list"]
+        for _ in 0..<5 where !row.isHittable {
+            if scrollingUp { list.swipeDown() } else { list.swipeUp() }
+        }
+        XCTAssertTrue(row.isHittable, app.debugDescription, file: file, line: line)
+    }
+
+    @MainActor
     func testSearchOpensNoteFromMisspelledBodyWord() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -804,9 +929,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let contactsFilterButton = app.buttons["contacts-filter-button"]
         XCTAssertTrue(contactsFilterButton.waitForExistence(timeout: 5))
         contactsFilterButton.tap()
-        let plumberCheckbox = app.buttons["crm-tag-plumber"]
-        XCTAssertTrue(plumberCheckbox.waitForExistence(timeout: 5), app.debugDescription)
-        plumberCheckbox.tap()
+        let plumberSwitch = app.switches["crm-tag-plumber"]
+        XCTAssertTrue(plumberSwitch.waitForExistence(timeout: 5), app.debugDescription)
+        plumberSwitch.tap()
         app.buttons["filter-sheet-done"].tap()
         XCTAssertTrue(scrollToFind(app.buttons["contact-row-contacts/maria-garcia.md"], in: app))
         XCTAssertFalse(app.buttons["contact-row-contacts/dr-patel.md"].exists)

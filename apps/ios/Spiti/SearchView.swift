@@ -15,6 +15,7 @@ struct WorkspaceSearchView: View {
 
     @State private var isSearchFieldPresented = false
     @State private var showingFilterPopover = false
+    @State private var compactFilterEditor: CompactFilterEditor?
     @State private var showingSaveViewSheet = false
     @State private var filterGroup = FilterGroup()
     @State private var sort = SavedViewSort.defaultRecent
@@ -25,6 +26,7 @@ struct WorkspaceSearchView: View {
     @State private var dummyShowCount = true
     @State private var dummyShowUnread = false
     @State private var stickyRetention = SavedViewStickyRetention()
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     init(
         store: WorkspaceStore,
@@ -136,7 +138,11 @@ struct WorkspaceSearchView: View {
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
-                    showingFilterPopover = true
+                    if horizontalSizeClass == .compact {
+                        compactFilterEditor = .builder
+                    } else {
+                        showingFilterPopover = true
+                    }
                 } label: {
                     Label(
                         "Filters",
@@ -179,6 +185,12 @@ struct WorkspaceSearchView: View {
                 }
             }
         }
+        .compactFilterSheet(
+            item: $compactFilterEditor,
+            store: store,
+            filter: $filterGroup,
+            onFilterChanged: recordCurrentSearchIfMeaningful
+        )
         .sheet(isPresented: $showingSaveViewSheet) {
             SaveViewNameSheet(
                 initialTitle: "",
@@ -368,6 +380,7 @@ struct WorkspaceSearchView: View {
                         ActiveFilterPillsBar(
                             store: store,
                             filter: $filterGroup,
+                            openCompactCriterion: { compactFilterEditor = .criterion($0) },
                             onFilterChanged: { recordCurrentSearchIfMeaningful() }
                         )
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
@@ -384,6 +397,7 @@ struct WorkspaceSearchView: View {
                     ActiveFilterPillsBar(
                         store: store,
                         filter: $filterGroup,
+                        openCompactCriterion: { compactFilterEditor = .criterion($0) },
                         onFilterChanged: { recordCurrentSearchIfMeaningful() }
                     )
                     .padding(.horizontal, 16)
@@ -404,6 +418,7 @@ struct WorkspaceSearchView: View {
                         ActiveFilterPillsBar(
                             store: store,
                             filter: $filterGroup,
+                            openCompactCriterion: { compactFilterEditor = .criterion($0) },
                             onFilterChanged: { recordCurrentSearchIfMeaningful() }
                         )
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
@@ -488,64 +503,28 @@ struct WorkspaceSearchView: View {
     }
 }
 
-struct TagCheckboxRow: View {
-    let tagSummary: WorkspaceTagSummary
-    let isSelected: Bool
-    let accessibilityID: String
-    let onToggle: () -> Void
-
-    @Environment(\.dynamicTypeSize) private var typeSize
+struct TagFilterSwitch: View {
+    let tag: String
+    var count: Int? = nil
+    @Binding var isOn: Bool
 
     var body: some View {
-        Button(action: onToggle) {
-            Group {
-                if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            checkboxImage
-                            Text(tagSummary.display)
-                                .font(.body.weight(isSelected ? .semibold : .regular))
-                                .foregroundStyle(HashtagColor.color(for: tagSummary.tag))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Text("\(tagSummary.count) \(tagSummary.count == 1 ? "item" : "items")")
-                            .font(.subheadline)
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                } else {
-                    HStack(spacing: 12) {
-                        checkboxImage
-                        Text(tagSummary.display)
-                            .font(.body.weight(isSelected ? .semibold : .regular))
-                            .foregroundStyle(HashtagColor.color(for: tagSummary.tag))
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Text("\(tagSummary.count)")
-                            .font(.subheadline)
-                            .monospacedDigit()
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                            .fixedSize(horizontal: true, vertical: true)
-                    }
+        Toggle(isOn: $isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("#\(tag)")
+                    .foregroundStyle(HashtagColor.color(for: tag))
+                    .fixedSize(horizontal: false, vertical: true)
+                if let count {
+                    Text("^[\(count) item](inflect: true)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
             }
-            .padding(.vertical, 4)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(tagSummary.display)
-        .accessibilityValue("\(isSelected ? "Selected" : "Not selected"), \(tagSummary.count) \(tagSummary.count == 1 ? "item" : "items")")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityIdentifier(accessibilityID)
-    }
-
-    private var checkboxImage: some View {
-        Image(systemName: isSelected ? "checkmark.square.fill" : "square")
-            .font(.title3)
-            .foregroundStyle(isSelected ? HighContrastTint.accent : HighContrastTint.secondaryText)
-            .accessibilityHidden(true)
+        .toggleStyle(.switch)
+        .tint(Color.spitiAccent)
+        .accessibilityLabel("#\(tag)")
+        .accessibilityHint(count.map { Text("^[\($0) item](inflect: true)") } ?? Text(""))
     }
 }
 
@@ -571,18 +550,21 @@ struct TagFilterSheet: View {
                     List {
                         Section {
                             ForEach(tags) { tagSummary in
-                                let isSelected = selectedTags.contains(tagSummary.tag)
-                                TagCheckboxRow(
-                                    tagSummary: tagSummary,
-                                    isSelected: isSelected,
-                                    accessibilityID: "\(tagAccessibilityIDPrefix)\(tagSummary.tag)"
-                                ) {
-                                    if isSelected {
-                                        selectedTags.remove(tagSummary.tag)
-                                    } else {
-                                        selectedTags.insert(tagSummary.tag)
-                                    }
-                                }
+                                TagFilterSwitch(
+                                    tag: tagSummary.tag,
+                                    count: tagSummary.count,
+                                    isOn: Binding(
+                                        get: { selectedTags.contains(tagSummary.tag) },
+                                        set: { isSelected in
+                                            if isSelected {
+                                                selectedTags.insert(tagSummary.tag)
+                                            } else {
+                                                selectedTags.remove(tagSummary.tag)
+                                            }
+                                        }
+                                    )
+                                )
+                                .accessibilityIdentifier("\(tagAccessibilityIDPrefix)\(tagSummary.tag)")
                             }
                         }
                     }
