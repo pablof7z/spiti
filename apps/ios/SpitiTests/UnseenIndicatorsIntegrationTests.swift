@@ -92,7 +92,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         )
     }
 
-    func testSidebarOutlineControllerRendersTrailingIndicatorAndAccessibilityValues() {
+    func testSidebarOutlineControllerRendersLeadingUnreadDotsAndAccessibilityValues() throws {
         let child = WorkspaceSidebarNode(
             id: "path1/path2/path3.md",
             title: "Path 3",
@@ -138,19 +138,27 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         let cells = collectionView.visibleCells.compactMap { $0 as? WorkspaceSidebarTreeCell }
 
         let homeCell = cells.first { $0.accessibilityIdentifier == "sidebar-home" }
-        XCTAssertEqual(homeCell?.accessories.count, 1)
+        XCTAssertEqual(homeCell?.accessories.count, 0)
         XCTAssertEqual(homeCell?.accessibilityValue, "Unread changes")
+        let homeDot = try XCTUnwrap(homeCell?.unreadDotFrameForTesting)
+        XCTAssertLessThan(homeDot.midX, try XCTUnwrap(homeCell).bounds.midX)
 
         let contactsCell = cells.first { $0.accessibilityIdentifier == "sidebar-view-\(SavedView.defaultContactsID)" }
-        XCTAssertEqual(contactsCell?.accessories.count, 1)
+        XCTAssertEqual(contactsCell?.accessories.count, 0)
         XCTAssertEqual(contactsCell?.accessibilityValue, "Contains unread changes")
+        let contactsDot = try XCTUnwrap(contactsCell?.unreadDotFrameForTesting)
+        XCTAssertEqual(contactsDot.minX, homeDot.minX)
+        XCTAssertEqual(contactsDot.size, homeDot.size)
 
-        // Collapsed parent has both unseen indicator AND trailing disclosure caret (2 accessories).
         let folderCell = cells.first { $0.accessibilityIdentifier == "sidebar-note-path1/README.md" }
-        XCTAssertEqual(folderCell?.accessories.count, 2)
+        XCTAssertEqual(folderCell?.accessories.count, 1)
+        XCTAssertTrue(folderCell?.hasTrailingDisclosureCaret == true)
         XCTAssertTrue(folderCell?.accessibilityValue?.contains("Contains unread changes") == true)
+        let folderDot = try XCTUnwrap(folderCell?.unreadDotFrameForTesting)
+        XCTAssertEqual(folderDot.minX, homeDot.minX)
+        XCTAssertEqual(folderDot.size, homeDot.size)
 
-        // Expanding folder clears parent's descendant dot (back to 1 accessory: caret only) and shows dot on leaf.
+        // Expanding the folder moves the unread indication to the visible child.
         controller.update(
             mode: .fullSidebar,
             tree: [folder],
@@ -166,11 +174,15 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         let expandedCells = collectionView.visibleCells.compactMap { $0 as? WorkspaceSidebarTreeCell }
         let expandedFolderCell = expandedCells.first { $0.accessibilityIdentifier == "sidebar-note-path1/README.md" }
         XCTAssertEqual(expandedFolderCell?.accessories.count, 1)
+        XCTAssertNil(expandedFolderCell?.unreadDotFrameForTesting)
         XCTAssertFalse(expandedFolderCell?.accessibilityValue?.contains("unread") == true)
 
         let leafCell = expandedCells.first { $0.accessibilityIdentifier == "sidebar-note-path1/path2/path3.md" }
-        XCTAssertEqual(leafCell?.accessories.count, 1)
+        XCTAssertEqual(leafCell?.accessories.count, 0)
         XCTAssertTrue(leafCell?.accessibilityValue?.contains("Unread changes") == true)
+        let leafDot = try XCTUnwrap(leafCell?.unreadDotFrameForTesting)
+        XCTAssertEqual(leafDot.minX, homeDot.minX)
+        XCTAssertEqual(leafDot.size, homeDot.size)
     }
 
     func testTwoPeerSyncUnseenLifecycleRefreshFolderRaceAndOccludedStack() async throws {

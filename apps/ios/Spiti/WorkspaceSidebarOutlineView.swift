@@ -446,16 +446,39 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
     private(set) var treeGuideDepth: Int = 0
     var hasTrailingDisclosureCaret: Bool { hasDisclosureAccessory }
     var disclosureButtonForTesting: UIButton? { hasDisclosureAccessory ? disclosureButton : nil }
+    var unreadDotFrameForTesting: CGRect? { unreadDot.isHidden ? nil : unreadDot.frame }
+
+    private let unreadDot = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         disclosureButton.contentHorizontalAlignment = .trailing
         disclosureButton.addTarget(self, action: #selector(handleDisclosureTap), for: .touchUpInside)
-        unseenIndicatorView.isAccessibilityElement = false
-        unseenIndicatorView.isUserInteractionEnabled = false
+
+        let dotDiameter: CGFloat = 8
+        unreadDot.backgroundColor = .systemBlue
+        unreadDot.layer.cornerRadius = dotDiameter / 2
+        unreadDot.isHidden = true
+        unreadDot.isAccessibilityElement = false
+        unreadDot.isUserInteractionEnabled = false
+        unreadDot.translatesAutoresizingMaskIntoConstraints = false
+        // UIKit replaces the configured content view. Keep the dot in the cell's gutter.
+        addSubview(unreadDot)
+        NSLayoutConstraint.activate([
+            unreadDot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            unreadDot.centerYAnchor.constraint(equalTo: centerYAnchor),
+            unreadDot.widthAnchor.constraint(equalToConstant: dotDiameter),
+            unreadDot.heightAnchor.constraint(equalTo: unreadDot.widthAnchor),
+        ])
     }
 
-    private let unseenIndicatorView = SidebarUnseenIndicatorView()
+    func setUnread(_ isUnread: Bool) {
+        unreadDot.isHidden = !isUnread
+        if isUnread {
+            bringSubviewToFront(unreadDot)
+        }
+    }
+
     private let pickerCheckmarkView: UIImageView = {
         let iv = UIImageView()
         iv.contentMode = .center
@@ -463,7 +486,6 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         iv.isAccessibilityElement = false
         return iv
     }()
-    private var lastUnseenKind: SidebarUnseenKind = .none
     private var isPickerAccessoryMode = false
     private var lastPickerSelected = false
 
@@ -482,7 +504,7 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         onDisclosureTap = nil
         hasDisclosureAccessory = false
         lastDisclosureButtonSize = .zero
-        lastUnseenKind = .none
+        setUnread(false)
         isPickerAccessoryMode = false
         lastPickerSelected = false
         accessories = []
@@ -596,32 +618,15 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         notePath: String,
         isSelected: Bool,
         isAccessibility: Bool,
-        unseenKind: SidebarUnseenKind = .none,
         onTap: @escaping () -> Void
     ) {
-        let needsIndicator = (unseenKind != .none)
-        if needsIndicator {
-            unseenIndicatorView.configure(kind: unseenKind, isSelected: isSelected)
-        }
-
+        defer { isPickerAccessoryMode = false }
         guard isVisible else {
             onDisclosureTap = nil
-            let indicatorChanged = (lastUnseenKind != unseenKind)
-            if hasDisclosureAccessory || indicatorChanged || (needsIndicator && accessories.isEmpty) || (!needsIndicator && !accessories.isEmpty) {
-                hasDisclosureAccessory = false
-                lastUnseenKind = unseenKind
-                if needsIndicator {
-                    var indicatorConfig = UICellAccessory.CustomViewConfiguration(
-                        customView: unseenIndicatorView,
-                        placement: .trailing(displayed: .always)
-                    )
-                    indicatorConfig.maintainsFixedSize = true
-                    indicatorConfig.reservedLayoutWidth = .custom(SidebarUnseenIndicatorView.layoutWidth)
-                    accessories = [.customView(configuration: indicatorConfig)]
-                } else {
-                    accessories = []
-                }
+            if !accessories.isEmpty {
+                accessories = []
             }
+            hasDisclosureAccessory = false
             return
         }
 
@@ -670,95 +675,16 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         disclosureButton.accessibilityLabel = isExpanded ? "Collapse \(title)" : "Expand \(title)"
         disclosureButton.accessibilityValue = isExpanded ? "Expanded" : "Collapsed"
 
-        if !hasDisclosureAccessory || lastDisclosureButtonSize != buttonSize || lastUnseenKind != unseenKind {
+        if isPickerAccessoryMode || !hasDisclosureAccessory || lastDisclosureButtonSize != buttonSize {
             var caretConfig = UICellAccessory.CustomViewConfiguration(
                 customView: disclosureButton,
                 placement: .trailing(displayed: .always)
             )
             caretConfig.maintainsFixedSize = true
             caretConfig.reservedLayoutWidth = .custom(buttonSize.width)
-            if needsIndicator {
-                var indicatorConfig = UICellAccessory.CustomViewConfiguration(
-                    customView: unseenIndicatorView,
-                    placement: .trailing(displayed: .always)
-                )
-                indicatorConfig.maintainsFixedSize = true
-                indicatorConfig.reservedLayoutWidth = .custom(SidebarUnseenIndicatorView.layoutWidth)
-                accessories = [
-                    .customView(configuration: indicatorConfig),
-                    .customView(configuration: caretConfig),
-                ]
-            } else {
-                accessories = [.customView(configuration: caretConfig)]
-            }
+            accessories = [.customView(configuration: caretConfig)]
             hasDisclosureAccessory = true
             lastDisclosureButtonSize = buttonSize
-            lastUnseenKind = unseenKind
-        }
-    }
-}
-
-private final class SidebarUnseenIndicatorView: UIView {
-    static let layoutWidth: CGFloat = 12
-
-    private var kind: SidebarUnseenKind = .none
-    private var isRowSelected: Bool = false
-
-    override init(frame: CGRect) {
-        super.init(frame: CGRect(x: 0, y: 0, width: Self.layoutWidth, height: Self.layoutWidth))
-        backgroundColor = .clear
-        isOpaque = false
-        registerForTraitChanges(
-            [UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]
-        ) { (self: Self, _) in
-            self.setNeedsDisplay()
-        }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override var intrinsicContentSize: CGSize {
-        CGSize(width: Self.layoutWidth, height: Self.layoutWidth)
-    }
-
-    func configure(kind: SidebarUnseenKind, isSelected: Bool) {
-        guard self.kind != kind || self.isRowSelected != isSelected else { return }
-        self.kind = kind
-        self.isRowSelected = isSelected
-        setNeedsDisplay()
-    }
-
-    override func draw(_ rect: CGRect) {
-        guard kind != .none, let ctx = UIGraphicsGetCurrentContext() else { return }
-        let baseColor: UIColor = UIColor.spitiAccent
-        let color = baseColor.resolvedColor(with: traitCollection)
-        switch kind {
-        case .none:
-            break
-        case .direct:
-            let diameter: CGFloat = 7
-            let dotRect = CGRect(
-                x: (bounds.width - diameter) / 2,
-                y: (bounds.height - diameter) / 2,
-                width: diameter,
-                height: diameter
-            )
-            ctx.setFillColor(color.cgColor)
-            ctx.fillEllipse(in: dotRect)
-        case .descendant:
-            let diameter: CGFloat = 6
-            let ringRect = CGRect(
-                x: (bounds.width - diameter) / 2,
-                y: (bounds.height - diameter) / 2,
-                width: diameter,
-                height: diameter
-            )
-            ctx.setStrokeColor(color.withAlphaComponent(isRowSelected ? 0.85 : 0.78).cgColor)
-            ctx.setLineWidth(1.5)
-            ctx.strokeEllipse(in: ringRect)
         }
     }
 }
@@ -1273,11 +1199,15 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         view.addSubview(collectionView)
     }
 
-    static func treeGuideMetrics(isAccessibility: Bool, fallbackBaseLeading: CGFloat = 10) -> SidebarTreeGuideMetrics {
+    static func treeGuideMetrics(
+        isAccessibility: Bool,
+        fallbackBaseLeading: CGFloat = 10,
+        showsUnreadColumn: Bool = false
+    ) -> SidebarTreeGuideMetrics {
         #if targetEnvironment(macCatalyst)
         if !isAccessibility {
             return SidebarTreeGuideMetrics(
-                baseLeading: 6,
+                baseLeading: showsUnreadColumn ? 16 : 6,
                 firstGuideOffsetFromLeading: 8.5,
                 indentStep: 18,
                 capInset: 2,
@@ -1285,7 +1215,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             )
         } else {
             return SidebarTreeGuideMetrics(
-                baseLeading: fallbackBaseLeading,
+                baseLeading: showsUnreadColumn ? max(16, fallbackBaseLeading) : fallbackBaseLeading,
                 firstGuideOffsetFromLeading: 11.5,
                 indentStep: 22,
                 capInset: 3,
@@ -1295,7 +1225,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         #else
         if !isAccessibility {
             return SidebarTreeGuideMetrics(
-                baseLeading: 16,
+                baseLeading: showsUnreadColumn ? 18 : 16,
                 firstGuideOffsetFromLeading: 10.5,
                 indentStep: 20,
                 capInset: 4,
@@ -1303,7 +1233,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             )
         } else {
             return SidebarTreeGuideMetrics(
-                baseLeading: 16,
+                baseLeading: showsUnreadColumn ? 18 : 16,
                 firstGuideOffsetFromLeading: 10.5,
                 indentStep: 22,
                 capInset: 4,
@@ -1334,7 +1264,11 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
         let isAccessibility = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         let defaultLeading = UIListContentConfiguration.sidebarCell().directionalLayoutMargins.leading
-        let metrics = Self.treeGuideMetrics(isAccessibility: isAccessibility, fallbackBaseLeading: defaultLeading)
+        let metrics = Self.treeGuideMetrics(
+            isAccessibility: isAccessibility,
+            fallbackBaseLeading: defaultLeading,
+            showsUnreadColumn: mode != .pathMultiPicker
+        )
 
         var rows: [SidebarTreeGuideRow] = []
         var selectedRects: [CGRect] = []
@@ -1464,6 +1398,13 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 2, trailing: 8)
                 }
                 #endif
+
+                let metrics = Self.treeGuideMetrics(
+                    isAccessibility: isAccessibility,
+                    fallbackBaseLeading: UIListContentConfiguration.sidebarCell().directionalLayoutMargins.leading,
+                    showsUnreadColumn: true
+                )
+                content.directionalLayoutMargins.leading = metrics.baseLeading
 
                 if isPinnedTargeted || isUnpinTargeted {
                     content.textProperties.color = accent
@@ -1638,7 +1579,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             var content = UIListContentConfiguration.sidebarCell().updated(for: state)
             let metrics = Self.treeGuideMetrics(
                 isAccessibility: isAccessibility,
-                fallbackBaseLeading: content.directionalLayoutMargins.leading
+                fallbackBaseLeading: content.directionalLayoutMargins.leading,
+                showsUnreadColumn: self.mode != .pathMultiPicker
             )
             listCell.indentationWidth = metrics.indentStep
 
@@ -1649,7 +1591,10 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 content.secondaryText = "\(summary.matchingCount)"
                 content.prefersSideBySideTextAndSecondaryText = true
                 content.secondaryTextProperties.color = UIColor.secondaryLabel
-                content.secondaryTextProperties.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+                content.secondaryTextProperties.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
+                    for: .monospacedDigitSystemFont(ofSize: 13, weight: .regular),
+                    compatibleWith: listCell.traitCollection
+                )
             }
             let effectiveSystemImage: String? = (isPlaceholder && self.isPinnedSectionDropTargeted) ? "pin.fill" : systemImage
             if let customIconImage {
@@ -1683,15 +1628,30 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 )
                 content.imageProperties.reservedLayoutSize = hasImage ? CGSize(width: 18, height: 18) : .zero
             } else {
+                content.directionalLayoutMargins.leading = metrics.baseLeading
                 content.imageToTextPadding = hasImage ? content.imageToTextPadding : 0
                 content.imageProperties.reservedLayoutSize = hasImage ? CGSize(width: 24, height: 24) : .zero
             }
             #else
             content.directionalLayoutMargins.leading = metrics.baseLeading
             content.directionalLayoutMargins.trailing = hasChildren ? 4 : (isAccessibility ? 12 : 10)
-            content.imageToTextPadding = hasImage ? content.imageToTextPadding : 0
-            content.imageProperties.reservedLayoutSize = hasImage ? CGSize(width: 22, height: 22) : .zero
+            if self.mode != .pathMultiPicker {
+                content.imageToTextPadding = hasImage ? 8 : 0
+                let iconSize: CGFloat = isAccessibility ? 28 : 24
+                content.imageProperties.reservedLayoutSize = hasImage ? CGSize(width: iconSize, height: iconSize) : .zero
+            } else {
+                content.imageToTextPadding = hasImage ? content.imageToTextPadding : 0
+                content.imageProperties.reservedLayoutSize = hasImage ? CGSize(width: 22, height: 22) : .zero
+            }
             #endif
+
+            if content.secondaryText != nil {
+                #if targetEnvironment(macCatalyst)
+                content.directionalLayoutMargins.trailing = 14
+                #else
+                content.directionalLayoutMargins.trailing = 20
+                #endif
+            }
 
             let accent = UIColor.spitiAccent
             if isPlaceholder {
@@ -1731,6 +1691,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             listCell.setTreeGuideDepth(depth)
 
             let rowUnseenKind = self.mode == .pathMultiPicker ? .none : self.unseenKind(for: itemID)
+            listCell.setUnread(rowUnseenKind != .none)
             let unseenAccessibilitySuffix: String? = switch rowUnseenKind {
             case .none: nil
             case .direct: "Unread changes"
@@ -1777,8 +1738,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         title: title,
                         notePath: notePath,
                         isSelected: isSelected && !isDropTarget,
-                        isAccessibility: isAccessibility,
-                        unseenKind: rowUnseenKind
+                        isAccessibility: isAccessibility
                     ) { [weak self] in
                         self?.toggleExpansion(nodeID: nodeID)
                     }
@@ -1834,7 +1794,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     notePath: "",
                     isSelected: isSelected && !isDropTarget,
                     isAccessibility: isAccessibility,
-                    unseenKind: rowUnseenKind,
                     onTap: {}
                 )
                 var parts: [String] = []
@@ -1856,7 +1815,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     notePath: "",
                     isSelected: isSelected && !isDropTarget,
                     isAccessibility: isAccessibility,
-                    unseenKind: rowUnseenKind,
                     onTap: {}
                 )
                 listCell.accessibilityValue = unseenAccessibilitySuffix
