@@ -75,9 +75,22 @@ final class MarkdownInputTextView: UITextView {
     private let sourceUndoManager = UndoManager()
     private var settingMarkedText = false
     private var hasOpenComposition = false
+    private var isSuppressingNativeUndo = false
 
     override var undoManager: UndoManager? { sourceUndoManager }
     var isComposing: Bool { settingMarkedText || markedTextRange != nil }
+
+    func beginSuppressingNativeUndo() {
+        guard !isSuppressingNativeUndo else { return }
+        isSuppressingNativeUndo = true
+        sourceUndoManager.disableUndoRegistration()
+    }
+
+    func endSuppressingNativeUndo() {
+        guard isSuppressingNativeUndo else { return }
+        isSuppressingNativeUndo = false
+        sourceUndoManager.enableUndoRegistration()
+    }
 
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
         if !hasOpenComposition {
@@ -370,6 +383,36 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private var layoutGeneration: Int = 0
         private var cachedHeightGeneration: Int = -1
         private var cachedHeightsByWidth: [(width: CGFloat, height: CGFloat)] = []
+        private var pendingNativeFastEdit: PendingNativeFastEdit?
+        private(set) var nativeFastPathEditCount: Int = 0
+
+        private struct PendingNativeFastEdit {
+            let displayRange: NSRange
+            let sourceRange: NSRange
+            let replacement: String
+            let priorSource: String
+            let priorSelection: NSRange
+            let expectedDisplayText: String
+            let updatedSource: String
+        }
+
+        struct DebugMetadataSnapshot {
+            let projection: MarkdownEditingProjection
+            let links: [MarkdownProseStyler.StyledLinkRange]
+            let hashtags: [(range: NSRange, tag: String)]
+            let headings: [(range: NSRange, level: Int, delimiters: [NSRange])]
+            let strongDelimiters: [MarkdownEditingProjection.Delimiters]
+        }
+
+        func debugMetadataSnapshot() -> DebugMetadataSnapshot {
+            DebugMetadataSnapshot(
+                projection: projection,
+                links: styledLinks,
+                hashtags: styledHashtags,
+                headings: headings,
+                strongDelimiters: strongDelimiters
+            )
+        }
         #if !targetEnvironment(macCatalyst)
         private weak var keyboardToolbar: ScrollingKeyboardToolbar?
         #endif
@@ -392,6 +435,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
         func teardown() {
             pendingSelectionTask?.cancel()
             pendingSelectionTask = nil
+            pendingNativeFastEdit = nil
+            textView?.endSuppressingNativeUndo()
             activeAutocompleteTrigger = nil
             if hasCreatedAutocompletePopover {
                 autocompletePopover.detach()
@@ -399,7 +444,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         var isAutocompleteVisible: Bool {
-            autocompletePopover.isVisible
+            hasCreatedAutocompletePopover && autocompletePopover.isVisible
         }
 
         func moveAutocompleteSelection(by delta: Int) {
@@ -412,7 +457,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         func dismissAutocomplete() {
             activeAutocompleteTrigger = nil
-            autocompletePopover.dismiss()
+            if hasCreatedAutocompletePopover {
+                autocompletePopover.dismiss()
+            }
         }
 
         // MARK: - Markdown and native selection
@@ -625,8 +672,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
             return true
         }
 
-        private func updateTypingAttributes() {
+        private func updateTypingAttributes(forcePlainBody: Bool = false) {
             guard let tv = textView else { return }
+            guard tv.textStorage.length == 0 || typingBold || forcePlainBody else { return }
             let font = AppearanceTypography.uiFont(for: parent.appearance.bodyFont, textStyle: .body, fontSize: parent.appearance.fontSize)
             let desiredFont = typingBold
                 ? (font.fontDescriptor.withSymbolicTraits(.traitBold).map { UIFont(descriptor: $0, size: font.pointSize) } ?? font)
@@ -634,11 +682,13 @@ struct SegmentedProseTextView: UIViewRepresentable {
             if let existingFont = tv.typingAttributes[.font] as? UIFont,
                existingFont.isEqual(desiredFont),
                let existingColor = tv.typingAttributes[.foregroundColor] as? UIColor,
-               existingColor.isEqual(UIColor.label),
-               tv.typingAttributes.count == 2 {
+               existingColor.isEqual(UIColor.label) {
                 return
             }
-            tv.typingAttributes = [.font: desiredFont, .foregroundColor: UIColor.label]
+            var next = tv.typingAttributes
+            next[.font] = desiredFont
+            next[.foregroundColor] = UIColor.label
+            tv.typingAttributes = next
         }
 
         func handleAppearanceChanged() {
@@ -1029,7 +1079,13 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
-            finishNativeEdit()
+            if let tv = self.textView {
+                if !commitPendingNativeFastEditIfNeeded(in: tv) {
+                    finishNativeEdit()
+                }
+            } else {
+                finishNativeEdit()
+            }
             pendingSelectionTask?.cancel()
             pendingSelectionTask = nil
             lastReportedActiveState = nil
@@ -1039,7 +1095,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
-            guard !isApplyingInternalEdit, self.textView?.isComposing != true else { return }
+            guard !isApplyingInternalEdit, pendingNativeFastEdit == nil, self.textView?.isComposing != true else { return }
             if let sourceCaret,
                projection.displayRange(forSourceRange: NSRange(location: sourceCaret, length: 0)) != textView.selectedRange {
                 self.sourceCaret = nil
@@ -1068,8 +1124,15 @@ struct SegmentedProseTextView: UIViewRepresentable {
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             if isApplyingInternalEdit { return true }
             guard self.textView?.isComposing != true else { return true }
-            if (text == "\n" || text == "\t"), autocompletePopover.isVisible,
+            if (text == "\n" || text == "\t"), isAutocompleteVisible,
                autocompletePopover.acceptCurrentSelection() { return false }
+
+            if let tv = self.textView,
+               let fastEdit = prepareNativeFastEdit(in: range, replacement: text, textView: tv) {
+                pendingNativeFastEdit = fastEdit
+                tv.beginSuppressingNativeUndo()
+                return true
+            }
 
             let mapped = projection.sourceRange(forDisplayRange: range)
             if text == "\n", !isInsideFencedCode(offset: mapped.location, in: projection.source) {
@@ -1079,6 +1142,271 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 applyVisibleEdit(in: range, replacement: text)
             }
             return false
+        }
+
+        private static func isSafePlainASCII(_ codeUnit: UInt16) -> Bool {
+            (codeUnit >= 65 && codeUnit <= 90)      // A-Z
+                || (codeUnit >= 97 && codeUnit <= 122) // a-z
+                || (codeUnit >= 48 && codeUnit <= 57)  // 0-9
+                || codeUnit == 32                      // space
+                || codeUnit == 44                      // ,
+                || codeUnit == 46                      // .
+                || codeUnit == 39                      // '
+        }
+
+        private func prepareNativeFastEdit(
+            in range: NSRange,
+            replacement text: String,
+            textView: UITextView,
+            alreadyAppliedDisplayText: String? = nil
+        ) -> PendingNativeFastEdit? {
+            let alreadyAppliedInStorage = alreadyAppliedDisplayText != nil
+            guard !typingBold, activeAutocompleteTrigger == nil, !isAutocompleteVisible, !needsRefreshAfterComposition else {
+                return nil
+            }
+            let isPlainInsert = range.length == 0 && !text.isEmpty && text.utf16.count <= 8
+            let isSingleDelete = range.length == 1 && text.isEmpty
+            guard isPlainInsert || isSingleDelete else { return nil }
+            if isPlainInsert {
+                guard text.utf16.allSatisfy(Self.isSafePlainASCII) else { return nil }
+                if alreadyAppliedInStorage {
+                    if range.location < textView.textStorage.length {
+                        if textView.textStorage.attribute(.segmentedPillColor, at: range.location, effectiveRange: nil) != nil
+                            || textView.textStorage.attribute(.link, at: range.location, effectiveRange: nil) != nil {
+                            return nil
+                        }
+                    }
+                } else {
+                    if textView.typingAttributes[.segmentedPillColor] != nil
+                        || textView.typingAttributes[.link] != nil {
+                        return nil
+                    }
+                }
+            }
+
+            let displayNS = projection.displayText as NSString
+            guard range.location > 0, NSMaxRange(range) <= displayNS.length else { return nil }
+            guard projection.isOutsideAllSpans(displayRange: range) else { return nil }
+
+            let editStart = range.location
+            let editEnd = NSMaxRange(range)
+            for link in styledLinks where editEnd >= link.range.location && editStart <= NSMaxRange(link.range) {
+                return nil
+            }
+            for tag in styledHashtags where editEnd >= tag.range.location && editStart <= NSMaxRange(tag.range) {
+                return nil
+            }
+
+            let sourceRange = projection.sourceRange(forDisplayRange: range)
+            let sourceNS = projection.source as NSString
+            guard sourceRange.length == range.length,
+                  sourceRange.location > 0,
+                  NSMaxRange(sourceRange) <= sourceNS.length else {
+                return nil
+            }
+
+            let prevChar = sourceNS.character(at: sourceRange.location - 1)
+            guard Self.isSafePlainASCII(prevChar) else { return nil }
+
+            if isSingleDelete {
+                let deletedChar = sourceNS.character(at: sourceRange.location)
+                guard Self.isSafePlainASCII(deletedChar) else { return nil }
+            }
+
+            let sourceEnd = NSMaxRange(sourceRange)
+            var nextChar: UInt16 = 0
+            if sourceEnd < sourceNS.length {
+                nextChar = sourceNS.character(at: sourceEnd)
+                guard Self.isSafePlainASCII(nextChar) || nextChar == 10 || nextChar == 13 else {
+                    return nil
+                }
+            }
+
+            // Walk backwards to the start of the current word to exclude #tag / @mention / URL tokens.
+            var tokenStart = sourceRange.location
+            while tokenStart > 0 {
+                let ch = sourceNS.character(at: tokenStart - 1)
+                if ch == 32 || ch == 9 || ch == 10 || ch == 13 { break }
+                if ch == 58 { return nil } // ':' could be part of a URL scheme
+                tokenStart -= 1
+            }
+            if tokenStart < sourceRange.location {
+                let firstChar = sourceNS.character(at: tokenStart)
+                if firstChar == 35 || firstChar == 64 { return nil } // '#' or '@'
+            }
+
+            // Guard against turning a line prefix into an indented code block ("    ") or ordered list ("1. ").
+            let needsLinePrefixCheck = (isPlainInsert && text.utf16.contains(where: { $0 == 32 || $0 == 46 }))
+                || (isSingleDelete && nextChar == 46)
+            if needsLinePrefixCheck {
+                var lineStart = sourceRange.location
+                while lineStart > 0 {
+                    let ch = sourceNS.character(at: lineStart - 1)
+                    if ch == 10 || ch == 13 { break }
+                    lineStart -= 1
+                }
+                var idx = lineStart
+                while idx < sourceRange.location && sourceNS.character(at: idx) == 32 {
+                    idx += 1
+                }
+                if idx == sourceRange.location {
+                    // Prefix is all spaces -> inserting a space could create a 4-space indented code block.
+                    return nil
+                }
+                let digitsStart = idx
+                while idx < sourceRange.location {
+                    let ch = sourceNS.character(at: idx)
+                    if ch >= 48 && ch <= 57 {
+                        idx += 1
+                    } else {
+                        break
+                    }
+                }
+                if idx > digitsStart {
+                    if idx == sourceRange.location {
+                        // Prefix is optional spaces + digits (e.g. "1" + "." or deleting before ".").
+                        return nil
+                    }
+                    if idx + 1 == sourceRange.location && sourceNS.character(at: idx) == 46 {
+                        // Prefix is optional spaces + digits + "." (e.g. "1." + " ").
+                        return nil
+                    }
+                }
+            }
+
+            let updatedSource = sourceNS.replacingCharacters(in: sourceRange, with: text)
+            let expectedDisplayText = alreadyAppliedDisplayText ?? displayNS.replacingCharacters(in: range, with: text)
+            let priorSel = alreadyAppliedInStorage
+                ? NSRange(location: isSingleDelete ? NSMaxRange(sourceRange) : sourceRange.location, length: 0)
+                : sourceSelection
+            return PendingNativeFastEdit(
+                displayRange: range,
+                sourceRange: sourceRange,
+                replacement: text,
+                priorSource: projection.source,
+                priorSelection: priorSel,
+                expectedDisplayText: expectedDisplayText,
+                updatedSource: updatedSource
+            )
+        }
+
+        private func commitPendingNativeFastEditIfNeeded(in tv: MarkdownInputTextView) -> Bool {
+            guard let fastEdit = pendingNativeFastEdit else { return false }
+            pendingNativeFastEdit = nil
+            tv.endSuppressingNativeUndo()
+
+            let expectedLen = fastEdit.expectedDisplayText.utf16.count
+            guard tv.textStorage.length == expectedLen else { return false }
+            if !fastEdit.replacement.isEmpty {
+                let insertedRange = NSRange(location: fastEdit.displayRange.location, length: fastEdit.replacement.utf16.count)
+                guard NSMaxRange(insertedRange) <= tv.textStorage.length else { return false }
+                let actual = (tv.textStorage.string as NSString).substring(with: insertedRange)
+                guard actual == fastEdit.replacement else { return false }
+            }
+
+            finalizeNativeFastEdit(fastEdit, in: tv)
+            return true
+        }
+
+        private func finalizeNativeFastEdit(_ fastEdit: PendingNativeFastEdit, in tv: MarkdownInputTextView) {
+            let delta = fastEdit.replacement.utf16.count - fastEdit.sourceRange.length
+            if let undo = tv.undoManager {
+                let inverseRange = NSRange(location: fastEdit.sourceRange.location, length: fastEdit.replacement.utf16.count)
+                let originalText = (fastEdit.priorSource as NSString).substring(with: fastEdit.sourceRange)
+                let updated = fastEdit.updatedSource
+                let priorSelection = fastEdit.priorSelection
+                undo.registerUndo(withTarget: self) { target in
+                    target.restoreSource(range: inverseRange, in: updated, replacement: originalText, selection: priorSelection)
+                }
+            }
+
+            projection = projection.applyingPlainEdit(
+                displayRange: fastEdit.displayRange,
+                sourceRange: fastEdit.sourceRange,
+                replacement: fastEdit.replacement,
+                updatedSource: fastEdit.updatedSource,
+                updatedDisplay: fastEdit.expectedDisplayText
+            )
+            shiftMetadata(afterDisplayRange: fastEdit.displayRange, sourceRange: fastEdit.sourceRange, delta: delta)
+            sourceCaret = fastEdit.sourceRange.location + fastEdit.replacement.utf16.count
+            nativeFastPathEditCount &+= 1
+            layoutGeneration &+= 1
+
+            isApplyingInternalEdit = true
+            parent.markdown = fastEdit.updatedSource
+            isApplyingInternalEdit = false
+
+            reportActiveState()
+            if tv.isFirstResponder {
+                scheduleSourceSelectionReport()
+                updateAutocomplete(for: tv)
+            }
+        }
+
+        private func shiftMetadata(afterDisplayRange displayRange: NSRange, sourceRange: NSRange, delta: Int) {
+            guard delta != 0 else { return }
+            let displayThreshold = NSMaxRange(displayRange)
+            let sourceStart = sourceRange.location
+            let sourceEnd = NSMaxRange(sourceRange)
+
+            if !styledLinks.isEmpty {
+                for i in styledLinks.indices {
+                    let link = styledLinks[i]
+                    if link.range.location > displayThreshold {
+                        styledLinks[i] = MarkdownProseStyler.StyledLinkRange(
+                            range: NSRange(location: link.range.location + delta, length: link.range.length),
+                            sourceRange: NSRange(location: link.sourceRange.location + delta, length: link.sourceRange.length),
+                            label: link.label,
+                            target: link.target,
+                            usesWikilink: link.usesWikilink
+                        )
+                    }
+                }
+            }
+
+            if !styledHashtags.isEmpty {
+                for i in styledHashtags.indices {
+                    if styledHashtags[i].range.location > displayThreshold {
+                        styledHashtags[i].range.location += delta
+                    }
+                }
+            }
+
+            if !headings.isEmpty {
+                for i in headings.indices {
+                    let h = headings[i]
+                    if h.range.location >= sourceEnd {
+                        headings[i].range.location += delta
+                        headings[i].delimiters = h.delimiters.map {
+                            NSRange(location: $0.location + delta, length: $0.length)
+                        }
+                    } else if h.range.location <= sourceStart && sourceEnd <= NSMaxRange(h.range) {
+                        headings[i].range.length += delta
+                        headings[i].delimiters = h.delimiters.map { marker in
+                            marker.location >= sourceEnd
+                                ? NSRange(location: marker.location + delta, length: marker.length)
+                                : marker
+                        }
+                    }
+                }
+            }
+
+            if !strongDelimiters.isEmpty {
+                for i in strongDelimiters.indices {
+                    let pair = strongDelimiters[i]
+                    if pair.opening.location >= sourceEnd {
+                        strongDelimiters[i] = MarkdownEditingProjection.Delimiters(
+                            opening: NSRange(location: pair.opening.location + delta, length: pair.opening.length),
+                            closing: NSRange(location: pair.closing.location + delta, length: pair.closing.length)
+                        )
+                    } else if pair.closing.location >= sourceEnd {
+                        strongDelimiters[i] = MarkdownEditingProjection.Delimiters(
+                            opening: pair.opening,
+                            closing: NSRange(location: pair.closing.location + delta, length: pair.closing.length)
+                        )
+                    }
+                }
+            }
         }
 
         private func applyReturn(in range: NSRange, source: NSRange) {
@@ -1123,16 +1451,92 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
+            if let tv = self.textView, commitPendingNativeFastEditIfNeeded(in: tv) {
+                return
+            }
             layoutGeneration &+= 1
             finishNativeEdit()
+        }
+
+        private static func fastSingleEditDiff(
+            oldDisplay: String,
+            newDisplayNS: NSString,
+            caretLocation: Int
+        ) -> (range: NSRange, replacement: String)? {
+            let oldNS = oldDisplay as NSString
+            let oldLen = oldNS.length
+            let newLen = newDisplayNS.length
+            let delta = newLen - oldLen
+            if delta > 0 && delta <= 8 {
+                let insertLoc = caretLocation - delta
+                guard insertLoc >= 0, caretLocation <= newLen else { return nil }
+                if insertLoc > 0,
+                   oldNS.compare(
+                       newDisplayNS.substring(with: NSRange(location: 0, length: insertLoc)),
+                       options: .literal,
+                       range: NSRange(location: 0, length: insertLoc)
+                   ) != .orderedSame {
+                    return nil
+                }
+                let suffixLen = oldLen - insertLoc
+                if suffixLen > 0,
+                   oldNS.compare(
+                       newDisplayNS.substring(with: NSRange(location: caretLocation, length: suffixLen)),
+                       options: .literal,
+                       range: NSRange(location: insertLoc, length: suffixLen)
+                   ) != .orderedSame {
+                    return nil
+                }
+                let inserted = newDisplayNS.substring(with: NSRange(location: insertLoc, length: delta))
+                return (NSRange(location: insertLoc, length: 0), inserted)
+            } else if delta == -1 {
+                let deleteLoc = caretLocation
+                guard deleteLoc >= 0, deleteLoc < oldLen else { return nil }
+                if deleteLoc > 0,
+                   oldNS.compare(
+                       newDisplayNS.substring(with: NSRange(location: 0, length: deleteLoc)),
+                       options: .literal,
+                       range: NSRange(location: 0, length: deleteLoc)
+                   ) != .orderedSame {
+                    return nil
+                }
+                let suffixLen = newLen - deleteLoc
+                if suffixLen > 0,
+                   oldNS.compare(
+                       newDisplayNS.substring(with: NSRange(location: deleteLoc, length: suffixLen)),
+                       options: .literal,
+                       range: NSRange(location: deleteLoc + 1, length: suffixLen)
+                   ) != .orderedSame {
+                    return nil
+                }
+                return (NSRange(location: deleteLoc, length: 1), "")
+            }
+            return nil
         }
 
         func finishNativeEdit() {
             guard !isApplyingInternalEdit, let tv = textView, !tv.isComposing else { return }
             tv.finishCompositionIfNeeded(notify: false)
-            let change = SourceDifference(from: projection.displayText, to: tv.text ?? "")
             let external = needsRefreshAfterComposition ? parent.markdown : nil
             needsRefreshAfterComposition = false
+            let currentText = tv.text ?? ""
+            if external == nil,
+               tv.selectedRange.length == 0,
+               let fastDiff = Self.fastSingleEditDiff(
+                   oldDisplay: projection.displayText,
+                   newDisplayNS: currentText as NSString,
+                   caretLocation: tv.selectedRange.location
+               ),
+               let fastEdit = prepareNativeFastEdit(
+                   in: fastDiff.range,
+                   replacement: fastDiff.replacement,
+                   textView: tv,
+                   alreadyAppliedDisplayText: currentText
+               ) {
+                finalizeNativeFastEdit(fastEdit, in: tv)
+                return
+            }
+            let change = SourceDifference(from: projection.displayText, to: currentText)
             if change.isEmpty {
                 if let external { loadMarkdown(external, preservingCursor: true) }
                 return
@@ -1333,7 +1737,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     } else {
                         typingBold.toggle()
                     }
-                    updateTypingAttributes()
+                    updateTypingAttributes(forcePlainBody: !typingBold)
                     return
                 }
                 let selected = ns.substring(with: sel)

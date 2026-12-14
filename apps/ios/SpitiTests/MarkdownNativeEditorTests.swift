@@ -252,6 +252,282 @@ final class MarkdownNativeEditorTests: XCTestCase {
         }
     }
 
+    func testNativePlainTypingFastPathMatchesFullStyleByteForByteAcrossRichDocument() throws {
+        let initial = """
+        # Household Plan
+
+        Check **important** items with [Sam](contacts/sam.md) and [[notes/kitchen.md|Kitchen]] for #home.
+
+        Second paragraph has plain prose here.
+        """
+        try withEditor(markdown: initial) { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, 0)
+
+            func assertMatchesFreshStyle(file: StaticString = #filePath, line: UInt = #line) {
+                let fresh = MarkdownProseStyler.style(markdown: document.markdown, accentColor: .systemBlue, appearance: .default)
+                let snap = coordinator.debugMetadataSnapshot()
+                XCTAssertEqual(snap.projection.source, fresh.projection.source, file: file, line: line)
+                XCTAssertEqual(snap.projection.displayText, fresh.projection.displayText, file: file, line: line)
+                XCTAssertEqual(editor.text, fresh.projection.displayText, file: file, line: line)
+                XCTAssertEqual(snap.links.count, fresh.links.count, file: file, line: line)
+                for (lhs, rhs) in zip(snap.links, fresh.links) {
+                    XCTAssertEqual(lhs.range, rhs.range, file: file, line: line)
+                    XCTAssertEqual(lhs.sourceRange, rhs.sourceRange, file: file, line: line)
+                    XCTAssertEqual(lhs.label, rhs.label, file: file, line: line)
+                    XCTAssertEqual(lhs.target, rhs.target, file: file, line: line)
+                    XCTAssertEqual(lhs.usesWikilink, rhs.usesWikilink, file: file, line: line)
+                }
+                XCTAssertEqual(snap.hashtags.count, fresh.hashtags.count, file: file, line: line)
+                for (lhs, rhs) in zip(snap.hashtags, fresh.hashtags) {
+                    XCTAssertEqual(lhs.range, rhs.range, file: file, line: line)
+                    XCTAssertEqual(lhs.tag, rhs.tag, file: file, line: line)
+                }
+                XCTAssertEqual(snap.headings.count, fresh.headingSourceRanges.count, file: file, line: line)
+                for (lhs, rhs) in zip(snap.headings, fresh.headingSourceRanges) {
+                    XCTAssertEqual(lhs.range, rhs.range, file: file, line: line)
+                    XCTAssertEqual(lhs.level, rhs.level, file: file, line: line)
+                    XCTAssertEqual(lhs.delimiters, rhs.delimiters, file: file, line: line)
+                }
+                XCTAssertEqual(snap.strongDelimiters.count, fresh.strongDelimiters.count, file: file, line: line)
+                for (lhs, rhs) in zip(snap.strongDelimiters, fresh.strongDelimiters) {
+                    XCTAssertEqual(lhs.opening, rhs.opening, file: file, line: line)
+                    XCTAssertEqual(lhs.closing, rhs.closing, file: file, line: line)
+                }
+            }
+
+            // 1. Type inside the heading ("Household Plan" -> "Household Weekly Plan").
+            let planOffset = (editor.text as NSString).range(of: "Plan").location
+            editor.selectedRange = NSRange(location: planOffset, length: 0)
+            for ch in "Weekly " {
+                editor.insertText(String(ch))
+            }
+            XCTAssertGreaterThanOrEqual(coordinator.nativeFastPathEditCount, 7)
+            assertMatchesFreshStyle()
+            // Verify heading font was preserved on the natively typed characters.
+            let headingFont = editor.textStorage.attribute(.font, at: planOffset, effectiveRange: nil) as? UIFont
+            let freshAfterHeading = MarkdownProseStyler.style(markdown: document.markdown, accentColor: .systemBlue, appearance: .default)
+            let expectedHeadingFont = freshAfterHeading.attributedText.attribute(.font, at: planOffset, effectiveRange: nil) as? UIFont
+            XCTAssertEqual(headingFont, expectedHeadingFont)
+
+            // 2. Type strictly inside bold ("important" -> "impXXortant") and backspace one 'X'.
+            let beforeBoldCount = coordinator.nativeFastPathEditCount
+            let ortantOffset = (editor.text as NSString).range(of: "ortant").location
+            editor.selectedRange = NSRange(location: ortantOffset, length: 0)
+            editor.insertText("X")
+            editor.insertText("X")
+            editor.deleteBackward()
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, beforeBoldCount + 3)
+            XCTAssertTrue(document.markdown.contains("**impXortant**"))
+            assertMatchesFreshStyle()
+            let boldFont = editor.textStorage.attribute(.font, at: ortantOffset, effectiveRange: nil) as? UIFont
+            let freshAfterBold = MarkdownProseStyler.style(markdown: document.markdown, accentColor: .systemBlue, appearance: .default)
+            let expectedBoldFont = freshAfterBold.attributedText.attribute(.font, at: ortantOffset, effectiveRange: nil) as? UIFont
+            XCTAssertEqual(boldFont, expectedBoldFont)
+
+            // 3. Type and backspace in body text after links and hashtags.
+            let beforeBodyCount = coordinator.nativeFastPathEditCount
+            let hereOffset = (editor.text as NSString).range(of: "here").location
+            editor.selectedRange = NSRange(location: hereOffset, length: 0)
+            for ch in "right " {
+                editor.insertText(String(ch))
+            }
+            editor.deleteBackward()
+            editor.insertText(" ")
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, beforeBodyCount + 8)
+            assertMatchesFreshStyle()
+        }
+    }
+
+    func testSyntaxCharImmediatelyAfterFastPathTransitionsCleanlyToFullStyling() throws {
+        try withEditor(markdown: "Start ") { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+
+            // Fast-path plain typing.
+            for ch in "plain " {
+                editor.insertText(String(ch))
+            }
+            let fastCountAfterPlain = coordinator.nativeFastPathEditCount
+            XCTAssertGreaterThanOrEqual(fastCountAfterPlain, 6)
+            XCTAssertEqual(document.markdown, "Start plain ")
+
+            // Immediately type '*' to create bold — must transition cleanly to full styling.
+            for ch in "**bold**" {
+                editor.insertText(String(ch))
+            }
+            XCTAssertEqual(document.markdown, "Start plain **bold**")
+            XCTAssertEqual(editor.text, "Start plain bold")
+            XCTAssertEqual(coordinator.debugMetadataSnapshot().strongDelimiters.count, 1)
+
+            // Space (adjacent to bold delimiter -> full path) then plain word (fast path) then '#tag'.
+            editor.insertText(" ")
+            let beforeWord = coordinator.nativeFastPathEditCount
+            for ch in "word " {
+                editor.insertText(String(ch))
+            }
+            XCTAssertGreaterThan(coordinator.nativeFastPathEditCount, beforeWord)
+            for ch in "#home" {
+                editor.insertText(String(ch))
+            }
+            XCTAssertEqual(coordinator.debugMetadataSnapshot().hashtags.map(\.tag), ["home"])
+            let tagRange = (editor.text as NSString).range(of: "#home")
+            XCTAssertNotNil(editor.textStorage.attribute(.segmentedPillColor, at: tagRange.location, effectiveRange: nil))
+
+            // Space, plain word, then markdown link '[doc](a.md)', then newline.
+            editor.insertText(" ")
+            for ch in "see " {
+                editor.insertText(String(ch))
+            }
+            for ch in "[doc](a.md)" {
+                editor.insertText(String(ch))
+            }
+            XCTAssertEqual(coordinator.debugMetadataSnapshot().links.map(\.target), ["a.md"])
+            XCTAssertEqual(editor.text, "Start plain bold word #home see doc")
+
+            editor.insertText("\n")
+            XCTAssertTrue(document.markdown.hasSuffix("[doc](a.md)\n"))
+        }
+    }
+
+    func testUndoAndRedoAcrossFastPathEdits() throws {
+        try withEditor(markdown: "Note: hello world") { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            let undo = try XCTUnwrap(editor.undoManager)
+            undo.groupsByEvent = false
+
+            editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+
+            // Group 1: fast-path plain insertion.
+            undo.beginUndoGrouping()
+            for ch in " today" {
+                editor.insertText(String(ch))
+            }
+            undo.endUndoGrouping()
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, 6)
+            XCTAssertEqual(document.markdown, "Note: hello world today")
+            XCTAssertEqual(editor.text, "Note: hello world today")
+
+            // Group 2: fast-path plain backspace.
+            undo.beginUndoGrouping()
+            editor.deleteBackward()
+            editor.deleteBackward()
+            undo.endUndoGrouping()
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, 8)
+            XCTAssertEqual(document.markdown, "Note: hello world tod")
+            XCTAssertEqual(editor.text, "Note: hello world tod")
+
+            // Undo group 2 (restores "ay").
+            XCTAssertTrue(undo.canUndo)
+            undo.undo()
+            XCTAssertEqual(document.markdown, "Note: hello world today")
+            XCTAssertEqual(editor.text, "Note: hello world today")
+
+            // Undo group 1 (restores original).
+            XCTAssertTrue(undo.canUndo)
+            undo.undo()
+            XCTAssertEqual(document.markdown, "Note: hello world")
+            XCTAssertEqual(editor.text, "Note: hello world")
+
+            // Redo group 1 and group 2.
+            XCTAssertTrue(undo.canRedo)
+            undo.redo()
+            XCTAssertEqual(document.markdown, "Note: hello world today")
+            XCTAssertEqual(editor.text, "Note: hello world today")
+
+            XCTAssertTrue(undo.canRedo)
+            undo.redo()
+            XCTAssertEqual(document.markdown, "Note: hello world tod")
+            XCTAssertEqual(editor.text, "Note: hello world tod")
+        }
+    }
+
+    func testShouldChangeTextInReturnsTrueForSafePlainEditAndFalseForSyntaxOrBoundaries() throws {
+        let initial = "# Title\n\nSee **bold** and [Sam](sam.md) and #tag in plain prose."
+        try withEditor(markdown: initial) { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            let display = editor.text as NSString
+
+            // 1. Safe plain ASCII insertion inside prose returns true and commits via textViewDidChange.
+            let proseLoc = display.range(of: "prose").location
+            editor.selectedRange = NSRange(location: proseLoc, length: 0)
+            let allowPlain = coordinator.textView(editor, shouldChangeTextIn: NSRange(location: proseLoc, length: 0), replacementText: "a")
+            XCTAssertTrue(allowPlain)
+            editor.textStorage.replaceCharacters(in: NSRange(location: proseLoc, length: 0), with: "a")
+            editor.selectedRange = NSRange(location: proseLoc + 1, length: 0)
+            coordinator.textViewDidChange(editor)
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, 1)
+            XCTAssertTrue(document.markdown.contains("aprose."))
+
+            // 2. Syntax character '*' returns false (handled by full path).
+            let allowStar = coordinator.textView(editor, shouldChangeTextIn: NSRange(location: proseLoc + 1, length: 0), replacementText: "*")
+            XCTAssertFalse(allowStar)
+            XCTAssertTrue(document.markdown.contains("a*prose."))
+
+            // 3. Adjacent to link 'Sam' returns false (handled by full path).
+            let samEnd = NSMaxRange((editor.text as NSString).range(of: "Sam"))
+            let allowAtLink = coordinator.textView(editor, shouldChangeTextIn: NSRange(location: samEnd, length: 0), replacementText: "s")
+            XCTAssertFalse(allowAtLink)
+
+            // 4. Adjacent to hashtag '#tag' returns false (handled by full path).
+            let tagEnd = NSMaxRange((editor.text as NSString).range(of: "#tag"))
+            let allowAtTag = coordinator.textView(editor, shouldChangeTextIn: NSRange(location: tagEnd, length: 0), replacementText: "s")
+            XCTAssertFalse(allowAtTag)
+        }
+    }
+
+    func testNativePlainTypingTimingProbeOn8400CharRichDocument() throws {
+        let richDoc = (0..<65).map { idx in
+            """
+            ## Section \(idx)
+
+            Household notes for **item \(idx)** with [Ref \(idx)](docs/ref-\(idx).md), [[notes/page-\(idx).md|Page \(idx)]], and #tag\(idx % 7) in normal prose.
+            """
+        }.joined(separator: "\n\n")
+        XCTAssertGreaterThanOrEqual(richDoc.utf16.count, 8400)
+
+        try withEditor(markdown: richDoc) { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            _ = coordinator.fittedHeight(forWidth: 390, in: editor)
+
+            // Position caret in the middle of the document (also exercises metadata/span shifting!).
+            let midMarker = (editor.text as NSString).range(of: "normal prose", range: NSRange(location: editor.text.utf16.count / 2, length: editor.text.utf16.count / 2))
+            XCTAssertNotEqual(midMarker.location, NSNotFound)
+            editor.selectedRange = NSRange(location: midMarker.location, length: 0)
+
+            // Warm up 5 fast-path keystrokes.
+            for ch in "warm " {
+                editor.insertText(String(ch))
+            }
+            let countBeforeBench = coordinator.nativeFastPathEditCount
+            XCTAssertGreaterThanOrEqual(countBeforeBench, 5)
+
+            let sample = "quick brown fox jumps over the lazy dog "
+            var samplesMs: [Double] = []
+            samplesMs.reserveCapacity(sample.count)
+            for ch in sample {
+                let t0 = CFAbsoluteTimeGetCurrent()
+                editor.insertText(String(ch))
+                samplesMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+            }
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, countBeforeBench + sample.count)
+
+            let sorted = samplesMs.sorted()
+            let medianMs = sorted[sorted.count / 2]
+            let meanMs = samplesMs.reduce(0, +) / Double(samplesMs.count)
+            print(String(
+                format: "PERF_BENCHMARK_NATIVE_FAST_PATH_8400: chars=%d keys=%d median=%.4fms mean=%.4fms min=%.4fms max=%.4fms",
+                document.markdown.utf16.count,
+                sample.count,
+                medianMs,
+                meanMs,
+                sorted.first ?? 0,
+                sorted.last ?? 0
+            ))
+            XCTAssertLessThan(medianMs, 0.5, "Native plain-typing fast path median regressed: \(medianMs) ms/key")
+        }
+    }
+
     private func withEditor(
         markdown: String,
         onSpawnChecklist: @escaping (String, String, String) -> Void = { _, _, _ in },

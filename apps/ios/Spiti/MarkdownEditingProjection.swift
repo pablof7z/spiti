@@ -94,6 +94,129 @@ struct MarkdownEditingProjection {
         }
     }
 
+    private init(
+        source: String,
+        displayText: String,
+        sourceLength: Int,
+        displayLength: Int,
+        spans: [Span],
+        replacements: [Replacement],
+        delimiters: [Delimiters],
+        inlineDelimiters: [Delimiters]
+    ) {
+        self.source = source
+        self.displayText = displayText
+        self.sourceLength = sourceLength
+        self.displayLength = displayLength
+        self.spans = spans
+        self.replacements = replacements
+        self.delimiters = delimiters
+        self.inlineDelimiters = inlineDelimiters
+    }
+
+    /// Returns true when `displayRange` neither overlaps nor touches any projected span
+    /// (hidden delimiters, heading prefixes/suffixes, links, bullets, or escapes).
+    func isOutsideAllSpans(displayRange: NSRange) -> Bool {
+        guard !spans.isEmpty else { return true }
+        let editStart = displayRange.location
+        let editEnd = NSMaxRange(displayRange)
+        var lo = 0
+        var hi = spans.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if NSMaxRange(spans[mid].display) >= editStart {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
+        }
+        if lo < spans.count && spans[lo].display.location <= editEnd {
+            return false
+        }
+        return true
+    }
+
+    /// Incrementally updates the projection for a plain-text edit that does not touch any span.
+    func applyingPlainEdit(
+        displayRange: NSRange,
+        sourceRange: NSRange,
+        replacement: String,
+        updatedSource: String,
+        updatedDisplay: String
+    ) -> MarkdownEditingProjection {
+        let delta = replacement.utf16.count - sourceRange.length
+        let sourceThreshold = NSMaxRange(sourceRange)
+
+        let shiftedSpans: [Span]
+        if delta == 0 || spans.isEmpty || spans[spans.count - 1].source.location < sourceThreshold {
+            shiftedSpans = spans
+        } else {
+            var copy = spans
+            var lo = 0
+            var hi = copy.count
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                if copy[mid].source.location >= sourceThreshold { hi = mid } else { lo = mid + 1 }
+            }
+            for i in lo..<copy.count {
+                let span = copy[i]
+                copy[i] = Span(
+                    source: NSRange(location: span.source.location + delta, length: span.source.length),
+                    display: NSRange(location: span.display.location + delta, length: span.display.length),
+                    startsHeading: span.startsHeading,
+                    isHeadingSuffix: span.isHeadingSuffix
+                )
+            }
+            shiftedSpans = copy
+        }
+
+        let shiftedReplacements: [Replacement]
+        if delta == 0 || replacements.isEmpty || replacements[replacements.count - 1].range.location < sourceThreshold {
+            shiftedReplacements = replacements
+        } else {
+            var copy = replacements
+            var lo = 0
+            var hi = copy.count
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                if copy[mid].range.location >= sourceThreshold { hi = mid } else { lo = mid + 1 }
+            }
+            for i in lo..<copy.count {
+                let item = copy[i]
+                copy[i] = Replacement(
+                    range: NSRange(location: item.range.location + delta, length: item.range.length),
+                    text: item.text,
+                    startsHeading: item.startsHeading
+                )
+            }
+            shiftedReplacements = copy
+        }
+
+        func shiftDelimiters(_ items: [Delimiters]) -> [Delimiters] {
+            guard delta != 0, !items.isEmpty else { return items }
+            return items.map { pair in
+                let opening = pair.opening.location >= sourceThreshold
+                    ? NSRange(location: pair.opening.location + delta, length: pair.opening.length)
+                    : pair.opening
+                let closing = pair.closing.location >= sourceThreshold
+                    ? NSRange(location: pair.closing.location + delta, length: pair.closing.length)
+                    : pair.closing
+                return Delimiters(opening: opening, closing: closing)
+            }
+        }
+
+        return MarkdownEditingProjection(
+            source: updatedSource,
+            displayText: updatedDisplay,
+            sourceLength: sourceLength + delta,
+            displayLength: displayLength + delta,
+            spans: shiftedSpans,
+            replacements: shiftedReplacements,
+            delimiters: shiftDelimiters(delimiters),
+            inlineDelimiters: shiftDelimiters(inlineDelimiters)
+        )
+    }
+
     func sourceRange(forDisplayRange range: NSRange) -> NSRange {
         let range = Self.clamp(range, to: displayLength)
         let lower = sourceOffset(at: range.location, boundary: range.length == 0 ? .caret : .start)
