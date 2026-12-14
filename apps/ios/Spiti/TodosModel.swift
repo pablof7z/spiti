@@ -288,6 +288,7 @@ struct WorkspaceTodoOutline {
         let linkedNote: WorkspaceEntrySummary?
 
         var id: String { item.id }
+        var displayTitle: String { linkedNote?.title ?? item.displayText }
     }
 
     struct Section: Identifiable {
@@ -418,7 +419,7 @@ extension WorkspaceIndex {
         for item in matches where item.isChecked && !visible.contains(item.id) {
             let sectionPath = rootPathByItemID[item.id] ?? item.pagePath
             let parentID = parentByID[item.id]
-            let parentTitle = parentID.flatMap { itemsByID[$0]?.displayText }
+            let parentTitle = parentID.flatMap { linkedNotes[$0]?.title ?? itemsByID[$0]?.displayText }
             let row = WorkspaceTodoOutline.Row(
                 item: item,
                 depth: 0,
@@ -455,8 +456,9 @@ extension WorkspaceIndex {
             func append(_ item: WorkspaceTodoItem, depth: Int, parentTitle: String?) {
                 rows.append(.init(item: item, depth: depth, parentTitle: parentTitle,
                                   parentID: parentByID[item.id], linkedNote: linkedNotes[item.id]))
+                let rowTitle = linkedNotes[item.id]?.title ?? item.displayText
                 for child in children[item.id] ?? [] {
-                    append(child, depth: depth + 1, parentTitle: item.displayText)
+                    append(child, depth: depth + 1, parentTitle: rowTitle)
                 }
             }
             for item in roots[path] ?? [] { append(item, depth: 0, parentTitle: nil) }

@@ -1,7 +1,44 @@
+use std::collections::HashSet;
+
 use anyhow::{Result, ensure};
 use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 use uuid::Uuid;
+
+/// Diacritic-folding slugifier matching iOS `WorkspacePath.proposeChildPath`.
+pub fn slugify_label(label: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = true;
+    for ch in label.nfd() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if ch.is_ascii_whitespace() || ch == '-' || ch == '_' || ch == '/' {
+            if !last_dash && !out.is_empty() {
+                out.push('-');
+                last_dash = true;
+            }
+        } else if !unicode_normalization::char::is_combining_mark(ch)
+            && !ch.is_alphanumeric()
+            && !last_dash
+            && !out.is_empty()
+        {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    let capped = if trimmed.len() > 120 {
+        trimmed[..120].trim_matches('-')
+    } else {
+        trimmed
+    };
+    if capped.is_empty() {
+        "note".to_owned()
+    } else {
+        capped.to_owned()
+    }
+}
 
 const MAX_PATH_BYTES: usize = 1024;
 const MAX_COMPONENT_BYTES: usize = 240;
@@ -34,6 +71,48 @@ impl WorkspacePath {
 
     pub fn comparison_key(&self) -> String {
         self.0.as_str().case_fold().nfc().collect()
+    }
+
+    pub fn parse_normalized(path: &str) -> Result<Self> {
+        let normalized: String = path.trim().trim_start_matches('/').nfc().collect();
+        Self::parse(&normalized)
+    }
+
+    pub fn companion_dir(&self) -> String {
+        let (directory, leaf) = self.0.rsplit_once('/').unwrap_or(("", self.as_str()));
+        let mut prefix = directory.to_owned();
+        if !leaf.eq_ignore_ascii_case("README.md") {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(leaf.rsplit_once('.').expect("validated extension").0);
+        }
+        prefix
+    }
+
+    pub fn propose_child_path(
+        &self,
+        label: &str,
+        existing_comparison_keys: &HashSet<String>,
+    ) -> Result<Self> {
+        let prefix = self.companion_dir();
+        let slug = slugify_label(label);
+        let base_dir = if prefix.is_empty() {
+            String::new()
+        } else {
+            format!("{prefix}/")
+        };
+        let first = Self::parse(&format!("{base_dir}{slug}.md"))?;
+        if !existing_comparison_keys.contains(&first.comparison_key()) {
+            return Ok(first);
+        }
+        for n in 2..=10_000 {
+            let candidate = Self::parse(&format!("{base_dir}{slug}-{n}.md"))?;
+            if !existing_comparison_keys.contains(&candidate.comparison_key()) {
+                return Ok(candidate);
+            }
+        }
+        anyhow::bail!("could not allocate unique child path for {label:?}")
     }
 
     pub fn child(&self, label: &str, id: Uuid) -> Result<Self> {

@@ -379,4 +379,38 @@ final class TodosTests: XCTestCase {
         XCTAssertEqual(childOutline.hiddenCompletedCount, 1)
         XCTAssertEqual(childOutline.hiddenCompletedRows.map(\.item.displayText), ["Check permit"])
     }
+
+    func testTitleLessRelativeLinkDisplaysChildH1TitleAndAvoidsDuplicateAutoAppend() throws {
+        let parentMD = """
+        # Groceries
+
+        ## Things to buy
+        - [ ] [groceries/olive-oil.md]
+        """
+        let childMD = """
+        ---
+        short-description: Bulk order from Greece
+        ---
+
+        # Extra Virgin Olive Oil
+
+        Cold-pressed Kalamata oil.
+        """
+        let files = [
+            "groceries.md": parentMD,
+            "groceries/olive-oil.md": childMD,
+        ]
+        let index = WorkspaceIndex.build(
+            paths: files.keys.sorted(),
+            textForPath: { files[$0] ?? "" },
+            modifiedAtForPath: { _ in .distantPast }
+        )
+        let outline = index.todoOutline(sort: .pageName, scope: .home)
+        let row = try XCTUnwrap(outline.sections.first?.rows.first)
+        XCTAssertEqual(row.linkedNote?.path, "groceries/olive-oil.md")
+        XCTAssertEqual(row.displayTitle, "Extra Virgin Olive Oil")
+
+        let linked = MarkdownBlocks.extractLinkedWorkspacePaths(from: parentMD, sourcePath: "groceries.md")
+        XCTAssertTrue(linked.contains("groceries/olive-oil.md"))
+    }
 }

@@ -1,0 +1,943 @@
+use std::collections::{BTreeMap, HashMap};
+
+use anyhow::{Result, bail, ensure};
+use notes_peer::workspace_path::{WorkspacePath, slugify_label};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::frontmatter::{Frontmatter, render_frontmatter};
+
+/// Reserved structural keys in a `NodePatch`; all other keys map to YAML frontmatter.
+pub const RESERVED_KEYS: &[&str] = &["title", "checked", "content", "add", "replace", "delete"];
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ReplaceSpec {
+    pub old: String,
+    pub new: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum ContentInput {
+    Markdown(String),
+    Blocks(Vec<ContentBlockInput>),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum ContentBlockInput {
+    Markdown(String),
+    List(ListBlockInput),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ListBlockInput {
+    #[serde(default)]
+    pub checkboxes: Option<String>,
+    #[serde(default)]
+    pub bullets: Option<String>,
+    #[serde(default)]
+    pub items: Vec<ItemInput>,
+}
+
+impl ListBlockInput {
+    pub fn kind_and_title(&self) -> Result<(ListKind, &str)> {
+        match (&self.checkboxes, &self.bullets) {
+            (Some(title), None) => Ok((ListKind::Checkboxes, title.as_str())),
+            (None, Some(title)) => Ok((ListKind::Bullets, title.as_str())),
+            _ => bail!("list block must specify exactly one of \"checkboxes\" or \"bullets\""),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ListKind {
+    Checkboxes,
+    Bullets,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum ItemInput {
+    Plain(String),
+    Patch(NodePatch),
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct NodePatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<ContentInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub add: Option<Vec<ItemInput>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replace: Option<ReplaceSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delete: Option<bool>,
+    #[serde(flatten)]
+    pub properties: BTreeMap<String, Value>,
+}
+
+impl<'de> Deserialize<'de> for NodePatch {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let mut map = Map::<String, Value>::deserialize(deserializer)?;
+        let title = map
+            .remove("title")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(serde::de::Error::custom)?;
+        let checked = map
+            .remove("checked")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(serde::de::Error::custom)?;
+        let content = map
+            .remove("content")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(serde::de::Error::custom)?;
+        let add = map
+            .remove("add")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(serde::de::Error::custom)?;
+        let replace = map
+            .remove("replace")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(serde::de::Error::custom)?;
+        let delete = map
+            .remove("delete")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(serde::de::Error::custom)?;
+        let mut properties = BTreeMap::new();
+        for (k, v) in map {
+            properties.insert(k, v);
+        }
+        Ok(NodePatch {
+            title,
+            checked,
+            content,
+            add,
+            replace,
+            delete,
+            properties,
+        })
+    }
+}
+
+impl NodePatch {
+    /// True if this patch carries properties or content that require an Option A child file.
+    pub fn requires_child_file(&self) -> bool {
+        self.content.is_some()
+            || self.add.is_some()
+            || self.replace.is_some()
+            || self.properties.values().any(|v| !v.is_null())
+    }
+}
+
+/// Preserves JSON key order for `{ "<tree-path>": <NodePatch> }` maps without extra crates.
+#[derive(Clone, Debug, Default)]
+pub struct OrderedPatches(pub Vec<(String, NodePatch)>);
+
+impl<'de> Deserialize<'de> for OrderedPatches {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = OrderedPatches;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object mapping tree paths to patch objects")
+            }
+            fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut entries = Vec::new();
+                while let Some((key, value)) = map.next_entry::<String, NodePatch>()? {
+                    entries.push((key, value));
+                }
+                Ok(OrderedPatches(entries))
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
+}
+
+impl Serialize for OrderedPatches {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (k, v) in &self.0 {
+            map.serialize_entry(k, v)?;
+        }
+        map.end()
+    }
+}
+
+/// Parsed representation of a single list item in a Markdown note.
+#[derive(Clone, Debug)]
+pub struct ParsedItem {
+    pub id: String,
+    pub base_slug: String,
+    pub duplicate_count: usize,
+    pub title: String,
+    pub checked: Option<bool>,
+    pub marker: char,
+    pub indent: usize,
+    pub linked_target: Option<String>,
+    pub resolved_path: Option<WorkspacePath>,
+    /// Line indices in the full note (0-based, inclusive start, exclusive end) covering this item + indented branch.
+    pub line_index: usize,
+    pub branch_end: usize,
+    pub children: Vec<ParsedItem>,
+}
+
+/// Parsed list section (either under a `## Heading` or untitled `"root"`).
+#[derive(Clone, Debug)]
+pub struct ParsedSection {
+    pub id: String,
+    pub base_slug: String,
+    pub duplicate_count: usize,
+    pub title: Option<String>,
+    pub kind: ListKind,
+    pub heading_line: Option<usize>,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub items: Vec<ParsedItem>,
+}
+
+#[derive(Clone, Debug)]
+pub enum ParsedBlock {
+    Prose(String),
+    Section(usize), // index into DocumentOutline::sections
+}
+
+#[derive(Clone, Debug)]
+pub struct DocumentOutline {
+    pub path: WorkspacePath,
+    pub title: Option<String>,
+    pub properties: BTreeMap<String, Value>,
+    pub lines: Vec<String>,
+    pub body_start_line: usize,
+    pub sections: Vec<ParsedSection>,
+    pub blocks: Vec<ParsedBlock>,
+}
+
+/// Computes the relative link string from `parent` to `child` (e.g. `buy-olive-oil/identify-distributors.md`).
+pub fn relative_link_path(parent: &WorkspacePath, child: &WorkspacePath) -> String {
+    let parent_dir = parent
+        .as_str()
+        .rsplit_once('/')
+        .map(|(dir, _)| dir)
+        .unwrap_or("");
+    if parent_dir.is_empty() {
+        child.as_str().to_owned()
+    } else if let Some(rest) = child.as_str().strip_prefix(&format!("{parent_dir}/")) {
+        rest.to_owned()
+    } else {
+        child.as_str().to_owned()
+    }
+}
+
+/// Resolves a link target (`groceries/buy-cheese.md`, `buy-olive-oil/foo.md`, etc.) relative to `source`.
+pub fn resolve_link_target(source: &WorkspacePath, raw_target: &str) -> Option<WorkspacePath> {
+    let trimmed = raw_target.trim().trim_start_matches("./");
+    if trimmed.is_empty() || trimmed.contains("://") {
+        return None;
+    }
+    let with_ext = if trimmed.to_ascii_lowercase().ends_with(".md") {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}.md")
+    };
+    if let Some(root_rel) = with_ext.strip_prefix('/') {
+        return WorkspacePath::parse(root_rel).ok();
+    }
+    let parent_dir = source
+        .as_str()
+        .rsplit_once('/')
+        .map(|(d, _)| d)
+        .unwrap_or("");
+    if parent_dir.is_empty() {
+        return WorkspacePath::parse(&with_ext).ok();
+    }
+    let combined = format!("{parent_dir}/{with_ext}");
+    if let Ok(resolved) = WorkspacePath::parse(&combined) {
+        return Some(resolved);
+    }
+    WorkspacePath::parse(&with_ext).ok()
+}
+
+/// Extracts link target and optional display label from a checklist/bullet body.
+/// Supports:
+/// - Title-less relative file link: `[groceries/buy-cheese.md]`
+/// - Standard Markdown link: `[Title](groceries/buy-cheese.md)`
+/// - Wikilink: `[[groceries/buy-cheese.md]]` or `[[groceries/buy-cheese.md|Title]]`
+pub fn parse_item_link(text: &str) -> (Option<String>, Option<String>) {
+    let trimmed = text.trim();
+    // Wikilink: [[target]] or [[target|label]]
+    if let Some(inner) = trimmed.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")) {
+        if let Some((target, label)) = inner.split_once('|') {
+            return (Some(target.trim().to_owned()), Some(label.trim().to_owned()));
+        }
+        return (Some(inner.trim().to_owned()), None);
+    }
+    // Standard Markdown link: [label](target)
+    if trimmed.starts_with('[')
+        && trimmed.ends_with(')')
+        && let Some(mid) = trimmed.find("](")
+    {
+        let label = trimmed[1..mid].trim();
+        let target = trimmed[mid + 2..trimmed.len() - 1].trim();
+        if !target.is_empty() && !target.contains("://") {
+            return (
+                Some(target.to_owned()),
+                if label.is_empty() {
+                    None
+                } else {
+                    Some(label.to_owned())
+                },
+            );
+        }
+    }
+    // Title-less bracket link: [relPath.md]
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let inner = inner.trim();
+        if !inner.is_empty()
+            && !inner.contains(']')
+            && inner.to_ascii_lowercase().ends_with(".md")
+        {
+            return (Some(inner.to_owned()), None);
+        }
+    }
+    (None, None)
+}
+
+/// Formats a list item line (always title-less relative link when file-backed).
+pub fn format_list_item_line(
+    kind: ListKind,
+    checked: Option<bool>,
+    title: &str,
+    linked_rel_path: Option<&str>,
+) -> String {
+    let prefix = match kind {
+        ListKind::Checkboxes => {
+            if checked.unwrap_or(false) {
+                "- [x] "
+            } else {
+                "- [ ] "
+            }
+        }
+        ListKind::Bullets => "- ",
+    };
+    match linked_rel_path {
+        Some(rel) => format!("{prefix}[{rel}]"),
+        None => format!("{prefix}{title}"),
+    }
+}
+
+/// Extracts the H1 title (`# Title`) from a Markdown document body (ignoring frontmatter).
+pub fn extract_h1_title(markdown: &str) -> Option<String> {
+    let body = Frontmatter::parse(markdown)
+        .ok()
+        .map(|fm| fm.body().to_owned())
+        .unwrap_or_else(|| markdown.to_owned());
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("# ") {
+            let t = rest.trim();
+            if !t.is_empty() {
+                return Some(t.to_owned());
+            }
+        }
+        break;
+    }
+    None
+}
+
+/// Strips `.md` from a workspace path to form its canonical tree path (e.g. `groceries.md` -> `groceries`).
+pub fn canonical_tree_path(path: &WorkspacePath) -> String {
+    let s = path.as_str();
+    if let Some(stem) = s.strip_suffix(".md").or_else(|| s.strip_suffix(".MD")) {
+        stem.to_owned()
+    } else {
+        s.to_owned()
+    }
+}
+
+fn stem_from_target(target: &str) -> String {
+    let leaf = target.rsplit('/').next().unwrap_or(target);
+    let stem = leaf
+        .strip_suffix(".md")
+        .or_else(|| leaf.strip_suffix(".MD"))
+        .unwrap_or(leaf);
+    slugify_label(stem)
+}
+
+fn parse_list_line(line: &str) -> Option<(usize, char, Option<bool>, &str)> {
+    let indent = line.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
+    let rest = &line[indent..];
+    let bytes = rest.as_bytes();
+    if bytes.len() < 2 {
+        return None;
+    }
+    let marker = bytes[0] as char;
+    if !matches!(marker, '-' | '*' | '+') || bytes[1] != b' ' {
+        return None;
+    }
+    let after_marker = &rest[2..];
+    if let Some(cb) = after_marker
+        .strip_prefix("[ ] ")
+        .or_else(|| after_marker.strip_prefix("[ ]").filter(|s| s.is_empty()))
+    {
+        return Some((indent, marker, Some(false), cb));
+    }
+    if let Some(cb) = after_marker
+        .strip_prefix("[x] ")
+        .or_else(|| after_marker.strip_prefix("[X] "))
+        .or_else(|| after_marker.strip_prefix("[x]").filter(|s| s.is_empty()))
+        .or_else(|| after_marker.strip_prefix("[X]").filter(|s| s.is_empty()))
+    {
+        return Some((indent, marker, Some(true), cb));
+    }
+    Some((indent, marker, None, after_marker))
+}
+
+fn parse_heading_line(line: &str) -> Option<(usize, &str)> {
+    let trimmed = line.trim();
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let rest = trimmed[hashes..].strip_prefix(' ')?;
+    let title = rest.trim();
+    if title.is_empty() {
+        None
+    } else {
+        Some((hashes, title))
+    }
+}
+
+impl DocumentOutline {
+    pub fn parse(path: &WorkspacePath, markdown: &str) -> Result<Self> {
+        let fm = Frontmatter::parse(markdown)?;
+        let properties = fm.properties_map()?;
+        let lines: Vec<String> = markdown.lines().map(str::to_owned).collect();
+
+        // Compute line index where body begins (after frontmatter closing fence).
+        let body_start_line = if fm.has_frontmatter() {
+            let mut idx = 1;
+            while idx < lines.len() {
+                let t = lines[idx].trim();
+                if t == "---" || t == "..." {
+                    idx += 1;
+                    break;
+                }
+                idx += 1;
+            }
+            idx
+        } else {
+            0
+        };
+
+        let mut title: Option<String> = None;
+        let mut sections: Vec<ParsedSection> = Vec::new();
+        let mut blocks: Vec<ParsedBlock> = Vec::new();
+        let mut current_heading: Option<(usize, String)> = None;
+        let mut prose_buf: Vec<String> = Vec::new();
+
+        let flush_prose = |buf: &mut Vec<String>, blocks: &mut Vec<ParsedBlock>| {
+            let joined = buf.join("\n");
+            let trimmed = joined.trim();
+            if !trimmed.is_empty() {
+                blocks.push(ParsedBlock::Prose(trimmed.to_owned()));
+            }
+            buf.clear();
+        };
+
+        let mut i = body_start_line;
+        while i < lines.len() {
+            let line = &lines[i];
+            if let Some((level, h_title)) = parse_heading_line(line) {
+                if level == 1 && title.is_none() && sections.is_empty() && prose_buf.is_empty() {
+                    title = Some(h_title.to_owned());
+                    i += 1;
+                    continue;
+                }
+                flush_prose(&mut prose_buf, &mut blocks);
+                // Look ahead to see if a list follows this heading (skipping blank lines).
+                let mut look = i + 1;
+                while look < lines.len() && lines[look].trim().is_empty() {
+                    look += 1;
+                }
+                if look < lines.len() && parse_list_line(&lines[look]).is_some() {
+                    current_heading = Some((i, h_title.to_owned()));
+                    i = look;
+                    continue;
+                } else {
+                    current_heading = None;
+                    prose_buf.push(line.clone());
+                    i += 1;
+                    continue;
+                }
+            }
+
+            if let Some((base_indent, _, first_checked, _)) = parse_list_line(line) {
+                flush_prose(&mut prose_buf, &mut blocks);
+                let kind = if first_checked.is_some() {
+                    ListKind::Checkboxes
+                } else {
+                    ListKind::Bullets
+                };
+                let start_line = i;
+                let (heading_line, heading_title) = match current_heading.take() {
+                    Some((hl, ht)) => (Some(hl), Some(ht)),
+                    None => (None, None),
+                };
+
+                // Collect all lines belonging to this list (including indented children & continuation prose).
+                let mut end_line = i;
+                while end_line < lines.len() {
+                    let cur = &lines[end_line];
+                    if cur.trim().is_empty() {
+                        // Look ahead: if next non-empty line is still a list item at >= base_indent or indented continuation, keep going.
+                        let mut next = end_line + 1;
+                        while next < lines.len() && lines[next].trim().is_empty() {
+                            next += 1;
+                        }
+                        if next < lines.len() {
+                            let next_indent = lines[next]
+                                .bytes()
+                                .take_while(|&b| b == b' ' || b == b'\t')
+                                .count();
+                            if parse_list_line(&lines[next]).is_some()
+                                && next_indent >= base_indent
+                                && (parse_list_line(&lines[next]).unwrap().2.is_some()
+                                    == (kind == ListKind::Checkboxes)
+                                    || next_indent > base_indent)
+                            {
+                                end_line = next;
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                    if let Some((ind, _, chk, _)) = parse_list_line(cur) {
+                        if ind == base_indent && (chk.is_some() != (kind == ListKind::Checkboxes)) {
+                            break;
+                        }
+                        if ind < base_indent {
+                            break;
+                        }
+                        end_line += 1;
+                    } else {
+                        let cur_indent = cur.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
+                        if cur_indent > base_indent {
+                            // Continuation prose inside the previous item's branch.
+                            end_line += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+
+                let items = parse_item_tree(path, &lines, start_line, end_line, base_indent);
+                let base_slug = heading_title
+                    .as_deref()
+                    .map(slugify_label)
+                    .unwrap_or_else(|| "root".to_owned());
+                let sec_idx = sections.len();
+                sections.push(ParsedSection {
+                    id: base_slug.clone(),
+                    base_slug,
+                    duplicate_count: 1,
+                    title: heading_title,
+                    kind,
+                    heading_line,
+                    start_line,
+                    end_line,
+                    items,
+                });
+                blocks.push(ParsedBlock::Section(sec_idx));
+                i = end_line;
+                continue;
+            }
+
+            prose_buf.push(line.clone());
+            i += 1;
+        }
+        flush_prose(&mut prose_buf, &mut blocks);
+
+        // Assign deterministic duplicate suffixes (`-2`, `-3`) and record duplicate counts for sections.
+        assign_section_slugs(&mut sections);
+
+        Ok(Self {
+            path: path.clone(),
+            title,
+            properties,
+            lines,
+            body_start_line,
+            sections,
+            blocks,
+        })
+    }
+
+    /// Renders this outline into the hashless JSON object returned by `spiti read --json`.
+    pub fn to_read_json<F>(
+        &self,
+        locked: bool,
+        depth: u32,
+        read_child: &F,
+    ) -> Result<Value>
+    where
+        F: Fn(&WorkspacePath) -> Result<Option<String>>,
+    {
+        let mut obj = Map::new();
+        obj.insert("ok".into(), Value::Bool(true));
+        obj.insert("path".into(), Value::String(canonical_tree_path(&self.path)));
+        if let Some(title) = &self.title {
+            obj.insert("title".into(), Value::String(title.clone()));
+        }
+        obj.insert("locked".into(), Value::Bool(locked));
+        for (k, v) in &self.properties {
+            if !RESERVED_KEYS.contains(&k.as_str()) {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        let mut content = Vec::new();
+        for block in &self.blocks {
+            match block {
+                ParsedBlock::Prose(text) => content.push(Value::String(text.clone())),
+                ParsedBlock::Section(idx) => {
+                    let sec = &self.sections[*idx];
+                    let mut sec_obj = Map::new();
+                    let label = sec.title.clone().unwrap_or_else(|| "root".to_owned());
+                    match sec.kind {
+                        ListKind::Checkboxes => {
+                            sec_obj.insert("checkboxes".into(), Value::String(label));
+                        }
+                        ListKind::Bullets => {
+                            sec_obj.insert("bullets".into(), Value::String(label));
+                        }
+                    }
+                    sec_obj.insert("id".into(), Value::String(sec.id.clone()));
+                    let mut items_json = Vec::new();
+                    for item in &sec.items {
+                        items_json.push(item_to_read_json(item, depth, read_child)?);
+                    }
+                    sec_obj.insert("items".into(), Value::Array(items_json));
+                    content.push(Value::Object(sec_obj));
+                }
+            }
+        }
+        obj.insert("content".into(), Value::Array(content));
+        Ok(Value::Object(obj))
+    }
+}
+
+fn item_to_read_json<F>(item: &ParsedItem, depth: u32, read_child: &F) -> Result<Value>
+where
+    F: Fn(&WorkspacePath) -> Result<Option<String>>,
+{
+    let mut obj = Map::new();
+    obj.insert("id".into(), Value::String(item.id.clone()));
+    let mut display_title = item.title.clone();
+    let mut child_props: BTreeMap<String, Value> = BTreeMap::new();
+    let mut child_content: Option<Value> = None;
+
+    if let Some(child_path) = &item.resolved_path
+        && let Ok(Some(child_md)) = read_child(child_path)
+        && let Ok(child_outline) = DocumentOutline::parse(child_path, &child_md)
+    {
+        if let Some(h1) = &child_outline.title {
+            display_title = h1.clone();
+        }
+        child_props = child_outline.properties.clone();
+        if depth > 0 {
+            let nested = child_outline.to_read_json(false, depth - 1, read_child)?;
+            if let Some(c) = nested.get("content") {
+                child_content = Some(c.clone());
+            }
+        }
+    }
+
+    obj.insert("title".into(), Value::String(display_title));
+    if let Some(checked) = item.checked {
+        obj.insert("checked".into(), Value::Bool(checked));
+    }
+    for (k, v) in child_props {
+        if !RESERVED_KEYS.contains(&k.as_str()) {
+            obj.insert(k, v);
+        }
+    }
+    if let Some(c) = child_content {
+        obj.insert("content".into(), c);
+    }
+    if !item.children.is_empty() {
+        let mut kids = Vec::new();
+        for kid in &item.children {
+            kids.push(item_to_read_json(kid, depth, read_child)?);
+        }
+        obj.insert("children".into(), Value::Array(kids));
+    }
+    Ok(Value::Object(obj))
+}
+
+fn parse_item_tree(
+    source: &WorkspacePath,
+    lines: &[String],
+    start: usize,
+    end: usize,
+    base_indent: usize,
+) -> Vec<ParsedItem> {
+    let mut raw_items: Vec<ParsedItem> = Vec::new();
+    let mut i = start;
+    while i < end {
+        if let Some((indent, marker, checked, text)) = parse_list_line(&lines[i])
+            && indent == base_indent
+        {
+            // Find end of this item's branch (any subsequent lines with indent > base_indent).
+            let mut branch_end = i + 1;
+            while branch_end < end {
+                let line = &lines[branch_end];
+                if line.trim().is_empty() {
+                    // Check if the next non-empty line is still indented deeper than base_indent.
+                    let mut next = branch_end + 1;
+                    while next < end && lines[next].trim().is_empty() {
+                        next += 1;
+                    }
+                    if next < end {
+                        let next_ind = lines[next]
+                            .bytes()
+                            .take_while(|&b| b == b' ' || b == b'\t')
+                            .count();
+                        if next_ind > base_indent {
+                            branch_end = next;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                let ind = line.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
+                if ind > base_indent {
+                    branch_end += 1;
+                } else {
+                    break;
+                }
+            }
+
+            let (linked_target, label) = parse_item_link(text);
+            let resolved_path = linked_target
+                .as_deref()
+                .and_then(|t| resolve_link_target(source, t));
+            let title = label.unwrap_or_else(|| {
+                if let Some(target) = &linked_target {
+                    let leaf = target.rsplit('/').next().unwrap_or(target);
+                    leaf.strip_suffix(".md")
+                        .or_else(|| leaf.strip_suffix(".MD"))
+                        .unwrap_or(leaf)
+                        .replace('-', " ")
+                } else {
+                    text.trim().to_owned()
+                }
+            });
+            let base_slug = linked_target
+                .as_deref()
+                .map(stem_from_target)
+                .unwrap_or_else(|| slugify_label(&title));
+
+            // Parse nested child items if any exist within (i+1)..branch_end.
+            let children = if i + 1 < branch_end {
+                let first_child_indent = (i + 1..branch_end)
+                    .find_map(|idx| parse_list_line(&lines[idx]).map(|(ind, _, _, _)| ind));
+                if let Some(child_ind) = first_child_indent {
+                    parse_item_tree(source, lines, i + 1, branch_end, child_ind)
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+
+            raw_items.push(ParsedItem {
+                id: base_slug.clone(),
+                base_slug,
+                duplicate_count: 1,
+                title,
+                checked,
+                marker,
+                indent,
+                linked_target,
+                resolved_path,
+                line_index: i,
+                branch_end,
+                children,
+            });
+            i = branch_end;
+        } else {
+            i += 1;
+        }
+    }
+    assign_item_slugs(&mut raw_items);
+    raw_items
+}
+
+fn assign_section_slugs(sections: &mut [ParsedSection]) {
+    let mut totals: HashMap<String, usize> = HashMap::new();
+    for s in sections.iter() {
+        *totals.entry(s.base_slug.clone()).or_insert(0) += 1;
+    }
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for s in sections.iter_mut() {
+        s.duplicate_count = *totals.get(&s.base_slug).unwrap_or(&1);
+        let n = seen.entry(s.base_slug.clone()).or_insert(0);
+        *n += 1;
+        if *n > 1 {
+            s.id = format!("{}-{n}", s.base_slug);
+        }
+    }
+}
+
+fn assign_item_slugs(items: &mut [ParsedItem]) {
+    let mut totals: HashMap<String, usize> = HashMap::new();
+    for item in items.iter() {
+        *totals.entry(item.base_slug.clone()).or_insert(0) += 1;
+    }
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for item in items.iter_mut() {
+        item.duplicate_count = *totals.get(&item.base_slug).unwrap_or(&1);
+        let n = seen.entry(item.base_slug.clone()).or_insert(0);
+        *n += 1;
+        if *n > 1 {
+            item.id = format!("{}-{n}", item.base_slug);
+        }
+    }
+}
+
+/// Renders a new note + recursively collects any materialized Option A child notes.
+pub fn render_note_tree(
+    path: &WorkspacePath,
+    title: Option<&str>,
+    properties: &BTreeMap<String, Value>,
+    content: Option<&ContentInput>,
+    existing_keys: &mut std::collections::HashSet<String>,
+    out_notes: &mut Vec<(WorkspacePath, String)>,
+) -> Result<()> {
+    existing_keys.insert(path.comparison_key());
+    let fm = render_frontmatter(properties)?;
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(t) = title {
+        let trimmed = t.trim();
+        if !trimmed.is_empty() {
+            parts.push(format!("# {trimmed}"));
+        }
+    }
+    if let Some(content) = content {
+        match content {
+            ContentInput::Markdown(md) => {
+                let trimmed = md.trim();
+                if !trimmed.is_empty() {
+                    parts.push(trimmed.to_owned());
+                }
+            }
+            ContentInput::Blocks(blocks) => {
+                for block in blocks {
+                    match block {
+                        ContentBlockInput::Markdown(md) => {
+                            let trimmed = md.trim();
+                            if !trimmed.is_empty() {
+                                parts.push(trimmed.to_owned());
+                            }
+                        }
+                        ContentBlockInput::List(list) => {
+                            let (kind, sec_title) = list.kind_and_title()?;
+                            let mut sec_lines = Vec::new();
+                            if !sec_title.trim().is_empty() && sec_title != "root" {
+                                sec_lines.push(format!("## {}", sec_title.trim()));
+                            }
+                            for item in &list.items {
+                                let line = materialize_item_input(
+                                    path,
+                                    kind,
+                                    item,
+                                    existing_keys,
+                                    out_notes,
+                                )?;
+                                sec_lines.push(line);
+                            }
+                            if !sec_lines.is_empty() {
+                                parts.push(sec_lines.join("\n"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let body = parts.join("\n\n");
+    let mut full = format!("{fm}{body}");
+    if !full.is_empty() && !full.ends_with('\n') {
+        full.push('\n');
+    }
+    out_notes.push((path.clone(), full));
+    Ok(())
+}
+
+/// Materializes a single `ItemInput` into a parent list line (and optional Option A child file).
+pub fn materialize_item_input(
+    parent: &WorkspacePath,
+    kind: ListKind,
+    item: &ItemInput,
+    existing_keys: &mut std::collections::HashSet<String>,
+    out_notes: &mut Vec<(WorkspacePath, String)>,
+) -> Result<String> {
+    match item {
+        ItemInput::Plain(text) => {
+            ensure!(!text.trim().is_empty(), "list item text cannot be empty");
+            Ok(format_list_item_line(kind, Some(false), text.trim(), None))
+        }
+        ItemInput::Patch(patch) => {
+            let item_title = patch
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("structured list item requires a non-empty \"title\""))?;
+            let checked = if kind == ListKind::Checkboxes {
+                Some(patch.checked.unwrap_or(false))
+            } else {
+                None
+            };
+            if !patch.requires_child_file() {
+                return Ok(format_list_item_line(kind, checked, item_title, None));
+            }
+            let child_path = parent.propose_child_path(item_title, existing_keys)?;
+            render_note_tree(
+                &child_path,
+                Some(item_title),
+                &patch.properties,
+                patch.content.as_ref(),
+                existing_keys,
+                out_notes,
+            )?;
+            let rel = relative_link_path(parent, &child_path);
+            Ok(format_list_item_line(kind, checked, item_title, Some(&rel)))
+        }
+    }
+}

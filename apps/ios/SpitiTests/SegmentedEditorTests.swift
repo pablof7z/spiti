@@ -993,4 +993,17 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(wiki?.usesWikilink, true)
         XCTAssertEqual(md?.usesWikilink, false)
     }
+
+    func testBareFileLinkRoundTripsWithoutDuplicatingTitle() {
+        let original = "# Groceries\n\n- [ ] Buy milk\n- [x] [groceries/buy-olive-oil.md]\n"
+        let doc = SegmentedDocumentCodec.parse(original)
+        guard case .checklist(_, let items) = doc.blocks.first else {
+            return XCTFail("Expected checklist block")
+        }
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items[1].isChecked, true)
+        XCTAssertEqual(items[1].linkTarget, "groceries/buy-olive-oil.md")
+        XCTAssertEqual(items[1].usesBareFileLink, true)
+        XCTAssertEqual(SegmentedDocumentCodec.serialize(doc), original)
+    }
 }

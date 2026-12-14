@@ -17,7 +17,8 @@ use spiti::{
     config::{ResolvedConfig, slugify_group_name, sync_group_symlinks},
     control_socket::{ControlRequest, ControlSocketServer},
     daemon::{DaemonLock, GroupManager},
-    live_edit::{EditAfter, EditBase, EditItem, EditRequest, EditSession, sha256_hex},
+    live_edit::EditSession,
+    outline::{ContentInput, ItemInput, NodePatch, OrderedPatches, ReplaceSpec},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -37,13 +38,12 @@ const USAGE: &str = "Usage:
   spiti [--config PATH] [--state-dir PATH] group create NAME --display-name CREATOR
   spiti [--config PATH] [--state-dir PATH] group invite GROUP [--name RECIPIENT]
   spiti [--socket PATH] [--group GROUP] list [PREFIX] [--json]
-  spiti [--socket PATH] [--group GROUP] read PATH [--json]
-  spiti [--socket PATH] [--group GROUP] edit --json
-  spiti [--socket PATH] [--group GROUP] edit --manifest FILE
-  spiti [--socket PATH] [--group GROUP] edit PATH (--replace-file FILE [--base-sha256 HEX] | --append TEXT | --create --content-file FILE)
-  spiti [--socket PATH] --group GROUP properties ...
+  spiti [--socket PATH] [--group GROUP] read PATH [--json] [--depth N]
+  spiti [--socket PATH] [--group GROUP] edit --json [--dry-run] [--force]
+  spiti [--socket PATH] [--group GROUP] edit TREE_PATH [--check | --uncheck | --delete | --add TEXT | --title TEXT | --prop KEY=VALUE | --unset-prop KEY | --replace OLD NEW | --dry-run | --force]
   spiti [--socket PATH] --group GROUP search ...
 
+Global flags (--config, --state-dir, --socket, --group) must appear before the subcommand.
 Config defaults to ~/.spiti/daemon/config.json (state_dir: ~/spiti, socket_path: ~/.spiti/daemon/spiti.sock).
 Override with SPITI_DAEMON_CONFIG, SPITI_STATE_DIR, SPITI_PEER_SOCKET, or SPITI_GROUP.";
 
@@ -69,7 +69,6 @@ async fn run() -> Result<()> {
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty());
 
-    let mut args = Vec::with_capacity(raw_args.len());
     let mut i = 0;
     while i < raw_args.len() {
         match raw_args[i].as_str() {
@@ -101,12 +100,10 @@ async fn run() -> Result<()> {
                 group_override = Some(value.clone());
                 i += 2;
             }
-            _ => {
-                args.push(raw_args[i].clone());
-                i += 1;
-            }
+            _ => break,
         }
     }
+    let args: Vec<String> = raw_args[i..].to_vec();
 
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h") {
         println!("{USAGE}");
@@ -661,18 +658,45 @@ async fn run_list(socket: &Path, group: Option<String>, args: &[String]) -> Resu
 async fn run_read(socket: &Path, group: Option<String>, args: &[String]) -> Result<()> {
     let mut path: Option<String> = None;
     let mut as_json = false;
-    for arg in args {
-        if arg == "--json" {
-            as_json = true;
-        } else if path.is_none() && !arg.starts_with("--") {
-            path = Some(arg.clone());
-        } else {
-            bail!("{USAGE}");
+    let mut depth: Option<u32> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {
+                as_json = true;
+                i += 1;
+            }
+            "--depth" => {
+                let raw = args.get(i + 1).context("--depth requires an integer")?;
+                depth = Some(raw.parse::<u32>().context("--depth must be a non-negative integer")?);
+                i += 2;
+            }
+            arg if path.is_none() && !arg.starts_with("--") => {
+                path = Some(arg.to_owned());
+                i += 1;
+            }
+            _ => bail!("{USAGE}"),
         }
     }
     let path = path.context("read requires a note PATH")?;
-    let resp = rpc_call(socket, &ControlRequest::Read { group, path }).await?;
+    let session_id = env_session().map(|s| s.id);
+    let mut resp = rpc_call(
+        socket,
+        &ControlRequest::Read {
+            group,
+            path,
+            depth,
+            session_id,
+        },
+    )
+    .await?;
     if as_json {
+        if let Some(obj) = resp.as_object_mut()
+            && obj.contains_key("content")
+        {
+            obj.remove("text");
+            obj.remove("exists");
+        }
         println!("{}", serde_json::to_string_pretty(&resp)?);
     } else if resp.get("exists").and_then(|v| v.as_bool()) == Some(true) {
         let text = resp.get("text").and_then(|v| v.as_str()).unwrap_or("");
@@ -683,169 +707,155 @@ async fn run_read(socket: &Path, group: Option<String>, args: &[String]) -> Resu
     Ok(())
 }
 
+fn has_blocked_tree_result(resp: &serde_json::Value) -> bool {
+    resp.get("results")
+        .and_then(|v| v.as_array())
+        .is_some_and(|results| {
+            results.iter().any(|r| {
+                !matches!(
+                    r.get("status").and_then(|s| s.as_str()),
+                    Some(
+                        "created"
+                            | "applied"
+                            | "deleted"
+                            | "would_create"
+                            | "would_apply"
+                            | "would_delete"
+                    )
+                )
+            })
+        })
+}
+
 async fn run_edit(socket: &Path, group: Option<String>, args: &[String]) -> Result<()> {
-    if args == ["--json"] {
+    let session = env_session();
+
+    if args.iter().any(|a| a == "--json") {
+        let mut dry_run = false;
+        let mut force = false;
+        for arg in args {
+            match arg.as_str() {
+                "--json" => {}
+                "--dry-run" => dry_run = true,
+                "--force" => force = true,
+                _ => bail!("{USAGE}"),
+            }
+        }
         let raw = read_stdin_string()?;
-        let request: EditRequest =
-            serde_json::from_str(&raw).context("parse edit JSON request from stdin")?;
+        let patches: OrderedPatches =
+            serde_json::from_str(&raw).context("parse path-keyed JSON patch map from stdin")?;
         let resp = rpc_call(
             socket,
-            &ControlRequest::Edit {
+            &ControlRequest::TreeEdit {
                 group,
-                request,
-                pace_ms: None,
+                patches,
+                dry_run,
+                force,
+                session,
             },
         )
         .await?;
         println!("{}", serde_json::to_string_pretty(&resp)?);
+        if has_blocked_tree_result(&resp) {
+            std::process::exit(3);
+        }
         return Ok(());
     }
 
     ensure!(args.len() >= 2, "{USAGE}");
-    let path = args[0].clone();
-    let mut replace_file: Option<String> = None;
-    let mut content_file: Option<String> = None;
-    let mut append_text: Option<String> = None;
-    let mut base_sha256: Option<String> = None;
-    let mut create_flag = false;
+    let target_path = args[0].clone();
+    let mut patch = NodePatch::default();
+    let mut dry_run = false;
+    let mut force = false;
+    let mut create_file: Option<String> = None;
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--replace-file" => {
-                replace_file = Some(
-                    args.get(i + 1)
-                        .context("--replace-file requires a path")?
-                        .clone(),
-                );
+            "--check" => {
+                patch.checked = Some(true);
+                i += 1;
+            }
+            "--uncheck" => {
+                patch.checked = Some(false);
+                i += 1;
+            }
+            "--delete" => {
+                patch.delete = Some(true);
+                i += 1;
+            }
+            "--dry-run" => {
+                dry_run = true;
+                i += 1;
+            }
+            "--force" => {
+                force = true;
+                i += 1;
+            }
+            "--add" => {
+                let text = args.get(i + 1).context("--add requires item text")?.clone();
+                patch
+                    .add
+                    .get_or_insert_with(Vec::new)
+                    .push(ItemInput::Plain(text));
                 i += 2;
+            }
+            "--title" => {
+                patch.title = Some(args.get(i + 1).context("--title requires text")?.clone());
+                i += 2;
+            }
+            "--prop" => {
+                let raw = args.get(i + 1).context("--prop requires KEY=VALUE")?;
+                let (k, v) = raw
+                    .split_once('=')
+                    .context("--prop requires KEY=VALUE format")?;
+                patch
+                    .properties
+                    .insert(k.trim().to_owned(), serde_json::Value::String(v.to_owned()));
+                i += 2;
+            }
+            "--unset-prop" => {
+                let key = args.get(i + 1).context("--unset-prop requires a KEY")?.trim();
+                patch
+                    .properties
+                    .insert(key.to_owned(), serde_json::Value::Null);
+                i += 2;
+            }
+            "--replace" => {
+                let old = args.get(i + 1).context("--replace requires OLD and NEW")?.clone();
+                let new = args.get(i + 2).context("--replace requires OLD and NEW")?.clone();
+                patch.replace = Some(ReplaceSpec { old, new });
+                i += 3;
             }
             "--content-file" => {
-                content_file = Some(
-                    args.get(i + 1)
-                        .context("--content-file requires a path")?
-                        .clone(),
-                );
+                create_file = Some(args.get(i + 1).context("--content-file requires a path")?.clone());
                 i += 2;
-            }
-            "--append" => {
-                append_text = Some(args.get(i + 1).context("--append requires text")?.clone());
-                i += 2;
-            }
-            "--base-sha256" => {
-                base_sha256 = Some(
-                    args.get(i + 1)
-                        .context("--base-sha256 requires a hex hash")?
-                        .clone(),
-                );
-                i += 2;
-            }
-            "--create" => {
-                create_flag = true;
-                i += 1;
             }
             _ => bail!("{USAGE}"),
         }
     }
 
-    let session = env_session().unwrap_or_else(|| EditSession {
-        id: Uuid::new_v4().to_string(),
-        title: Some("CLI".to_owned()),
-    });
-
-    let (base, after) = if create_flag {
-        let file = content_file.context("--create requires --content-file FILE")?;
+    if let Some(file) = create_file {
         let text = read_file_or_stdin(&file)?;
-        (None, Some(EditAfter { text }))
-    } else if let Some(file) = replace_file {
-        let text = read_file_or_stdin(&file)?;
-        let current = rpc_call(
-            socket,
-            &ControlRequest::Read {
-                group: group.clone(),
-                path: path.clone(),
-            },
-        )
-        .await?;
-        let existing_text = current
-            .get("text")
-            .and_then(|v| v.as_str())
-            .context("cannot replace a note that does not exist (use --create)")?
-            .to_owned();
-        let sha = base_sha256
-            .or_else(|| {
-                current
-                    .get("sha256")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| sha256_hex(&existing_text));
-        (
-            Some(EditBase {
-                sha256: sha,
-                text: existing_text,
-            }),
-            Some(EditAfter { text }),
-        )
-    } else if let Some(text) = append_text {
-        let current = rpc_call(
-            socket,
-            &ControlRequest::Read {
-                group: group.clone(),
-                path: path.clone(),
-            },
-        )
-        .await?;
-        let existing = current
-            .get("text")
-            .and_then(|v| v.as_str())
-            .context("cannot append to a note that does not exist")?;
-        let sha = current
-            .get("sha256")
-            .and_then(|v| v.as_str())
-            .map(str::to_owned)
-            .unwrap_or_else(|| sha256_hex(existing));
-        let mut combined = existing.to_owned();
-        if !combined.is_empty() && !combined.ends_with('\n') {
-            combined.push('\n');
-        }
-        combined.push_str(&text);
-        if !combined.ends_with('\n') {
-            combined.push('\n');
-        }
-        (
-            Some(EditBase {
-                sha256: sha,
-                text: existing.to_owned(),
-            }),
-            Some(EditAfter { text: combined }),
-        )
-    } else {
-        bail!("{USAGE}");
-    };
+        patch.content = Some(ContentInput::Markdown(text));
+    }
 
-    let request = EditRequest {
-        version: 1,
-        id: Uuid::new_v4().to_string(),
-        session: Some(session),
-        edits: vec![EditItem {
-            id: "1".to_owned(),
-            path,
-            base,
-            after,
-        }],
-    };
-
+    let patches = OrderedPatches(vec![(target_path, patch)]);
     let resp = rpc_call(
         socket,
-        &ControlRequest::Edit {
+        &ControlRequest::TreeEdit {
             group,
-            request,
-            pace_ms: None,
+            patches,
+            dry_run,
+            force,
+            session,
         },
     )
     .await?;
     println!("{}", serde_json::to_string_pretty(&resp)?);
+    if has_blocked_tree_result(&resp) {
+        std::process::exit(3);
+    }
     Ok(())
 }
 

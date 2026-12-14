@@ -90,3 +90,40 @@ test('PiSessionManager streams strict-LF JSONL, detects spiti edit note links, a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('readPiTranscript extracts created/applied/deleted paths and normalizes leading slashes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'spiti-pi-transcript-'));
+  try {
+    const file = join(dir, 'sess.jsonl');
+    const payload = {
+      ok: true,
+      results: [
+        { path: '/groceries.md', status: 'applied' },
+        { path: 'groceries/buy-olive-oil/identify-distributors.md', status: 'created' },
+        { path: 'groceries/buy-cheese.md', status: 'deleted' },
+      ],
+    };
+    writeFileSync(
+      file,
+      [
+        JSON.stringify({ id: 'u1', role: 'user', content: 'Update groceries' }),
+        JSON.stringify({
+          id: 't1',
+          role: 'toolResult',
+          toolName: 'bash',
+          content: [{ type: 'text', text: JSON.stringify(payload) }],
+        }),
+        JSON.stringify({ id: 'a1', role: 'assistant', content: 'Updated groceries.' }),
+      ].join('\n'),
+    );
+    const items = readPiTranscript(file);
+    assert.equal(items.length, 2);
+    assert.deepEqual(items[1].edited_paths, [
+      'groceries.md',
+      'groceries/buy-olive-oil/identify-distributors.md',
+      'groceries/buy-cheese.md',
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

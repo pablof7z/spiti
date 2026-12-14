@@ -17,7 +17,9 @@ use uuid::Uuid;
 use crate::{
     daemon::GroupManager,
     guarded_edit::{self, GuardedRequest},
-    live_edit::{self, EditRequest, has_frontmatter_lock, sha256_hex},
+    live_edit::{self, EditRequest, EditSession, has_frontmatter_lock, sha256_hex},
+    outline::{DocumentOutline, OrderedPatches, canonical_tree_path},
+    tree_edit,
 };
 
 const MAX_RPC_LINE_BYTES: usize = 5 * 1024 * 1024;
@@ -58,6 +60,21 @@ pub enum ControlRequest {
         #[serde(default)]
         group: Option<String>,
         path: String,
+        #[serde(default)]
+        depth: Option<u32>,
+        #[serde(default)]
+        session_id: Option<String>,
+    },
+    TreeEdit {
+        #[serde(default)]
+        group: Option<String>,
+        patches: OrderedPatches,
+        #[serde(default)]
+        dry_run: bool,
+        #[serde(default)]
+        force: bool,
+        #[serde(default)]
+        session: Option<EditSession>,
     },
     Edit {
         #[serde(default)]
@@ -372,7 +389,12 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 },
             }
         }
-        ControlRequest::Read { group, path } => {
+        ControlRequest::Read {
+            group,
+            path,
+            depth,
+            session_id,
+        } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
                 Err(err) => {
@@ -383,7 +405,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     };
                 }
             };
-            let trimmed = path.trim_start_matches('/');
+            let trimmed = path.trim().trim_start_matches('/');
             if trimmed.eq_ignore_ascii_case(".household.json") {
                 return ControlResponse::Error {
                     ok: false,
@@ -391,31 +413,59 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     message: "cannot read .household.json via note read".into(),
                 };
             }
-            let Ok(parsed) = WorkspacePath::parse(trimmed) else {
+            let with_ext = if trimmed.to_ascii_lowercase().ends_with(".md") {
+                trimmed.to_owned()
+            } else {
+                format!("{trimmed}.md")
+            };
+            let Ok(parsed) = WorkspacePath::parse(&with_ext) else {
                 return ControlResponse::Error {
                     ok: false,
                     error: "invalid_path".into(),
                     message: format!("invalid note path: {path}"),
                 };
             };
+            // Acquire both the tree-edit lock and per-path lock so reads never observe a partial paced-typing burst.
+            let tree_lock = entry.path_locks.for_path("__tree_edit__");
+            let _tree_guard = tree_lock.lock().await;
+            let path_lock = entry.path_locks.for_path(&parsed.comparison_key());
+            let _path_guard = path_lock.lock().await;
+
             match entry.workspace.read_live_note(&parsed) {
-                Ok(Some((updated_at_ms, text))) => ControlResponse::Ok {
-                    ok: true,
-                    body: serde_json::json!({
-                        "version": 1,
-                        "path": parsed.as_str(),
-                        "exists": true,
-                        "locked": has_frontmatter_lock(&text),
-                        "sha256": sha256_hex(&text),
-                        "text": text,
-                        "updated_at_ms": updated_at_ms,
-                    }),
-                },
+                Ok(Some((updated_at_ms, text))) => {
+                    if let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        let hash = sha256_hex(&text);
+                        let _ = entry.workspace.with_checkpoint(|store, _| {
+                            store.record_session_baseline(sid, &parsed.comparison_key(), &hash, updated_at_ms)
+                        });
+                    }
+                    let locked = has_frontmatter_lock(&text);
+                    let structured = DocumentOutline::parse(&parsed, &text).and_then(|outline| {
+                        outline.to_read_json(locked, depth.unwrap_or(0), &|child_path| {
+                            Ok(entry.workspace.read_live_note(child_path)?.map(|(_, t)| t))
+                        })
+                    });
+                    let mut body = match structured {
+                        Ok(serde_json::Value::Object(map)) => map,
+                        _ => {
+                            let mut fallback = serde_json::Map::new();
+                            fallback.insert("path".into(), serde_json::Value::String(canonical_tree_path(&parsed)));
+                            fallback.insert("locked".into(), serde_json::Value::Bool(locked));
+                            fallback
+                        }
+                    };
+                    body.insert("exists".into(), serde_json::Value::Bool(true));
+                    body.insert("text".into(), serde_json::Value::String(text));
+                    body.insert("updated_at_ms".into(), serde_json::Value::Number(updated_at_ms.into()));
+                    ControlResponse::Ok {
+                        ok: true,
+                        body: serde_json::Value::Object(body),
+                    }
+                }
                 Ok(None) => ControlResponse::Ok {
                     ok: true,
                     body: serde_json::json!({
-                        "version": 1,
-                        "path": parsed.as_str(),
+                        "path": canonical_tree_path(&parsed),
                         "exists": false,
                         "locked": false,
                     }),
@@ -423,6 +473,45 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 Err(err) => ControlResponse::Error {
                     ok: false,
                     error: "read_failed".into(),
+                    message: err.to_string(),
+                },
+            }
+        }
+        ControlRequest::TreeEdit {
+            group,
+            patches,
+            dry_run,
+            force,
+            session,
+        } => {
+            let entry = match manager.resolve(group.as_deref()).await {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "group_not_found".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
+            match tree_edit::apply_tree_edit(
+                &entry.workspace,
+                &entry.peer,
+                &entry.path_locks,
+                patches,
+                dry_run,
+                force,
+                session.as_ref(),
+            )
+            .await
+            {
+                Ok(response) => ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::to_value(response).unwrap_or_default(),
+                },
+                Err(err) => ControlResponse::Error {
+                    ok: false,
+                    error: "invalid_request".into(),
                     message: err.to_string(),
                 },
             }

@@ -142,10 +142,9 @@ fn previews_partial_batches_retries_and_checks_the_group() -> Result<()> {
         retry["results"][1]["sha256"],
         partial["results"][1]["sha256"]
     );
-    assert_eq!(
-        output(a.cli(&["read", "audit/child.md", "--json"])?, 0)?["text"],
-        "# Draft\n"
-    );
+    let read_child = a.cli(&["read", "audit/child.md"])?;
+    assert_eq!(read_child.status.code(), Some(0));
+    assert_eq!(String::from_utf8(read_child.stdout)?, "# Draft\n");
 
     let aliases = a.manifest(json!([
         {"path":"audit/alias.md","file":"draft.md"},
@@ -238,10 +237,9 @@ fn property_crud_preserves_note_content_and_detects_conflicts() -> Result<()> {
         property(&["delete", "note.md", "Status", "--base-sha256", hash])?,
         0,
     )?;
-    assert_eq!(
-        output(peer.cli(&["read", "note.md", "--json"])?, 0)?["text"],
-        draft
-    );
+    let read_note = peer.cli(&["read", "note.md"])?;
+    assert_eq!(read_note.status.code(), Some(0));
+    assert_eq!(String::from_utf8(read_note.stdout)?, draft);
 
     fs::write(
         peer.dir.path().join("locked.md"),
@@ -335,9 +333,8 @@ fn guarded_edit_waits_for_a_paced_edit_of_the_same_note() -> Result<()> {
         serde_json::from_str::<Value>(&legacy_reply)?["results"][0]["status"],
         "applied"
     );
-    assert_eq!(
-        output(peer.cli(&["read", "race.md", "--json"])?, 0)?["text"],
-        final_text
-    );
+    let read_race = peer.cli(&["read", "race.md"])?;
+    assert_eq!(read_race.status.code(), Some(0));
+    assert_eq!(String::from_utf8(read_race.stdout)?, final_text);
     Ok(())
 }

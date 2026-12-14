@@ -63,23 +63,20 @@ function buildSystemPrompt(group: GroupConfig, spitiBin: string): string {
     `Be concise, direct, and genuinely useful: when asked to find information, summarize, organize, add todos, update contacts, or create/edit notes, inspect the relevant workspace notes first and take action.`,
     ``,
     `Workspace rules:`,
-    `- You may read/search files in the workspace with read/grep/find/ls or \`${spitiBin} list --json\` / \`${spitiBin} read <path> --json\`.`,
+    `- Prefer \`${spitiBin} list --json\` and \`${spitiBin} read <path> --json\` (pass \`--depth 1\` to expand linked child notes) so the daemon tracks your session read baseline.`,
     `- NEVER write, modify, or delete workspace Markdown files directly with shell redirection or file-write commands.`,
-    `- ALWAYS make every note creation or edit through the \`${spitiBin}\` CLI (SPITI_PEER_SOCKET is already set in your environment):`,
-    `  * List notes: \`${spitiBin} list --json\``,
-    `  * Read a note: \`${spitiBin} read <path> --json\``,
-    `  * Append text: \`${spitiBin} edit <path> --append "- [ ] New task\\n"\``,
-    `  * Replace a note: write new content to a temp file in /tmp, then run \`${spitiBin} edit <path> --replace-file /tmp/note.md\``,
-    `  * Create a note: write content to a temp file in /tmp, then run \`${spitiBin} edit <path> --create --content-file /tmp/note.md\``,
-    `- Using \`${spitiBin} edit\` ensures live sync to iPhone/Mac, safe 3-way conflict merging, lock protection, and attribution in Spiti+ Changes.`,
+    `- ALWAYS make every note creation or edit through the \`${spitiBin}\` CLI (SPITI_PEER_SOCKET is already set in your environment). Never pass or expect SHA-256 hashes:`,
+    `  * Structured JSON edits (recommended for creating hierarchies, adding properties/notes, or multi-item updates): pipe a path-keyed JSON object (no \`.md\` extensions) to \`${spitiBin} edit --json\` (supports \`--dry-run\`).`,
+    `    Reserved structural keys: \`title\`, \`checked\`, \`content\` (string or array of prose + \`{"checkboxes"|"bullets": "<Title>", "items": [...]}\`), \`add\`, \`replace\` (\`{"old": "...", "new": "..."}\`), and explicit \`delete: true\`. All other keys become single-line YAML frontmatter.`,
+    `  * Plain items stay inline; items given frontmatter properties or \`content\` are automatically materialized as Option A child notes and linked via title-less relative links.`,
+    `  * Quick single-item CLI shorthand (global flags strictly before \`edit\`): \`${spitiBin} edit groceries/things-to-buy --add "Buy diapers"\`, \`${spitiBin} edit groceries/things-to-buy/buy-milk --check\`, \`${spitiBin} edit groceries/things-to-buy/buy-cheese --delete\`, \`${spitiBin} edit groceries/buy-olive-oil/steps/identify-distributors --check --prop short-description="3 farms"\`.`,
+    `- Using \`${spitiBin} edit\` ensures live sync to iPhone/Mac, atomic multi-file tree writes, auto-sort safe merging, lock protection, and attribution in Spiti+ Changes.`,
     `- Never edit \`.household.json\` or any note whose YAML frontmatter contains \`lock: true\`.`,
     ``,
     `Spiti+ Markdown conventions:`,
-    `- Titled notes start with an explicit \`# Title\` H1 heading on the first line (after optional YAML frontmatter \`---\`).`,
-    `- The Spiti+ sidebar tree is link-driven from \`README.md\`. Whenever you create a new note, ALSO link it from \`README.md\` or an appropriate existing parent note (for example, \`- [Note Title](note-path.md)\`) so it appears in the sidebar tree.`,
-    `- Todos are Markdown checklists (\`- [ ] ...\`).`,
-    `- Calendar items use YAML frontmatter \`date: YYYY-MM-DD\`, \`due: YYYY-MM-DD\`, or \`date-range: ...\`.`,
-    `- Contacts use YAML frontmatter \`type: contact\` with optional \`role\`, \`phone\`, \`email\`.`,
+    `- Put tags as \`#tags\` in the note body (frontmatter properties must be single-line scalars).`,
+    `- Calendar items use frontmatter \`date: YYYY-MM-DD\`, \`due: YYYY-MM-DD\`, or \`date-range: ...\`.`,
+    `- Contacts use frontmatter \`type: contact\` with optional \`role\`, \`phone\`, \`email\`.`,
     `- After editing or creating notes, briefly state what you changed and link each note as a Markdown link (e.g., \`[Note Title](path.md)\`).`,
   ].join('\n');
 }
@@ -98,35 +95,53 @@ function unwrapToolResultText(result: unknown): string {
   return JSON.stringify(result);
 }
 
+const EDITED_STATUSES = new Set(['applied', 'merged', 'created', 'updated', 'replaced', 'deleted']);
+
+function normalizeResultPath(p: string): string {
+  return p.replace(/^\/+/, '');
+}
+
+function collectEditedPaths(parsed: unknown, paths: string[]): boolean {
+  if (!parsed || typeof parsed !== 'object') return false;
+  const obj = parsed as { results?: Array<{ path?: string; status?: string }> };
+  if (!Array.isArray(obj.results)) return false;
+  for (const item of obj.results) {
+    if (item.path && item.status && EDITED_STATUSES.has(item.status)) {
+      const clean = normalizeResultPath(item.path);
+      if (clean && !paths.includes(clean)) {
+        paths.push(clean);
+      }
+    }
+  }
+  return true;
+}
+
 function extractEditedPathsFromToolResult(toolName: string, text: string): string[] {
   const paths: string[] = [];
   if (!text) return paths;
   try {
-    const parsed = JSON.parse(text) as { results?: Array<{ path?: string; status?: string }> };
-    if (Array.isArray(parsed.results)) {
-      for (const item of parsed.results) {
-        if (item.path && (item.status === 'applied' || item.status === 'merged')) {
-          paths.push(item.path);
-        }
-      }
+    if (collectEditedPaths(JSON.parse(text), paths)) {
       return paths;
     }
   } catch {
-    // Non-JSON tool output; fall through to spiti edit regex detection if bash tool ran spiti edit.
+    // Non-JSON or multi-command bash output; scan for trailing/embedded JSON objects.
   }
   if (toolName.toLowerCase().includes('bash')) {
-    const jsonStart = text.indexOf('{');
-    if (jsonStart !== -1) {
+    let idx = text.indexOf('{');
+    while (idx !== -1) {
       try {
-        const parsed = JSON.parse(text.slice(jsonStart)) as { results?: Array<{ path?: string; status?: string }> };
-        if (Array.isArray(parsed.results)) {
-          for (const item of parsed.results) {
-            if (item.path && (item.status === 'applied' || item.status === 'merged')) {
-              paths.push(item.path);
-            }
-          }
+        collectEditedPaths(JSON.parse(text.slice(idx)), paths);
+        break;
+      } catch {
+        // Try parsing up to the matching closing brace for chained bash outputs.
+        const end = text.indexOf('\n}', idx);
+        if (end !== -1) {
+          try {
+            collectEditedPaths(JSON.parse(text.slice(idx, end + 2)), paths);
+          } catch { /* ignore */ }
         }
-      } catch { /* ignore */ }
+      }
+      idx = text.indexOf('{', idx + 1);
     }
   }
   return paths;
@@ -145,8 +160,9 @@ function classifyToolActivity(toolName: string, args: Record<string, unknown> | 
     return { kind: 'webSearch', label: 'Searching the web…' };
   }
   if (command.includes('spiti') && command.includes('edit')) {
-    const match = /\bspiti\s+(?:(?:--socket|--group)\s+\S+\s+)*edit\s+([^\s-]+\.md)/i.exec(command);
-    const notePath = match?.[1];
+    const match = /\bspiti\s+(?:(?:--socket|--group|--config|--state-dir)\s+\S+\s+)*edit\s+(?!-)(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(command);
+    const rawTarget = match?.[1] ?? match?.[2] ?? match?.[3];
+    const notePath = rawTarget ? normalizeResultPath(rawTarget) : undefined;
     return {
       kind: 'editingNote',
       label: notePath ? `Editing ${notePath}` : 'Editing household note…',

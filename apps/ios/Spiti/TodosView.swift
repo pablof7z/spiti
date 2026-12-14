@@ -531,14 +531,14 @@ struct TodosView: View {
             }
             .buttonStyle(.plain)
             .disabled(!editable)
-            .accessibilityLabel("Reopen \(item.displayText)")
+            .accessibilityLabel("Reopen \(row.displayTitle)")
             .accessibilityIdentifier("todo-checkbox-\(item.pagePath)-\(rowID)")
 
             Button {
                 openTodoRow(row)
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    todoItemText(for: item)
+                    todoItemText(for: row.displayTitle)
                         .font(.body)
                         .foregroundStyle(HighContrastTint.secondaryText)
                         .strikethrough(true)
@@ -594,7 +594,7 @@ struct TodosView: View {
         let position = siblings.firstIndex { $0.id == item.id }
         let up = position.flatMap { $0 > 0 ? siblings[$0 - 1] : nil }
         let down = position.flatMap { $0 + 1 < siblings.count ? siblings[$0 + 1] : nil }
-        let preview = WorkspaceIndex.checklistPreview(for: row.linkedNote, itemTitle: item.displayText)
+        let preview = WorkspaceIndex.checklistPreview(for: row.linkedNote, itemTitle: row.displayTitle)
         let rowID = item.isChecked ? "completed-\(item.occurrenceIndex)" : "\(item.occurrenceIndex)"
         let sourceTitle = store.index.entry(forPath: item.pagePath)?.title ?? section.page.title
         let isFocused = focusedRowID == row.id && !isRecentlyCompleted
@@ -610,7 +610,7 @@ struct TodosView: View {
             isFocused: isFocused,
             hasLinkedNote: row.linkedNote != nil,
             openAccessibilityLabel: "Open \(row.linkedNote?.title ?? sourceTitle)",
-            checkboxAccessibilityLabel: item.isChecked ? "Reopen \(item.displayText)" : "Complete \(item.displayText)",
+            checkboxAccessibilityLabel: item.isChecked ? "Reopen \(row.displayTitle)" : "Complete \(row.displayTitle)",
             checkboxAccessibilityID: "todo-checkbox-\(item.pagePath)-\(rowID)",
             detailsAccessibilityID: "todo-details-\(item.pagePath)-\(rowID)",
             onToggle: {
@@ -650,7 +650,7 @@ struct TodosView: View {
                         withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82)) {
                             focusedRowID = row.id
                             focusedSectionPath = section.page.pagePath
-                            editingRowText = item.displayText
+                            editingRowText = row.displayTitle
                             editingRowItem = item
                         }
                         DispatchQueue.main.async {
@@ -661,7 +661,7 @@ struct TodosView: View {
                     }
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        todoItemText(for: item)
+                        todoItemText(for: row.displayTitle)
                             .font(.body)
                             .foregroundStyle(item.isChecked ? .secondary : .primary)
                             .strikethrough(item.isChecked)
@@ -829,19 +829,19 @@ struct TodosView: View {
     }
 
     @ViewBuilder
-    private func todoItemText(for item: WorkspaceTodoItem) -> some View {
-        let spans = WorkspaceHashtags.spans(in: item.displayText)
+    private func todoItemText(for text: String) -> some View {
+        let spans = WorkspaceHashtags.spans(in: text)
         if spans.isEmpty {
-            Text(item.displayText)
+            Text(text)
         } else {
-            Text(styledTodoText(for: item, spans: spans))
+            Text(styledTodoText(for: text, spans: spans))
         }
     }
 
-    private func styledTodoText(for item: WorkspaceTodoItem, spans: [(NSRange, String)]) -> AttributedString {
-        var attributed = AttributedString(item.displayText)
+    private func styledTodoText(for text: String, spans: [(NSRange, String)]) -> AttributedString {
+        var attributed = AttributedString(text)
         for (nsRange, tag) in spans {
-            if let range = Range(nsRange, in: item.displayText),
+            if let range = Range(nsRange, in: text),
                let lower = AttributedString.Index(range.lowerBound, within: attributed),
                let upper = AttributedString.Index(range.upperBound, within: attributed) {
                 attributed[lower..<upper].foregroundColor = HashtagColor.color(for: tag)

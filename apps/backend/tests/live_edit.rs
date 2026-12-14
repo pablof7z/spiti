@@ -266,6 +266,8 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
     let read_locked = rpc(ControlRequest::Read {
         group: None,
         path: "private/locked.md".into(),
+        depth: None,
+        session_id: None,
     })
     .await?;
     assert_eq!(read_locked["locked"], true);

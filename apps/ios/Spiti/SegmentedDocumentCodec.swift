@@ -7,6 +7,7 @@ struct SegmentedChecklistItem: Identifiable, Equatable, Hashable {
     var linkTarget: String?
     var wikilinkAlias: String? = nil
     var usesWikilink: Bool = true
+    var usesBareFileLink: Bool = false
     var indentLevel: Int = 0
 
     func toMarkdownLine() -> String {
@@ -14,7 +15,9 @@ struct SegmentedChecklistItem: Identifiable, Equatable, Hashable {
         let box = isChecked ? "- [x] " : "- [ ] "
         let core: String
         if let linkTarget, !linkTarget.isEmpty {
-            if usesWikilink {
+            if usesBareFileLink {
+                core = "[\(linkTarget)]"
+            } else if usesWikilink {
                 if let alias = wikilinkAlias, !alias.isEmpty {
                     core = "[[\(linkTarget)|\(alias)]]"
                 } else {
@@ -292,7 +295,8 @@ enum SegmentedDocumentCodec {
         if before == after { return line }
         var result = line
         if before.title != after.title || before.linkTarget != after.linkTarget ||
-            before.usesWikilink != after.usesWikilink || before.wikilinkAlias != after.wikilinkAlias {
+            before.usesWikilink != after.usesWikilink || before.usesBareFileLink != after.usesBareFileLink ||
+            before.wikilinkAlias != after.wikilinkAlias {
             let oldIndent = line.prefix { $0 == " " || $0 == "\t" }
             let prefix = line.dropFirst(oldIndent.count).prefix(5)
             let newContent = after.toMarkdownLine().dropFirst(after.indentLevel * 2 + 6)
@@ -502,6 +506,17 @@ enum SegmentedDocumentCodec {
             )
         }
 
+        if let bareTarget = parseExactBareFileLink(remainder) {
+            return SegmentedChecklistItem(
+                isChecked: isChecked,
+                title: WorkspacePath.displayName(for: bareTarget),
+                linkTarget: bareTarget,
+                usesWikilink: false,
+                usesBareFileLink: true,
+                indentLevel: max(0, indentCount)
+            )
+        }
+
         return SegmentedChecklistItem(
             isChecked: isChecked,
             title: remainder,
@@ -509,6 +524,15 @@ enum SegmentedDocumentCodec {
             usesWikilink: true,
             indentLevel: max(0, indentCount)
         )
+    }
+
+    static func parseExactBareFileLink(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("["), trimmed.hasSuffix("]"), !trimmed.hasPrefix("[[") else { return nil }
+        let inner = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        guard !inner.isEmpty, !inner.contains("["), !inner.contains("]"),
+              inner.lowercased().hasSuffix(".md") else { return nil }
+        return inner
     }
 
     static func parseExactWikilink(_ text: String) -> (target: String, label: String?)? {

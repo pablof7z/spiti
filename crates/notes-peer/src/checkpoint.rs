@@ -186,6 +186,13 @@ impl CheckpointStore {
                  expected TEXT,
                  expected_version BLOB NOT NULL,
                  pending INTEGER NOT NULL CHECK (pending IN (0, 1))
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS session_read_baseline (
+                 session_id TEXT NOT NULL,
+                 path TEXT NOT NULL,
+                 content_sha256 TEXT NOT NULL,
+                 updated_at_ms INTEGER NOT NULL,
+                 PRIMARY KEY (session_id, path)
              ) STRICT;",
         )?;
         let bytes: Vec<u8> = db.query_row(
@@ -342,7 +349,7 @@ impl CheckpointStore {
     ) -> Result<()> {
         self.commit_with_source(
             &[(room, checkpoint)],
-            None,
+            &[],
             &[],
             Some(source),
             broadcast_change,
@@ -380,12 +387,62 @@ impl CheckpointStore {
         .transpose()
     }
 
+    pub fn record_session_baseline(
+        &self,
+        session_id: &str,
+        path_key: &str,
+        content_sha256: &str,
+        updated_at_ms: i64,
+    ) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO session_read_baseline (session_id, path, content_sha256, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(session_id, path) DO UPDATE SET
+                 content_sha256 = excluded.content_sha256,
+                 updated_at_ms = excluded.updated_at_ms",
+            params![session_id, path_key, content_sha256, updated_at_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_session_baseline(
+        &self,
+        session_id: &str,
+        path_key: &str,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT content_sha256 FROM session_read_baseline WHERE session_id = ?1 AND path = ?2",
+                params![session_id, path_key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn delete_session_baseline(&self, session_id: &str, path_key: &str) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM session_read_baseline WHERE session_id = ?1 AND path = ?2",
+            params![session_id, path_key],
+        )?;
+        Ok(())
+    }
+
     pub fn save_with_projection(
         &mut self,
         checkpoints: &[(&str, &RoomCheckpoint)],
         projection: Option<&FileProjection>,
     ) -> Result<()> {
-        self.commit(checkpoints, projection, &[])
+        let slice = projection.map(std::slice::from_ref).unwrap_or(&[]);
+        self.commit_with_source(checkpoints, slice, &[], None, true)
+    }
+
+    pub fn save_with_projections(
+        &mut self,
+        checkpoints: &[(&str, &RoomCheckpoint)],
+        projections: &[FileProjection],
+    ) -> Result<()> {
+        self.commit_with_source(checkpoints, projections, &[], None, true)
     }
 
     pub fn reset_folder_projections(&mut self, folder_id: &[u8]) -> Result<()> {
@@ -405,22 +462,13 @@ impl CheckpointStore {
         checkpoints: &[(&str, &RoomCheckpoint)],
         settings: &[(&str, &[u8])],
     ) -> Result<()> {
-        self.commit(checkpoints, None, settings)
-    }
-
-    fn commit(
-        &mut self,
-        checkpoints: &[(&str, &RoomCheckpoint)],
-        projection: Option<&FileProjection>,
-        settings: &[(&str, &[u8])],
-    ) -> Result<()> {
-        self.commit_with_source(checkpoints, projection, settings, None, true)
+        self.commit_with_source(checkpoints, &[], settings, None, true)
     }
 
     fn commit_with_source(
         &mut self,
         checkpoints: &[(&str, &RoomCheckpoint)],
-        projection: Option<&FileProjection>,
+        projections: &[FileProjection],
         settings: &[(&str, &[u8])],
         source: Option<EndpointId>,
         broadcast_change: bool,
@@ -461,7 +509,7 @@ impl CheckpointStore {
                 ],
             )?;
         }
-        if let Some(projection) = projection {
+        for projection in projections {
             transaction.execute(
                 "INSERT INTO file_projection (room, path, job, expected, expected_version, pending)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
