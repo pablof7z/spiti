@@ -149,16 +149,16 @@ enum SegmentedDocumentCodec {
                 let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
                 if let fence = activeFence {
                     proseBuffer.append((line, range))
-                    if isClosingFence(trimmed, marker: fence.marker, minCount: fence.count) {
+                    if isClosingFence(line, marker: fence.marker, minCount: fence.count) {
                         activeFence = nil
                     }
                     previousLineWasBlank = false
                     continue
                 }
-                if let opened = openingFence(trimmed),
+                if let opened = openingFence(line),
                    hasMatchingClosingFence(in: lines, after: lineIndex, marker: opened.marker, minCount: opened.count) {
                     flushChecklist()
-                    activeFence = opened
+                    activeFence = (opened.marker, opened.count)
                     proseBuffer.append((line, range))
                     previousLineWasBlank = false
                     continue
@@ -314,22 +314,29 @@ enum SegmentedDocumentCodec {
         return result
     }
 
-    private static func openingFence(_ trimmed: String) -> (marker: Character, count: Int)? {
-        guard let first = trimmed.first, first == "`" || first == "~" else { return nil }
-        let count = trimmed.prefix(while: { $0 == first }).count
+    private static func openingFence(_ line: String) -> (marker: Character, count: Int, leadingIndent: String, language: String?)? {
+        let leadingSpaces = line.prefix(while: { $0 == " " }).count
+        guard leadingSpaces <= 3 else { return nil }
+        let rest = line.dropFirst(leadingSpaces)
+        guard let first = rest.first, first == "`" || first == "~" else { return nil }
+        let count = rest.prefix(while: { $0 == first }).count
         guard count >= 3 else { return nil }
-        if first == "`" {
-            let info = trimmed.dropFirst(count)
-            if info.contains("`") { return nil }
-        }
-        return (first, count)
+        let info = rest.dropFirst(count)
+        if first == "`", info.contains("`") { return nil }
+        let trimmedInfo = info.trimmingCharacters(in: .whitespacesAndNewlines)
+        let firstToken = trimmedInfo.prefix { !$0.isWhitespace }
+        let language = firstToken.isEmpty ? nil : String(firstToken)
+        return (first, count, String(repeating: " ", count: leadingSpaces), language)
     }
 
-    private static func isClosingFence(_ trimmed: String, marker: Character, minCount: Int) -> Bool {
-        guard trimmed.first == marker else { return false }
-        let count = trimmed.prefix(while: { $0 == marker }).count
+    private static func isClosingFence(_ line: String, marker: Character, minCount: Int) -> Bool {
+        let leadingSpaces = line.prefix(while: { $0 == " " }).count
+        guard leadingSpaces <= 3 else { return false }
+        let rest = line.dropFirst(leadingSpaces)
+        guard rest.first == marker else { return false }
+        let count = rest.prefix(while: { $0 == marker }).count
         guard count >= minCount else { return false }
-        return trimmed.dropFirst(count).trimmingCharacters(in: .whitespaces).isEmpty
+        return rest.dropFirst(count).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private static func hasMatchingClosingFence(
@@ -340,8 +347,7 @@ enum SegmentedDocumentCodec {
     ) -> Bool {
         guard index + 1 < lines.count else { return false }
         for nextIndex in (index + 1)..<lines.count {
-            let trimmed = lines[nextIndex].trimmingCharacters(in: .whitespacesAndNewlines)
-            if isClosingFence(trimmed, marker: marker, minCount: minCount) {
+            if isClosingFence(lines[nextIndex], marker: marker, minCount: minCount) {
                 return true
             }
         }
@@ -682,33 +688,149 @@ enum SegmentedDocumentCodec {
         return doc.replacingBody(with: body + separator + trimmed + "\n")
     }
 
-    /// Returns UTF-16 source ranges of fenced code blocks (` ``` ` / `~~~`) in a Markdown fragment.
-    static func fencedCodeRanges(in text: String) -> [NSRange] {
+    /// Parsed CommonMark fenced code block descriptor with strictly disjoint fence/body UTF-16 ranges.
+    struct FencedCodeBlockDescriptor: Equatable {
+        let fullRange: NSRange
+        let openingFenceRange: NSRange
+        let openingLineEndRange: NSRange
+        let bodyRange: NSRange
+        let closingFenceRange: NSRange?
+        let closingCollapseRange: NSRange?
+        let fenceCharacter: Character
+        let fenceLength: Int
+        let leadingIndent: String
+        let containerPrefix: String?
+        let language: String?
+
+        var isClosed: Bool { closingFenceRange != nil }
+        var canCollapseFences: Bool { isClosed && bodyRange.length > 0 && containerPrefix == nil }
+
+        func contains(offset: Int) -> Bool {
+            offset >= fullRange.location && offset <= NSMaxRange(fullRange)
+        }
+
+        func intersects(selection: NSRange) -> Bool {
+            if selection.length == 0 {
+                return contains(offset: selection.location)
+            }
+            return NSIntersectionRange(selection, fullRange).length > 0
+        }
+
+        func shifted(by delta: Int) -> FencedCodeBlockDescriptor {
+            FencedCodeBlockDescriptor(
+                fullRange: NSRange(location: fullRange.location + delta, length: fullRange.length),
+                openingFenceRange: NSRange(location: openingFenceRange.location + delta, length: openingFenceRange.length),
+                openingLineEndRange: NSRange(location: openingLineEndRange.location + delta, length: openingLineEndRange.length),
+                bodyRange: NSRange(location: bodyRange.location + delta, length: bodyRange.length),
+                closingFenceRange: closingFenceRange.map { NSRange(location: $0.location + delta, length: $0.length) },
+                closingCollapseRange: closingCollapseRange.map { NSRange(location: $0.location + delta, length: $0.length) },
+                fenceCharacter: fenceCharacter,
+                fenceLength: fenceLength,
+                leadingIndent: leadingIndent,
+                containerPrefix: containerPrefix,
+                language: language
+            )
+        }
+    }
+
+    /// Parses a single line as a CommonMark opening fence (`0...3` leading spaces, `>= 3` backticks or tildes).
+    static func parseOpeningFenceLine(_ line: String) -> (marker: Character, count: Int, leadingIndent: String, language: String?)? {
+        openingFence(line)
+    }
+
+    /// Returns CommonMark-compliant fenced code block descriptors in a Markdown fragment.
+    static func fencedCodeBlocks(in text: String) -> [FencedCodeBlockDescriptor] {
         guard !text.isEmpty else { return [] }
         let lines = text.components(separatedBy: "\n")
-        var ranges: [NSRange] = []
-        var activeFence: (marker: Character, count: Int, startOffset: Int)? = nil
+        var descriptors: [FencedCodeBlockDescriptor] = []
+        var active: (
+            marker: Character,
+            count: Int,
+            leadingIndent: String,
+            language: String?,
+            openStart: Int,
+            openLen: Int,
+            openLineEnd: Int
+        )? = nil
         var offset = 0
 
-        for (idx, line) in lines.enumerated() {
+        for (idx, rawLine) in lines.enumerated() {
+            let hasCR = rawLine.hasSuffix("\r")
+            let line = hasCR ? String(rawLine.dropLast()) : rawLine
             let lineLen = line.utf16.count
-            let lineEnd = offset + lineLen + (idx < lines.count - 1 ? 1 : 0)
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if let fence = activeFence {
-                if isClosingFence(trimmed, marker: fence.marker, minCount: fence.count) {
-                    ranges.append(NSRange(location: fence.startOffset, length: lineEnd - fence.startOffset))
-                    activeFence = nil
+            let rawLineLen = rawLine.utf16.count
+            let hasNewline = idx < lines.count - 1
+            let lineBreakLen = (hasCR ? 1 : 0) + (hasNewline ? 1 : 0)
+            let lineEnd = offset + rawLineLen + (hasNewline ? 1 : 0)
+
+            if let fence = active {
+                if isClosingFence(line, marker: fence.marker, minCount: fence.count) {
+                    let bodyStart = fence.openLineEnd
+                    // Exclude the line break (`\n` or `\r\n`) immediately preceding the closing fence.
+                    var precedingBreakLen = 0
+                    if offset > bodyStart {
+                        let nsText = text as NSString
+                        if offset >= 2 && nsText.character(at: offset - 1) == 10 && nsText.character(at: offset - 2) == 13 {
+                            precedingBreakLen = 2
+                        } else if nsText.character(at: offset - 1) == 10 {
+                            precedingBreakLen = 1
+                        }
+                    }
+                    let bodyEnd = max(bodyStart, offset - precedingBreakLen)
+                    let bodyLen = max(0, bodyEnd - bodyStart)
+                    let openRange = NSRange(location: fence.openStart, length: fence.openLen)
+                    let openEndRange = NSRange(location: fence.openStart, length: fence.openLineEnd - fence.openStart)
+                    let bodyRange = NSRange(location: bodyStart, length: bodyLen)
+                    let closeRange = NSRange(location: offset, length: lineLen)
+                    let closeCollapseRange: NSRange? = bodyLen > 0
+                        ? NSRange(location: max(bodyStart, offset - precedingBreakLen), length: lineLen + precedingBreakLen)
+                        : nil
+                    let fullRange = NSRange(location: fence.openStart, length: (offset + lineLen) - fence.openStart)
+                    descriptors.append(FencedCodeBlockDescriptor(
+                        fullRange: fullRange,
+                        openingFenceRange: openRange,
+                        openingLineEndRange: openEndRange,
+                        bodyRange: bodyRange,
+                        closingFenceRange: closeRange,
+                        closingCollapseRange: closeCollapseRange,
+                        fenceCharacter: fence.marker,
+                        fenceLength: fence.count,
+                        leadingIndent: fence.leadingIndent,
+                        containerPrefix: nil,
+                        language: fence.language
+                    ))
+                    active = nil
                 }
-            } else if let opened = openingFence(trimmed) {
-                activeFence = (opened.marker, opened.count, offset)
+            } else if let opened = openingFence(line) {
+                let openLineEnd = offset + lineLen + lineBreakLen
+                active = (opened.marker, opened.count, opened.leadingIndent, opened.language, offset, lineLen, openLineEnd)
             }
             offset = lineEnd
         }
 
-        if let fence = activeFence {
-            ranges.append(NSRange(location: fence.startOffset, length: offset - fence.startOffset))
+        if let fence = active {
+            let bodyStart = min(fence.openLineEnd, offset)
+            let bodyLen = max(0, offset - bodyStart)
+            descriptors.append(FencedCodeBlockDescriptor(
+                fullRange: NSRange(location: fence.openStart, length: offset - fence.openStart),
+                openingFenceRange: NSRange(location: fence.openStart, length: fence.openLen),
+                openingLineEndRange: NSRange(location: fence.openStart, length: fence.openLineEnd - fence.openStart),
+                bodyRange: NSRange(location: bodyStart, length: bodyLen),
+                closingFenceRange: nil,
+                closingCollapseRange: nil,
+                fenceCharacter: fence.marker,
+                fenceLength: fence.count,
+                leadingIndent: fence.leadingIndent,
+                containerPrefix: nil,
+                language: fence.language
+            ))
         }
-        return ranges
+        return descriptors
+    }
+
+    /// Returns UTF-16 source ranges of fenced code blocks (` ``` ` / `~~~`) in a Markdown fragment.
+    static func fencedCodeRanges(in text: String) -> [NSRange] {
+        fencedCodeBlocks(in: text).map(\.fullRange)
     }
 
     /// Resolves a checklist item's source `MarkdownBlock` for branch edits and pending sub-note promotion.

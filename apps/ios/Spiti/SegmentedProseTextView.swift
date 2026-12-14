@@ -31,6 +31,7 @@ private final class SegmentedPillLayoutManager: NSLayoutManager {
     weak var ownerTextView: UITextView?
 
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        drawCodeBlockSurfaces(forGlyphRange: glyphsToShow, at: origin)
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
 
         guard let storage = textStorage, storage.length > 0 else { return }
@@ -60,10 +61,104 @@ private final class SegmentedPillLayoutManager: NSLayoutManager {
             }
         }
     }
+
+    private func drawCodeBlockSurfaces(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        guard let storage = textStorage, storage.length > 0 else { return }
+        let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        guard visibleCharRange.location != NSNotFound, visibleCharRange.length > 0 else { return }
+
+        // Group full contiguous runs by blockID across the whole storage so top/bottom corners
+        // and badges render identically even during partial redraws.
+        var blocks: [(info: CodeBlockSurfaceInfo, range: NSRange)] = []
+        storage.enumerateAttribute(.codeBlockSurface, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard let info = value as? CodeBlockSurfaceInfo else { return }
+            if let lastIdx = blocks.indices.last,
+               blocks[lastIdx].info.blockID == info.blockID,
+               NSMaxRange(blocks[lastIdx].range) == range.location {
+                blocks[lastIdx].range = NSUnionRange(blocks[lastIdx].range, range)
+            } else {
+                blocks.append((info, range))
+            }
+        }
+
+        guard !blocks.isEmpty else { return }
+        let traits = ownerTextView?.traitCollection
+        let fillColor: UIColor = {
+            let base = UIColor.secondarySystemFill.withAlphaComponent(0.45)
+            return traits.map { base.resolvedColor(with: $0) } ?? base
+        }()
+        let borderColor: UIColor = {
+            let base = UIColor.separator
+            return traits.map { base.resolvedColor(with: $0) } ?? base
+        }()
+        let badgeColor: UIColor = {
+            let base = UIColor.secondaryLabel
+            return traits.map { base.resolvedColor(with: $0) } ?? base
+        }()
+
+        for (info, charRange) in blocks {
+            guard NSIntersectionRange(charRange, visibleCharRange).length > 0
+                || NSMaxRange(charRange) == storage.length else { continue }
+            let blockGlyphRange = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+            guard blockGlyphRange.location != NSNotFound, blockGlyphRange.length > 0 else { continue }
+
+            var minY = CGFloat.greatestFiniteMagnitude
+            var maxY = CGFloat.leastNormalMagnitude
+            var containerWidth: CGFloat = textContainers.first?.size.width ?? 0
+
+            enumerateLineFragments(forGlyphRange: blockGlyphRange) { _, usedRect, textContainer, _, _ in
+                minY = min(minY, usedRect.minY)
+                maxY = max(maxY, usedRect.maxY)
+                containerWidth = textContainer.size.width
+            }
+
+            // Include trailing-newline empty cursor line (extraLineFragmentRect) if this block ends at EOF.
+            if NSMaxRange(charRange) == storage.length,
+               storage.string.hasSuffix("\n"),
+               extraLineFragmentRect.height > 0 {
+                let extraUsed = extraLineFragmentUsedRect
+                minY = min(minY, extraUsed.minY)
+                maxY = max(maxY, extraUsed.maxY)
+            }
+
+            guard minY < maxY, containerWidth > 8 else { continue }
+
+            let surfaceRect = CGRect(
+                x: origin.x + 2,
+                y: origin.y + minY - 7,
+                width: max(0, containerWidth - 4),
+                height: (maxY - minY) + 14
+            )
+            let path = UIBezierPath(roundedRect: surfaceRect, cornerRadius: 10)
+            fillColor.setFill()
+            path.fill()
+            borderColor.setStroke()
+            path.lineWidth = 0.5
+            path.stroke()
+
+            if info.showsBadge, let language = info.language, !language.isEmpty {
+                let badgeFont = UIFont.monospacedSystemFont(ofSize: 11, weight: .medium)
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: badgeFont,
+                    .foregroundColor: badgeColor
+                ]
+                let textSize = (language as NSString).size(withAttributes: attrs)
+                let badgePoint = CGPoint(
+                    x: surfaceRect.maxX - ceil(textSize.width) - 10,
+                    y: surfaceRect.minY + 6
+                )
+                (language as NSString).draw(at: badgePoint, withAttributes: attrs)
+            }
+        }
+    }
 }
 
 final class MarkdownInputTextView: UITextView {
     var onDeleteAtStart: (() -> Bool)?
+    var onCodeBackspace: (() -> Bool)?
+    var isInsideCodeBlock: (() -> Bool)?
+    var onCodeTab: (() -> Void)?
+    var onCodeShiftTab: (() -> Void)?
     var onPasteImage: ((UIImage) -> Void)?
     var onPasteText: ((String) -> Bool)?
     var isAutocompleteVisible: (() -> Bool)?
@@ -136,26 +231,40 @@ final class MarkdownInputTextView: UITextView {
     }
 
     override var keyCommands: [UIKeyCommand]? {
-        guard isAutocompleteVisible?() == true else { return super.keyCommands }
-        let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(handleAutoUp))
-        up.wantsPriorityOverSystemBehavior = true
-        let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleAutoDown))
-        down.wantsPriorityOverSystemBehavior = true
-        let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleAutoDismiss))
-        esc.wantsPriorityOverSystemBehavior = true
-        let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleAutoAccept))
-        tab.wantsPriorityOverSystemBehavior = true
-        return [up, down, tab, esc] + (super.keyCommands ?? [])
+        if isAutocompleteVisible?() == true {
+            let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(handleAutoUp))
+            up.wantsPriorityOverSystemBehavior = true
+            let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleAutoDown))
+            down.wantsPriorityOverSystemBehavior = true
+            let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleAutoDismiss))
+            esc.wantsPriorityOverSystemBehavior = true
+            let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleAutoAccept))
+            tab.wantsPriorityOverSystemBehavior = true
+            return [up, down, tab, esc] + (super.keyCommands ?? [])
+        }
+        if isInsideCodeBlock?() == true {
+            let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleCodeTab))
+            tab.wantsPriorityOverSystemBehavior = true
+            let shiftTab = UIKeyCommand(input: "\t", modifierFlags: [.shift], action: #selector(handleCodeShiftTab))
+            shiftTab.wantsPriorityOverSystemBehavior = true
+            return [tab, shiftTab] + (super.keyCommands ?? [])
+        }
+        return super.keyCommands
     }
 
     @objc private func handleAutoUp() { onAutocompleteMove?(-1) }
     @objc private func handleAutoDown() { onAutocompleteMove?(1) }
     @objc private func handleAutoAccept() { onAutocompleteAccept?() }
     @objc private func handleAutoDismiss() { onAutocompleteDismiss?() }
+    @objc private func handleCodeTab() { onCodeTab?() }
+    @objc private func handleCodeShiftTab() { onCodeShiftTab?() }
 
     override func deleteBackward() {
-        if !isComposing && selectedRange.location == 0 && selectedRange.length == 0 {
-            if onDeleteAtStart?() == true {
+        if !isComposing && selectedRange.length == 0 {
+            if selectedRange.location == 0, onDeleteAtStart?() == true {
+                return
+            }
+            if onCodeBackspace?() == true {
                 return
             }
         }
@@ -238,7 +347,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.isScrollEnabled = false
         tv.isEditable = isEditable
         tv.backgroundColor = .clear
-        tv.textContainerInset = UIEdgeInsets(top: 2, left: 4, bottom: 2, right: 4)
+        tv.textContainerInset = UIEdgeInsets(top: 10, left: 4, bottom: 10, right: 4)
         tv.font = AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize)
         tv.textColor = .label
         tv.adjustsFontForContentSizeCategory = true
@@ -246,6 +355,18 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tv.onDeleteAtStart = { [weak coord = context.coordinator] in
             coord?.handleDeleteAtStart() ?? false
+        }
+        tv.onCodeBackspace = { [weak coord = context.coordinator] in
+            coord?.handleCodeBackspace() ?? false
+        }
+        tv.isInsideCodeBlock = { [weak coord = context.coordinator] in
+            coord?.isCaretInsideCodeBlock ?? false
+        }
+        tv.onCodeTab = { [weak coord = context.coordinator] in
+            coord?.handleCodeIndent(outdent: false)
+        }
+        tv.onCodeShiftTab = { [weak coord = context.coordinator] in
+            coord?.handleCodeIndent(outdent: true)
         }
         tv.onPasteImage = { [weak coord = context.coordinator] image in
             coord?.parent.onPasteImage(image)
@@ -378,6 +499,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private var headings: [(range: NSRange, level: Int, delimiters: [NSRange])] = []
         private var strongDelimiters: [MarkdownEditingProjection.Delimiters] = []
         private var styledHashtags: [(range: NSRange, tag: String)] = []
+        private var fencedCodeBlocks: [SegmentedDocumentCodec.FencedCodeBlockDescriptor] = []
+        private var activeCodeBlockIndex: Int?
+        private var appliedCodeInputTraits = false
         private var lastReportedActiveState: SegmentedProseActiveState?
         private var pendingSelectionTask: Task<Void, Never>?
         private var layoutGeneration: Int = 0
@@ -485,8 +609,46 @@ struct SegmentedProseTextView: UIViewRepresentable {
             if !preservingCursor { sourceCaret = nil }
         }
 
-        private func styled(_ source: String) -> MarkdownProseStyler.StyledResult {
-            MarkdownProseStyler.style(markdown: source, accentColor: parent.accentUIColor, appearance: parent.appearance)
+        var isCaretInsideCodeBlock: Bool {
+            fencedCodeBlocks.contains { $0.contains(offset: sourceSelection.location) }
+        }
+
+        private func syncCodeInputTraits(insideCodeBlock: Bool) {
+            guard let tv = textView, insideCodeBlock != appliedCodeInputTraits else { return }
+            appliedCodeInputTraits = insideCodeBlock
+            tv.smartQuotesType = insideCodeBlock ? .no : .default
+            tv.smartDashesType = insideCodeBlock ? .no : .default
+            tv.autocorrectionType = insideCodeBlock ? .no : .default
+            tv.autocapitalizationType = insideCodeBlock ? .none : .sentences
+            tv.spellCheckingType = insideCodeBlock ? .no : .default
+        }
+
+        func handleCodeBackspace() -> Bool {
+            guard let edit = CodeBlockEditEngine.softIndentBackspaceEdit(
+                in: projection.source,
+                selection: sourceSelection
+            ) else { return false }
+            applyMarkdownEdit(edit)
+            return true
+        }
+
+        func handleCodeIndent(outdent: Bool) {
+            guard let edit = CodeBlockEditEngine.indentEdit(
+                in: projection.source,
+                selection: sourceSelection,
+                outdent: outdent
+            ) else { return }
+            applyMarkdownEdit(edit)
+        }
+
+        private func styled(_ source: String, selection: NSRange? = nil) -> MarkdownProseStyler.StyledResult {
+            let activeSelection = (textView?.isFirstResponder == true) ? selection : nil
+            return MarkdownProseStyler.style(
+                markdown: source,
+                accentColor: parent.accentUIColor,
+                appearance: parent.appearance,
+                activeSourceSelection: activeSelection
+            )
         }
 
         func fittedHeight(forWidth width: CGFloat, in uiView: UITextView) -> CGFloat {
@@ -525,12 +687,17 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         private func show(_ markdown: String, selection: NSRange, styled prepared: MarkdownProseStyler.StyledResult? = nil) {
             guard let tv = textView else { return }
-            let result = prepared ?? styled(markdown)
+            let result = prepared ?? styled(markdown, selection: selection)
             projection = result.projection
             styledLinks = result.links
             styledHashtags = result.hashtags
             headings = result.headingSourceRanges
             strongDelimiters = result.strongDelimiters
+            fencedCodeBlocks = result.fencedCodeBlocks
+            activeCodeBlockIndex = tv.isFirstResponder
+                ? fencedCodeBlocks.firstIndex(where: { $0.intersects(selection: selection) })
+                : nil
+            syncCodeInputTraits(insideCodeBlock: activeCodeBlockIndex != nil)
             sourceCaret = selection.length == 0 ? selection.location : nil
 
             isApplyingInternalEdit = true
@@ -587,7 +754,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                             storage.beginEditing()
                             isEditing = true
                         }
-                        if !Self.pillColorsEqual(currentAttrs[.segmentedPillColor], targetAttrs[.segmentedPillColor]) {
+                        if !Self.pillColorsEqual(currentAttrs[.segmentedPillColor], targetAttrs[.segmentedPillColor])
+                            || !Self.surfaceInfoEqual(currentAttrs[.codeBlockSurface], targetAttrs[.codeBlockSurface]) {
                             pillChangedRanges.append(stepRange)
                         }
                         storage.setAttributes(targetAttrs, range: stepRange)
@@ -642,7 +810,25 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     stop.pointee = true
                 }
             }
+            if found { return true }
+            attributed.enumerateAttribute(.codeBlockSurface, in: range, options: []) { value, _, stop in
+                if value != nil {
+                    found = true
+                    stop.pointee = true
+                }
+            }
             return found
+        }
+
+        private static func surfaceInfoEqual(_ lhs: Any?, _ rhs: Any?) -> Bool {
+            switch (lhs as? CodeBlockSurfaceInfo, rhs as? CodeBlockSurfaceInfo) {
+            case (nil, nil):
+                return true
+            case let (l?, r?):
+                return l === r || l.isEqual(r)
+            default:
+                return false
+            }
         }
 
         private static func pillColorsEqual(_ lhs: Any?, _ rhs: Any?) -> Bool {
@@ -674,11 +860,17 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         private func updateTypingAttributes(forcePlainBody: Bool = false) {
             guard let tv = textView else { return }
-            guard tv.textStorage.length == 0 || typingBold || forcePlainBody else { return }
-            let font = AppearanceTypography.uiFont(for: parent.appearance.bodyFont, textStyle: .body, fontSize: parent.appearance.fontSize)
-            let desiredFont = typingBold
-                ? (font.fontDescriptor.withSymbolicTraits(.traitBold).map { UIFont(descriptor: $0, size: font.pointSize) } ?? font)
-                : font
+            let insideCode = isCaretInsideCodeBlock
+            guard tv.textStorage.length == 0 || typingBold || forcePlainBody || insideCode else { return }
+            let baseFont = AppearanceTypography.uiFont(for: parent.appearance.bodyFont, textStyle: .body, fontSize: parent.appearance.fontSize)
+            let desiredFont: UIFont
+            if insideCode {
+                desiredFont = UIFont.monospacedSystemFont(ofSize: max(11, baseFont.pointSize - 1.5), weight: .regular)
+            } else if typingBold {
+                desiredFont = baseFont.fontDescriptor.withSymbolicTraits(.traitBold).map { UIFont(descriptor: $0, size: baseFont.pointSize) } ?? baseFont
+            } else {
+                desiredFont = baseFont
+            }
             if let existingFont = tv.typingAttributes[.font] as? UIFont,
                existingFont.isEqual(desiredFont),
                let existingColor = tv.typingAttributes[.foregroundColor] as? UIColor,
@@ -860,6 +1052,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 dismissAutocomplete()
                 return
             }
+            if isCaretInsideCodeBlock {
+                dismissAutocomplete()
+                return
+            }
             guard let trigger = SegmentedAutocompleteTrigger.detect(
                 in: projection.displayText,
                 caretLocation: tv.selectedRange.location
@@ -929,7 +1125,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         private func isInsideFencedCode(offset: Int, in markdown: String) -> Bool {
-            SegmentedDocumentCodec.fencedCodeRanges(in: markdown).contains { NSLocationInRange(offset, $0) }
+            SegmentedDocumentCodec.fencedCodeBlocks(in: markdown).contains { $0.contains(offset: offset) }
         }
 
         private func reportActiveState() {
@@ -1075,6 +1271,13 @@ struct SegmentedProseTextView: UIViewRepresentable {
             sourceCaret = nil
             lastReportedActiveState = nil
             parent.onFocusChanged(true)
+            let sel = sourceSelection
+            let nextIdx = fencedCodeBlocks.firstIndex(where: { $0.intersects(selection: sel) })
+            if nextIdx != activeCodeBlockIndex {
+                show(projection.source, selection: sel)
+            } else {
+                syncCodeInputTraits(insideCodeBlock: nextIdx != nil)
+            }
             reportActiveState()
         }
 
@@ -1090,6 +1293,13 @@ struct SegmentedProseTextView: UIViewRepresentable {
             pendingSelectionTask = nil
             lastReportedActiveState = nil
             dismissAutocomplete()
+            if activeCodeBlockIndex != nil {
+                activeCodeBlockIndex = nil
+                syncCodeInputTraits(insideCodeBlock: false)
+                show(projection.source, selection: NSRange(location: 0, length: 0))
+            } else {
+                syncCodeInputTraits(insideCodeBlock: false)
+            }
             parent.onFocusChanged(false)
             parent.onSourceSelection(nil)
         }
@@ -1100,6 +1310,16 @@ struct SegmentedProseTextView: UIViewRepresentable {
                projection.displayRange(forSourceRange: NSRange(location: sourceCaret, length: 0)) != textView.selectedRange {
                 self.sourceCaret = nil
                 typingBold = false
+            }
+            let currentSourceSel = sourceSelection
+            let nextCodeIdx = textView.isFirstResponder
+                ? fencedCodeBlocks.firstIndex(where: { $0.intersects(selection: currentSourceSel) })
+                : nil
+            if nextCodeIdx != activeCodeBlockIndex {
+                show(projection.source, selection: currentSourceSel)
+            } else {
+                syncCodeInputTraits(insideCodeBlock: nextCodeIdx != nil)
+                updateTypingAttributes()
             }
             if textView.isFirstResponder {
                 scheduleSourceSelectionReport()
@@ -1127,17 +1347,30 @@ struct SegmentedProseTextView: UIViewRepresentable {
             if (text == "\n" || text == "\t"), isAutocompleteVisible,
                autocompletePopover.acceptCurrentSelection() { return false }
 
+            let mapped = projection.sourceRange(forDisplayRange: range)
             if let tv = self.textView,
+               activeCodeBlockIndex == nil,
+               !fencedCodeBlocks.contains(where: { $0.contains(offset: mapped.location) }),
                let fastEdit = prepareNativeFastEdit(in: range, replacement: text, textView: tv) {
                 pendingNativeFastEdit = fastEdit
                 tv.beginSuppressingNativeUndo()
                 return true
             }
 
-            let mapped = projection.sourceRange(forDisplayRange: range)
-            if text == "\n", !isInsideFencedCode(offset: mapped.location, in: projection.source) {
-                typingBold = false
-                applyReturn(in: range, source: mapped)
+            if text == "\n" {
+                if let codeReturn = CodeBlockEditEngine.returnEdit(in: projection.source, selection: mapped) {
+                    typingBold = false
+                    applyMarkdownEdit(codeReturn)
+                } else {
+                    typingBold = false
+                    applyReturn(in: range, source: mapped)
+                }
+            } else if text == "\t",
+                      let codeTab = CodeBlockEditEngine.indentEdit(in: projection.source, selection: mapped, outdent: false) {
+                applyMarkdownEdit(codeTab)
+            } else if text.count == 1, let ch = text.first,
+                      let closeEdit = CodeBlockEditEngine.closingDelimiterEdit(ch, in: projection.source, selection: mapped) {
+                applyMarkdownEdit(closeEdit)
             } else {
                 applyVisibleEdit(in: range, replacement: text)
             }
@@ -1372,6 +1605,14 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 }
             }
 
+            if !fencedCodeBlocks.isEmpty {
+                for i in fencedCodeBlocks.indices {
+                    if fencedCodeBlocks[i].fullRange.location >= sourceEnd {
+                        fencedCodeBlocks[i] = fencedCodeBlocks[i].shifted(by: delta)
+                    }
+                }
+            }
+
             if !headings.isEmpty {
                 for i in headings.indices {
                     let h = headings[i]
@@ -1542,10 +1783,20 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 return
             }
             let mapped = projection.sourceRange(forDisplayRange: change.range)
-            if external == nil, change.replacement == "\n",
-               !isInsideFencedCode(offset: mapped.location, in: projection.source) {
-                typingBold = false
-                applyReturn(in: change.range, source: mapped)
+            if external == nil, change.replacement == "\n" {
+                if let codeReturn = CodeBlockEditEngine.returnEdit(in: projection.source, selection: mapped) {
+                    typingBold = false
+                    applyMarkdownEdit(codeReturn)
+                } else {
+                    typingBold = false
+                    applyReturn(in: change.range, source: mapped)
+                }
+            } else if external == nil, change.replacement == "\t",
+                      let codeTab = CodeBlockEditEngine.indentEdit(in: projection.source, selection: mapped, outdent: false) {
+                applyMarkdownEdit(codeTab)
+            } else if external == nil, change.replacement.count == 1, let ch = change.replacement.first,
+                      let closeEdit = CodeBlockEditEngine.closingDelimiterEdit(ch, in: projection.source, selection: mapped) {
+                applyMarkdownEdit(closeEdit)
             } else {
                 applyVisibleEdit(in: change.range, replacement: change.replacement, remote: external)
             }
@@ -1556,15 +1807,17 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let inferred = projection.sourceRange(forDisplayRange: range)
             if range.length == 0, !text.isEmpty, !text.contains(where: \.isWhitespace) {
                 let position = range == textView?.selectedRange ? sourceSelection.location : inferred.location
+                let insideCode = isInsideFencedCode(offset: position, in: projection.source)
                 let inStrong = strongDelimiters.contains {
                     NSMaxRange($0.opening) <= position && position <= $0.closing.location
                 }
-                let wraps = typingBold && !inStrong
+                let wraps = !insideCode && typingBold && !inStrong
                 let textToInsert = wraps ? "**" + text + "**" : text
                 let raw = projection.source as NSString
                 let line = currentLineRange(in: raw, at: position)
-                let prefix = Self.headingPrefix(in: raw.substring(with: line))
-                let needsHeadingSpace = prefix.last.map { !$0.isWhitespace } == true
+                let prefix = insideCode ? "" : Self.headingPrefix(in: raw.substring(with: line))
+                let needsHeadingSpace = !insideCode
+                    && prefix.last.map { !$0.isWhitespace } == true
                     && position == line.location + prefix.utf16.count
                 let replacement = needsHeadingSpace ? " " + textToInsert : textToInsert
                 edit = MarkdownEdit(
@@ -1598,7 +1851,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
             let updated = (base as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
             if spawnChecklistIfNeeded(source: updated, selection: edit.selection) { return }
-            let rendered = styled(updated)
+            let rendered = styled(updated, selection: edit.selection)
             // A plain deletion can create a Markdown link by bringing its punctuation together.
             // Escape the opening bracket so only the selected characters change on screen.
             if remote == nil, text.isEmpty, let newLink = rendered.links.first(where: {
@@ -1609,7 +1862,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     in: NSRange(location: newLink.sourceRange.location, length: 0), with: "\\"
                 )
                 let correction = SourceDifference(from: base, to: escaped)
-                let corrected = styled(escaped)
+                let corrected = styled(escaped, selection: edit.selection)
                 let expected = (projection.displayText as NSString).replacingCharacters(in: range, with: "")
                 if corrected.projection.displayText.utf16.elementsEqual(expected.utf16) {
                     applyMarkdownEdit(MarkdownEdit(

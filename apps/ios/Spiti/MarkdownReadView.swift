@@ -1622,9 +1622,17 @@ private struct MarkdownCodeBlockCard: View {
             Divider()
 
             ScrollView(.horizontal, showsIndicators: true) {
-                Text(code)
-                    .font(AppearanceTypography.monospacedSwiftUIFont(textStyle: .callout, fontSize: fontSize))
-                    .foregroundStyle(.primary)
+                let monoUIFont = UIFont.monospacedSystemFont(
+                    ofSize: AppearanceTypography.scaledPointSize(for: .callout, fontSize: fontSize),
+                    weight: .regular
+                )
+                let highlighted = CodeSyntaxHighlighter.attributedString(
+                    for: code,
+                    language: language,
+                    font: monoUIFont,
+                    baseColor: .label
+                )
+                Text(AttributedString(highlighted))
                     .textSelection(.enabled)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -477,8 +477,10 @@ enum MarkdownProseParser {
                     let trimmedCode = codeBlock.code.hasSuffix("\n")
                         ? String(codeBlock.code.dropLast())
                         : codeBlock.code
-                    let lang = codeBlock.language?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    blocks.append(.codeBlock(id: makeID(), language: lang?.isEmpty == false ? lang : nil, code: trimmedCode))
+                    let rawLang = codeBlock.language?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let firstToken = rawLang.prefix { !$0.isWhitespace }
+                    let lang = firstToken.isEmpty ? nil : String(firstToken)
+                    blocks.append(.codeBlock(id: makeID(), language: lang, code: trimmedCode))
 
                 case is ThematicBreak:
                     blocks.append(.thematicBreak(id: makeID()))
@@ -1302,6 +1304,55 @@ enum MarkdownProseParser {
 
 // MARK: - Editable Prose Projection
 
+extension NSAttributedString.Key {
+    static let codeBlockSurface = NSAttributedString.Key("SpitiCodeBlockSurface")
+}
+
+/// `NSObject`-backed metadata attached to visible fenced code block ranges so
+/// `SegmentedProseTextView.Coordinator.attributesEqual` accurately skips unchanged blocks
+/// during `patchTextStorage` and `SegmentedPillLayoutManager` draws one continuous surface.
+final class CodeBlockSurfaceInfo: NSObject {
+    let blockID: Int
+    let language: String?
+    let showsBadge: Bool
+    let hasLeadingProse: Bool
+    let hasTrailingProse: Bool
+
+    init(
+        blockID: Int,
+        language: String?,
+        showsBadge: Bool,
+        hasLeadingProse: Bool,
+        hasTrailingProse: Bool
+    ) {
+        self.blockID = blockID
+        self.language = language
+        self.showsBadge = showsBadge
+        self.hasLeadingProse = hasLeadingProse
+        self.hasTrailingProse = hasTrailingProse
+        super.init()
+    }
+
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? CodeBlockSurfaceInfo else { return false }
+        return blockID == other.blockID
+            && language == other.language
+            && showsBadge == other.showsBadge
+            && hasLeadingProse == other.hasLeadingProse
+            && hasTrailingProse == other.hasTrailingProse
+    }
+
+    override var hash: Int {
+        var hasher = Hasher()
+        hasher.combine(blockID)
+        hasher.combine(language)
+        hasher.combine(showsBadge)
+        hasher.combine(hasLeadingProse)
+        hasher.combine(hasTrailingProse)
+        return hasher.finalize()
+    }
+}
+
 enum MarkdownProseStyler {
     private struct FontPaletteKey: Hashable {
         let appearance: AppearanceSettings
@@ -1471,12 +1522,49 @@ enum MarkdownProseStyler {
         let hashtags: [(range: NSRange, tag: String)]
         let headingSourceRanges: [(range: NSRange, level: Int, delimiters: [NSRange])]
         let strongDelimiters: [MarkdownEditingProjection.Delimiters]
+        let fencedCodeBlocks: [SegmentedDocumentCodec.FencedCodeBlockDescriptor]
+    }
+
+    private static let codeBodyParagraphStyle: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = 2
+        p.paragraphSpacing = 0
+        p.paragraphSpacingBefore = 0
+        p.firstLineHeadIndent = 12
+        p.headIndent = 12
+        p.tailIndent = -12
+        return p.copy() as! NSParagraphStyle
+    }()
+
+    private static func codeParagraphStyle(
+        spacingBefore: CGFloat = 0,
+        spacingAfter: CGFloat = 0,
+        extraTailIndent: CGFloat = 0
+    ) -> NSParagraphStyle {
+        if spacingBefore == 0 && spacingAfter == 0 && extraTailIndent == 0 {
+            return codeBodyParagraphStyle
+        }
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = 2
+        p.paragraphSpacingBefore = spacingBefore
+        p.paragraphSpacing = spacingAfter
+        p.firstLineHeadIndent = 12
+        p.headIndent = 12
+        p.tailIndent = -12 - extraTailIndent
+        return p.copy() as! NSParagraphStyle
+    }
+
+    static func badgeWidth(for language: String) -> CGFloat {
+        let font = UIFont.monospacedSystemFont(ofSize: 11, weight: .medium)
+        let size = (language as NSString).size(withAttributes: [.font: font])
+        return ceil(size.width) + 12
     }
 
     static func style(
         markdown: String,
         accentColor: UIColor,
-        appearance: AppearanceSettings = .default
+        appearance: AppearanceSettings = .default,
+        activeSourceSelection: NSRange? = nil
     ) -> StyledResult {
         let palette = fontPalette(for: appearance)
         let bodyFont = palette.body
@@ -1489,12 +1577,99 @@ enum MarkdownProseStyler {
 
         let source = markdown as NSString
         let prepared = MarkdownProseParser.prepare(markdown)
+        let topLevelFencedBlocks = SegmentedDocumentCodec.fencedCodeBlocks(in: markdown)
         var replacements: [MarkdownEditingProjection.Replacement] = []
         var delimiters: [MarkdownEditingProjection.Delimiters] = []
         var strongDelimiters: [MarkdownEditingProjection.Delimiters] = []
         var headings: [(range: NSRange, level: Int, delimiters: [NSRange])] = []
         var links: [(range: NSRange, label: String, target: String, usesWikilink: Bool)] = []
         var excludedForHashtags: [NSRange] = []
+        var styledFencedBlockIndices = Set<Int>()
+        var htmlBlockRanges: [NSRange] = []
+
+        func applySyntaxHighlighting(to bodyRange: NSRange, language: String?) {
+            guard bodyRange.length > 0, NSMaxRange(bodyRange) <= source.length else { return }
+            let bodyText = source.substring(with: bodyRange)
+            for token in CodeSyntaxHighlighter.tokens(in: bodyText, language: language) {
+                let global = NSRange(location: bodyRange.location + token.range.location, length: token.range.length)
+                guard NSMaxRange(global) <= source.length else { continue }
+                output.addAttribute(.foregroundColor, value: token.kind.color, range: global)
+            }
+        }
+
+        func applyFencedBlockStyling(_ block: SegmentedDocumentCodec.FencedCodeBlockDescriptor, blockID: Int) {
+            guard block.fullRange.length > 0, NSMaxRange(block.fullRange) <= source.length else { return }
+            let isActive = activeSourceSelection.map { block.intersects(selection: $0) } ?? false
+            let collapsesFences = !isActive && block.canCollapseFences
+            let displayLang = block.language
+            let showsBadge = collapsesFences && (displayLang?.isEmpty == false)
+            let hasLeadingProse = block.fullRange.location > 0
+            let hasTrailingProse = NSMaxRange(block.fullRange) < source.length
+
+            let surfaceInfo = CodeBlockSurfaceInfo(
+                blockID: blockID,
+                language: displayLang,
+                showsBadge: showsBadge,
+                hasLeadingProse: hasLeadingProse,
+                hasTrailingProse: hasTrailingProse
+            )
+
+            output.addAttributes([
+                .font: monoFont,
+                .foregroundColor: UIColor.label,
+                .paragraphStyle: codeBodyParagraphStyle,
+                .codeBlockSurface: surfaceInfo
+            ], range: block.fullRange)
+
+            let visibleRange = collapsesFences ? block.bodyRange : block.fullRange
+            if visibleRange.length > 0 {
+                let firstLine = source.lineRange(for: NSRange(location: visibleRange.location, length: 0))
+                let firstVisible = NSIntersectionRange(firstLine, visibleRange)
+                let lastAnchor = max(visibleRange.location, NSMaxRange(visibleRange) - 1)
+                let lastLine = source.lineRange(for: NSRange(location: lastAnchor, length: 0))
+                let lastVisible = NSIntersectionRange(lastLine, visibleRange)
+
+                let badgeClearance: CGFloat = showsBadge ? min(badgeWidth(for: displayLang ?? "") + 8, 64) : 0
+                let topSpacing: CGFloat = hasLeadingProse ? 12 : 0
+                let bottomSpacing: CGFloat = hasTrailingProse ? 12 : 0
+
+                if firstVisible == lastVisible {
+                    output.addAttribute(
+                        .paragraphStyle,
+                        value: codeParagraphStyle(spacingBefore: topSpacing, spacingAfter: bottomSpacing, extraTailIndent: badgeClearance),
+                        range: firstVisible
+                    )
+                } else {
+                    if topSpacing > 0 || badgeClearance > 0 {
+                        output.addAttribute(
+                            .paragraphStyle,
+                            value: codeParagraphStyle(spacingBefore: topSpacing, extraTailIndent: badgeClearance),
+                            range: firstVisible
+                        )
+                    }
+                    if bottomSpacing > 0 {
+                        output.addAttribute(
+                            .paragraphStyle,
+                            value: codeParagraphStyle(spacingAfter: bottomSpacing),
+                            range: lastVisible
+                        )
+                    }
+                }
+            }
+
+            if collapsesFences, let closeCollapse = block.closingCollapseRange {
+                replacements.append(.init(range: block.openingLineEndRange, text: "", isCodeFenceOpening: true, codeFenceGroupID: blockID))
+                replacements.append(.init(range: closeCollapse, text: "", isCodeFenceClosing: true, codeFenceGroupID: blockID))
+            } else {
+                output.addAttribute(.foregroundColor, value: UIColor.tertiaryLabel, range: block.openingFenceRange)
+                if let closeRange = block.closingFenceRange {
+                    output.addAttribute(.foregroundColor, value: UIColor.tertiaryLabel, range: closeRange)
+                }
+            }
+
+            applySyntaxHighlighting(to: block.bodyRange, language: displayLang)
+            excludedForHashtags.append(block.fullRange)
+        }
 
         func sourceRange(_ node: Markup) -> NSRange? {
             guard let range = prepared.originalRange(node.range),
@@ -1678,12 +1853,66 @@ enum MarkdownProseStyler {
                         output.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: marker)
                     }
                 }
-            case is CodeBlock, is Table:
+            case let codeBlock as CodeBlock:
+                if let range, range.length > 0 {
+                    if let idx = topLevelFencedBlocks.firstIndex(where: { NSIntersectionRange($0.fullRange, range).length > 0 }) {
+                        if styledFencedBlockIndices.insert(idx).inserted {
+                            applyFencedBlockStyling(topLevelFencedBlocks[idx], blockID: idx + 1)
+                        }
+                    } else {
+                        let rawSlice = source.substring(with: range)
+                        let lines = rawSlice.components(separatedBy: "\n")
+                        let firstTrimmed = lines.first?.trimmingCharacters(in: .whitespaces) ?? ""
+                        let isNestedFenced = firstTrimmed.hasPrefix("```") || firstTrimmed.hasPrefix("~~~")
+                        output.addAttribute(.font, value: monoFont, range: range)
+                        if isNestedFenced {
+                            let lang = CodeSyntaxHighlighter.normalizedLanguage(codeBlock.language)
+                            let surfaceInfo = CodeBlockSurfaceInfo(
+                                blockID: 10_000 + range.location,
+                                language: lang,
+                                showsBadge: false,
+                                hasLeadingProse: range.location > 0,
+                                hasTrailingProse: NSMaxRange(range) < source.length
+                            )
+                            output.addAttributes([
+                                .foregroundColor: UIColor.label,
+                                .codeBlockSurface: surfaceInfo
+                            ], range: range)
+                            var lineOffset = range.location
+                            for (lineIdx, rawLine) in lines.enumerated() {
+                                let lineLen = rawLine.utf16.count
+                                let lineRange = NSRange(location: lineOffset, length: lineLen)
+                                let trimmedLine = rawLine.trimmingCharacters(in: .whitespaces)
+                                let isFenceLine = lineIdx == 0 || (lineIdx == lines.count - 1 && (
+                                    trimmedLine.hasPrefix("```") || trimmedLine.hasPrefix("~~~")
+                                    || trimmedLine.hasPrefix("> ```") || trimmedLine.hasPrefix("> ~~~")
+                                ))
+                                if isFenceLine {
+                                    output.addAttribute(.foregroundColor, value: UIColor.tertiaryLabel, range: lineRange)
+                                } else if lang != nil {
+                                    var prefixLen = 0
+                                    if rawLine.hasPrefix("> ") { prefixLen = 2 }
+                                    else if rawLine.hasPrefix(">") { prefixLen = 1 }
+                                    let stripped = (rawLine as NSString).substring(from: prefixLen)
+                                    for token in CodeSyntaxHighlighter.tokens(in: stripped, language: lang) {
+                                        let global = NSRange(location: lineOffset + prefixLen + token.range.location, length: token.range.length)
+                                        if NSMaxRange(global) <= source.length {
+                                            output.addAttribute(.foregroundColor, value: token.kind.color, range: global)
+                                        }
+                                    }
+                                }
+                                lineOffset += lineLen + 1
+                            }
+                        } else {
+                            output.addAttribute(.backgroundColor, value: UIColor.secondarySystemFill.withAlphaComponent(0.35), range: range)
+                        }
+                        excludedForHashtags.append(range)
+                    }
+                }
+                return
+            case is Table:
                 if let range, range.length > 0 {
                     output.addAttribute(.font, value: monoFont, range: range)
-                    if node is CodeBlock {
-                        output.addAttribute(.backgroundColor, value: UIColor.secondarySystemFill.withAlphaComponent(0.6), range: range)
-                    }
                     excludedForHashtags.append(range)
                 }
                 return
@@ -1757,6 +1986,7 @@ enum MarkdownProseStyler {
                 return
             case is Markdown.Image, is InlineHTML, is HTMLBlock:
                 if let range, range.length > 0 {
+                    if node is HTMLBlock { htmlBlockRanges.append(range) }
                     excludedForHashtags.append(range)
                 }
                 return
@@ -1767,6 +1997,13 @@ enum MarkdownProseStyler {
         }
 
         walk(prepared.document)
+
+        for (idx, block) in topLevelFencedBlocks.enumerated() where !styledFencedBlockIndices.contains(idx) {
+            let insideHTML = htmlBlockRanges.contains { NSIntersectionRange($0, block.fullRange).length > 0 }
+            if !insideHTML {
+                applyFencedBlockStyling(block, blockID: idx + 1)
+            }
+        }
         let mergedExcludedForHashtags = mergeSortedRanges(excludedForHashtags)
         var hashtags: [(range: NSRange, tag: String)] = []
         for span in WorkspaceHashtags.spans(in: markdown) {
@@ -1796,7 +2033,8 @@ enum MarkdownProseStyler {
             }.sorted { $0.range.location < $1.range.location },
             hashtags: hashtags.map { (projection.displayRange(forSourceRange: $0.range), $0.tag) },
             headingSourceRanges: headings,
-            strongDelimiters: strongDelimiters
+            strongDelimiters: strongDelimiters,
+            fencedCodeBlocks: topLevelFencedBlocks
         )
     }
 }

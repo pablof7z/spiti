@@ -5,6 +5,9 @@ struct MarkdownEditingProjection {
         let range: NSRange
         let text: String
         var startsHeading = false
+        var isCodeFenceOpening = false
+        var isCodeFenceClosing = false
+        var codeFenceGroupID: Int? = nil
     }
 
     struct Delimiters {
@@ -17,6 +20,9 @@ struct MarkdownEditingProjection {
         let display: NSRange
         let startsHeading: Bool
         let isHeadingSuffix: Bool
+        let isCodeFenceOpening: Bool
+        let isCodeFenceClosing: Bool
+        let codeFenceGroupID: Int?
     }
 
     private enum Boundary {
@@ -68,7 +74,10 @@ struct MarkdownEditingProjection {
                 source: range,
                 display: display,
                 startsHeading: replacement.startsHeading,
-                isHeadingSuffix: headingSuffixClosings.contains(range)
+                isHeadingSuffix: headingSuffixClosings.contains(range),
+                isCodeFenceOpening: replacement.isCodeFenceOpening,
+                isCodeFenceClosing: replacement.isCodeFenceClosing,
+                codeFenceGroupID: replacement.codeFenceGroupID
             ))
             acceptedReplacements.append(replacement)
             sourceOffset = NSMaxRange(range)
@@ -164,7 +173,10 @@ struct MarkdownEditingProjection {
                     source: NSRange(location: span.source.location + delta, length: span.source.length),
                     display: NSRange(location: span.display.location + delta, length: span.display.length),
                     startsHeading: span.startsHeading,
-                    isHeadingSuffix: span.isHeadingSuffix
+                    isHeadingSuffix: span.isHeadingSuffix,
+                    isCodeFenceOpening: span.isCodeFenceOpening,
+                    isCodeFenceClosing: span.isCodeFenceClosing,
+                    codeFenceGroupID: span.codeFenceGroupID
                 )
             }
             shiftedSpans = copy
@@ -186,7 +198,10 @@ struct MarkdownEditingProjection {
                 copy[i] = Replacement(
                     range: NSRange(location: item.range.location + delta, length: item.range.length),
                     text: item.text,
-                    startsHeading: item.startsHeading
+                    startsHeading: item.startsHeading,
+                    isCodeFenceOpening: item.isCodeFenceOpening,
+                    isCodeFenceClosing: item.isCodeFenceClosing,
+                    codeFenceGroupID: item.codeFenceGroupID
                 )
             }
             shiftedReplacements = copy
@@ -249,11 +264,63 @@ struct MarkdownEditingProjection {
 
         // A displayed selection can straddle Markdown syntax that still belongs to surviving text.
         let replacesLineBreak = replacement.hasSuffix("\n") || replacement.hasSuffix("\r")
+        let selectedText = original.substring(with: selected)
+        let isSingleNewlineDelete = replacement.isEmpty && selected.length == 1 && selectedText == "\n"
+        if isSingleNewlineDelete {
+            // Never fuse prose onto a collapsed code fence line when backspacing an adjacent newline.
+            if let closingSpan = spans.first(where: {
+                $0.display.length == 0 && $0.isCodeFenceClosing && NSMaxRange($0.source) == selected.location
+            }) {
+                // Move caret into the end of the code body (revealing fences cleanly) instead of fusing Outro onto ```.
+                return MarkdownEdit(range: NSRange(location: closingSpan.source.location, length: 0), replacement: "",
+                                    selection: NSRange(location: closingSpan.source.location, length: 0))
+            }
+            if spans.contains(where: {
+                $0.display.length == 0 && $0.isCodeFenceOpening && $0.source.location == NSMaxRange(selected)
+            }) {
+                return MarkdownEdit(range: NSRange(location: selected.location, length: 0), replacement: "",
+                                    selection: NSRange(location: selected.location, length: 0))
+            }
+        }
+
+        // Guard multi-character deletions adjacent to a collapsed fence so we never delete the separating
+        // newline and fuse surviving prose onto ```lang or ```.
+        var effectiveSelected = selected
+        if !replacesLineBreak {
+            if selectedText.hasSuffix("\n"),
+               spans.contains(where: { $0.display.length == 0 && $0.isCodeFenceOpening && $0.source.location == NSMaxRange(effectiveSelected) }),
+               effectiveSelected.length > 1 {
+                effectiveSelected.length -= 1
+            }
+            if effectiveSelected.length > 1,
+               original.substring(with: effectiveSelected).hasPrefix("\n"),
+               spans.contains(where: { $0.display.length == 0 && $0.isCodeFenceClosing && NSMaxRange($0.source) == effectiveSelected.location }) {
+                effectiveSelected.location += 1
+                effectiveSelected.length -= 1
+            }
+        }
+        cursor = effectiveSelected.location
+
+        var breachedCodeFenceGroups = Set<Int>()
         for span in spans where span.display.length == 0 {
-            let hidden = NSIntersectionRange(selected, span.source)
-            let absorbsHeading = span.startsHeading && !replacesLineBreak && span.source.location > selected.location
-            if absorbsHeading && span.source.location <= NSMaxRange(selected) {
+            let hidden = NSIntersectionRange(effectiveSelected, span.source)
+            let absorbsHeading = span.startsHeading && !replacesLineBreak && span.source.location > effectiveSelected.location
+            if absorbsHeading && span.source.location <= NSMaxRange(effectiveSelected) {
                 removals.append(span.source)
+                continue
+            }
+            if (span.isCodeFenceOpening || span.isCodeFenceClosing),
+               hidden.length > 0 {
+                // Cross-boundary selection straddling a collapsed fence: remove this fence AND its
+                // partner fence so neither an unclosed opening fence nor an orphan closing ``` survives.
+                if let gid = span.codeFenceGroupID {
+                    breachedCodeFenceGroups.insert(gid)
+                }
+                if span.source.location > cursor {
+                    removals.append(NSRange(location: cursor, length: span.source.location - cursor))
+                }
+                removals.append(span.source)
+                cursor = max(cursor, NSMaxRange(span.source))
                 continue
             }
             guard hidden.length > 0 else { continue }
@@ -262,8 +329,15 @@ struct MarkdownEditingProjection {
             }
             cursor = NSMaxRange(hidden)
         }
-        if cursor < NSMaxRange(selected) {
-            removals.append(NSRange(location: cursor, length: NSMaxRange(selected) - cursor))
+        if cursor < NSMaxRange(effectiveSelected) {
+            removals.append(NSRange(location: cursor, length: NSMaxRange(effectiveSelected) - cursor))
+        }
+        if !breachedCodeFenceGroups.isEmpty {
+            for span in spans where span.display.length == 0 {
+                if let gid = span.codeFenceGroupID, breachedCodeFenceGroups.contains(gid) {
+                    removals.append(span.source)
+                }
+            }
         }
 
         let insertsText = replacement.contains { !$0.isWhitespace }
@@ -288,15 +362,15 @@ struct MarkdownEditingProjection {
         }
         let patch = NSRange(location: first.location, length: NSMaxRange(last) - first.location)
         let updated = NSMutableString(string: original.substring(with: patch))
-        var insertAt = selected.location - patch.location
+        var insertAt = effectiveSelected.location - patch.location
         for range in merged.reversed() {
             updated.deleteCharacters(in: NSRange(location: range.location - patch.location, length: range.length))
-            insertAt -= max(0, min(selected.location, NSMaxRange(range)) - range.location)
+            insertAt -= max(0, min(effectiveSelected.location, NSMaxRange(range)) - range.location)
         }
         updated.insert(replacement, at: insertAt)
         let edit = MarkdownEdit(range: patch, replacement: updated as String,
                                 selection: NSRange(location: patch.location + insertAt + replacementLength, length: 0))
-        return placingInlineWhitespaceOutside(edit, selected: selected, removals: merged, insertedLength: replacementLength)
+        return placingInlineWhitespaceOutside(edit, selected: effectiveSelected, removals: merged, insertedLength: replacementLength)
     }
 
     private func placingInlineWhitespaceOutside(
@@ -402,7 +476,8 @@ struct MarkdownEditingProjection {
             }
             if offset == visible.location {
                 let headingSuffix = boundary == .caret && span.isHeadingSuffix
-                if visible.length > 0 || boundary == .end || headingSuffix {
+                let codeFenceClosing = boundary == .caret && span.isCodeFenceClosing
+                if visible.length > 0 || boundary == .end || headingSuffix || codeFenceClosing {
                     return offset + (span.source.location - visible.location)
                 }
                 idx += 1

@@ -1006,4 +1006,176 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(items[1].usesBareFileLink, true)
         XCTAssertEqual(SegmentedDocumentCodec.serialize(doc), original)
     }
+
+    // MARK: - Code Block Surface, Fence Collapse, Prose Isolation & Runtime Hierarchy Tests
+
+    func testCollapsedCodeBlockEndCaretMapsInsideBodyAndCrossBoundaryEditsStayClean() {
+        let source = "Intro\n```json\n{\"a\": 1}\n```\nOutro"
+        // Unfocused / cursor outside -> fences collapse
+        let collapsed = MarkdownProseStyler.style(
+            markdown: source,
+            accentColor: .systemBlue,
+            activeSourceSelection: NSRange(location: 0, length: 0)
+        )
+        XCTAssertEqual(collapsed.projection.displayText, "Intro\n{\"a\": 1}\nOutro")
+        let surface = collapsed.attributedText.attribute(.codeBlockSurface, at: 6, effectiveRange: nil) as? CodeBlockSurfaceInfo
+        XCTAssertEqual(surface?.language, "json")
+        XCTAssertEqual(surface?.showsBadge, true)
+        XCTAssertNil(collapsed.attributedText.attribute(.backgroundColor, at: 6, effectiveRange: nil))
+
+        // End of last visible code line maps inside bodyRange (offset 22), NOT past closing ``` (offset 26)
+        let endOfCode = (collapsed.projection.displayText as NSString).range(of: "{\"a\": 1}")
+        let endCaretDisplay = NSRange(location: NSMaxRange(endOfCode), length: 0)
+        let mapped = collapsed.projection.sourceRange(forDisplayRange: endCaretDisplay)
+        XCTAssertEqual(mapped.location, 22)
+
+        // Cross-opening selection does not strand ```json mid-line
+        let crossOpen = (collapsed.projection.displayText as NSString).range(of: "ro\n{\"a\"")
+        let openEdit = collapsed.projection.edit(in: crossOpen, replacement: "X")
+        let afterOpen = (source as NSString).replacingCharacters(in: openEdit.range, with: openEdit.replacement)
+        XCTAssertFalse(afterOpen.contains("IntX```json"))
+
+        // Cross-closing selection does not strand ``` onto Outro
+        let crossClose = (collapsed.projection.displayText as NSString).range(of: "1}\nOu")
+        let closeEdit = collapsed.projection.edit(in: crossClose, replacement: "X")
+        let afterClose = (source as NSString).replacingCharacters(in: closeEdit.range, with: closeEdit.replacement)
+        XCTAssertFalse(afterClose.contains("```tro"))
+
+        // Cursor inside block reveals fences in tertiaryLabel and hides badge
+        let revealed = MarkdownProseStyler.style(
+            markdown: source,
+            accentColor: .systemBlue,
+            activeSourceSelection: NSRange(location: 16, length: 0)
+        )
+        XCTAssertEqual(revealed.projection.displayText, source)
+        let revealedSurface = revealed.attributedText.attribute(.codeBlockSurface, at: 16, effectiveRange: nil) as? CodeBlockSurfaceInfo
+        XCTAssertEqual(revealedSurface?.showsBadge, false)
+    }
+
+    func testShebangIncludeAndBoldDoNotCorruptInsideFencedCode() {
+        let (tv1, coord1, getMD1) = makeProseHarness(initialMarkdown: "```bash\n#\n```")
+        let hashEnd = (tv1.text as NSString).range(of: "#").location + 1
+        tv1.selectedRange = NSRange(location: hashEnd, length: 0)
+        _ = coord1.textView(tv1, shouldChangeTextIn: NSRange(location: hashEnd, length: 0), replacementText: "!")
+        XCTAssertEqual(getMD1(), "```bash\n#!\n```")
+
+        let (tv2, coord2, getMD2) = makeProseHarness(initialMarkdown: "```c\n#\n```")
+        let hashEnd2 = (tv2.text as NSString).range(of: "#").location + 1
+        tv2.selectedRange = NSRange(location: hashEnd2, length: 0)
+        _ = coord2.textView(tv2, shouldChangeTextIn: NSRange(location: hashEnd2, length: 0), replacementText: "i")
+        XCTAssertEqual(getMD2(), "```c\n#i\n```")
+    }
+
+    func testFencedCodeDescriptorDisjointRangesAndFourSpaceIndentedNotFenced() {
+        let emptyBlock = "```json\n```"
+        let blocks = SegmentedDocumentCodec.fencedCodeBlocks(in: emptyBlock)
+        XCTAssertEqual(blocks.count, 1)
+        XCTAssertEqual(NSIntersectionRange(blocks[0].openingFenceRange, blocks[0].closingFenceRange!).length, 0)
+        XCTAssertFalse(blocks[0].canCollapseFences)
+
+        let indented = "    ```json\n    {\"a\": 1}\n    ```"
+        XCTAssertTrue(SegmentedDocumentCodec.fencedCodeBlocks(in: indented).isEmpty)
+    }
+
+    @MainActor
+    func testNativeUIKitHierarchyForCodeBlockEditorAndReadCard() {
+        // 1. Edit-mode SegmentedProseTextView mounted in UIHostingController
+        var markdown = "```json\n{\"a\": 1}\n```"
+        var action: SegmentedProseAction = .none
+        let editorView = SegmentedProseTextView(
+            markdown: Binding(get: { markdown }, set: { markdown = $0 }),
+            actionTrigger: Binding(get: { action }, set: { action = $0 }),
+            isEditable: true,
+            accentUIColor: .systemBlue,
+            requestFocusToken: 0,
+            workspaceRevisionTick: 0,
+            resolveLinkedEntry: { _ in nil },
+            onFocusChanged: { _ in },
+            onActiveStateChanged: { _ in },
+            onOpenLink: { _ in },
+            onOpenTag: { _ in },
+            onPromoteLine: { _ in nil },
+            onSpawnChecklist: { _, _, _ in },
+            onInsertPhoto: {},
+            onPasteImage: { _ in },
+            onBackspaceAtStart: { false }
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        let host = UIHostingController(rootView: editorView)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        func findSubview<T: UIView>(of type: T.Type, in root: UIView) -> T? {
+            if let match = root as? T { return match }
+            for child in root.subviews {
+                if let match = findSubview(of: type, in: child) { return match }
+            }
+            return nil
+        }
+
+        let textView = findSubview(of: MarkdownInputTextView.self, in: host.view)
+        XCTAssertNotNil(textView, "Expected real native UITextView (MarkdownInputTextView) in live view tree")
+        if let tv = textView {
+            tv.becomeFirstResponder()
+            tv.selectedRange = NSRange(location: 1, length: 0)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+            let cmds = tv.keyCommands ?? []
+            XCTAssertTrue(cmds.contains { $0.input == "\t" && $0.modifierFlags.isEmpty }, "Expected Tab UIKeyCommand inside code block")
+            XCTAssertTrue(cmds.contains { $0.input == "\t" && $0.modifierFlags == .shift }, "Expected Shift-Tab UIKeyCommand inside code block")
+            XCTAssertEqual(tv.smartQuotesType, .no)
+            XCTAssertEqual(tv.autocorrectionType, .no)
+            XCTAssertEqual(tv.autocapitalizationType, .none)
+        }
+
+        // 2. Read-mode MarkdownReadView with fenced JSON code block mounted in UIHostingController
+        let readView = MarkdownReadView(
+            markdown: "```json\n{\"hello\": \"world\"}\n```",
+            accentColor: .blue,
+            workspaceRevisionTick: 0,
+            liveMarkers: [],
+            liveHighlights: [],
+            resolveLinkedEntry: { _ in nil },
+            onOpenLink: { _ in },
+            onOpenTag: { _ in }
+        )
+        let readHost = UIHostingController(rootView: readView)
+        window.rootViewController = readHost
+        readHost.view.setNeedsLayout()
+        readHost.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        XCTAssertNotNil(findSubview(of: UIScrollView.self, in: readHost.view), "Expected real UIScrollView for horizontal code card")
+        window.isHidden = true
+    }
+
+    func testAdversarialRegressionsProjectionHTMLCommentsAndCRLF() {
+        // 1. Multi-char deletion adjacent to collapsed opening/closing fence never fuses prose onto fence
+        let src = "Hello\n```swift\nlet x = 1\n```\nOutro"
+        let styled = MarkdownProseStyler.style(markdown: src, accentColor: .systemBlue, activeSourceSelection: NSRange(location: 0, length: 0))
+        let delBefore = styled.projection.edit(in: NSRange(location: 4, length: 2), replacement: "") // "o\n"
+        let afterBefore = (src as NSString).replacingCharacters(in: delBefore.range, with: delBefore.replacement)
+        XCTAssertFalse(afterBefore.contains("Hell```swift"))
+
+        let delAfter = styled.projection.edit(in: NSRange(location: 15, length: 2), replacement: "") // "\nO"
+        let afterAfter = (src as NSString).replacingCharacters(in: delAfter.range, with: delAfter.replacement)
+        XCTAssertFalse(afterAfter.contains("```utro"))
+
+        // 2. Cross-boundary selection removes BOTH fences so no orphan fence remains
+        let crossClose = (styled.projection.displayText as NSString).range(of: "1\nOu")
+        let closeEdit = styled.projection.edit(in: crossClose, replacement: "X")
+        let afterCross = (src as NSString).replacingCharacters(in: closeEdit.range, with: closeEdit.replacement)
+        XCTAssertFalse(afterCross.contains("```"))
+
+        // 3. HTML comment containing fences is NOT collapsed or styled as code block
+        let html = "<!--\n```swift\nlet x = 1\n```\n-->"
+        let htmlStyled = MarkdownProseStyler.style(markdown: html, accentColor: .systemBlue)
+        XCTAssertEqual(htmlStyled.projection.displayText, html)
+
+        // 4. CRLF fenced code block has no stray \r in collapsed display text
+        let crlf = "```swift\r\nlet x = 1\r\n```"
+        let crlfStyled = MarkdownProseStyler.style(markdown: crlf, accentColor: .systemBlue)
+        XCTAssertEqual(crlfStyled.projection.displayText, "let x = 1")
+    }
 }

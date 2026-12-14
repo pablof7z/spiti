@@ -212,10 +212,20 @@ final class MarkdownReadParserTests: XCTestCase {
         | [Note](note.md) | **ready** |
         """
         let styled = MarkdownProseStyler.style(markdown: md, accentColor: .systemBlue)
-        XCTAssertEqual(styled.attributedText.string, md)
+        XCTAssertTrue(styled.attributedText.string.contains("**literal** [[don't link]] #code"))
+        XCTAssertTrue(styled.attributedText.string.contains("| [Note](note.md) | **ready** |"))
         XCTAssertEqual(styled.projection.source, md)
         XCTAssertTrue(styled.links.isEmpty)
         XCTAssertTrue(styled.hashtags.isEmpty)
+
+        // When cursor is active inside the code block, raw fences reveal verbatim too.
+        let activeStyled = MarkdownProseStyler.style(
+            markdown: md,
+            accentColor: .systemBlue,
+            activeSourceSelection: NSRange(location: 15, length: 0)
+        )
+        XCTAssertEqual(activeStyled.attributedText.string, md)
+        XCTAssertEqual(activeStyled.projection.source, md)
     }
 
     func testEditProjectionMapsEscapedPunctuationWithoutCreatingALink() {
