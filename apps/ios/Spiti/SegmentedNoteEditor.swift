@@ -60,6 +60,7 @@ struct SegmentedNoteEditor: View {
     let onSelectionChange: (Range<Int>?) -> Void
 
     @State private var revealedSwipeRow: UUID?
+    @State private var isAutofocusingTitle = false
     @State private var session = SegmentedEditorSession()
     @State private var lastInsertToken: Int = 0
     @State private var lastFocusTitleTrigger: Int = 0
@@ -455,7 +456,9 @@ struct SegmentedNoteEditor: View {
                         session.pruneEmptyChecklistItems(keeping: nil)
                         session.focusedItemID = nil
                         session.focusedProseID = nil
-                        if canShowProperties && !showsProperties {
+                        if isAutofocusingTitle {
+                            isAutofocusingTitle = false
+                        } else if canShowProperties && !showsProperties {
                             withAnimation(.easeOut(duration: 0.2)) {
                                 onShowProperties()
                             }
@@ -485,6 +488,7 @@ struct SegmentedNoteEditor: View {
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled, session.interactionMode.allowsDocumentEditing,
                   session.parsed.blocks.isEmpty, activeField == nil else { return }
+            isAutofocusingTitle = true
             activeField = .title
         }
         .onChange(of: interactionMode) { oldMode, newMode in
