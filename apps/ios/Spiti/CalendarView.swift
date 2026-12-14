@@ -12,10 +12,13 @@ struct CalendarView: View {
     let customTitle: String?
     let overrideItems: [WorkspaceCalendarItem]?
     let nonMatchingItemIDs: Set<String>
+    let initialCalendarLayout: CalendarViewLayout?
     let embeddedInSavedView: Bool
     let editableTitle: Binding<String>?
     let onOpenSearch: (() -> Void)?
     let onEditView: (() -> Void)?
+    let newEventTrigger: Int
+    let onViewModeChanged: ((CalendarViewMode) -> Void)?
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -26,6 +29,20 @@ struct CalendarView: View {
     @State private var focusedDate: Date
     @State private var selectedDate: Date
     @State private var showingDayInspector = false
+    @State private var popoverDraft: CalendarEventDraft?
+    @State private var sheetDraft: CalendarEventDraft?
+    @State private var popoverAnchorRect: CGRect?
+    @State private var rootContainerSize: CGSize = .zero
+    @State private var regularMonthCellFrames: [Date: CGRect] = [:]
+    @State private var regularMonthCellRootFrames: [Date: CGRect] = [:]
+    @State private var compactMonthCellFrames: [Date: CGRect] = [:]
+    @State private var regularAllDayCellFrames: [Date: CGRect] = [:]
+    @State private var regularAllDayCellRootFrames: [Date: CGRect] = [:]
+    @State private var regularTimedColumnRootFrames: [Date: CGRect] = [:]
+    @GestureState private var activeTimedDrag: CalendarEventDragSelection?
+    @GestureState private var activeAllDayDrag: CalendarEventDragSelection?
+    @GestureState private var activeMonthDrag: CalendarEventDragSelection?
+    @GestureState private var activeCompactMonthDrag: CalendarEventDragSelection?
 
     init(
         store: WorkspaceStore,
@@ -42,7 +59,9 @@ struct CalendarView: View {
         embeddedInSavedView: Bool = false,
         editableTitle: Binding<String>? = nil,
         onOpenSearch: (() -> Void)? = nil,
-        onEditView: (() -> Void)? = nil
+        onEditView: (() -> Void)? = nil,
+        newEventTrigger: Int = 0,
+        onViewModeChanged: ((CalendarViewMode) -> Void)? = nil
     ) {
         self.store = store
         self.sync = sync
@@ -54,10 +73,13 @@ struct CalendarView: View {
         self.customTitle = customTitle
         self.overrideItems = overrideItems
         self.nonMatchingItemIDs = nonMatchingItemIDs
+        self.initialCalendarLayout = initialCalendarLayout
         self.embeddedInSavedView = embeddedInSavedView
         self.editableTitle = editableTitle
         self.onOpenSearch = onOpenSearch
         self.onEditView = onEditView
+        self.newEventTrigger = newEventTrigger
+        self.onViewModeChanged = onViewModeChanged
         let today = Calendar.current.startOfDay(for: Date())
         _filter = State(initialValue: WorkspaceFilterState())
         let defaultMode: CalendarViewMode = {
@@ -147,8 +169,15 @@ struct CalendarView: View {
                             : "Notes with a date, due, or date-range property in this section will appear here."
                     )
                 } actions: {
+                    Button("New Event") {
+                        presentDefaultEventDraft(calendar: calendar)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(store.folderUnavailable)
+                    .accessibilityIdentifier("calendar-empty-new-event")
+
                     Button("Open Notes", action: onJumpToHome)
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.bordered)
                         .accessibilityIdentifier("calendar-empty-open-home")
                 }
             } else if usesRegularGrid {
@@ -232,11 +261,64 @@ struct CalendarView: View {
             }
             }
         }
+        let presentedBaseContent = baseContent
+            .coordinateSpace(name: "calendar-root-space")
+            .onGeometryChange(for: CGSize.self) { proxy in
+                proxy.size
+            } action: { newSize in
+                rootContainerSize = newSize
+            }
+            .overlay(alignment: .topLeading) {
+                let fallbackAnchor = CGRect(
+                    x: max(16, rootContainerSize.width - 48),
+                    y: 12,
+                    width: 32,
+                    height: 32
+                )
+                let anchor = popoverAnchorRect ?? fallbackAnchor
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
+                    .popover(item: $popoverDraft, attachmentAnchor: .rect(.rect(anchor))) { draft in
+                        CalendarEventCreationView(
+                            draft: draft,
+                            treeOptions: CalendarDestinationPickerModel.buildTreeOptions(from: store.sidebarTree),
+                            isCompactSheet: false,
+                            onCancel: { popoverDraft = nil },
+                            onSave: { saveEventDraft($0, calendar: calendar) }
+                        )
+                    }
+            }
+            .sheet(item: $sheetDraft) { draft in
+                CalendarEventCreationView(
+                    draft: draft,
+                    treeOptions: CalendarDestinationPickerModel.buildTreeOptions(from: store.sidebarTree),
+                    isCompactSheet: true,
+                    onCancel: { sheetDraft = nil },
+                    onSave: { saveEventDraft($0, calendar: calendar) }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
+            .onChange(of: newEventTrigger) { _, _ in
+                presentDefaultEventDraft(calendar: calendar)
+            }
+            .onChange(of: initialCalendarLayout) { _, next in
+                switch next {
+                case .week:
+                    viewMode = .week
+                case .month:
+                    viewMode = .month
+                case .agenda, nil:
+                    break
+                }
+            }
+
         Group {
             if embeddedInSavedView {
-                baseContent
+                presentedBaseContent
             } else {
-                baseContent
+                presentedBaseContent
                     .navigationTitle(customTitle ?? ((!usesRegularGrid && onOpenTreeSheet != nil) ? resolvedScopeHeader.title : "Calendar"))
                     .navigationBarTitleDisplayMode(usesRegularGrid ? .inline : .large)
                     .searchable(
@@ -260,6 +342,14 @@ struct CalendarView: View {
                             }
 
                             ToolbarItemGroup(placement: .topBarTrailing) {
+                                Button {
+                                    presentDefaultEventDraft(calendar: calendar)
+                                } label: {
+                                    Label("New Event", systemImage: "plus")
+                                }
+                                .disabled(store.folderUnavailable)
+                                .accessibilityIdentifier("calendar-new-event-button")
+
                                 if let onEditView {
                                     Button(action: onEditView) {
                                         Label("Edit View", systemImage: "slider.horizontal.3")
@@ -296,6 +386,14 @@ struct CalendarView: View {
                                 }
                             }
                             ToolbarItemGroup(placement: .topBarTrailing) {
+                                Button {
+                                    presentDefaultEventDraft(calendar: calendar)
+                                } label: {
+                                    Label("New Event", systemImage: "plus")
+                                }
+                                .disabled(store.folderUnavailable)
+                                .accessibilityIdentifier("calendar-new-event-button")
+
                                 if let onOpenSearch {
                                     Button(action: onOpenSearch) {
                                         Label("Search", systemImage: "magnifyingglass")
@@ -331,6 +429,21 @@ struct CalendarView: View {
         }
         .onChange(of: viewMode) { _, next in
             Self.viewPreferences.set(next.rawValue, forKey: CalendarViewMode.storageKey)
+            onViewModeChanged?(next)
+            regularMonthCellFrames = [:]
+            regularMonthCellRootFrames = [:]
+            compactMonthCellFrames = [:]
+            regularAllDayCellFrames = [:]
+            regularAllDayCellRootFrames = [:]
+            regularTimedColumnRootFrames = [:]
+        }
+        .onChange(of: focusedDate) { _, _ in
+            regularMonthCellFrames = [:]
+            regularMonthCellRootFrames = [:]
+            compactMonthCellFrames = [:]
+            regularAllDayCellFrames = [:]
+            regularAllDayCellRootFrames = [:]
+            regularTimedColumnRootFrames = [:]
         }
     }
 
@@ -1170,14 +1283,27 @@ struct CalendarView: View {
                         ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, weekRow in
                             HStack(spacing: 0) {
                                 ForEach(Array(weekRow.enumerated()), id: \.offset) { colIndex, day in
+                                    let dayKey = calendar.startOfDay(for: day)
                                     regularMonthCell(
                                         day: day,
-                                        items: buckets[calendar.startOfDay(for: day)] ?? [],
+                                        items: buckets[dayKey] ?? [],
+                                        isDragHighlighted: isDayHighlighted(dayKey, in: activeMonthDrag, calendar: calendar),
                                         now: now,
                                         calendar: calendar
                                     )
                                     .frame(width: colWidth, alignment: .topLeading)
                                     .frame(minHeight: rowHeight, alignment: .topLeading)
+                                    .id(dayKey)
+                                    .onGeometryChange(for: CGRect.self) { proxy in
+                                        proxy.frame(in: .named("regular-month-grid"))
+                                    } action: { rect in
+                                        regularMonthCellFrames[dayKey] = rect
+                                    }
+                                    .onGeometryChange(for: CGRect.self) { proxy in
+                                        proxy.frame(in: .named("calendar-root-space"))
+                                    } action: { rect in
+                                        regularMonthCellRootFrames[dayKey] = rect
+                                    }
                                     if colIndex < weekRow.count - 1 {
                                         Divider()
                                     }
@@ -1188,6 +1314,8 @@ struct CalendarView: View {
                             }
                         }
                     }
+                    .coordinateSpace(name: "regular-month-grid")
+                    .simultaneousGesture(regularMonthDragGesture(calendar: calendar))
                 }
             }
         }
@@ -1196,6 +1324,7 @@ struct CalendarView: View {
     private func regularMonthCell(
         day: Date,
         items: [WorkspaceCalendarItem],
+        isDragHighlighted: Bool,
         now: Date,
         calendar: Calendar
     ) -> some View {
@@ -1263,15 +1392,22 @@ struct CalendarView: View {
         }
         .padding(5)
         .background(
-            isSelected && showingDayInspector
-                ? Color.spitiAccent.opacity(0.08)
-                : (!isInMonth
-                    ? Color(.secondarySystemBackground).opacity(0.55)
-                    : (isWeekend ? Color(.secondarySystemBackground).opacity(0.32) : Color(.systemBackground)))
+            isDragHighlighted
+                ? Color.spitiAccent.opacity(0.18)
+                : (isSelected && showingDayInspector
+                    ? Color.spitiAccent.opacity(0.08)
+                    : (!isInMonth
+                        ? Color(.secondarySystemBackground).opacity(0.55)
+                        : (isWeekend ? Color(.secondarySystemBackground).opacity(0.32) : Color(.systemBackground))))
         )
         .overlay(
             Rectangle()
-                .stroke(isSelected && showingDayInspector ? Color.spitiAccent.opacity(0.55) : Color.clear, lineWidth: 1.5)
+                .stroke(
+                    isDragHighlighted
+                        ? Color.spitiAccent
+                        : (isSelected && showingDayInspector ? Color.spitiAccent.opacity(0.55) : Color.clear),
+                    lineWidth: 1.5
+                )
         )
         .contentShape(Rectangle())
         .onTapGesture {
@@ -1437,13 +1573,21 @@ struct CalendarView: View {
                                         isInMonth: calendar.isDate(dayKey, equalTo: focusedDate, toGranularity: .month),
                                         isToday: calendar.isDate(dayKey, inSameDayAs: now),
                                         isSelected: calendar.isDate(dayKey, inSameDayAs: selectedKey),
+                                        isDragHighlighted: isDayHighlighted(dayKey, in: activeCompactMonthDrag, calendar: calendar),
                                         now: now,
                                         calendar: calendar
                                     )
+                                    .onGeometryChange(for: CGRect.self) { proxy in
+                                        proxy.frame(in: .named("compact-month-grid"))
+                                    } action: { rect in
+                                        compactMonthCellFrames[dayKey] = rect
+                                    }
                                 }
                             }
                         }
                     }
+                    .coordinateSpace(name: "compact-month-grid")
+                    .simultaneousGesture(compactMonthDragGesture(calendar: calendar))
                 }
             }
             .padding(.vertical, 4)
@@ -1480,6 +1624,7 @@ struct CalendarView: View {
         isInMonth: Bool,
         isToday: Bool,
         isSelected: Bool,
+        isDragHighlighted: Bool,
         now: Date,
         calendar: Calendar
     ) -> some View {
@@ -1528,6 +1673,10 @@ struct CalendarView: View {
                 }
             }
             .frame(maxWidth: typeSize.isAccessibilitySize ? nil : .infinity, minHeight: 44)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isDragHighlighted ? Color.spitiAccent.opacity(0.18) : Color.clear)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1630,37 +1779,53 @@ struct CalendarView: View {
 
             Divider()
 
-            // Pinned All-Day & Due strip
-            if hasAnyAllDay {
-                HStack(alignment: .top, spacing: 0) {
-                    Text("All-day")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(HighContrastTint.secondaryText)
-                        .frame(width: timeGutterWidth, alignment: .trailing)
-                        .padding(.trailing, 6)
-                        .padding(.top, 6)
+            // Pinned All-Day & Due strip (always visible so users can drag across days to create all-day events)
+            HStack(alignment: .top, spacing: 0) {
+                Text("All-day")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(HighContrastTint.secondaryText)
+                    .frame(width: timeGutterWidth - 6, alignment: .trailing)
+                    .padding(.trailing, 6)
+                    .padding(.top, 6)
 
+                HStack(alignment: .top, spacing: 0) {
                     ForEach(Array(days.enumerated()), id: \.offset) { idx, day in
                         let key = calendar.startOfDay(for: day)
                         let dayAllDay = allDayByDay[key] ?? []
+                        let isHighlighted = isDayHighlighted(key, in: activeAllDayDrag, calendar: calendar)
                         VStack(alignment: .leading, spacing: 3) {
                             ForEach(dayAllDay) { item in
                                 monthEventPill(item: item, day: key, now: now, calendar: calendar)
                             }
                         }
                         .padding(4)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, minHeight: hasAnyAllDay ? 32 : 28, alignment: .topLeading)
+                        .background(isHighlighted ? Color.spitiAccent.opacity(0.18) : Color.clear)
+                        .contentShape(Rectangle())
+                        .id(key)
+                        .onGeometryChange(for: CGRect.self) { proxy in
+                            proxy.frame(in: .named("regular-allday-strip"))
+                        } action: { rect in
+                            regularAllDayCellFrames[key] = rect
+                        }
+                        .onGeometryChange(for: CGRect.self) { proxy in
+                            proxy.frame(in: .named("calendar-root-space"))
+                        } action: { rect in
+                            regularAllDayCellRootFrames[key] = rect
+                        }
 
                         if idx < days.count - 1 {
                             Divider()
                         }
                     }
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                .background(Color(.systemBackground))
-
-                Divider()
+                .coordinateSpace(name: "regular-allday-strip")
+                .simultaneousGesture(regularAllDayDragGesture(calendar: calendar))
             }
+            .fixedSize(horizontal: false, vertical: true)
+            .background(Color(.systemBackground))
+
+            Divider()
 
             // Scrollable 24-hour timed grid
             ScrollViewReader { proxy in
@@ -1697,6 +1862,7 @@ struct CalendarView: View {
                                 )
                                 .background(isWeekend ? Color(.secondarySystemBackground).opacity(0.28) : Color.clear)
                                 .frame(maxWidth: .infinity, minHeight: totalGridHeight, maxHeight: totalGridHeight)
+                                .id(key)
 
                                 if idx < days.count - 1 {
                                     Divider()
@@ -1795,7 +1961,51 @@ struct CalendarView: View {
                     .accessibilityHint("Opens page")
                     .accessibilityIdentifier("calendar-event-\(layout.item.id)")
                 }
+
+                // Live drag-to-create selection preview
+                if case let .timed(dragDay, anchorMin, currentMin) = activeTimedDrag,
+                   calendar.isDate(dragDay, inSameDayAs: day) {
+                    let normalized = CalendarEventDragMath.normalizedTimedRange(
+                        day: day,
+                        anchorMinute: anchorMin,
+                        currentMinute: currentMin,
+                        calendar: calendar
+                    )
+                    let y = (CGFloat(normalized.startMinute) / 60.0) * hourHeight
+                    let height = max(22, (CGFloat(normalized.endMinute - normalized.startMinute) / 60.0) * hourHeight)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(CalendarEventDragMath.formattedMinuteRange(
+                            day: day,
+                            startMinute: normalized.startMinute,
+                            endMinute: normalized.endMinute,
+                            calendar: calendar
+                        ))
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        Text("New Event")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .frame(width: max(20, geo.size.width - 4), height: height, alignment: .topLeading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.spitiAccent.opacity(0.82))
+                    )
+                    .offset(x: 2, y: y)
+                    .allowsHitTesting(false)
+                }
             }
+            .contentShape(Rectangle())
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .named("calendar-root-space"))
+            } action: { rect in
+                regularTimedColumnRootFrames[day] = rect
+            }
+            .simultaneousGesture(regularTimedDragGesture(day: day, hourHeight: hourHeight, calendar: calendar))
         }
     }
 
@@ -2148,5 +2358,307 @@ struct CalendarView: View {
         comps.calendar = calendar
         let date = calendar.date(from: comps) ?? Date()
         return date.formatted(.dateTime.hour())
+    }
+
+    // MARK: - Drag-to-Create Events
+
+    private func isDayHighlighted(
+        _ day: Date,
+        in selection: CalendarEventDragSelection?,
+        calendar: Calendar
+    ) -> Bool {
+        guard case let .days(anchorDay, currentDay) = selection else { return false }
+        let normalized = CalendarEventDragMath.normalizedDayRange(
+            anchorDay: anchorDay,
+            currentDay: currentDay,
+            calendar: calendar
+        )
+        let key = calendar.startOfDay(for: day)
+        return normalized.startDay <= key && key <= normalized.endDay
+    }
+
+    private func regularTimedDragGesture(
+        day: Date,
+        hourHeight: CGFloat,
+        calendar: Calendar
+    ) -> some Gesture {
+        #if targetEnvironment(macCatalyst)
+        DragGesture(minimumDistance: 8, coordinateSpace: .local)
+            .updating($activeTimedDrag) { value, state, _ in
+                guard !store.folderUnavailable else { return }
+                let anchorMin = CalendarEventDragMath.snappedMinute(forY: value.startLocation.y, hourHeight: hourHeight)
+                let currentMin = CalendarEventDragMath.snappedMinute(forY: value.location.y, hourHeight: hourHeight)
+                state = .timed(day: day, anchorMinute: anchorMin, currentMinute: currentMin)
+            }
+            .onEnded { value in
+                finishTimedDrag(day: day, startY: value.startLocation.y, endY: value.location.y, hourHeight: hourHeight, calendar: calendar)
+            }
+        #else
+        LongPressGesture(minimumDuration: 0.2)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
+            .updating($activeTimedDrag) { value, state, _ in
+                guard !store.folderUnavailable else { return }
+                guard case .second(true, let drag?) = value else { return }
+                let anchorMin = CalendarEventDragMath.snappedMinute(forY: drag.startLocation.y, hourHeight: hourHeight)
+                let currentMin = CalendarEventDragMath.snappedMinute(forY: drag.location.y, hourHeight: hourHeight)
+                state = .timed(day: day, anchorMinute: anchorMin, currentMinute: currentMin)
+            }
+            .onEnded { value in
+                guard case .second(true, let drag?) = value else { return }
+                finishTimedDrag(day: day, startY: drag.startLocation.y, endY: drag.location.y, hourHeight: hourHeight, calendar: calendar)
+            }
+        #endif
+    }
+
+    private func finishTimedDrag(
+        day: Date,
+        startY: CGFloat,
+        endY: CGFloat,
+        hourHeight: CGFloat,
+        calendar: Calendar
+    ) {
+        guard !store.folderUnavailable else { return }
+        let anchorMin = CalendarEventDragMath.snappedMinute(forY: startY, hourHeight: hourHeight)
+        let currentMin = CalendarEventDragMath.snappedMinute(forY: endY, hourHeight: hourHeight)
+        let normalized = CalendarEventDragMath.normalizedTimedRange(
+            day: day,
+            anchorMinute: anchorMin,
+            currentMinute: currentMin,
+            calendar: calendar
+        )
+        let draft = CalendarEventDraft(
+            kind: .event,
+            startDate: normalized.start,
+            endDate: normalized.end,
+            isAllDay: false,
+            destinationDirectory: activeScope.companionDirectory,
+            startsExpandedDateControls: false
+        )
+        var anchor: CGRect?
+        if let colRect = regularTimedColumnRootFrames[day] {
+            let yOffset = (CGFloat(normalized.startMinute) / 60.0) * hourHeight
+            let blockHeight = max(24, (CGFloat(normalized.endMinute - normalized.startMinute) / 60.0) * hourHeight)
+            let clampedY = max(0, min(rootContainerSize.height - 24, colRect.minY + yOffset))
+            anchor = CGRect(x: colRect.minX, y: clampedY, width: colRect.width, height: min(blockHeight, max(24, rootContainerSize.height - clampedY)))
+        }
+        presentDraft(draft, anchorRect: anchor)
+    }
+
+    private func regularAllDayDragGesture(calendar: Calendar) -> some Gesture {
+        #if targetEnvironment(macCatalyst)
+        DragGesture(minimumDistance: 8, coordinateSpace: .named("regular-allday-strip"))
+            .updating($activeAllDayDrag) { value, state, _ in
+                guard !store.folderUnavailable else { return }
+                guard let startDay = CalendarEventDragMath.dayContaining(point: value.startLocation, in: regularAllDayCellFrames),
+                      let currentDay = CalendarEventDragMath.dayContaining(point: value.location, in: regularAllDayCellFrames) else {
+                    return
+                }
+                state = .days(anchorDay: startDay, currentDay: currentDay)
+            }
+            .onEnded { value in
+                finishDayRangeDrag(
+                    startPoint: value.startLocation,
+                    endPoint: value.location,
+                    cellFrames: regularAllDayCellFrames,
+                    rootFrames: regularAllDayCellRootFrames,
+                    calendar: calendar
+                )
+            }
+        #else
+        LongPressGesture(minimumDuration: 0.2)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("regular-allday-strip")))
+            .updating($activeAllDayDrag) { value, state, _ in
+                guard !store.folderUnavailable else { return }
+                guard case .second(true, let drag?) = value,
+                      let startDay = CalendarEventDragMath.dayContaining(point: drag.startLocation, in: regularAllDayCellFrames),
+                      let currentDay = CalendarEventDragMath.dayContaining(point: drag.location, in: regularAllDayCellFrames) else {
+                    return
+                }
+                state = .days(anchorDay: startDay, currentDay: currentDay)
+            }
+            .onEnded { value in
+                guard case .second(true, let drag?) = value else { return }
+                finishDayRangeDrag(
+                    startPoint: drag.startLocation,
+                    endPoint: drag.location,
+                    cellFrames: regularAllDayCellFrames,
+                    rootFrames: regularAllDayCellRootFrames,
+                    calendar: calendar
+                )
+            }
+        #endif
+    }
+
+    private func regularMonthDragGesture(calendar: Calendar) -> some Gesture {
+        #if targetEnvironment(macCatalyst)
+        DragGesture(minimumDistance: 8, coordinateSpace: .named("regular-month-grid"))
+            .updating($activeMonthDrag) { value, state, _ in
+                guard !store.folderUnavailable else { return }
+                guard let startDay = CalendarEventDragMath.dayContaining(point: value.startLocation, in: regularMonthCellFrames),
+                      let currentDay = CalendarEventDragMath.dayContaining(point: value.location, in: regularMonthCellFrames) else {
+                    return
+                }
+                state = .days(anchorDay: startDay, currentDay: currentDay)
+            }
+            .onEnded { value in
+                finishDayRangeDrag(
+                    startPoint: value.startLocation,
+                    endPoint: value.location,
+                    cellFrames: regularMonthCellFrames,
+                    rootFrames: regularMonthCellRootFrames,
+                    calendar: calendar
+                )
+            }
+        #else
+        LongPressGesture(minimumDuration: 0.2)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("regular-month-grid")))
+            .updating($activeMonthDrag) { value, state, _ in
+                guard !store.folderUnavailable else { return }
+                guard case .second(true, let drag?) = value,
+                      let startDay = CalendarEventDragMath.dayContaining(point: drag.startLocation, in: regularMonthCellFrames),
+                      let currentDay = CalendarEventDragMath.dayContaining(point: drag.location, in: regularMonthCellFrames) else {
+                    return
+                }
+                state = .days(anchorDay: startDay, currentDay: currentDay)
+            }
+            .onEnded { value in
+                guard case .second(true, let drag?) = value else { return }
+                finishDayRangeDrag(
+                    startPoint: drag.startLocation,
+                    endPoint: drag.location,
+                    cellFrames: regularMonthCellFrames,
+                    rootFrames: regularMonthCellRootFrames,
+                    calendar: calendar
+                )
+            }
+        #endif
+    }
+
+    private func compactMonthDragGesture(calendar: Calendar) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.22)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("compact-month-grid")))
+            .updating($activeCompactMonthDrag) { value, state, _ in
+                guard !store.folderUnavailable else { return }
+                guard case .second(true, let drag?) = value,
+                      let startDay = CalendarEventDragMath.dayContaining(point: drag.startLocation, in: compactMonthCellFrames),
+                      let currentDay = CalendarEventDragMath.dayContaining(point: drag.location, in: compactMonthCellFrames) else {
+                    return
+                }
+                state = .days(anchorDay: startDay, currentDay: currentDay)
+            }
+            .onEnded { value in
+                guard case .second(true, let drag?) = value else { return }
+                finishDayRangeDrag(
+                    startPoint: drag.startLocation,
+                    endPoint: drag.location,
+                    cellFrames: compactMonthCellFrames,
+                    rootFrames: [:],
+                    calendar: calendar
+                )
+            }
+    }
+
+    private func finishDayRangeDrag(
+        startPoint: CGPoint,
+        endPoint: CGPoint,
+        cellFrames: [Date: CGRect],
+        rootFrames: [Date: CGRect],
+        calendar: Calendar
+    ) {
+        guard !store.folderUnavailable else { return }
+        guard let anchorDay = CalendarEventDragMath.dayContaining(point: startPoint, in: cellFrames),
+              let currentDay = CalendarEventDragMath.dayContaining(point: endPoint, in: cellFrames) else {
+            return
+        }
+        let normalized = CalendarEventDragMath.normalizedDayRange(
+            anchorDay: anchorDay,
+            currentDay: currentDay,
+            calendar: calendar
+        )
+        let draft = CalendarEventDraft(
+            kind: .event,
+            startDate: normalized.startDay,
+            endDate: normalized.endDay,
+            isAllDay: true,
+            destinationDirectory: activeScope.companionDirectory,
+            startsExpandedDateControls: false
+        )
+        let anchor = rootFrames[normalized.endDay] ?? rootFrames[normalized.startDay]
+        presentDraft(draft, anchorRect: anchor)
+    }
+
+    private func presentDefaultEventDraft(calendar: Calendar) {
+        guard !store.folderUnavailable else { return }
+        let draft = CalendarEventDraft.defaultNewEvent(
+            on: selectedDate,
+            mode: viewMode,
+            destinationDirectory: activeScope.companionDirectory,
+            calendar: calendar
+        )
+        presentDraft(draft, anchorRect: nil)
+    }
+
+    private func presentDraft(_ draft: CalendarEventDraft, anchorRect: CGRect?) {
+        if usesRegularGrid {
+            popoverAnchorRect = anchorRect
+            popoverDraft = draft
+        } else {
+            sheetDraft = draft
+        }
+    }
+
+    private func saveEventDraft(_ draft: CalendarEventDraft, calendar: Calendar) -> String? {
+        guard !store.folderUnavailable else {
+            return "Workspace folder is unavailable."
+        }
+        let trimmedTitle = draft.trimmedTitle
+        guard !trimmedTitle.isEmpty else {
+            return "Enter an event title."
+        }
+
+        let existingDirs = CalendarDestinationPickerModel
+            .buildTreeOptions(from: store.sidebarTree)
+            .map(\.directory)
+            .filter { !$0.isEmpty }
+        let rawDir = draft.destinationDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        let destinationDir: String
+        if rawDir.isEmpty {
+            destinationDir = ""
+        } else if let normalized = CalendarDestinationPickerModel.normalizeDestinationDirectory(rawDir, existingDirectories: existingDirs) {
+            destinationDir = normalized
+        } else {
+            return "Destination folder path is not valid."
+        }
+
+        let markdown: String
+        do {
+            markdown = try draft.buildMarkdown(calendar: calendar)
+        } catch {
+            return "Could not format event frontmatter."
+        }
+
+        let titleForSlug = WorkspacePath.normalize("\(WorkspacePath.slugify(trimmedTitle)).md") != nil
+            ? trimmedTitle
+            : draft.safeFileSlug()
+        let createdPath = store.createNote(
+            inDirectory: destinationDir,
+            title: titleForSlug,
+            body: markdown
+        )
+        guard store.exists(createdPath), !store.didFailSave(createdPath) else {
+            return "Could not save event note. Please try again."
+        }
+
+        let createdDay = calendar.startOfDay(for: draft.startDate)
+        selectedDate = createdDay
+        let visibleDays: [Date] = viewMode == .week
+            ? CalendarDateGrid.weekDays(containing: focusedDate, calendar: calendar)
+            : CalendarDateGrid.monthGridDays(containing: focusedDate, calendar: calendar)
+        if !visibleDays.contains(where: { calendar.isDate($0, inSameDayAs: createdDay) }) {
+            focusedDate = createdDay
+        }
+        popoverDraft = nil
+        sheetDraft = nil
+        return nil
     }
 }

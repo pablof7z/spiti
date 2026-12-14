@@ -683,8 +683,8 @@ struct NoteDocument {
         return dateRange != nil || row.value != nil
     }
 
-    func settingDateRange(_ range: WorkspaceDateRange?) throws -> String {
-        let formatted = range?.formattedYAML()
+    func settingDateRange(_ range: WorkspaceDateRange?, calendar: Calendar = .current) throws -> String {
+        let formatted = range?.formattedYAML(calendar: calendar)
         return try changingRawScalarProperty(key: dateRangeRow?.key ?? "date-range", rawValue: formatted, replacingKey: dateRangeRow?.key)
     }
 

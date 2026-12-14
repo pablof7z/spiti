@@ -31,6 +31,7 @@ struct SavedViewDetailView: View {
     @State private var appleCalendarErrorMessage: String?
     @State private var appleCalendarNeedsSettings = false
     @State private var showingDisableAppleCalendarDialog = false
+    @State private var calendarNewEventTrigger = 0
     @Environment(\.openURL) private var openURL
 
     private var liveDraftView: SavedView? {
@@ -123,6 +124,16 @@ struct SavedViewDetailView: View {
                         }
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
+                        if draftViewAs == .calendar {
+                            Button {
+                                calendarNewEventTrigger += 1
+                            } label: {
+                                Label("New Event", systemImage: "plus")
+                            }
+                            .disabled(store.folderUnavailable)
+                            .accessibilityIdentifier("calendar-new-event-button")
+                        }
+
                         Button {
                             showingFilterPopover = true
                         } label: {
@@ -333,8 +344,16 @@ struct SavedViewDetailView: View {
                 nonMatchingItemIDs: resolved.nonMatchingCalendarItemIDs,
                 initialCalendarLayout: activeView.calendarLayout,
                 embeddedInSavedView: true,
-                editableTitle: $draftTitle
+                editableTitle: $draftTitle,
+                newEventTrigger: calendarNewEventTrigger,
+                onViewModeChanged: { mode in
+                    let mapped: CalendarViewLayout = (mode == .week) ? .week : .month
+                    if draftCalendarLayout != mapped {
+                        draftCalendarLayout = mapped
+                    }
+                }
             )
+            .id(activeView.id)
         case .contacts:
             ContactsTabView(
                 store: store,
