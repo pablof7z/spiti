@@ -5,6 +5,12 @@
 - Fetch `origin/master` before starting work. Use a separate worktree when the shared checkout has overlapping edits.
 - Commit and push your own verified changes promptly. Land ready PRs on `master` so the M1 can test them. Use the same Git remote for fixes developed on the M1.
 
+## Spiti+ for Android
+
+- Run Android test builds, JVM tests, emulator and device tests, and USB deployments on the M1 laptop (or locally when Daylight DC-1 is attached over USB). Use the Android section of `~/.agents/skills/m1-simulator-tests/SKILL.md` for the tested SSH, Gradle, emulator, and Daylight workflow.
+- Run `python3 apps/android/scripts/check-android-guardrails.py` locally before committing Android changes (same check runs in `.github/workflows/notes-peer.yml`). Rebuild `libnotes_peer.so` and Kotlin bindings with `apps/android/scripts/build-notes-peer.sh` whenever `crates/notes-peer` changes.
+- Push the revision to this repository's `origin` and fetch it on M1 before testing. Use synthetic data for UI and cross-client tests. Include the commit, target device and Android API, and results when reporting verification.
+
 ## Spiti+ for iOS
 
 - Read the [feature spec](specs/002-collaborative-ios-notes/spec.md) and [native UI guide](apps/ios/DESIGN.md) before changing screens or flows. Identify the household member's task, the entry point, what they need to know or do next, and any affected failure or offline states.
