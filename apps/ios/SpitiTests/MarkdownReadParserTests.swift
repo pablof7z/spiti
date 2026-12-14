@@ -147,14 +147,88 @@ final class MarkdownReadParserTests: XCTestCase {
         XCTAssertEqual(rows[1].count, 2)
     }
 
-    func testUTF8ToUTF16SourceMapperHandlesEmojiAndAccentsAccurately() {
+    func testEditProjectionDisplaysHeadingAndBoldWithoutFormattingMarkers() {
         let md = "# Kitchen 🫖\n\n**café** and `tea`"
         let styled = MarkdownProseStyler.style(markdown: md, accentColor: .systemBlue)
+        let visible = styled.attributedText.string as NSString
+        XCTAssertEqual(visible as String, "Kitchen 🫖\n\ncafé and tea")
+        XCTAssertEqual(styled.projection.displayText, visible as String)
+        XCTAssertEqual(styled.projection.source, md)
+        let cafeRange = visible.range(of: "café")
+        guard cafeRange.location != NSNotFound else { return XCTFail("Missing café text") }
+        let bold = styled.attributedText.attribute(.font, at: cafeRange.location, effectiveRange: nil) as? UIFont
+        let heading = styled.attributedText.attribute(.font, at: 0, effectiveRange: nil) as? UIFont
+        XCTAssertTrue(bold?.fontDescriptor.symbolicTraits.contains(.traitBold) == true)
+        XCTAssertGreaterThan(heading?.pointSize ?? 0, bold?.pointSize ?? 0)
+        XCTAssertEqual((md as NSString).substring(with: styled.projection.sourceRange(forDisplayRange: cafeRange)), "café")
+    }
+
+    func testEditProjectionKeepsNestedStylesAndHandlesBothHeadingSpellings() {
+        let md = "## Header ###\r\n\r\nSaved heading\n-------------\n\n***bold italic*** and **bold *inner***"
+        let styled = MarkdownProseStyler.style(markdown: md, accentColor: .systemBlue)
+        let visible = styled.attributedText.string as NSString
+        XCTAssertEqual(visible as String, "Header\r\n\r\nSaved heading\n\nbold italic and bold inner")
+        XCTAssertEqual(styled.projection.displayText, visible as String)
+        let headings = styled.headingSourceRanges
+        XCTAssertEqual(headings.map(\.level), [2, 2])
+        XCTAssertEqual(headings.map { (md as NSString).substring(with: $0.range) }, [
+            "## Header ###", "Saved heading\n-------------"
+        ])
+        for word in ["bold italic", "inner"] {
+            let range = visible.range(of: word)
+            guard range.location != NSNotFound else { return XCTFail("Missing \(word)") }
+            let font = styled.attributedText.attribute(.font, at: range.location, effectiveRange: nil) as? UIFont
+            XCTAssertTrue(font?.fontDescriptor.symbolicTraits.contains([.traitBold, .traitItalic]) == true)
+        }
+    }
+
+    func testEditProjectionRendersLinksAndTranslatesLegacyTargetsBackToOriginalSource() {
+        let md = "🍎 [[plan.md|Plan]]\r- [Spaced](this week.md)\r\n- [Last](folder/last.md)\n\nSee #status/ready"
+        let styled = MarkdownProseStyler.style(markdown: md, accentColor: .systemBlue)
+        let visible = styled.attributedText.string as NSString
+        XCTAssertEqual(visible as String, "🍎 Plan\r• Spaced\r\n• Last\n\nSee #status/ready")
+        XCTAssertEqual(styled.projection.displayText, visible as String)
+        XCTAssertEqual(styled.links.map(\.target), ["plan.md", "this week.md", "folder/last.md"])
+        XCTAssertEqual(styled.links.map { visible.substring(with: $0.range) }, ["Plan", "Spaced", "Last"])
+        XCTAssertEqual(styled.links.map { (md as NSString).substring(with: $0.sourceRange) }, [
+            "[[plan.md|Plan]]", "[Spaced](this week.md)", "[Last](folder/last.md)"
+        ])
+        XCTAssertEqual(styled.hashtags.map { visible.substring(with: $0.range) }, ["#status/ready"])
+        let last = visible.range(of: "Last")
+        guard last.location != NSNotFound else { return XCTFail("Missing rendered link") }
+        let edit = styled.projection.edit(in: last, replacement: "")
+        XCTAssertEqual((md as NSString).replacingCharacters(in: edit.range, with: edit.replacement),
+                       "🍎 [[plan.md|Plan]]\r- [Spaced](this week.md)\r\n- \n\nSee #status/ready")
+    }
+
+    func testEditProjectionKeepsCodeAndTablesLiteral() {
+        let md = """
+        ```markdown
+        **literal** [[don't link]] #code
+        ```
+
+        | Name | State |
+        | --- | --- |
+        | [Note](note.md) | **ready** |
+        """
+        let styled = MarkdownProseStyler.style(markdown: md, accentColor: .systemBlue)
         XCTAssertEqual(styled.attributedText.string, md)
-        let ns = md as NSString
-        let cafeRange = ns.range(of: "café")
-        let font = styled.attributedText.attribute(.font, at: cafeRange.location, effectiveRange: nil) as? UIFont
-        XCTAssertTrue(font?.fontDescriptor.symbolicTraits.contains(.traitBold) == true)
+        XCTAssertEqual(styled.projection.source, md)
+        XCTAssertTrue(styled.links.isEmpty)
+        XCTAssertTrue(styled.hashtags.isEmpty)
+    }
+
+    func testEditProjectionMapsEscapedPunctuationWithoutCreatingALink() {
+        let md = #"Send \[draft](private.md) on Friday."#
+        let styled = MarkdownProseStyler.style(markdown: md, accentColor: .systemBlue)
+        let visible = styled.attributedText.string as NSString
+        XCTAssertEqual(visible as String, "Send [draft](private.md) on Friday.")
+        XCTAssertTrue(styled.links.isEmpty)
+        let bracket = visible.range(of: "[")
+        guard bracket.location != NSNotFound else { return XCTFail("Missing literal bracket") }
+        let edit = styled.projection.edit(in: bracket, replacement: "")
+        XCTAssertEqual((md as NSString).replacingCharacters(in: edit.range, with: edit.replacement),
+                       "Send draft](private.md) on Friday.")
     }
 
     func testCodecHardeningProtectsLeadingTablesUnclosedFencesAndIndentedCode() {

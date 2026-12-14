@@ -28,6 +28,7 @@ private enum UIReviewScenario: String {
     case multiHouseholdShowcase = "multi-household-showcase"
     case agentShowcase = "agent-showcase"
     case gfmShowcase = "gfm-showcase"
+    case wysiwygMarkdown = "wysiwyg-markdown"
     case linkListShowcase = "link-list-showcase"
 }
 
@@ -679,6 +680,7 @@ struct SpitiApp: App {
                scenario == .sampleWorkspace
                 || scenario == .checklistQuickAdd
                 || scenario == .gfmShowcase
+                || scenario == .wysiwygMarkdown
                 || scenario == .sidebarShowcase
                 || scenario == .saveFailure
                 || scenario == .linkedSettings
@@ -722,6 +724,18 @@ struct SpitiApp: App {
                     sessionTitle: "Kitchen tile research"
                 )
                 try? store.reload()
+            }
+            if reviewScenario == .wysiwygMarkdown, store.paths.isEmpty {
+                store.edit("README.md", text: """
+                # Move to Platy Gialos
+
+                ## Moving day
+
+                Check the **keys**.
+
+                [Pantelis](contacts/pantelis.md)
+                """)
+                store.edit("contacts/pantelis.md", text: "# Pantelis\n\nMoving day contact.\n")
             }
             if reviewScenario == .gfmShowcase, store.paths.isEmpty {
                 store.edit("README.md", text: """

@@ -1,0 +1,309 @@
+import Foundation
+
+struct MarkdownEditingProjection {
+    struct Replacement {
+        let range: NSRange
+        let text: String
+        var startsHeading = false
+    }
+
+    struct Delimiters {
+        let opening: NSRange
+        let closing: NSRange
+    }
+
+    private struct Span {
+        let source: NSRange
+        let display: NSRange
+        let startsHeading: Bool
+    }
+
+    private enum Boundary {
+        case start
+        case end
+        case caret
+    }
+
+    let source: String
+    let displayText: String
+    let replacements: [Replacement]
+    let inlineDelimiters: [Delimiters]
+
+    private let spans: [Span]
+    private let delimiters: [Delimiters]
+    private let sourceLength: Int
+    private let displayLength: Int
+
+    init(source: String, replacements: [Replacement] = [], delimiters: [Delimiters] = []) {
+        let original = source as NSString
+        var sourceOffset = 0
+        var displayOffset = 0
+        var text = ""
+        var spans: [Span] = []
+        var acceptedReplacements: [Replacement] = []
+
+        let ordered = replacements.sorted {
+            if $0.range.location == $1.range.location { return $0.range.length > $1.range.length }
+            return $0.range.location < $1.range.location
+        }
+        for replacement in ordered {
+            let range = replacement.range
+            guard range.length > 0, range.location >= sourceOffset,
+                  range.length <= original.length - range.location else { continue }
+            let gap = range.location - sourceOffset
+            let display = NSRange(location: displayOffset + gap, length: replacement.text.utf16.count)
+            text += original.substring(with: NSRange(location: sourceOffset, length: gap))
+            text += replacement.text
+            spans.append(Span(source: range, display: display, startsHeading: replacement.startsHeading))
+            acceptedReplacements.append(replacement)
+            sourceOffset = NSMaxRange(range)
+            displayOffset = NSMaxRange(display)
+        }
+        text += original.substring(from: sourceOffset)
+
+        self.source = source
+        self.sourceLength = original.length
+        self.displayText = text
+        self.displayLength = displayOffset + original.length - sourceOffset
+        self.spans = spans
+        self.replacements = acceptedReplacements
+        let validDelimiters = delimiters.filter { pair in
+            pair.opening.location >= 0 && pair.opening.length >= 0 &&
+                pair.opening.location <= pair.closing.location &&
+                pair.opening.length <= pair.closing.location - pair.opening.location &&
+                pair.closing.location <= original.length && pair.closing.length > 0 &&
+                pair.closing.length <= original.length - pair.closing.location
+        }
+        self.delimiters = validDelimiters
+        self.inlineDelimiters = validDelimiters.filter { pair in
+            let marker = original.substring(with: pair.opening)
+            switch marker {
+            case "*", "**", "_", "__", "~", "~~":
+                return marker == original.substring(with: pair.closing)
+            default:
+                return false
+            }
+        }
+    }
+
+    func sourceRange(forDisplayRange range: NSRange) -> NSRange {
+        let range = Self.clamp(range, to: displayLength)
+        let lower = sourceOffset(at: range.location, boundary: range.length == 0 ? .caret : .start)
+        let upper = range.length == 0 ? lower : sourceOffset(at: NSMaxRange(range), boundary: .end)
+        return NSRange(location: lower, length: max(0, upper - lower))
+    }
+
+    func displayRange(forSourceRange range: NSRange) -> NSRange {
+        let range = Self.clamp(range, to: sourceLength)
+        let lower = displayOffset(at: range.location, boundary: range.length == 0 ? .caret : .start)
+        let upper = range.length == 0 ? lower : displayOffset(at: NSMaxRange(range), boundary: .end)
+        return NSRange(location: lower, length: max(0, upper - lower))
+    }
+
+    func edit(in displayRange: NSRange, replacement: String) -> MarkdownEdit {
+        let selected = sourceRange(forDisplayRange: displayRange)
+        let replacementLength = replacement.utf16.count
+        guard selected.length > 0 else {
+            let insertion = MarkdownEdit(
+                range: selected, replacement: replacement,
+                selection: NSRange(location: selected.location + replacementLength, length: 0)
+            )
+            return placingInlineWhitespaceOutside(insertion, selected: selected, removals: [], insertedLength: replacementLength)
+        }
+
+        let original = source as NSString
+        let selectedDisplay = self.displayRange(forSourceRange: selected)
+        var removals: [NSRange] = []
+        var cursor = selected.location
+
+        // A displayed selection can straddle Markdown syntax that still belongs to surviving text.
+        let replacesLineBreak = replacement.hasSuffix("\n") || replacement.hasSuffix("\r")
+        for span in spans where span.display.length == 0 {
+            let hidden = NSIntersectionRange(selected, span.source)
+            let absorbsHeading = span.startsHeading && !replacesLineBreak && span.source.location > selected.location
+            if absorbsHeading && span.source.location <= NSMaxRange(selected) {
+                removals.append(span.source)
+                continue
+            }
+            guard hidden.length > 0 else { continue }
+            if hidden.location > cursor {
+                removals.append(NSRange(location: cursor, length: hidden.location - cursor))
+            }
+            cursor = NSMaxRange(hidden)
+        }
+        if cursor < NSMaxRange(selected) {
+            removals.append(NSRange(location: cursor, length: NSMaxRange(selected) - cursor))
+        }
+
+        let insertsText = replacement.contains { !$0.isWhitespace }
+        for pair in delimiters {
+            let contentStart = NSMaxRange(pair.opening)
+            let content = NSRange(location: contentStart, length: pair.closing.location - contentStart)
+            guard selected.location <= NSMaxRange(content), NSMaxRange(selected) >= content.location else { continue }
+            let visible = self.displayRange(forSourceRange: content)
+            guard visible.length > 0, selectedDisplay.location <= visible.location,
+                  NSMaxRange(selectedDisplay) >= NSMaxRange(visible) else { continue }
+            let replacesInsideStyle = insertsText && selectedDisplay.location == visible.location
+            if !replacesInsideStyle {
+                if pair.opening.length > 0 { removals.append(pair.opening) }
+                removals.append(pair.closing)
+            }
+        }
+
+        let merged = Self.merge(removals)
+        guard let first = merged.first, let last = merged.last else {
+            return MarkdownEdit(range: selected, replacement: replacement,
+                                selection: NSRange(location: selected.location + replacementLength, length: 0))
+        }
+        let patch = NSRange(location: first.location, length: NSMaxRange(last) - first.location)
+        let updated = NSMutableString(string: original.substring(with: patch))
+        var insertAt = selected.location - patch.location
+        for range in merged.reversed() {
+            updated.deleteCharacters(in: NSRange(location: range.location - patch.location, length: range.length))
+            insertAt -= max(0, min(selected.location, NSMaxRange(range)) - range.location)
+        }
+        updated.insert(replacement, at: insertAt)
+        let edit = MarkdownEdit(range: patch, replacement: updated as String,
+                                selection: NSRange(location: patch.location + insertAt + replacementLength, length: 0))
+        return placingInlineWhitespaceOutside(edit, selected: selected, removals: merged, insertedLength: replacementLength)
+    }
+
+    private func placingInlineWhitespaceOutside(
+        _ edit: MarkdownEdit,
+        selected: NSRange,
+        removals: [NSRange],
+        insertedLength: Int
+    ) -> MarkdownEdit {
+        let survivingPairs = inlineDelimiters.filter { pair in
+            selected.location <= pair.closing.location && NSMaxRange(selected) >= NSMaxRange(pair.opening) &&
+                !removals.contains { removal in
+                    NSIntersectionRange(removal, pair.opening).length > 0 ||
+                        NSIntersectionRange(removal, pair.closing).length > 0
+                }
+        }.sorted {
+            NSMaxRange($0.closing) - $0.opening.location < NSMaxRange($1.closing) - $1.opening.location
+        }
+        guard !survivingPairs.isEmpty else { return edit }
+
+        let scope = survivingPairs.reduce(edit.range) { NSUnionRange($0, NSUnionRange($1.opening, $1.closing)) }
+        let text = NSMutableString(string: (source as NSString).substring(with: scope))
+        text.replaceCharacters(
+            in: NSRange(location: edit.range.location - scope.location, length: edit.range.length),
+            with: edit.replacement
+        )
+        var caret = edit.selection.location - scope.location
+        var movedWhitespace = false
+
+        func position(of marker: NSRange) -> Int {
+            let removedBefore = removals.reduce(0) { count, removal in
+                count + max(0, min(marker.location, NSMaxRange(removal)) - removal.location)
+            }
+            let insertedBefore = selected.location <= marker.location ? insertedLength : 0
+            return marker.location - scope.location - removedBefore + insertedBefore
+        }
+
+        for pair in survivingPairs {
+            let opening = position(of: pair.opening)
+            let contentStart = opening + pair.opening.length
+            let closing = position(of: pair.closing)
+            var leadingEnd = contentStart
+            while leadingEnd < closing, Self.isHorizontalWhitespace(text.character(at: leadingEnd)) {
+                leadingEnd += 1
+            }
+            guard leadingEnd < closing else { continue }
+            if leadingEnd > contentStart {
+                let whitespace = text.substring(with: NSRange(location: contentStart, length: leadingEnd - contentStart))
+                let marker = text.substring(with: NSRange(location: opening, length: pair.opening.length))
+                text.replaceCharacters(in: NSRange(location: opening, length: leadingEnd - opening), with: whitespace + marker)
+                if caret >= contentStart && caret < leadingEnd {
+                    caret -= pair.opening.length
+                }
+                movedWhitespace = true
+            }
+
+            var trailingStart = closing
+            while trailingStart > leadingEnd, Self.isHorizontalWhitespace(text.character(at: trailingStart - 1)) {
+                trailingStart -= 1
+            }
+            if trailingStart < closing {
+                let whitespace = text.substring(with: NSRange(location: trailingStart, length: closing - trailingStart))
+                let marker = text.substring(with: NSRange(location: closing, length: pair.closing.length))
+                let end = closing + pair.closing.length
+                text.replaceCharacters(in: NSRange(location: trailingStart, length: end - trailingStart), with: marker + whitespace)
+                if caret >= trailingStart && caret <= closing {
+                    caret += pair.closing.length
+                }
+                movedWhitespace = true
+            }
+        }
+
+        guard movedWhitespace else { return edit }
+        return MarkdownEdit(range: scope, replacement: text as String,
+                            selection: NSRange(location: scope.location + caret, length: 0))
+    }
+
+    private static func isHorizontalWhitespace(_ codeUnit: UInt16) -> Bool {
+        guard let scalar = Unicode.Scalar(codeUnit) else { return false }
+        return CharacterSet.whitespaces.contains(scalar)
+    }
+
+    private func sourceOffset(at offset: Int, boundary: Boundary) -> Int {
+        var difference = 0
+        for span in spans {
+            let visible = span.display
+            if offset < visible.location { break }
+            if offset == visible.location {
+                let headingSuffix = boundary == .caret && delimiters.contains {
+                    $0.opening.length == 0 && $0.closing == span.source
+                }
+                if visible.length > 0 || boundary == .end || headingSuffix { break }
+            }
+            if offset < NSMaxRange(visible) {
+                return boundaryIn(span.source, at: offset, within: visible, boundary: boundary)
+            }
+            difference += span.source.length - visible.length
+        }
+        return offset + difference
+    }
+
+    private func displayOffset(at offset: Int, boundary: Boundary) -> Int {
+        var difference = 0
+        for span in spans {
+            if offset <= span.source.location { break }
+            if offset < NSMaxRange(span.source) {
+                return boundaryIn(span.display, at: offset, within: span.source, boundary: boundary)
+            }
+            difference += span.display.length - span.source.length
+        }
+        return offset + difference
+    }
+
+    private func boundaryIn(_ destination: NSRange, at offset: Int, within origin: NSRange, boundary: Boundary) -> Int {
+        switch boundary {
+        case .start:
+            return destination.location
+        case .end:
+            return NSMaxRange(destination)
+        case .caret:
+            let fromStart = offset - origin.location
+            return fromStart < origin.length - fromStart ? destination.location : NSMaxRange(destination)
+        }
+    }
+
+    private static func clamp(_ range: NSRange, to length: Int) -> NSRange {
+        let start = min(length, max(0, range.location))
+        return NSRange(location: start, length: max(0, min(range.length, length - start)))
+    }
+
+    private static func merge(_ ranges: [NSRange]) -> [NSRange] {
+        var result: [NSRange] = []
+        for range in ranges.sorted(by: { $0.location < $1.location }) {
+            if let last = result.last, range.location <= NSMaxRange(last) {
+                result[result.count - 1] = NSUnionRange(last, range)
+            } else {
+                result.append(range)
+            }
+        }
+        return result
+    }
+}

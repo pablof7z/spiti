@@ -62,7 +62,7 @@ private final class SegmentedPillLayoutManager: NSLayoutManager {
     }
 }
 
-private final class BackspaceAwareTextView: UITextView {
+final class MarkdownInputTextView: UITextView {
     var onDeleteAtStart: (() -> Bool)?
     var onPasteImage: ((UIImage) -> Void)?
     var onPasteText: ((String) -> Bool)?
@@ -71,6 +71,38 @@ private final class BackspaceAwareTextView: UITextView {
     var onAutocompleteAccept: (() -> Void)?
     var onAutocompleteDismiss: (() -> Void)?
     var onAppearanceChanged: (() -> Void)?
+    var onCompositionEnded: (() -> Void)?
+    private let sourceUndoManager = UndoManager()
+    private var settingMarkedText = false
+    private var hasOpenComposition = false
+
+    override var undoManager: UndoManager? { sourceUndoManager }
+    var isComposing: Bool { settingMarkedText || markedTextRange != nil }
+
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        if !hasOpenComposition {
+            sourceUndoManager.disableUndoRegistration()
+            hasOpenComposition = true
+        }
+        settingMarkedText = true
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+        settingMarkedText = false
+        finishCompositionIfNeeded()
+    }
+
+    override func unmarkText() {
+        settingMarkedText = true
+        super.unmarkText()
+        settingMarkedText = false
+        finishCompositionIfNeeded()
+    }
+
+    func finishCompositionIfNeeded(notify: Bool = true) {
+        guard hasOpenComposition, !isComposing else { return }
+        hasOpenComposition = false
+        sourceUndoManager.enableUndoRegistration()
+        if notify { onCompositionEnded?() }
+    }
 
     convenience init() {
         let storage = NSTextStorage()
@@ -109,7 +141,7 @@ private final class BackspaceAwareTextView: UITextView {
     @objc private func handleAutoDismiss() { onAutocompleteDismiss?() }
 
     override func deleteBackward() {
-        if selectedRange.location == 0 && selectedRange.length == 0 {
+        if !isComposing && selectedRange.location == 0 && selectedRange.length == 0 {
             if onDeleteAtStart?() == true {
                 return
             }
@@ -136,8 +168,7 @@ private final class BackspaceAwareTextView: UITextView {
     }
 }
 
-/// Lossless in-place styled Markdown editor backed by `MarkdownProseStyler` (`swift-markdown` / `cmark-gfm`).
-/// The underlying `UITextView` always holds the real Markdown source string (1:1 UTF-16 offsets).
+/// Presents native attributed text while persisting scoped edits to its Markdown source.
 struct SegmentedProseTextView: UIViewRepresentable {
     @Binding var markdown: String
     @Binding var actionTrigger: SegmentedProseAction
@@ -188,7 +219,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UITextView {
-        let tv = BackspaceAwareTextView()
+        let tv = MarkdownInputTextView()
         tv.delegate = context.coordinator
         tv.isScrollEnabled = false
         tv.isEditable = isEditable
@@ -222,6 +253,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
         tv.onAppearanceChanged = { [weak coord = context.coordinator] in
             coord?.handleAppearanceChanged()
+        }
+        tv.onCompositionEnded = { [weak coord = context.coordinator] in
+            coord?.finishNativeEdit()
         }
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
@@ -264,7 +298,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         uiView.tintColor = accentUIColor
 
         let isActivelyEditing = uiView.isFirstResponder
-        let markdownChangedExternally = context.coordinator.lastSyncedMarkdown != markdown
+        let markdownChangedExternally = !context.coordinator.lastSyncedMarkdown.utf16.elementsEqual(markdown.utf16)
         let revisionChangedWhileIdle = !isActivelyEditing && context.coordinator.lastRevisionTick != workspaceRevisionTick
         let editabilityChanged = context.coordinator.lastIsEditable != isEditable
         let appearanceChanged = context.coordinator.lastAppearance != appearance
@@ -309,15 +343,21 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var parent: SegmentedProseTextView
-        weak var textView: UITextView?
+        weak var textView: MarkdownInputTextView?
         weak var markerOverlay: CollaboratorMarkerOverlay?
-        var lastSyncedMarkdown: String = ""
+        private var projection = MarkdownEditingProjection(source: "")
+        var lastSyncedMarkdown: String { projection.source }
+        private var needsRefreshAfterComposition = false
+        private var sourceCaret: Int?
+        private var typingBold = false
         var lastIsEditable: Bool = false
         var lastAppearance: AppearanceSettings = .default
         var lastRevisionTick: Int = 0
         var isApplyingInternalEdit = false
         var lastFocusToken: Int = 0
         private var styledLinks: [MarkdownProseStyler.StyledLinkRange] = []
+        private var headings: [(range: NSRange, level: Int, delimiters: [NSRange])] = []
+        private var strongDelimiters: [MarkdownEditingProjection.Delimiters] = []
         private var styledHashtags: [(range: NSRange, tag: String)] = []
         private var lastReportedActiveState: SegmentedProseActiveState?
         private var pendingSelectionTask: Task<Void, Never>?
@@ -352,103 +392,137 @@ struct SegmentedProseTextView: UIViewRepresentable {
             autocompletePopover.dismiss()
         }
 
-        // MARK: - Load & Style (1:1 Source Buffer)
+        // MARK: - Markdown and native selection
 
-        func loadMarkdown(_ md: String, preservingCursor: Bool = false) {
-            let oldText = textView?.text ?? ""
-            let oldSelection = textView?.selectedRange ?? NSRange(location: 0, length: 0)
-            lastSyncedMarkdown = md
-            let targetSelection: NSRange?
-            if preservingCursor, let tv = textView, tv.isFirstResponder {
-                let adjusted = Self.adjustedCursorLocation(
-                    oldLocation: oldSelection.location,
-                    oldText: oldText,
-                    newText: md
-                )
-                targetSelection = NSRange(location: adjusted, length: 0)
-            } else {
-                targetSelection = nil
+        private var sourceSelection: NSRange {
+            let display = textView?.selectedRange ?? NSRange(location: 0, length: 0)
+            if let sourceCaret, display.length == 0,
+               projection.displayRange(forSourceRange: NSRange(location: sourceCaret, length: 0)) == display {
+                return NSRange(location: sourceCaret, length: 0)
             }
-            applyStyling(to: md, targetSelection: targetSelection)
+            return projection.sourceRange(forDisplayRange: display)
         }
 
-        private func applyStyling(to md: String, targetSelection: NSRange?) {
+        func loadMarkdown(_ markdown: String, preservingCursor: Bool = false) {
+            guard textView?.isComposing != true else {
+                needsRefreshAfterComposition = true
+                return
+            }
+            let selection = preservingCursor
+                ? SourceDifference(from: projection.source, to: markdown).relocate(sourceSelection)
+                : NSRange(location: 0, length: 0)
+            show(markdown, selection: selection)
+            if !preservingCursor { sourceCaret = nil }
+        }
+
+        private func styled(_ source: String) -> MarkdownProseStyler.StyledResult {
+            MarkdownProseStyler.style(markdown: source, accentColor: parent.accentUIColor, appearance: parent.appearance)
+        }
+
+        private func show(_ markdown: String, selection: NSRange, styled prepared: MarkdownProseStyler.StyledResult? = nil) {
             guard let tv = textView else { return }
-            let saved = targetSelection ?? tv.selectedRange
-            let styled = MarkdownProseStyler.style(
-                markdown: md,
-                accentColor: parent.accentUIColor,
-                appearance: parent.appearance
-            )
-            styledLinks = styled.links
-            styledHashtags = styled.hashtags
+            let result = prepared ?? styled(markdown)
+            projection = result.projection
+            styledLinks = result.links
+            styledHashtags = result.hashtags
+            headings = result.headingSourceRanges
+            strongDelimiters = result.strongDelimiters
+            sourceCaret = selection.length == 0 ? selection.location : nil
 
             isApplyingInternalEdit = true
-            tv.attributedText = styled.attributedText
-            let maxLen = styled.attributedText.length
-            let safeLoc = max(0, min(saved.location, maxLen))
-            let safeLen = max(0, min(saved.length, maxLen - safeLoc))
-            tv.selectedRange = NSRange(location: safeLoc, length: safeLen)
-            tv.typingAttributes = [
-                .font: AppearanceTypography.uiFont(for: parent.appearance.bodyFont, textStyle: .body, fontSize: parent.appearance.fontSize),
-                .foregroundColor: UIColor.label
-            ]
+            if !tv.textStorage.isEqual(to: result.attributedText) {
+                tv.textStorage.setAttributedString(result.attributedText)
+            }
+            tv.selectedRange = projection.displayRange(forSourceRange: selection)
             isApplyingInternalEdit = false
+            updateTypingAttributes()
+        }
+
+        private func updateTypingAttributes() {
+            guard let tv = textView else { return }
+            let font = AppearanceTypography.uiFont(for: parent.appearance.bodyFont, textStyle: .body, fontSize: parent.appearance.fontSize)
+            let boldFont = font.fontDescriptor.withSymbolicTraits(.traitBold).map { UIFont(descriptor: $0, size: font.pointSize) }
+            tv.typingAttributes = [.font: typingBold ? boldFont ?? font : font, .foregroundColor: UIColor.label]
         }
 
         func handleAppearanceChanged() {
-            guard !isApplyingInternalEdit else { return }
-            applyStyling(to: lastSyncedMarkdown, targetSelection: textView?.selectedRange)
+            guard !isApplyingInternalEdit, textView?.isComposing != true else { return }
+            show(projection.source, selection: sourceSelection)
         }
 
         private func commitSource(_ updated: String, selection: NSRange) {
-            lastSyncedMarkdown = updated
-            applyStyling(to: updated, targetSelection: selection)
-            isApplyingInternalEdit = true
-            parent.markdown = updated
-            isApplyingInternalEdit = false
-            reportActiveState()
+            let change = SourceDifference(from: projection.source, to: updated)
+            applyMarkdownEdit(MarkdownEdit(range: change.range, replacement: change.replacement, selection: selection))
         }
 
-        private static func adjustedCursorLocation(oldLocation: Int, oldText: String, newText: String) -> Int {
-            let oldNS = oldText as NSString
-            let newNS = newText as NSString
-            let oldLen = oldNS.length
-            let newLen = newNS.length
-            let clampedOld = max(0, min(oldLocation, oldLen))
+        private struct SourceDifference {
+            let range: NSRange
+            let replacement: String
 
-            var prefix = 0
-            let minLen = min(oldLen, newLen)
-            while prefix < minLen && oldNS.character(at: prefix) == newNS.character(at: prefix) {
-                prefix += 1
+            init(from old: String, to new: String) {
+                let previous = old as NSString
+                let current = new as NSString
+                var start = 0
+                let sharedLength = min(previous.length, current.length)
+                while start < sharedLength && previous.character(at: start) == current.character(at: start) {
+                    start += 1
+                }
+                if start < sharedLength {
+                    start = min(
+                        previous.rangeOfComposedCharacterSequence(at: start).location,
+                        current.rangeOfComposedCharacterSequence(at: start).location
+                    )
+                }
+                var suffix = 0
+                while suffix < sharedLength - start,
+                      previous.character(at: previous.length - suffix - 1) == current.character(at: current.length - suffix - 1) {
+                    suffix += 1
+                }
+                if suffix > 0 {
+                    let oldStart = previous.length - suffix
+                    let newStart = current.length - suffix
+                    let trim = max(
+                        previous.rangeOfComposedCharacterSequence(at: oldStart).location == oldStart
+                            ? 0 : NSMaxRange(previous.rangeOfComposedCharacterSequence(at: oldStart)) - oldStart,
+                        current.rangeOfComposedCharacterSequence(at: newStart).location == newStart
+                            ? 0 : NSMaxRange(current.rangeOfComposedCharacterSequence(at: newStart)) - newStart
+                    )
+                    suffix = max(0, suffix - trim)
+                }
+                range = NSRange(location: start, length: previous.length - start - suffix)
+                replacement = current.substring(with: NSRange(location: start, length: current.length - start - suffix))
             }
-            if clampedOld <= prefix {
-                return min(clampedOld, newLen)
+
+            var isEmpty: Bool { range.length == 0 && replacement.isEmpty }
+            private var delta: Int { replacement.utf16.count - range.length }
+
+            func rebase(_ selection: NSRange) -> NSRange? {
+                if isEmpty || NSMaxRange(selection) <= range.location { return selection }
+                if selection.location >= NSMaxRange(range) {
+                    return NSRange(location: selection.location + delta, length: selection.length)
+                }
+                return nil
             }
-            let shifted = clampedOld + (newLen - oldLen)
-            return max(prefix, min(shifted, newLen))
+
+            func relocate(_ selection: NSRange) -> NSRange {
+                rebase(selection) ?? NSRange(location: range.location + replacement.utf16.count, length: 0)
+            }
         }
-
-        // MARK: - Presence & Caret (Exact 1:1 Offsets)
 
         func placeRequestedCaret() {
             guard let tv = textView else { return }
-            let maxLen = (tv.text as NSString?)?.length ?? 0
-            let offset = parent.requestedSourceOffset.map { max(0, min($0, maxLen)) } ?? maxLen
-            tv.selectedRange = NSRange(location: offset, length: 0)
+            let offset = parent.requestedSourceOffset ?? projection.source.utf16.count
+            let selection = NSRange(location: max(0, min(offset, projection.source.utf16.count)), length: 0)
+            sourceCaret = nil
+            tv.selectedRange = projection.displayRange(forSourceRange: selection)
         }
 
         func updatePresence() {
             guard let markerOverlay else { return }
-            let maxLen = (textView?.text as NSString?)?.length ?? 0
-            guard !parent.liveMarkers.isEmpty || !parent.liveHighlights.isEmpty else {
-                markerOverlay.update(markers: [], highlights: [])
-                return
-            }
-            func clamped(_ range: Range<Int>) -> Range<Int> {
-                let lower = max(0, min(range.lowerBound, maxLen))
-                let upper = max(lower, min(range.upperBound, maxLen))
-                return lower..<upper
+            guard textView?.isComposing != true else { return }
+            func display(_ range: Range<Int>) -> Range<Int> {
+                let mapped = projection.displayRange(forSourceRange: NSRange(range))
+                return mapped.location..<NSMaxRange(mapped)
             }
             markerOverlay.update(
                 markers: parent.liveMarkers.map {
@@ -456,40 +530,41 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         endpoint: $0.endpoint,
                         name: $0.name,
                         editing: $0.editing,
-                        range: clamped($0.range),
+                        range: display($0.range),
                         showNameUntil: $0.showNameUntil
                     )
                 },
                 highlights: parent.liveHighlights.map {
-                    AuthoredRange(author: $0.author, range: clamped($0.range))
+                    AuthoredRange(author: $0.author, range: display($0.range))
                 }
             )
         }
 
-        // MARK: - Smart URL Paste (Exact 1:1 Source Selection)
+        // MARK: - Source edits and Undo
 
         func pasteURL(_ text: String) -> Bool {
-            guard let tv = textView, tv.markedTextRange == nil else { return false }
-            let sourceSelection = tv.selectedRange
-            switch SmartURLPaste.decidePaste(in: NoteMarkdown(lastSyncedMarkdown), selection: sourceSelection, pastedText: text) {
+            guard let tv = textView, !tv.isComposing else { return false }
+            switch SmartURLPaste.decidePaste(in: NoteMarkdown(projection.source), selection: sourceSelection, pastedText: text) {
             case .passthrough:
                 return false
             case .wrapSelection(let edit):
                 applyMarkdownEdit(edit)
             case .insertBareURL(let edit, let range, let url):
                 applyMarkdownEdit(edit)
+                let insertedSource = projection.source
                 if SmartURLPaste.isPublicFetchableURL(url) {
                     Task { [weak self] in
                         guard let title = await URLTitleFetcher.fetchTitle(for: url),
                               let self, self.parent.isEditable, let tv = self.textView,
-                              tv.window != nil, tv.markedTextRange == nil else { return }
-                        guard let upgrade = SmartURLPaste.upgradeBareURLEdit(
-                            in: self.lastSyncedMarkdown,
-                            originalURL: url.absoluteString,
-                            preferredRange: range,
-                            title: title,
-                            currentSelection: tv.selectedRange
-                        ) else { return }
+                              tv.window != nil, !tv.isComposing,
+                              let mappedRange = SourceDifference(from: insertedSource, to: self.projection.source).rebase(range),
+                              let upgrade = SmartURLPaste.upgradeBareURLEdit(
+                                in: self.projection.source,
+                                originalURL: url.absoluteString,
+                                preferredRange: mappedRange,
+                                title: title,
+                                currentSelection: self.sourceSelection
+                              ) else { return }
                         self.applyMarkdownEdit(upgrade)
                     }
                 }
@@ -497,9 +572,39 @@ struct SegmentedProseTextView: UIViewRepresentable {
             return true
         }
 
-        private func applyMarkdownEdit(_ edit: MarkdownEdit) {
-            let updated = (lastSyncedMarkdown as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
-            commitSource(updated, selection: edit.selection)
+        private func applyMarkdownEdit(_ edit: MarkdownEdit, source: String? = nil, styled prepared: MarkdownProseStyler.StyledResult? = nil) {
+            let base = source ?? projection.source
+            let old = base as NSString
+            guard edit.range.location >= 0, NSMaxRange(edit.range) <= old.length else { return }
+            let updated = old.replacingCharacters(in: edit.range, with: edit.replacement)
+            let priorSelection = sourceSelection
+            if !updated.utf16.elementsEqual(base.utf16), let undo = textView?.undoManager {
+                let inverseRange = NSRange(location: edit.range.location, length: edit.replacement.utf16.count)
+                let originalText = old.substring(with: edit.range)
+                undo.registerUndo(withTarget: self) { target in
+                    target.restoreSource(range: inverseRange, in: updated, replacement: originalText, selection: priorSelection)
+                }
+            }
+            show(updated, selection: edit.selection, styled: prepared)
+            isApplyingInternalEdit = true
+            parent.markdown = updated
+            isApplyingInternalEdit = false
+            reportActiveState()
+            if let tv = textView, tv.isFirstResponder {
+                scheduleSourceSelectionReport()
+                updateAutocomplete(for: tv)
+            }
+        }
+
+        private func restoreSource(range: NSRange, in expected: String, replacement: String, selection: NSRange) {
+            let change = SourceDifference(from: expected, to: projection.source)
+            guard parent.isEditable, textView?.isComposing != true,
+                  let relocated = change.rebase(range) else { return }
+            let restoredSelection = NSRange(
+                location: max(0, selection.location + relocated.location - range.location),
+                length: selection.length
+            )
+            applyMarkdownEdit(MarkdownEdit(range: relocated, replacement: replacement, selection: restoredSelection))
         }
 
         // MARK: - Autocomplete
@@ -527,13 +632,12 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         private func applyAutocompleteSelection(_ item: SegmentedAutocompleteItem) {
-            guard let tv = textView, let trigger = activeAutocompleteTrigger else { return }
-            let current = tv.text ?? ""
-            let ns = current as NSString
-            guard NSMaxRange(trigger.range) <= ns.length else {
+            guard let trigger = activeAutocompleteTrigger else { return }
+            guard NSMaxRange(trigger.range) <= projection.displayText.utf16.count else {
                 dismissAutocomplete()
                 return
             }
+            let range = projection.sourceRange(forDisplayRange: trigger.range)
             activeAutocompleteTrigger = nil
             autocompletePopover.dismiss()
 
@@ -549,9 +653,11 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 insertion = "[@\(name)](\(href)) "
             }
 
-            let updated = ns.replacingCharacters(in: trigger.range, with: insertion)
-            let newCursor = trigger.range.location + (insertion as NSString).length
-            commitSource(updated, selection: NSRange(location: newCursor, length: 0))
+            applyMarkdownEdit(MarkdownEdit(
+                range: range,
+                replacement: insertion,
+                selection: NSRange(location: range.location + insertion.utf16.count, length: 0)
+            ))
         }
 
         // MARK: - Line Helpers
@@ -565,26 +671,35 @@ struct SegmentedProseTextView: UIViewRepresentable {
             return NSRange(location: start, length: contentsEnd - start)
         }
 
+        private static func headingPrefix(in line: String) -> String {
+            let indent = line.prefix(while: { $0 == " " })
+            guard indent.count <= 3 else { return "" }
+            let rest = line.dropFirst(indent.count)
+            let marker = rest.prefix(while: { $0 == "#" })
+            guard (1...6).contains(marker.count) else { return "" }
+            let suffix = rest.dropFirst(marker.count)
+            guard suffix.first?.isWhitespace != false else { return "" }
+            return String(indent) + String(marker) + String(suffix.prefix(while: { $0 == " " || $0 == "\t" }))
+        }
+
         private func isInsideFencedCode(offset: Int, in markdown: String) -> Bool {
             SegmentedDocumentCodec.fencedCodeRanges(in: markdown).contains { NSLocationInRange(offset, $0) }
         }
 
         private func reportActiveState() {
             guard let tv = textView else { return }
-            let text = tv.text ?? ""
-            let ns = text as NSString
-            let lineRange = currentLineRange(in: ns, at: tv.selectedRange.location)
+            let ns = projection.source as NSString
+            let lineRange = currentLineRange(in: ns, at: sourceSelection.location)
             let line = ns.substring(with: lineRange)
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            let heading: SegmentedHeadingLevel
-            if trimmed.hasPrefix("### ") || trimmed == "###" {
-                heading = .h3
-            } else if trimmed.hasPrefix("## ") || trimmed == "##" {
-                heading = .h2
-            } else if trimmed.hasPrefix("# ") || trimmed == "#" {
-                heading = .h1
-            } else {
-                heading = .body
+            let level = headings.first(where: { sourceSelection.location >= $0.range.location
+                && sourceSelection.location <= NSMaxRange($0.range)
+            })?.level
+            let heading: SegmentedHeadingLevel = switch level {
+            case 1: .h1
+            case 2: .h2
+            case 3: .h3
+            default: .body
             }
             let isBullet = trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ")
             let next = SegmentedProseActiveState(
@@ -602,7 +717,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
             pendingSelectionTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 200_000_000)
                 guard !Task.isCancelled, let self, let tv = self.textView, tv.isFirstResponder else { return }
-                let selection = tv.selectedRange
+                guard !tv.isComposing else { return }
+                let selection = self.sourceSelection
                 self.parent.onSourceSelection(selection.location..<NSMaxRange(selection))
             }
         }
@@ -623,6 +739,11 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 in: tv.textContainer,
                 fractionOfDistanceBetweenInsertionPoints: nil
             )
+            guard charIndex < tv.textStorage.length else { return }
+            let glyph = tv.layoutManager.glyphRange(
+                forCharacterRange: NSRange(location: charIndex, length: 1), actualCharacterRange: nil
+            )
+            guard tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer).contains(location) else { return }
             for link in styledLinks where NSLocationInRange(charIndex, link.range) {
                 UISelectionFeedbackGenerator().selectionChanged()
                 tv.resignFirstResponder()
@@ -637,15 +758,70 @@ struct SegmentedProseTextView: UIViewRepresentable {
             }
         }
 
+        func textView(
+            _ textView: UITextView,
+            editMenuForTextInRanges ranges: [NSValue],
+            suggestedActions: [UIMenuElement]
+        ) -> UIMenu? {
+            guard parent.isEditable, ranges.count == 1, let range = ranges.first?.rangeValue,
+                  let link = styledLinks.first(where: { link in
+                      range.length == 0 ? NSLocationInRange(range.location, link.range)
+                          : NSIntersectionRange(range, link.range) == range
+                  }) else { return nil }
+            let source = projection.source
+            let action = UIAction(title: "Edit Link") { [weak self] _ in
+                self?.showLinkEditor(for: link, in: source)
+            }
+            return UIMenu(children: suggestedActions + [action])
+        }
+
+        private func showLinkEditor(for link: MarkdownProseStyler.StyledLinkRange, in source: String) {
+            var responder: UIResponder? = textView
+            while let next = responder, !(next is UIViewController) { responder = next.next }
+            guard let controller = responder as? UIViewController else { return }
+
+            let alert = UIAlertController(title: "Edit Link", message: nil, preferredStyle: .alert)
+            alert.addTextField { field in
+                field.placeholder = "Link text"
+                field.accessibilityLabel = "Link text"
+                field.text = link.label
+            }
+            alert.addTextField { field in
+                field.placeholder = "Destination"
+                field.accessibilityLabel = "Destination"
+                field.text = link.target
+                field.autocapitalizationType = .none
+                field.autocorrectionType = .no
+            }
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self, weak alert] _ in
+                guard let self, self.parent.isEditable,
+                      let label = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty,
+                      let destination = alert?.textFields?.last?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !destination.isEmpty,
+                      let range = SourceDifference(from: source, to: self.projection.source).rebase(link.sourceRange)
+                else { return }
+                if label == link.label && destination == link.target { return }
+                let replacement = SmartURLPaste.formatMarkdownLink(label: label, url: destination)
+                self.applyMarkdownEdit(MarkdownEdit(
+                    range: range,
+                    replacement: replacement,
+                    selection: NSRange(location: range.location + replacement.utf16.count, length: 0)
+                ))
+            })
+            controller.present(alert, animated: true)
+        }
+
         // MARK: - UITextViewDelegate
 
         func textViewDidBeginEditing(_ textView: UITextView) {
+            sourceCaret = nil
             lastReportedActiveState = nil
             parent.onFocusChanged(true)
             reportActiveState()
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
+            finishNativeEdit()
             pendingSelectionTask?.cancel()
             pendingSelectionTask = nil
             lastReportedActiveState = nil
@@ -655,7 +831,12 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
-            guard !isApplyingInternalEdit else { return }
+            guard !isApplyingInternalEdit, self.textView?.isComposing != true else { return }
+            if let sourceCaret,
+               projection.displayRange(forSourceRange: NSRange(location: sourceCaret, length: 0)) != textView.selectedRange {
+                self.sourceCaret = nil
+                typingBold = false
+            }
             if textView.isFirstResponder {
                 scheduleSourceSelectionReport()
             }
@@ -664,82 +845,237 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func handleDeleteAtStart() -> Bool {
-            parent.onBackspaceAtStart()
+            let start = Self.headingPrefix(in: projection.source).utf16.count
+            if start > 0 {
+                applyMarkdownEdit(MarkdownEdit(
+                    range: NSRange(location: 0, length: start),
+                    replacement: "",
+                    selection: NSRange(location: 0, length: 0)
+                ))
+                return true
+            }
+            return parent.onBackspaceAtStart()
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-            guard textView.markedTextRange == nil else { return true }
-            if (text == "\n" || text == "\t") && autocompletePopover.isVisible {
-                if autocompletePopover.acceptCurrentSelection() {
-                    return false
-                }
+            if isApplyingInternalEdit { return true }
+            guard self.textView?.isComposing != true else { return true }
+            if (text == "\n" || text == "\t"), autocompletePopover.isVisible,
+               autocompletePopover.acceptCurrentSelection() { return false }
+
+            let mapped = projection.sourceRange(forDisplayRange: range)
+            if text == "\n", !isInsideFencedCode(offset: mapped.location, in: projection.source) {
+                typingBold = false
+                applyReturn(in: range, source: mapped)
+            } else {
+                applyVisibleEdit(in: range, replacement: text)
             }
-
-            if text == "\n" {
-                let current = textView.text ?? ""
-                guard !isInsideFencedCode(offset: range.location, in: current) else { return true }
-                let ns = current as NSString
-                let lineRange = currentLineRange(in: ns, at: range.location)
-                let line = ns.substring(with: lineRange)
-                let leading = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
-                let rest = String(line.dropFirst(leading.count))
-
-                for marker in ["- ", "* ", "+ "] where rest.hasPrefix(marker) {
-                    let content = String(rest.dropFirst(marker.count)).trimmingCharacters(in: .whitespaces)
-                    if content.isEmpty && range.location >= lineRange.location + (leading + marker).utf16.count {
-                        // Empty bullet Return exits bullet mode
-                        let updated = ns.replacingCharacters(in: lineRange, with: "")
-                        commitSource(updated, selection: NSRange(location: lineRange.location, length: 0))
-                        return false
-                    }
-                    // Continue bullet on next line
-                    let insertion = "\n" + leading + marker
-                    let updated = ns.replacingCharacters(in: range, with: insertion)
-                    let nextCursor = range.location + (insertion as NSString).length
-                    commitSource(updated, selection: NSRange(location: nextCursor, length: 0))
-                    return false
-                }
-            }
-
-            return true
+            return false
         }
 
-        func textViewDidChange(_ textView: UITextView) {
-            guard !isApplyingInternalEdit, textView.markedTextRange == nil else { return }
-            let current = textView.text ?? ""
-            let sel = textView.selectedRange
-            let ns = current as NSString
-
-            // Live checklist trigger: typing `[] ` or `- [ ] ` spawns a native checklist section
-            if !isInsideFencedCode(offset: sel.location, in: current) {
-                let lineRange = currentLineRange(in: ns, at: sel.location)
-                let line = ns.substring(with: lineRange)
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed == "[]" || trimmed == "- [ ]" || line.hasPrefix("[] ") || line.hasPrefix("- [ ] ") {
-                    let itemTitle = line.replacingOccurrences(of: #"^\s*(-\s*)?\[\s*\]\s*"#, with: "", options: .regularExpression)
-                    let before = lineRange.location > 0
-                        ? ns.substring(to: lineRange.location).trimmingCharacters(in: .newlines)
-                        : ""
-                    let afterStart = min(ns.length, NSMaxRange(lineRange))
-                    let after = afterStart < ns.length
-                        ? ns.substring(from: afterStart).trimmingCharacters(in: .newlines)
-                        : ""
-                    parent.onSpawnChecklist(before, itemTitle, after)
+        private func applyReturn(in range: NSRange, source: NSRange) {
+            let raw = projection.source as NSString
+            let listEdit = NoteMarkdown(projection.source).returnEdit(at: source)
+            let newline = listEdit?.replacement ?? "\n"
+            if range.length > 0 {
+                applyMarkdownEdit(projection.edit(in: range, replacement: newline))
+                return
+            }
+            let heading = headings.first { source.location >= $0.range.location && source.location <= NSMaxRange($0.range) }
+            let splitsBlock = heading != nil || listEdit != nil
+            if splitsBlock {
+                let inside = projection.inlineDelimiters.filter {
+                    NSMaxRange($0.opening) < source.location && source.location < $0.closing.location
+                }.sorted { $0.opening.location < $1.opening.location }
+                if !inside.isEmpty {
+                    let before = inside.reversed().map { raw.substring(with: $0.closing) }.joined()
+                    let after = inside.map { raw.substring(with: $0.opening) }.joined()
+                    applyMarkdownEdit(MarkdownEdit(
+                        range: source,
+                        replacement: before + newline + after,
+                        selection: NSRange(location: source.location + before.utf16.count + newline.utf16.count + after.utf16.count, length: 0)
+                    ))
                     return
                 }
             }
+            if let listEdit {
+                applyMarkdownEdit(listEdit)
+                return
+            }
+            let trailingMarker = heading?.delimiters.first {
+                $0.location == source.location && $0.location > (heading?.range.location ?? 0)
+            }
+            let openingMarkers = projection.inlineDelimiters.filter { NSMaxRange($0.opening) == source.location }
+            let insertion = trailingMarker.map(NSMaxRange) ?? openingMarkers.map(\.opening.location).min() ?? source.location
+            applyMarkdownEdit(MarkdownEdit(
+                range: NSRange(location: insertion, length: 0),
+                replacement: newline,
+                selection: NSRange(location: insertion + newline.utf16.count, length: 0)
+            ))
+        }
 
-            commitSource(current, selection: sel)
-            updateAutocomplete(for: textView)
+        func textViewDidChange(_ textView: UITextView) {
+            finishNativeEdit()
+        }
+
+        func finishNativeEdit() {
+            guard !isApplyingInternalEdit, let tv = textView, !tv.isComposing else { return }
+            tv.finishCompositionIfNeeded(notify: false)
+            let change = SourceDifference(from: projection.displayText, to: tv.text ?? "")
+            let external = needsRefreshAfterComposition ? parent.markdown : nil
+            needsRefreshAfterComposition = false
+            if change.isEmpty {
+                if let external { loadMarkdown(external, preservingCursor: true) }
+                return
+            }
+            let mapped = projection.sourceRange(forDisplayRange: change.range)
+            if external == nil, change.replacement == "\n",
+               !isInsideFencedCode(offset: mapped.location, in: projection.source) {
+                typingBold = false
+                applyReturn(in: change.range, source: mapped)
+            } else {
+                applyVisibleEdit(in: change.range, replacement: change.replacement, remote: external)
+            }
+        }
+
+        private func applyVisibleEdit(in range: NSRange, replacement text: String, remote: String? = nil) {
+            var edit: MarkdownEdit
+            let inferred = projection.sourceRange(forDisplayRange: range)
+            if range.length == 0, !text.isEmpty, !text.contains(where: \.isWhitespace) {
+                let position = range == textView?.selectedRange ? sourceSelection.location : inferred.location
+                let inStrong = strongDelimiters.contains {
+                    NSMaxRange($0.opening) <= position && position <= $0.closing.location
+                }
+                let wraps = typingBold && !inStrong
+                let textToInsert = wraps ? "**" + text + "**" : text
+                let raw = projection.source as NSString
+                let line = currentLineRange(in: raw, at: position)
+                let prefix = Self.headingPrefix(in: raw.substring(with: line))
+                let needsHeadingSpace = prefix.last.map { !$0.isWhitespace } == true
+                    && position == line.location + prefix.utf16.count
+                let replacement = needsHeadingSpace ? " " + textToInsert : textToInsert
+                edit = MarkdownEdit(
+                    range: NSRange(location: position, length: 0),
+                    replacement: replacement,
+                    selection: NSRange(location: position + replacement.utf16.count - (wraps ? 2 : 0), length: 0)
+                )
+            } else {
+                edit = projection.edit(in: range, replacement: text)
+            }
+
+            let base = remote ?? projection.source
+            if remote != nil {
+                let change = SourceDifference(from: projection.source, to: base)
+                if let relocated = change.rebase(edit.range) {
+                    edit = MarkdownEdit(
+                        range: relocated,
+                        replacement: edit.replacement,
+                        selection: NSRange(location: edit.selection.location + relocated.location - edit.range.location, length: 0)
+                    )
+                } else {
+                    // Keep the new composition beside overlapping remote text.
+                    let insertion = change.relocate(edit.range)
+                    edit = MarkdownEdit(
+                        range: insertion,
+                        replacement: text,
+                        selection: NSRange(location: insertion.location + text.utf16.count, length: 0)
+                    )
+                }
+            }
+
+            let updated = (base as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
+            if spawnChecklistIfNeeded(source: updated, selection: edit.selection) { return }
+            let rendered = styled(updated)
+            // A plain deletion can create a Markdown link by bringing its punctuation together.
+            // Escape the opening bracket so only the selected characters change on screen.
+            if remote == nil, text.isEmpty, let newLink = rendered.links.first(where: {
+                $0.sourceRange.location < edit.range.location && edit.range.location < NSMaxRange($0.sourceRange)
+            }), !styledLinks.contains(where: { $0.sourceRange == newLink.sourceRange && $0.target == newLink.target }),
+               (updated as NSString).character(at: newLink.sourceRange.location) == 91 {
+                let escaped = (updated as NSString).replacingCharacters(
+                    in: NSRange(location: newLink.sourceRange.location, length: 0), with: "\\"
+                )
+                let correction = SourceDifference(from: base, to: escaped)
+                let corrected = styled(escaped)
+                let expected = (projection.displayText as NSString).replacingCharacters(in: range, with: "")
+                if corrected.projection.displayText.utf16.elementsEqual(expected.utf16) {
+                    applyMarkdownEdit(MarkdownEdit(
+                        range: correction.range,
+                        replacement: correction.replacement,
+                        selection: NSRange(location: edit.selection.location + 1, length: 0)
+                    ), styled: corrected)
+                    return
+                }
+            }
+            if remote == nil, range.length > 0,
+               let corrected = repairStrongBoundary(in: range, with: text, previousResult: rendered) {
+                applyMarkdownEdit(corrected.edit, styled: corrected.rendered)
+                return
+            }
+            applyMarkdownEdit(edit, source: base, styled: rendered)
+        }
+
+        private func repairStrongBoundary(
+            in range: NSRange,
+            with text: String,
+            previousResult: MarkdownProseStyler.StyledResult
+        ) -> (edit: MarkdownEdit, rendered: MarkdownProseStyler.StyledResult)? {
+            let expected = (projection.displayText as NSString).replacingCharacters(in: range, with: text)
+            guard !previousResult.projection.displayText.utf16.elementsEqual(expected.utf16) else { return nil }
+
+            // CommonMark's underscore delimiters cannot close within a word. When an ordinary
+            // deletion joins the formatted word to its neighbor, keep that run using asterisks.
+            let source = projection.source as NSString
+            let changedSource = projection.sourceRange(forDisplayRange: range)
+            let pairs = strongDelimiters.filter {
+                NSIntersectionRange(NSUnionRange($0.opening, $0.closing), changedSource).length > 0
+                    && source.substring(with: $0.opening) == "__"
+            }
+            guard !pairs.isEmpty else { return nil }
+            let candidateSource = NSMutableString(string: projection.source)
+            for pair in pairs {
+                candidateSource.replaceCharacters(in: pair.opening, with: "**")
+                candidateSource.replaceCharacters(in: pair.closing, with: "**")
+            }
+            let candidate = styled(candidateSource as String)
+            guard candidate.projection.displayText.utf16.elementsEqual(projection.displayText.utf16) else { return nil }
+            let edit = candidate.projection.edit(in: range, replacement: text)
+            let updated = candidateSource.replacingCharacters(in: edit.range, with: edit.replacement)
+            let rendered = styled(updated)
+            guard rendered.projection.displayText.utf16.elementsEqual(expected.utf16) else { return nil }
+            let difference = SourceDifference(from: projection.source, to: updated)
+            return (MarkdownEdit(range: difference.range, replacement: difference.replacement, selection: edit.selection), rendered)
+        }
+
+        private func spawnChecklistIfNeeded(source: String, selection: NSRange) -> Bool {
+            guard !isInsideFencedCode(offset: selection.location, in: source) else { return false }
+            let ns = source as NSString
+            let lineRange = currentLineRange(in: ns, at: selection.location)
+            let line = ns.substring(with: lineRange)
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let title: String
+            if trimmed == "[]" || trimmed == "- [ ]" {
+                title = ""
+            } else if line.hasPrefix("[] ") {
+                title = String(line.dropFirst(3))
+            } else if line.hasPrefix("- [ ] ") {
+                title = String(line.dropFirst(6))
+            } else {
+                return false
+            }
+            let before = ns.substring(to: lineRange.location).trimmingCharacters(in: .newlines)
+            let after = ns.substring(from: NSMaxRange(lineRange)).trimmingCharacters(in: .newlines)
+            parent.onSpawnChecklist(before, title, after)
+            return true
         }
 
         // MARK: - Programmatic Toolbar Actions
 
         func perform(action: SegmentedProseAction) {
-            guard let tv = textView, tv.markedTextRange == nil else { return }
-            let current = tv.text ?? ""
+            guard let tv = textView, !tv.isComposing else { return }
+            let current = projection.source
             let ns = current as NSString
-            let sel = tv.selectedRange
+            let sel = sourceSelection
             guard !isInsideFencedCode(offset: sel.location, in: current) else { return }
 
             switch action {
@@ -747,46 +1083,73 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 break
 
             case .setHeading(let level):
-                let lineRange = currentLineRange(in: ns, at: sel.location)
-                let line = ns.substring(with: lineRange)
-                let stripped = line.replacingOccurrences(of: #"^\s*#{1,6}\s+"#, with: "", options: .regularExpression)
-                let targetPrefix: String
-                switch level {
-                case .h1: targetPrefix = line.hasPrefix("# ") ? "" : "# "
-                case .h2: targetPrefix = line.hasPrefix("## ") ? "" : "## "
-                case .h3: targetPrefix = line.hasPrefix("### ") ? "" : "### "
-                case .body: targetPrefix = ""
+                let heading = headings.first {
+                    $0.range.location <= sel.location && sel.location <= NSMaxRange($0.range)
                 }
-                let replacement = targetPrefix + stripped
-                let updated = ns.replacingCharacters(in: lineRange, with: replacement)
-                let delta = (replacement as NSString).length - lineRange.length
-                let nextLoc = max(lineRange.location, min((updated as NSString).length, sel.location + delta))
-                commitSource(updated, selection: NSRange(location: nextLoc, length: 0))
+                let line = heading?.range ?? currentLineRange(in: ns, at: sel.location)
+                let markers = heading?.delimiters ?? []
+                let content = NSMutableString(string: ns.substring(with: line))
+                for marker in markers.reversed() {
+                    content.deleteCharacters(in: NSRange(location: marker.location - line.location, length: marker.length))
+                }
+                let prefix: String
+                switch level {
+                case .h1: prefix = heading?.level == 1 ? "" : "# "
+                case .h2: prefix = heading?.level == 2 ? "" : "## "
+                case .h3: prefix = heading?.level == 3 ? "" : "### "
+                case .body: prefix = ""
+                }
+                func remap(_ offset: Int) -> Int {
+                    let before = markers.reduce(0) { count, marker in
+                        count + max(0, min(offset - marker.location, marker.length))
+                    }
+                    return offset - before + prefix.utf16.count
+                }
+                let start = remap(sel.location)
+                applyMarkdownEdit(MarkdownEdit(
+                    range: line,
+                    replacement: prefix + (content as String),
+                    selection: NSRange(location: start, length: remap(NSMaxRange(sel)) - start)
+                ))
 
             case .toggleBold:
-                if sel.length > 0, NSMaxRange(sel) <= ns.length {
-                    let selected = ns.substring(with: sel)
-                    let hasSurroundingBold = sel.location >= 2
-                        && NSMaxRange(sel) + 2 <= ns.length
-                        && ns.substring(with: NSRange(location: sel.location - 2, length: 2)) == "**"
-                        && ns.substring(with: NSRange(location: NSMaxRange(sel), length: 2)) == "**"
-                    if selected.hasPrefix("**") && selected.hasSuffix("**") && selected.count >= 4 {
-                        let replacement = String(selected.dropFirst(2).dropLast(2))
-                        let updated = ns.replacingCharacters(in: sel, with: replacement)
-                        commitSource(updated, selection: NSRange(location: sel.location, length: (replacement as NSString).length))
-                    } else if hasSurroundingBold {
-                        let outerRange = NSRange(location: sel.location - 2, length: sel.length + 4)
-                        let updated = ns.replacingCharacters(in: outerRange, with: selected)
-                        commitSource(updated, selection: NSRange(location: sel.location - 2, length: sel.length))
-                    } else {
-                        let replacement = "**\(selected)**"
-                        let updated = ns.replacingCharacters(in: sel, with: replacement)
-                        commitSource(updated, selection: NSRange(location: sel.location + 2, length: sel.length))
+                if sel.length == 0 {
+                    let containing = strongDelimiters.first {
+                        NSMaxRange($0.opening) <= sel.location && sel.location <= $0.closing.location
                     }
-                } else {
-                    let updated = ns.replacingCharacters(in: sel, with: "****")
-                    commitSource(updated, selection: NSRange(location: sel.location + 2, length: 0))
+                    if let containing, sel.location == containing.closing.location {
+                        sourceCaret = NSMaxRange(containing.closing)
+                        typingBold = false
+                    } else {
+                        typingBold.toggle()
+                    }
+                    updateTypingAttributes()
+                    return
                 }
+                let selected = ns.substring(with: sel)
+                for marker in ["**", "__"] {
+                    if sel.location >= 2, NSMaxRange(sel) + 2 <= ns.length,
+                       ns.substring(with: NSRange(location: sel.location - 2, length: 2)) == marker,
+                       ns.substring(with: NSRange(location: NSMaxRange(sel), length: 2)) == marker {
+                        applyMarkdownEdit(MarkdownEdit(
+                            range: NSRange(location: sel.location - 2, length: sel.length + 4),
+                            replacement: selected,
+                            selection: NSRange(location: sel.location - 2, length: sel.length)
+                        ))
+                        return
+                    }
+                }
+                let leading = selected.prefix(while: \.isWhitespace)
+                let content = selected.dropFirst(leading.count)
+                let trailing = content.reversed().prefix(while: \.isWhitespace).count
+                let core = content.dropLast(trailing)
+                guard !core.isEmpty, !core.contains(where: \.isNewline) else { return }
+                let target = NSRange(location: sel.location + leading.utf16.count, length: core.utf16.count)
+                applyMarkdownEdit(MarkdownEdit(
+                    range: target,
+                    replacement: "**" + core + "**",
+                    selection: NSRange(location: target.location + 2, length: target.length)
+                ))
 
             case .toggleBullet:
                 let lineRange = currentLineRange(in: ns, at: sel.location)
@@ -820,7 +1183,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
             case .createPageFromSelection:
                 if sel.length > 0, NSMaxRange(sel) <= ns.length {
-                    let selectedText = ns.substring(with: sel).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let selected = projection.displayRange(forSourceRange: sel)
+                    let selectedText = (projection.displayText as NSString).substring(with: selected)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !selectedText.isEmpty, let relLink = parent.onPromoteLine(selectedText) else { return }
                     let replacement = "[[\(relLink)]]"
                     let updated = ns.replacingCharacters(in: sel, with: replacement)

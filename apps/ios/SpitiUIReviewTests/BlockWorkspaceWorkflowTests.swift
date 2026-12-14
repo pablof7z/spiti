@@ -193,6 +193,119 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testWYSIWYGMarkdownEditingPersistsHeadingsBoldAndLinkLabels() throws {
+        #if targetEnvironment(macCatalyst)
+        throw XCTSkip("Exercises the iPhone keyboard formatting toolbar.")
+        #else
+        guard UIDevice.current.userInterfaceIdiom == .phone else {
+            throw XCTSkip("Exercises the iPhone keyboard formatting toolbar.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "wysiwyg-markdown"
+        app.launch()
+
+        let movingDay = app.staticTexts["Moving day"].firstMatch
+        XCTAssertTrue(movingDay.waitForExistence(timeout: 10), app.debugDescription)
+        capture("Markdown before editing", in: app)
+
+        let actions = app.buttons["note-actions"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        actions.tap()
+        app.buttons["Edit"].firstMatch.tap()
+
+        let editor = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Check the")).firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
+        let before = try XCTUnwrap(editor.value as? String)
+        XCTAssertTrue(before.contains("Moving day"))
+        XCTAssertTrue(before.contains("Check the keys."))
+        XCTAssertTrue(before.contains("Pantelis"))
+        XCTAssertFalse(before.contains("## Moving day"))
+        XCTAssertFalse(before.contains("**keys**"))
+        XCTAssertFalse(before.contains("contacts/pantelis.md"))
+
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.92)).tap()
+        app.typeText(" confirmed\n\n")
+        XCTAssertTrue((editor.value as? String ?? "").contains("Pantelis confirmed"), app.debugDescription)
+
+        let headingStyle = app.buttons["Heading Style"].firstMatch
+        XCTAssertTrue(headingStyle.waitForExistence(timeout: 5), app.debugDescription)
+        headingStyle.tap()
+        let heading = app.buttons["Heading 3"].firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 5), app.debugDescription)
+        heading.tap()
+
+        let bold = app.buttons["Bold"].firstMatch
+        XCTAssertTrue(bold.waitForExistence(timeout: 5), app.debugDescription)
+        bold.tap()
+        app.typeText("Packing")
+        let after = try XCTUnwrap(editor.value as? String)
+        XCTAssertTrue(after.hasSuffix("Packing"), after)
+        XCTAssertFalse(after.contains("###"))
+        XCTAssertFalse(after.contains("**"))
+        capture("Markdown headings, bold and link labels while editing", in: app)
+
+        let done = app.buttons["note-edit-toggle"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+
+        XCTAssertTrue(app.staticTexts["Packing"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        capture("Markdown after reopening", in: app)
+
+        openPageSettings(app, from: actions)
+        let changes = app.buttons["note-changes"].firstMatch
+        XCTAssertTrue(changes.waitForExistence(timeout: 5), app.debugDescription)
+        changes.tap()
+        let latest = app.buttons["change-row-0"].firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout: 5), app.debugDescription)
+        latest.tap()
+        let fullNote = app.segmentedControls["change-view-mode-picker"].buttons["Full Note"].firstMatch
+        XCTAssertTrue(fullNote.waitForExistence(timeout: 5), app.debugDescription)
+        fullNote.tap()
+
+        let savedSource = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "### **Packing**")).firstMatch
+        XCTAssertTrue(savedSource.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(savedSource.label.contains("## Moving day"))
+        XCTAssertTrue(savedSource.label.contains("Check the **keys**."))
+        XCTAssertTrue(savedSource.label.contains("[Pantelis](contacts/pantelis.md) confirmed"))
+        capture("Saved Markdown in Changes", in: app)
+        #endif
+    }
+
+    @MainActor
+    func testFormattedMarkdownEditSurfaceAtCurrentTextSize() throws {
+        #if targetEnvironment(macCatalyst)
+        throw XCTSkip("Exercises the iOS note editor.")
+        #else
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "wysiwyg-markdown"
+        app.launch()
+
+        let actions = app.buttons["note-actions"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 10), app.debugDescription)
+        actions.tap()
+        app.buttons["Edit"].firstMatch.tap()
+
+        let editor = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Check the")).firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
+        let visible = try XCTUnwrap(editor.value as? String)
+        XCTAssertTrue(visible.contains("Moving day"))
+        XCTAssertTrue(visible.contains("Check the keys."))
+        XCTAssertTrue(visible.contains("Pantelis"))
+        XCTAssertFalse(visible.contains("##"))
+        XCTAssertFalse(visible.contains("**"))
+        XCTAssertFalse(visible.contains("contacts/pantelis.md"))
+        capture("Formatted Markdown at the selected text size", in: app)
+        #endif
+    }
+
+    @MainActor
     func testReadOnlyDefaultChecklistEditingAndLockedByMetadata() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
