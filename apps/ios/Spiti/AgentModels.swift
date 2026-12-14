@@ -267,7 +267,7 @@ enum AgentClientError: LocalizedError, Equatable {
         case .unauthorized:
             return "This device isn’t authorized for the household agent."
         case .groupNotConfigured:
-            return "No agent is configured on the server for this group."
+            return "This group doesn’t have a household agent yet."
         case .offline(let detail):
             return detail.isEmpty ? "Unable to reach the household agent." : detail
         case .serverError(_, let message):

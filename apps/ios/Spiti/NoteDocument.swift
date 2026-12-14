@@ -260,10 +260,10 @@ struct NoteDocument {
 
         var errorDescription: String? {
             switch self {
-            case .unavailable: return "This note’s frontmatter can’t be safely edited here."
-            case .invalidKey: return "Enter a property key on a single line."
-            case .reservedKey: return "Choose a key that isn’t used by a built-in property."
-            case .duplicateKey: return "A property with that key already exists."
+            case .unavailable: return "This note’s properties can’t be edited."
+            case .invalidKey: return "Enter a property name on one line."
+            case .reservedKey: return "Choose another name. This one is reserved."
+            case .duplicateKey: return "A property with that name already exists."
             case .missingProperty: return "This property changed. Reopen it to try again."
             case .unsupportedProperty: return "This property’s value can’t be edited here."
             case .invalidIcon: return "Enter a single emoji."

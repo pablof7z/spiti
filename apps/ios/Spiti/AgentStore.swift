@@ -104,7 +104,7 @@ final class AgentStore: ObservableObject {
         self.backend = backend
         self.cacheURL = cacheURL
         if isLocalFolderOnly {
-            self.unavailabilityMessage = "Household Agent is only available for synced Spiti+ groups."
+            self.unavailabilityMessage = "Join or create a household group to use the Agent."
         }
         loadCache()
     }
@@ -133,7 +133,7 @@ final class AgentStore: ObservableObject {
 
         if isLocalFolderOnly {
             self.backend = nil
-            self.unavailabilityMessage = "Household Agent isn’t available in Mac local-folder mode."
+            self.unavailabilityMessage = "Switch to a household group to use the Agent."
             return
         }
 
@@ -224,7 +224,7 @@ final class AgentStore: ObservableObject {
                 handleClientError(clientError)
                 unavailabilityMessage = clientError.localizedDescription
             } else {
-                unavailabilityMessage = "The household agent returned an invalid response."
+                unavailabilityMessage = "Couldn’t check whether the household agent is available."
             }
         }
     }
@@ -257,7 +257,7 @@ final class AgentStore: ObservableObject {
             isOffline = true
         } catch {
             guard self.connectionID == connectionID else { return }
-            sendErrorMessage = error.localizedDescription
+            sendErrorMessage = "Couldn’t open this session."
         }
     }
 
@@ -327,7 +327,7 @@ final class AgentStore: ObservableObject {
             return targetID
         } catch {
             guard self.connectionID == connectionID else { return sessionID }
-            sendErrorMessage = error.localizedDescription
+            sendErrorMessage = "Couldn’t send your message. Try again."
             return targetID
         }
     }
