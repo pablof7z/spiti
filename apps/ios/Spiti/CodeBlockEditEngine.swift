@@ -280,6 +280,26 @@ enum CodeBlockEditEngine {
         return MarkdownEdit(range: spanRange, replacement: replacement, selection: newSelection)
     }
 
+    /// Handles pressing Down arrow when the caret is on the closing fence line of a closed code block
+    /// at the very end of the document (no trailing line below to move into): appends a newline and
+    /// moves the cursor onto the new prose line below the block.
+    static func exitBottomBlockEdit(in source: String, selection: NSRange) -> MarkdownEdit? {
+        guard selection.length == 0 else { return nil }
+        let ns = source as NSString
+        guard selection.location >= 0, selection.location <= ns.length else { return nil }
+        guard let block = SegmentedDocumentCodec.fencedCodeBlocks(in: source).last,
+              block.isClosed,
+              let closeRange = block.closingFenceRange,
+              NSMaxRange(block.fullRange) == ns.length,
+              selection.location >= closeRange.location,
+              selection.location <= NSMaxRange(closeRange) else { return nil }
+        return MarkdownEdit(
+            range: NSRange(location: ns.length, length: 0),
+            replacement: "\n",
+            selection: NSRange(location: ns.length + 1, length: 0)
+        )
+    }
+
     /// Handles Backspace on soft-indented whitespace (spaces-only prefix before cursor >= 2 spaces, snapping to 4-space tab stops).
     static func softIndentBackspaceEdit(in source: String, selection: NSRange) -> MarkdownEdit? {
         guard selection.length == 0, selection.location >= 2 else { return nil }

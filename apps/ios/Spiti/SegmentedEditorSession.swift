@@ -700,8 +700,18 @@ final class SegmentedEditorSession {
             }
             onRequestActiveField?(nil)
         }
-        if case .prose(let lastID, _) = parsed.blocks.last {
-            focusProseBlock(lastID)
+        if case .prose(let lastID, let lastText) = parsed.blocks.last {
+            let lastLen = (lastText as NSString).length
+            if let lastFence = SegmentedDocumentCodec.fencedCodeBlocks(in: lastText).last,
+               lastFence.isClosed,
+               NSMaxRange(lastFence.fullRange) == lastLen {
+                let updated = lastText + "\n"
+                parsed.blocks[parsed.blocks.count - 1] = .prose(id: lastID, text: updated)
+                persist(scope: .document)
+                focusProseBlock(lastID, at: (updated as NSString).length)
+            } else {
+                focusProseBlock(lastID, at: lastLen)
+            }
         } else {
             let newID = UUID()
             parsed.blocks.append(.prose(id: newID, text: ""))

@@ -142,5 +142,13 @@ final class CodeBlockEditEngineTests: XCTestCase {
         let e6 = try XCTUnwrap(CodeBlockEditEngine.indentEdit(in: overlap, selection: NSRange(location: 9, length: 13), outdent: false))
         let afterTab = apply(e6, to: overlap)
         XCTAssertTrue(afterTab.contains("\n```\nAfter"))
+
+        // 7. Down arrow on closing fence at EOF exits block by appending a newline
+        let atEOF = "```json\n```"
+        let e7 = try XCTUnwrap(CodeBlockEditEngine.exitBottomBlockEdit(in: atEOF, selection: NSRange(location: 11, length: 0)))
+        XCTAssertEqual(apply(e7, to: atEOF), "```json\n```\n")
+        XCTAssertEqual(e7.selection, NSRange(location: 12, length: 0))
+        // Down arrow does not trigger when a trailing newline already exists
+        XCTAssertNil(CodeBlockEditEngine.exitBottomBlockEdit(in: "```json\n```\n", selection: NSRange(location: 11, length: 0)))
     }
 }

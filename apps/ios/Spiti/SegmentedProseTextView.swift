@@ -160,6 +160,8 @@ final class MarkdownInputTextView: UITextView {
     var isInsideCodeBlock: (() -> Bool)?
     var onCodeTab: (() -> Void)?
     var onCodeShiftTab: (() -> Void)?
+    var canExitCodeBlockDown: (() -> Bool)?
+    var onCodeExitDown: (() -> Void)?
     var onPasteImage: ((UIImage) -> Void)?
     var onPasteText: ((String) -> Bool)?
     var isAutocompleteVisible: (() -> Bool)?
@@ -248,7 +250,13 @@ final class MarkdownInputTextView: UITextView {
             tab.wantsPriorityOverSystemBehavior = true
             let shiftTab = UIKeyCommand(input: "\t", modifierFlags: [.shift], action: #selector(handleCodeShiftTab))
             shiftTab.wantsPriorityOverSystemBehavior = true
-            return [tab, shiftTab] + (super.keyCommands ?? [])
+            var commands = [tab, shiftTab]
+            if canExitCodeBlockDown?() == true {
+                let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleCodeExitDown))
+                down.wantsPriorityOverSystemBehavior = true
+                commands.append(down)
+            }
+            return commands + (super.keyCommands ?? [])
         }
         return super.keyCommands
     }
@@ -259,6 +267,7 @@ final class MarkdownInputTextView: UITextView {
     @objc private func handleAutoDismiss() { onAutocompleteDismiss?() }
     @objc private func handleCodeTab() { onCodeTab?() }
     @objc private func handleCodeShiftTab() { onCodeShiftTab?() }
+    @objc private func handleCodeExitDown() { onCodeExitDown?() }
 
     override func deleteBackward() {
         if !isComposing && selectedRange.length == 0 {
@@ -368,6 +377,12 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
         tv.onCodeShiftTab = { [weak coord = context.coordinator] in
             coord?.handleCodeIndent(outdent: true)
+        }
+        tv.canExitCodeBlockDown = { [weak coord = context.coordinator] in
+            coord?.canExitCodeBlockDown ?? false
+        }
+        tv.onCodeExitDown = { [weak coord = context.coordinator] in
+            coord?.handleCodeExitDown()
         }
         tv.onPasteImage = { [weak coord = context.coordinator] image in
             coord?.parent.onPasteImage(image)
@@ -631,6 +646,18 @@ struct SegmentedProseTextView: UIViewRepresentable {
             ) else { return false }
             applyMarkdownEdit(edit)
             return true
+        }
+
+        var canExitCodeBlockDown: Bool {
+            CodeBlockEditEngine.exitBottomBlockEdit(in: projection.source, selection: sourceSelection) != nil
+        }
+
+        func handleCodeExitDown() {
+            guard let edit = CodeBlockEditEngine.exitBottomBlockEdit(
+                in: projection.source,
+                selection: sourceSelection
+            ) else { return }
+            applyMarkdownEdit(edit)
         }
 
         func handleCodeIndent(outdent: Bool) {
