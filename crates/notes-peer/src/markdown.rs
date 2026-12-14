@@ -529,12 +529,8 @@ fn read_file_bytes(directory: &File, name: &str, max_bytes: usize) -> Result<Opt
         "workspace entry is not a regular file"
     );
     let mut bytes = Vec::new();
-    file.take((max_bytes + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() <= max_bytes,
-        "File exceeds the workspace limit"
-    );
+    file.take((max_bytes + 1) as u64).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= max_bytes, "File exceeds the workspace limit");
     Ok(Some(bytes))
 }
 

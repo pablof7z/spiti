@@ -77,7 +77,9 @@ impl RoomChangeLog {
 
     pub(crate) fn since(&self, after_seq: u64, exclude_source: Option<EndpointId>) -> RoomDelta {
         let Ok(state) = self.state.lock() else {
-            return RoomDelta::FullSync { next_seq: after_seq };
+            return RoomDelta::FullSync {
+                next_seq: after_seq,
+            };
         };
         let next_seq = state.seq;
         if next_seq == after_seq {
@@ -482,7 +484,10 @@ impl CheckpointStore {
         transaction.commit()?;
         if broadcast_change && !checkpoints.is_empty() {
             self.changes.record(
-                checkpoints.iter().map(|(room, _)| (*room).to_owned()).collect(),
+                checkpoints
+                    .iter()
+                    .map(|(room, _)| (*room).to_owned())
+                    .collect(),
                 source,
             );
         }

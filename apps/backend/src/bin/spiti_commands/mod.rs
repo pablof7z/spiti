@@ -9,12 +9,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+use serde_json::Value;
 use spiti::{
     control_socket::ControlRequest,
     guarded_edit::{BatchEntry, GuardedRequest, PropertyAction},
 };
-use serde::Deserialize;
-use serde_json::Value;
 use tokio::time::timeout;
 use uuid::Uuid;
 

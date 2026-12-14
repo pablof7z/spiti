@@ -84,7 +84,10 @@ impl Catalog {
                 bail!("invalid catalog entry");
             };
             if let Some(tombstone) = tombstones.get(key) {
-                ensure!(matches!(tombstone, LoroValue::Bool(true)), "invalid tombstone");
+                ensure!(
+                    matches!(tombstone, LoroValue::Bool(true)),
+                    "invalid tombstone"
+                );
                 continue;
             }
             total += 1;
@@ -188,7 +191,10 @@ impl Catalog {
         // The on-disk checkpoints are the resume cursor. Fetch missing notes
         // first, but still exchange known notes to pick up concurrent edits.
         rooms.sort_by_key(|(available, not_home, _)| (*available, *not_home));
-        Ok(rooms.into_iter().map(|(available, _, room)| (available, room)).collect())
+        Ok(rooms
+            .into_iter()
+            .map(|(available, _, room)| (available, room))
+            .collect())
     }
 
     pub fn tombstoned_entries(&self) -> impl Iterator<Item = CatalogEntry> + '_ {

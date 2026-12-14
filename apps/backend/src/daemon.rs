@@ -183,10 +183,7 @@ impl GroupManager {
         let workspace = Arc::new(FolderWorkspace::open(&db_path, &markdown_dir)?);
         let peer = Arc::new(workspace.peer()?);
         let group_name = peer.group_name()?;
-        ensure!(
-            group_name.is_some(),
-            "group {group_id} is not enrolled yet"
-        );
+        ensure!(group_name.is_some(), "group {group_id} is not enrolled yet");
 
         if let Err(err) = peer.start_sync().await {
             eprintln!("Initial sync start deferred for {group_id}: {err}");

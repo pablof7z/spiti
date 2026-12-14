@@ -48,7 +48,10 @@ fn open_with_folder_imports_existing_markdown_and_projects_crdt_notes() -> Resul
     );
 
     // Pre-existing CRDT note was projected to disk.
-    assert_eq!(fs::read_to_string(folder.join("groceries.md"))?, "- Oat milk\n");
+    assert_eq!(
+        fs::read_to_string(folder.join("groceries.md"))?,
+        "- Oat milk\n"
+    );
 
     // LocalNotes::reconcile_folder must not pollute user folders with .household.json.
     assert!(!folder.join(".household.json").exists());
@@ -59,7 +62,11 @@ fn open_with_folder_imports_existing_markdown_and_projects_crdt_notes() -> Resul
     // Opening with a non-existent folder creates it automatically.
     let missing_folder = fixture.path().join("brand-new-folder");
     let _created = LocalNotes::open_with_folder(
-        fixture.path().join("other.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("other.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         missing_folder.to_string_lossy().into_owned(),
     )?;
     assert!(missing_folder.is_dir());
@@ -230,8 +237,16 @@ async fn external_edit_updates_timestamp_and_pushes_to_second_peer_folder() -> R
 async fn concurrent_external_disk_edit_and_remote_edit_merge_via_crdt() -> Result<()> {
     let fixture = tempdir()?;
     let alex = LocalNotes::open_with_folder(
-        fixture.path().join("alex.sqlite").to_string_lossy().into_owned(),
-        fixture.path().join("alex-notes").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("alex.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+        fixture
+            .path()
+            .join("alex-notes")
+            .to_string_lossy()
+            .into_owned(),
     )?;
     let alex_folder = fixture.path().join("alex-notes");
 
@@ -242,7 +257,11 @@ async fn concurrent_external_disk_edit_and_remote_edit_merge_via_crdt() -> Resul
     let invite = alex.issue_invite("Casey".into())?;
     let casey_folder = fixture.path().join("casey-notes");
     let casey = LocalNotes::open_with_folder(
-        fixture.path().join("casey.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("casey.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         casey_folder.to_string_lossy().into_owned(),
     )?;
     casey.enroll(invite, true).await?;
@@ -342,7 +361,10 @@ async fn switching_folders_projects_crdt_instead_of_tombstoning_catalog() -> Res
 
     // Existing CRDT notes and assets must be projected into folder_b, not tombstoned.
     assert_eq!(fs::read_to_string(folder_b.join("README.md"))?, "# Home\n");
-    assert_eq!(fs::read_to_string(folder_b.join("groceries.md"))?, "- Milk\n");
+    assert_eq!(
+        fs::read_to_string(folder_b.join("groceries.md"))?,
+        "- Milk\n"
+    );
     assert_eq!(fs::read(folder_b.join("photo.bin"))?, vec![1, 2, 3, 4]);
     assert!(
         casey
@@ -380,7 +402,11 @@ async fn delete_and_recreate_same_path_note_and_asset_does_not_resurrect_stale_c
     let casey_folder = fixture.path().join("casey-notes");
 
     let alex = LocalNotes::open_with_folder(
-        fixture.path().join("alex.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("alex.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         alex_folder.to_string_lossy().into_owned(),
     )?;
     alex.create_group("Household".into(), "Alex".into(), true)?;
@@ -390,7 +416,11 @@ async fn delete_and_recreate_same_path_note_and_asset_does_not_resurrect_stale_c
 
     let invite = alex.issue_invite("Casey".into())?;
     let casey = LocalNotes::open_with_folder(
-        fixture.path().join("casey.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("casey.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         casey_folder.to_string_lossy().into_owned(),
     )?;
     casey.enroll(invite, true).await?;
@@ -442,11 +472,16 @@ async fn delete_and_recreate_same_path_note_and_asset_does_not_resurrect_stale_c
 
 // Finding #4: In-app save_note after external disk delete must recreate the file instead of tombstoning it.
 #[test]
-fn in_app_save_note_after_external_disk_delete_restores_file_instead_of_tombstoning() -> Result<()> {
+fn in_app_save_note_after_external_disk_delete_restores_file_instead_of_tombstoning() -> Result<()>
+{
     let fixture = tempdir()?;
     let folder = fixture.path().join("notes");
     let local = LocalNotes::open_with_folder(
-        fixture.path().join("workspace.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("workspace.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         folder.to_string_lossy().into_owned(),
     )?;
 
@@ -478,7 +513,11 @@ async fn save_note_projection_failure_does_not_commit_to_sqlite_or_sync_to_peers
     let outside = tempdir()?;
 
     let alex = LocalNotes::open_with_folder(
-        fixture.path().join("alex.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("alex.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         alex_folder.to_string_lossy().into_owned(),
     )?;
     alex.create_group("Household".into(), "Alex".into(), true)?;
@@ -487,7 +526,11 @@ async fn save_note_projection_failure_does_not_commit_to_sqlite_or_sync_to_peers
 
     let invite = alex.issue_invite("Casey".into())?;
     let casey = LocalNotes::open_with_folder(
-        fixture.path().join("casey.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("casey.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         casey_folder.to_string_lossy().into_owned(),
     )?;
     casey.enroll(invite, true).await?;
@@ -520,7 +563,11 @@ fn save_asset_projects_to_disk_and_zero_byte_disk_asset_converges() -> Result<()
     let fixture = tempdir()?;
     let folder = fixture.path().join("notes");
     let local = LocalNotes::open_with_folder(
-        fixture.path().join("workspace.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("workspace.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         folder.to_string_lossy().into_owned(),
     )?;
 
@@ -531,7 +578,10 @@ fn save_asset_projects_to_disk_and_zero_byte_disk_asset_converges() -> Result<()
     // Truncating the asset on disk to 0 bytes must converge into CRDT instead of diverging.
     fs::write(folder.join("images/icon.bin"), b"")?;
     assert!(local.reconcile_folder()?);
-    assert_eq!(local.read_asset("images/icon.bin".into())?, Some(Vec::new()));
+    assert_eq!(
+        local.read_asset("images/icon.bin".into())?,
+        Some(Vec::new())
+    );
     assert_eq!(fs::read(folder.join("images/icon.bin"))?, Vec::<u8>::new());
     assert!(!local.reconcile_folder()?);
     Ok(())
@@ -546,7 +596,11 @@ async fn non_utf8_or_directory_at_tombstoned_path_does_not_brick_open_with_folde
     let casey_folder = fixture.path().join("casey-notes");
 
     let alex = LocalNotes::open_with_folder(
-        fixture.path().join("alex.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("alex.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         alex_folder.to_string_lossy().into_owned(),
     )?;
     alex.create_group("Household".into(), "Alex".into(), true)?;
@@ -589,7 +643,10 @@ async fn non_utf8_or_directory_at_tombstoned_path_does_not_brick_open_with_folde
         .expect("README.md must remain accessible");
     assert_eq!(readme.markdown, "Healthy\n");
     assert!(casey_folder.join("bad-dir.md").is_dir());
-    assert_eq!(fs::read(casey_folder.join("bad-utf8.md"))?, vec![0xff, 0xfe, 0x00]);
+    assert_eq!(
+        fs::read(casey_folder.join("bad-utf8.md"))?,
+        vec![0xff, 0xfe, 0x00]
+    );
 
     alex.pause().await;
     casey.pause().await;
@@ -602,7 +659,11 @@ fn nfd_filename_on_disk_is_imported_and_reconciled_as_nfc() -> Result<()> {
     let fixture = tempdir()?;
     let folder = fixture.path().join("notes");
     let local = LocalNotes::open_with_folder(
-        fixture.path().join("workspace.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("workspace.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         folder.to_string_lossy().into_owned(),
     )?;
 
@@ -633,7 +694,11 @@ async fn apfs_case_only_rename_and_concurrent_case_variants_recover_cleanly() ->
     let casey_folder = fixture.path().join("casey-notes");
 
     let alex = LocalNotes::open_with_folder(
-        fixture.path().join("alex.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("alex.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         alex_folder.to_string_lossy().into_owned(),
     )?;
     alex.create_group("Household".into(), "Alex".into(), true)?;
@@ -658,7 +723,11 @@ async fn apfs_case_only_rename_and_concurrent_case_variants_recover_cleanly() ->
     // Part B: Concurrent case-variant creation across peers (Plan.md vs plan.md).
     let invite = alex.issue_invite("Casey".into())?;
     let casey = LocalNotes::open_with_folder(
-        fixture.path().join("casey.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("casey.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         casey_folder.to_string_lossy().into_owned(),
     )?;
     casey.enroll(invite, true).await?;
@@ -710,7 +779,11 @@ async fn concurrent_asset_creation_and_delete_does_not_resurrect_zombie_asset() 
     let casey_folder = fixture.path().join("casey-notes");
 
     let alex = LocalNotes::open_with_folder(
-        fixture.path().join("alex.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("alex.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         alex_folder.to_string_lossy().into_owned(),
     )?;
     alex.create_group("Household".into(), "Alex".into(), true)?;
@@ -718,7 +791,11 @@ async fn concurrent_asset_creation_and_delete_does_not_resurrect_zombie_asset() 
 
     let invite = alex.issue_invite("Casey".into())?;
     let casey = LocalNotes::open_with_folder(
-        fixture.path().join("casey.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("casey.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         casey_folder.to_string_lossy().into_owned(),
     )?;
     casey.enroll(invite, true).await?;
@@ -765,8 +842,14 @@ fn displaced_external_edit_survives_remote_update_before_recovery() -> Result<()
     Catalog::load(&catalog_doc.document)?.insert(&catalog_doc.document, id, &path)?;
     let room = format!("note/{id}");
     let checkpoint = store.load(&room)?;
-    checkpoint.document.get_map("note").insert("created", true)?;
-    checkpoint.document.get_text("content").insert(0, "Base\n")?;
+    checkpoint
+        .document
+        .get_map("note")
+        .insert("created", true)?;
+    checkpoint
+        .document
+        .get_text("content")
+        .insert(0, "Base\n")?;
     checkpoint.document.commit();
     let base_vv = checkpoint.document.oplog_vv();
     store.save_all(&[(CATALOG_ROOM, &catalog_doc), (&room, &checkpoint)])?;
@@ -838,7 +921,11 @@ async fn asset_size_limit_aligned_with_sync_batch_limit() -> Result<()> {
     let casey_folder = fixture.path().join("casey-notes");
 
     let alex = LocalNotes::open_with_folder(
-        fixture.path().join("alex.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("alex.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         alex_folder.to_string_lossy().into_owned(),
     )?;
     alex.create_group("Household".into(), "Alex".into(), true)?;
@@ -858,7 +945,11 @@ async fn asset_size_limit_aligned_with_sync_batch_limit() -> Result<()> {
 
     let invite = alex.issue_invite("Casey".into())?;
     let casey = LocalNotes::open_with_folder(
-        fixture.path().join("casey.sqlite").to_string_lossy().into_owned(),
+        fixture
+            .path()
+            .join("casey.sqlite")
+            .to_string_lossy()
+            .into_owned(),
         casey_folder.to_string_lossy().into_owned(),
     )?;
     casey.enroll(invite, true).await?;

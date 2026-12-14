@@ -127,8 +127,12 @@ fn person_avatar_persists_validates_bounds_and_keeps_people_file_clean() -> Resu
     assert!(group::set_person_avatar(&mut store, outsider, Some(&avatar)).is_err());
     assert!(group::set_person_avatar(&mut store, founder, Some(&[])).is_err());
     assert!(
-        group::set_person_avatar(&mut store, founder, Some(&vec![7u8; group::MAX_AVATAR_BYTES + 1]))
-            .is_err()
+        group::set_person_avatar(
+            &mut store,
+            founder,
+            Some(&vec![7u8; group::MAX_AVATAR_BYTES + 1])
+        )
+        .is_err()
     );
 
     group::set_person_avatar(&mut store, founder, None)?;
@@ -182,9 +186,7 @@ fn auto_hide_properties_defaults_updates_dedupes_and_preserves_empty_list() -> R
     // Outsider or invalid keys are rejected.
     assert!(group::set_auto_hide_properties(&mut store, outsider, &["aliases".into()]).is_err());
     assert!(group::set_auto_hide_properties(&mut store, founder, &["   ".into()]).is_err());
-    assert!(
-        group::set_auto_hide_properties(&mut store, founder, &[("x".repeat(121))]).is_err()
-    );
+    assert!(group::set_auto_hide_properties(&mut store, founder, &[("x".repeat(121))]).is_err());
     Ok(())
 }
 
@@ -224,8 +226,9 @@ fn legacy_people_file_without_auto_hide_defaults_and_reconciles() -> Result<()> 
     let root = std::sync::Arc::new(notes_peer::markdown::MarkdownRoot::open(&folder_path)?);
     notes_peer::folder::FolderProjection::new(&mut store, &root).reconcile_people()?;
 
-    let projected: notes_peer::group::PeopleFile =
-        serde_json::from_str(&std::fs::read_to_string(folder_path.join(".household.json"))?)?;
+    let projected: notes_peer::group::PeopleFile = serde_json::from_str(&std::fs::read_to_string(
+        folder_path.join(".household.json"),
+    )?)?;
     assert_eq!(
         projected.auto_hide_properties,
         vec!["short-description", "description"]
@@ -249,7 +252,8 @@ fn legacy_people_file_without_auto_hide_defaults_and_reconciles() -> Result<()> 
 }
 
 #[test]
-fn remove_member_tombstones_safely_across_concurrent_crdt_edits_and_preserves_history() -> Result<()> {
+fn remove_member_tombstones_safely_across_concurrent_crdt_edits_and_preserves_history() -> Result<()>
+{
     let fixture = tempdir()?;
     let mut founder_store = CheckpointStore::open(&fixture.path().join("founder.sqlite"))?;
     let mut casey_store = CheckpointStore::open(&fixture.path().join("casey.sqlite"))?;

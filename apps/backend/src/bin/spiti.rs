@@ -132,8 +132,12 @@ async fn run() -> Result<()> {
         } else if let Some(env_sock) = env::var_os("SPITI_PEER_SOCKET").filter(|v| !v.is_empty()) {
             spiti::config::expand_tilde(&env_sock.to_string_lossy())?
         } else {
-            ResolvedConfig::load(config_override.as_deref(), state_dir_override.as_deref(), None)?
-                .socket_path
+            ResolvedConfig::load(
+                config_override.as_deref(),
+                state_dir_override.as_deref(),
+                None,
+            )?
+            .socket_path
         };
         return match args[0].as_str() {
             "list" => run_list(&socket_path, group_override, &args[1..]).await,
@@ -329,7 +333,11 @@ async fn run_join(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
         "Joined '{}' [{}]{slug_note}{}{}",
         group_name,
         group_id,
-        if auto_hidden { " — marked hidden" } else { "" },
+        if auto_hidden {
+            " — marked hidden"
+        } else {
+            ""
+        },
         if hot_reloaded {
             " — daemon syncing"
         } else {
@@ -364,7 +372,10 @@ async fn run_groups(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
         }
         for g in groups {
             let id = g.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let name = g.get("name").and_then(|v| v.as_str()).unwrap_or("(unnamed)");
+            let name = g
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("(unnamed)");
             let slug = g.get("slug").and_then(|v| v.as_str()).unwrap_or("-");
             let md = g.get("markdown_dir").and_then(|v| v.as_str()).unwrap_or("");
             println!("{slug}\t{id}\t{name}\t{md}");
@@ -408,7 +419,10 @@ async fn run_groups(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
             .unwrap_or_else(|| "-".into());
         println!(
             "{slug}\t{id}\t{display}\t{}",
-            cfg.groups_dir.join(id.to_string()).join("markdown").display()
+            cfg.groups_dir
+                .join(id.to_string())
+                .join("markdown")
+                .display()
         );
     }
     Ok(())
@@ -446,9 +460,7 @@ async fn run_leave(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
 
 async fn run_group(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
     match args {
-        [action, name, flag, display_name]
-            if action == "create" && flag == "--display-name" =>
-        {
+        [action, name, flag, display_name] if action == "create" && flag == "--display-name" => {
             let name = label(name)?;
             let display_name = label(display_name)?;
             fs::create_dir_all(&cfg.groups_dir)?;
@@ -467,9 +479,7 @@ async fn run_group(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
                 let _ = fs::set_permissions(&db_path, fs::Permissions::from_mode(0o600));
             }
             peer.create_group(name.to_owned(), display_name.to_owned(), false)?;
-            let group_id = peer
-                .group_id()?
-                .context("group created without group id")?;
+            let group_id = peer.group_id()?.context("group created without group id")?;
             let parsed_id = Uuid::parse_str(&group_id)?;
             peer.pause().await;
             let final_dir = cfg.groups_dir.join(parsed_id.to_string());
@@ -487,9 +497,7 @@ async fn run_group(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
             println!("{parsed_id}");
             Ok(())
         }
-        [action, group_sel, flag, recipient]
-            if action == "invite" && flag == "--name" =>
-        {
+        [action, group_sel, flag, recipient] if action == "invite" && flag == "--name" => {
             let group_id = resolve_disk_group_id(&cfg.groups_dir, group_sel)?;
             let db_path = cfg
                 .groups_dir
@@ -555,7 +563,10 @@ fn resolve_disk_group_id(groups_dir: &Path, selector: &str) -> Result<Uuid> {
     let trimmed = selector.trim();
     if let Ok(id) = Uuid::parse_str(trimmed) {
         ensure!(
-            groups_dir.join(id.to_string()).join("workspace.sqlite").exists(),
+            groups_dir
+                .join(id.to_string())
+                .join("workspace.sqlite")
+                .exists(),
             "unknown group '{trimmed}'"
         );
         return Ok(id);
@@ -603,7 +614,10 @@ async fn rpc_call(socket: &Path, request: &ControlRequest) -> Result<serde_json:
     if value.get("ok").and_then(|v| v.as_bool()) == Some(true) {
         Ok(value)
     } else {
-        let code = value.get("error").and_then(|v| v.as_str()).unwrap_or("error");
+        let code = value
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("error");
         let msg = value
             .get("message")
             .and_then(|v| v.as_str())
@@ -630,7 +644,10 @@ async fn run_list(socket: &Path, group: Option<String>, args: &[String]) -> Resu
     } else if let Some(notes) = resp.get("notes").and_then(|v| v.as_array()) {
         for note in notes {
             let path = note.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let locked = note.get("locked").and_then(|v| v.as_bool()).unwrap_or(false);
+            let locked = note
+                .get("locked")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             if locked {
                 println!("{path} [locked]");
             } else {
@@ -696,11 +713,19 @@ async fn run_edit(socket: &Path, group: Option<String>, args: &[String]) -> Resu
     while i < args.len() {
         match args[i].as_str() {
             "--replace-file" => {
-                replace_file = Some(args.get(i + 1).context("--replace-file requires a path")?.clone());
+                replace_file = Some(
+                    args.get(i + 1)
+                        .context("--replace-file requires a path")?
+                        .clone(),
+                );
                 i += 2;
             }
             "--content-file" => {
-                content_file = Some(args.get(i + 1).context("--content-file requires a path")?.clone());
+                content_file = Some(
+                    args.get(i + 1)
+                        .context("--content-file requires a path")?
+                        .clone(),
+                );
                 i += 2;
             }
             "--append" => {
@@ -708,7 +733,11 @@ async fn run_edit(socket: &Path, group: Option<String>, args: &[String]) -> Resu
                 i += 2;
             }
             "--base-sha256" => {
-                base_sha256 = Some(args.get(i + 1).context("--base-sha256 requires a hex hash")?.clone());
+                base_sha256 = Some(
+                    args.get(i + 1)
+                        .context("--base-sha256 requires a hex hash")?
+                        .clone(),
+                );
                 i += 2;
             }
             "--create" => {

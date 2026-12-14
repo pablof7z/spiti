@@ -24,14 +24,22 @@ async fn multi_group_pairing_links_same_person_and_skips_existing_groups() {
         .create_group("Home".into(), "Alice".into(), true)
         .unwrap();
     group1_host
-        .set_device_metadata(host_device_id.clone(), "Alice iPhone".into(), Some("iphone".into()))
+        .set_device_metadata(
+            host_device_id.clone(),
+            "Alice iPhone".into(),
+            Some("iphone".into()),
+        )
         .unwrap();
 
     group2_host
         .create_group("Cabin".into(), "Alice".into(), true)
         .unwrap();
     group2_host
-        .set_device_metadata(host_device_id.clone(), "Alice iPhone".into(), Some("iphone".into()))
+        .set_device_metadata(
+            host_device_id.clone(),
+            "Alice iPhone".into(),
+            Some("iphone".into()),
+        )
         .unwrap();
     let group1_id = group1_host.group_id().unwrap().unwrap();
     let group2_id = group2_host.group_id().unwrap().unwrap();
@@ -99,8 +107,16 @@ async fn multi_group_pairing_links_same_person_and_skips_existing_groups() {
 
         let devices = laptop_notes.linked_devices().unwrap();
         assert_eq!(devices.len(), 2);
-        assert!(devices.iter().any(|d| d.device_name.as_deref() == Some("Alice iPhone")));
-        assert!(devices.iter().any(|d| d.device_name.as_deref() == Some("Alice Mac") && d.is_current_endpoint));
+        assert!(
+            devices
+                .iter()
+                .any(|d| d.device_name.as_deref() == Some("Alice iPhone"))
+        );
+        assert!(
+            devices
+                .iter()
+                .any(|d| d.device_name.as_deref() == Some("Alice Mac") && d.is_current_endpoint)
+        );
     }
 
     // Re-pairing when target already belongs to Group 1 skips Group 1 and only transfers Group 2
@@ -143,9 +159,15 @@ async fn remove_device_revokes_peer_preserves_history_and_rejects_self_removal()
     let phone_device_id = Uuid::new_v4().to_string();
     let laptop_device_id = Uuid::new_v4().to_string();
 
-    phone.create_group("Home".into(), "Alice".into(), true).unwrap();
     phone
-        .set_device_metadata(phone_device_id.clone(), "Alice iPhone".into(), Some("iphone".into()))
+        .create_group("Home".into(), "Alice".into(), true)
+        .unwrap();
+    phone
+        .set_device_metadata(
+            phone_device_id.clone(),
+            "Alice iPhone".into(),
+            Some("iphone".into()),
+        )
         .unwrap();
     phone
         .save_note("plan.md".into(), "# Plan\nWritten on iPhone".into())
@@ -204,7 +226,10 @@ async fn remove_device_revokes_peer_preserves_history_and_rejects_self_removal()
     // Phone's linked_devices now lists only phone; roster still has 1 active Alice with 1 endpoint
     let devices = phone.linked_devices().unwrap();
     assert_eq!(devices.len(), 1);
-    assert_eq!(devices[0].device_id.as_deref(), Some(phone_device_id.as_str()));
+    assert_eq!(
+        devices[0].device_id.as_deref(),
+        Some(phone_device_id.as_str())
+    );
     let roster = phone.roster().unwrap().unwrap();
     assert_eq!(roster.members.len(), 1);
     assert!(roster.members[0].active);
@@ -225,7 +250,9 @@ async fn remove_device_revokes_peer_preserves_history_and_rejects_self_removal()
 async fn pairing_cancel_closes_listener_cleanly() {
     let dir = tempdir().unwrap();
     let (_, phone) = open_notes(&dir, "phone.sqlite");
-    phone.create_group("Home".into(), "Alice".into(), true).unwrap();
+    phone
+        .create_group("Home".into(), "Alice".into(), true)
+        .unwrap();
 
     let host = DevicePairingHost::start(Some(phone), vec![], "Alice".into(), None, true)
         .await

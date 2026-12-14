@@ -161,21 +161,19 @@ fn issue_with_receipt(
             device_class: None,
         },
     )?;
-    let invite = GroupInvite {
-        group: roster.group.clone(),
-        key: key.to_bytes(),
-        contact: std::iter::once(inviting_peer)
-            .chain(
-                roster
-                    .peers
-                    .values()
-                    .filter(|peer| peer.endpoint != issuer && roster.is_active_peer(&peer.endpoint)),
-            )
-            .take(8)
-            .map(|peer| peer.endpoint)
-            .collect(),
-        loopback: None,
-    };
+    let invite =
+        GroupInvite {
+            group: roster.group.clone(),
+            key: key.to_bytes(),
+            contact: std::iter::once(inviting_peer)
+                .chain(roster.peers.values().filter(|peer| {
+                    peer.endpoint != issuer && roster.is_active_peer(&peer.endpoint)
+                }))
+                .take(8)
+                .map(|peer| peer.endpoint)
+                .collect(),
+            loopback: None,
+        };
     let token = invite.encode()?;
     if let Some(receipt) = receipt {
         store.save_with_settings(
@@ -440,9 +438,7 @@ pub fn issue_peer_for_person(
         },
     )?;
     store.save(PEOPLE_ROOM, &checkpoint)?;
-    let snapshot = checkpoint
-        .document
-        .export(loro::ExportMode::Snapshot)?;
+    let snapshot = checkpoint.document.export(loro::ExportMode::Snapshot)?;
     let contacts: Vec<EndpointId> = std::iter::once(issuer)
         .chain(
             roster
@@ -640,11 +636,7 @@ pub struct GroupPeer {
         with = "optional_peer_id"
     )]
     pub loro_peer_id: Option<u64>,
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        with = "peer_id_list"
-    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "peer_id_list")]
     pub extra_loro_peer_ids: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<Uuid>,

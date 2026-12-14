@@ -9,8 +9,8 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use spiti::live_edit::sha256_hex;
 use serde_json::{Value, json};
+use spiti::live_edit::sha256_hex;
 use tempfile::{Builder, TempDir};
 
 struct Peer {
@@ -157,7 +157,14 @@ fn previews_partial_batches_retries_and_checks_the_group() -> Result<()> {
         false
     );
 
-    fs::write(a.dir.path().join("state/groups").join(&a.id).join("markdown/blocked"), "regular file")?;
+    fs::write(
+        a.dir
+            .path()
+            .join("state/groups")
+            .join(&a.id)
+            .join("markdown/blocked"),
+        "regular file",
+    )?;
     let independent = a.manifest(json!([
         {"path":"audit/first.md","file":"draft.md"},
         {"path":"blocked/fails.md","file":"draft.md"},
@@ -294,7 +301,13 @@ fn guarded_edit_waits_for_a_paced_edit_of_the_same_note() -> Result<()> {
     )?;
     let start = Instant::now();
     let partial = loop {
-        if let Ok(text) = fs::read_to_string(peer.dir.path().join("state/groups").join(&peer.id).join("markdown/race.md")) {
+        if let Ok(text) = fs::read_to_string(
+            peer.dir
+                .path()
+                .join("state/groups")
+                .join(&peer.id)
+                .join("markdown/race.md"),
+        ) {
             assert_ne!(
                 text, final_text,
                 "fixture did not observe a paced intermediate revision"

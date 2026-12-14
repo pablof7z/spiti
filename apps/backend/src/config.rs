@@ -96,7 +96,8 @@ impl ResolvedConfig {
             }
             _ => DaemonConfig::default(),
         };
-        let config_path = config_path_opt.unwrap_or_else(|| PathBuf::from(".spiti/daemon/config.json"));
+        let config_path =
+            config_path_opt.unwrap_or_else(|| PathBuf::from(".spiti/daemon/config.json"));
 
         let state_dir = if let Some(p) = state_dir_override {
             expand_tilde(&p.to_string_lossy())?
@@ -159,10 +160,7 @@ pub fn compute_group_slugs(groups: &[(Uuid, Option<String>)]) -> BTreeMap<Uuid, 
     let mut result = BTreeMap::new();
 
     for (id, name) in sorted {
-        let base = name
-            .as_deref()
-            .map(slugify_group_name)
-            .unwrap_or_default();
+        let base = name.as_deref().map(slugify_group_name).unwrap_or_default();
         if base.is_empty() || canonical_ids.contains(&base) {
             result.insert(id, None);
             continue;
@@ -233,9 +231,8 @@ pub fn sync_group_symlinks(
         );
         let tmp_link = groups_dir.join(format!(".slug-{}-{}.tmp", std::process::id(), slug));
         let _ = fs::remove_file(&tmp_link);
-        std::os::unix::fs::symlink(target, &tmp_link).with_context(|| {
-            format!("create temp symlink {} -> {}", tmp_link.display(), target)
-        })?;
+        std::os::unix::fs::symlink(target, &tmp_link)
+            .with_context(|| format!("create temp symlink {} -> {}", tmp_link.display(), target))?;
         fs::rename(&tmp_link, &link_path).with_context(|| {
             let _ = fs::remove_file(&tmp_link);
             format!("install symlink {} -> {}", link_path.display(), target)
@@ -253,7 +250,10 @@ mod tests {
     #[test]
     fn slugify_lowercases_and_collapses_punctuation() {
         assert_eq!(slugify_group_name("Household"), "household");
-        assert_eq!(slugify_group_name("Questions Together"), "questions-together");
+        assert_eq!(
+            slugify_group_name("Questions Together"),
+            "questions-together"
+        );
         assert_eq!(slugify_group_name("  Home / Cabin!  "), "home-cabin");
         assert_eq!(slugify_group_name("!!!"), "");
     }
@@ -279,7 +279,10 @@ mod tests {
         assert_eq!(slugs[&id_a].as_deref(), Some("home"));
         assert_eq!(slugs[&id_b].as_deref(), Some("home-00000000"));
         assert_eq!(slugs[&id_c], None);
-        assert_eq!(fs::read_link(dir.path().join("home"))?, Path::new(&id_a.to_string()));
+        assert_eq!(
+            fs::read_link(dir.path().join("home"))?,
+            Path::new(&id_a.to_string())
+        );
         assert_eq!(
             fs::read_link(dir.path().join("home-00000000"))?,
             Path::new(&id_b.to_string())
@@ -290,8 +293,14 @@ mod tests {
             dir.path(),
             &[(id_a, Some("Family".into())), (id_b, Some("Home!".into()))],
         )?;
-        assert_eq!(fs::read_link(dir.path().join("family"))?, Path::new(&id_a.to_string()));
-        assert_eq!(fs::read_link(dir.path().join("home"))?, Path::new(&id_b.to_string()));
+        assert_eq!(
+            fs::read_link(dir.path().join("family"))?,
+            Path::new(&id_a.to_string())
+        );
+        assert_eq!(
+            fs::read_link(dir.path().join("home"))?,
+            Path::new(&id_b.to_string())
+        );
         assert!(!dir.path().join("home-00000000").exists());
         Ok(())
     }
