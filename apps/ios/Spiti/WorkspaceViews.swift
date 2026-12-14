@@ -708,8 +708,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var pendingDraftSaveTask: Task<Void, Never>?
     @State private var focusTitleTrigger = 0
     @State private var focusEditorTrigger = 0
-    @State private var pendingSelectionToken = 0
-    @State private var pendingSelectionRange: NSRange?
+    @State private var editorFlushHandle = EditorFlushHandle()
     @State private var isEditing: Bool
     @State private var reconciledUnlinkedPath: String?
     @State private var viewVisibilityToken = UUID()
@@ -1007,28 +1006,28 @@ struct WorkspaceDocumentScreen: View {
                         }
                         .accessibilityIdentifier("open-search-button")
                     }
-                    if !isLocked && !isDraft {
-                        if isEditing {
-                            Button("Done") {
-                                isEditing = false
-                            }
-                            .fontWeight(.semibold)
-                            .accessibilityIdentifier("note-edit-toggle")
-                        } else {
-                            Button {
-                                isEditing = true
-                                focusEditorTrigger += 1
-                            } label: {
-                                Label("Edit", systemImage: "pencil")
-                            }
-                            .accessibilityIdentifier("note-edit-toggle")
+                    if !isLocked && !isDraft && isEditing {
+                        Button("Done") {
+                            editorFlushHandle.flush?()
+                            isEditing = false
                         }
+                        .fontWeight(.semibold)
+                        .accessibilityIdentifier("note-edit-toggle")
                     }
                     if let path = activePath {
                         Menu {
                             #if DEBUG && targetEnvironment(simulator)
                             let _ = IdleRenderReview.record("note-actions")
                             #endif
+                            if !isLocked && !isDraft && !isEditing {
+                                Button {
+                                    isEditing = true
+                                    focusEditorTrigger += 1
+                                } label: {
+                                    Label("Edit", systemImage: "pencil")
+                                }
+                                .accessibilityIdentifier("note-edit-toggle")
+                            }
                             Button {
                                 performNoteAction {
                                     try saveMetadata(NoteDocument(currentSource).settingPinned(!document.isPinned), at: path)
@@ -1039,6 +1038,7 @@ struct WorkspaceDocumentScreen: View {
                             if !isLocked || document.canBeUnlocked(by: store.roster, displayName: store.displayName) {
                                 Button {
                                     performNoteAction {
+                                        editorFlushHandle.flush?()
                                         let nextLocked = !isLocked
                                         let locker = nextLocked ? store.currentMemberReference : nil
                                         try saveMetadata(NoteDocument(currentSource).settingLocked(nextLocked, by: locker), at: path)
@@ -1076,14 +1076,6 @@ struct WorkspaceDocumentScreen: View {
                         }
                         .accessibilityValue(isLocked ? "Locked" : "")
                         .accessibilityIdentifier("note-actions")
-                    }
-                    if !isContact && !isDraft && !isLocked {
-                        Button {
-                            addItemToLastList()
-                        } label: {
-                            Label("Add item", systemImage: "plus")
-                        }
-                        .accessibilityIdentifier("new-note-button")
                     }
                 }
         }
@@ -1245,12 +1237,11 @@ struct WorkspaceDocumentScreen: View {
             autoFocus: autoFocus && !isLocked,
             focusTitleTrigger: focusTitleTrigger,
             focusEditorTrigger: focusEditorTrigger,
-            pendingSelectionRange: pendingSelectionRange,
             liveMarkers: (isDraft || isLocked) ? [] : sync.liveMarkers,
             liveHighlights: (isDraft || isLocked) ? [] : sync.liveHighlights,
-            focusLastItemTrigger: pendingSelectionToken,
             pendingInsertToken: pendingInsertToken,
             pendingInsertText: pendingInsertText,
+            flushHandle: editorFlushHandle,
             showsProperties: !isDraft && showsProperties && (!isLocked || isContact),
             canShowProperties: !isDraft,
             propertiesSource: document.propertiesSource,
@@ -1307,6 +1298,11 @@ struct WorkspaceDocumentScreen: View {
                     isEditing = false
                 }
             },
+            onRequestEdit: {
+                guard !isLocked, !isDraft, !isEditing else { return }
+                isEditing = true
+                focusEditorTrigger += 1
+            },
             onFocusChange: { focused in
                 isEditorFocused = focused
                 if !focused && isDraft {
@@ -1345,47 +1341,6 @@ struct WorkspaceDocumentScreen: View {
         if updatedSource != store.text(for: targetPath) {
             store.edit(targetPath, text: updatedSource)
         }
-    }
-
-    private func addItemToLastList() {
-        guard !isContact, !isDraft else { return }
-        let targetPath = activePath ?? initialPath ?? WorkspacePath.rootReadme
-        let currentText = store.text(for: targetPath)
-        let existingDoc = NoteDocument(currentText)
-        guard !existingDoc.isLocked else { return }
-
-        let baseBody: String
-        let hadSavedOrDraft = store.exists(targetPath) || store.didFailSave(targetPath)
-        if hadSavedOrDraft {
-            baseBody = existingDoc.body
-        } else {
-            let unlinked = store.index.directoryCards(forDocumentPath: targetPath, excludingLinkedInBody: nil)
-            if !unlinked.isEmpty {
-                baseBody = NoteMarkdown.synthesizedDirectoryBody(
-                    forDocumentPath: targetPath,
-                    descendants: unlinked
-                )
-            } else if targetPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
-                baseBody = ""
-            } else {
-                baseBody = "# \(WorkspacePath.displayName(for: targetPath))"
-            }
-        }
-
-        let result = NoteMarkdown.appendItems([""], toLastListIn: baseBody, defaultKind: .bullet)
-        let updatedSource = hadSavedOrDraft ? existingDoc.replacingBody(with: result.markdown) : result.markdown
-        if updatedSource != currentText {
-            if hadSavedOrDraft {
-                sync.recordLocalBodyEdit(from: existingDoc.body, to: result.markdown, for: targetPath)
-            }
-            store.edit(targetPath, text: updatedSource)
-        }
-        activePath = targetPath
-        if !SegmentedDocumentCodec.isChecklistSelection(result.selection, in: result.markdown) {
-            isEditing = true
-        }
-        pendingSelectionRange = result.selection
-        pendingSelectionToken += 1
     }
 
     private func saveMetadata(_ source: String, at path: String) throws {

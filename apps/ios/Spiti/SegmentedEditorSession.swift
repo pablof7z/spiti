@@ -537,30 +537,6 @@ final class SegmentedEditorSession {
         }
     }
 
-    func focusPendingSelection(_ selection: NSRange?, proxy: ScrollViewProxy? = nil) {
-        guard let selection,
-              let index = parsed.blockRanges.firstIndex(where: {
-                  selection.location >= $0.location && selection.location <= NSMaxRange($0)
-              }) else { return }
-        let range = parsed.blockRanges[index]
-        switch parsed.blocks[index] {
-        case .checklist(_, let items):
-            guard interactionMode.allowsChecklistEditing else { return }
-            let prefix = (persistedBody as NSString).substring(with: NSRange(
-                location: range.location, length: selection.location - range.location
-            ))
-            let line = prefix.components(separatedBy: "\n").count - 1
-            guard items.indices.contains(line) else { return }
-            activateChecklistFocus(itemID: items[line].id, proxy: proxy)
-            focusChecklistItem(items[line].id)
-        case .prose(let id, _):
-            guard interactionMode.allowsDocumentEditing else { return }
-            focusProseBlock(id, at: selection.location - range.location)
-        case .image:
-            break
-        }
-    }
-
     func jumpFromTitleIntoBody(carrying remainder: String) {
         guard interactionMode.allowsDocumentEditing else { return }
         if let first = parsed.blocks.first, case .prose(let firstID, let existing) = first {

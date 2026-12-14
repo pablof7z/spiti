@@ -14,6 +14,7 @@ struct MarkdownReadView: View {
     var resolveEntryIconImage: (WorkspaceEntrySummary) -> UIImage? = { _ in nil }
     let onOpenLink: (String) -> Void
     let onOpenTag: (String) -> Void
+    var onDoubleTap: (() -> Void)? = nil
 
     private static let linkScheme = "spiti-md-link"
     private static let tagScheme = "spiti-md-tag"
@@ -46,6 +47,13 @@ struct MarkdownReadView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            TapGesture(count: 2).onEnded {
+                onDoubleTap?()
+            },
+            isEnabled: onDoubleTap != nil
+        )
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == Self.linkScheme,
                let target = Self.decodePayload(from: url) {
@@ -92,7 +100,8 @@ struct MarkdownReadView: View {
             return AnyView(
                 MacSelectableLinkTextView(
                     attributedText: buildNSAttributedString(inlines, baseFont: headingFont(for: level), baseColor: .label, lineSpacing: 0),
-                    onURL: handleMarkdownURL
+                    onURL: handleMarkdownURL,
+                    onDoubleTap: onDoubleTap
                 )
                 .padding(.top, level <= 2 ? 6 : 3)
             )
@@ -115,7 +124,8 @@ struct MarkdownReadView: View {
                         baseColor: .label,
                         lineSpacing: 4
                     ),
-                    onURL: handleMarkdownURL
+                    onURL: handleMarkdownURL,
+                    onDoubleTap: onDoubleTap
                 )
             )
             #else
@@ -975,9 +985,10 @@ private extension UIFont {
 private struct MacSelectableLinkTextView: UIViewRepresentable {
     let attributedText: NSAttributedString
     let onURL: (URL) -> Void
+    var onDoubleTap: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onURL: onURL)
+        Coordinator(onURL: onURL, onDoubleTap: onDoubleTap)
     }
 
     func makeUIView(context: Context) -> UITextView {
@@ -992,11 +1003,19 @@ private struct MacSelectableLinkTextView: UIViewRepresentable {
         tv.delegate = context.coordinator
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tv.attributedText = attributedText
+        let doubleTap = UITapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleDoubleTap(_:))
+        )
+        doubleTap.numberOfTapsRequired = 2
+        doubleTap.delegate = context.coordinator
+        tv.addGestureRecognizer(doubleTap)
         return tv
     }
 
     func updateUIView(_ tv: UITextView, context: Context) {
         context.coordinator.onURL = onURL
+        context.coordinator.onDoubleTap = onDoubleTap
         if !tv.attributedText.isEqual(to: attributedText) {
             tv.attributedText = attributedText
         }
@@ -1009,11 +1028,37 @@ private struct MacSelectableLinkTextView: UIViewRepresentable {
         return CGSize(width: width, height: ceil(fitted.height))
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var onURL: (URL) -> Void
+        var onDoubleTap: (() -> Void)?
 
-        init(onURL: @escaping (URL) -> Void) {
+        init(onURL: @escaping (URL) -> Void, onDoubleTap: (() -> Void)?) {
             self.onURL = onURL
+            self.onDoubleTap = onDoubleTap
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            true
+        }
+
+        @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended,
+                  let onDoubleTap,
+                  let tv = recognizer.view as? UITextView else { return }
+            let point = recognizer.location(in: tv)
+            if let charRange = tv.characterRange(at: point),
+               tv.firstRect(for: charRange).insetBy(dx: -4, dy: -4).contains(point) {
+                let offset = tv.offset(from: tv.beginningOfDocument, to: charRange.start)
+                if offset >= 0, offset < tv.attributedText.length,
+                   tv.attributedText.attribute(.link, at: offset, effectiveRange: nil) != nil {
+                    return
+                }
+            }
+            tv.selectedTextRange = nil
+            onDoubleTap()
         }
 
         func textView(

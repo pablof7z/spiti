@@ -11,6 +11,10 @@ enum EditorInteractionMode: Equatable {
     var allowsMetadataEditing: Bool { self == .editing }
 }
 
+final class EditorFlushHandle {
+    var flush: (() -> Void)?
+}
+
 struct SegmentedNoteEditor: View {
     let store: WorkspaceStore
     let path: String
@@ -19,12 +23,11 @@ struct SegmentedNoteEditor: View {
     let autoFocus: Bool
     let focusTitleTrigger: Int
     let focusEditorTrigger: Int
-    let pendingSelectionRange: NSRange?
     let liveMarkers: [LiveCollaboratorMarker]
     let liveHighlights: [AuthoredRange]
-    var focusLastItemTrigger: Int = 0
     let pendingInsertToken: Int
     let pendingInsertText: String?
+    var flushHandle: EditorFlushHandle? = nil
 
     let showsProperties: Bool
     let canShowProperties: Bool
@@ -51,13 +54,15 @@ struct SegmentedNoteEditor: View {
     let onTapImage: (String, String) -> Void
     let onInsertPhoto: () -> Void
     let onDismissKeyboard: () -> Void
+    var onRequestEdit: () -> Void = {}
     let onFocusChange: (Bool) -> Void
     let onSelectionChange: (Range<Int>?) -> Void
 
     @State private var session = SegmentedEditorSession()
     @State private var lastInsertToken: Int = 0
     @State private var lastFocusTitleTrigger: Int = 0
-    @State private var lastFocusLastItemTrigger: Int = 0
+    @State private var pendingDoubleTapProseBlockID: UUID?
+    @State private var pendingDoubleTapBottomCanvas = false
     @FocusState private var activeField: ActiveField?
 
     enum ActiveField: Hashable {
@@ -75,9 +80,9 @@ struct SegmentedNoteEditor: View {
     }
 
     private func syncSessionContext() {
+        let previousMode = session.interactionMode
         session.store = store
         session.path = path
-        session.interactionMode = interactionMode
         session.showsProperties = showsProperties
         session.liveMarkers = liveMarkers
         session.liveHighlights = liveHighlights
@@ -89,6 +94,14 @@ struct SegmentedNoteEditor: View {
         session.onRequestActiveField = { field in
             activeField = field
         }
+        flushHandle?.flush = { [weak session] in
+            session?.flushPendingPersist()
+        }
+        if previousMode != interactionMode,
+           interactionMode == .locked || (previousMode == .editing && interactionMode == .reading) {
+            session.flushPendingPersist()
+        }
+        session.interactionMode = interactionMode
     }
 
     var body: some View {
@@ -295,7 +308,12 @@ struct SegmentedNoteEditor: View {
                                         onOpenLink: { target in
                                             onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
                                         },
-                                        onOpenTag: onOpenTag
+                                        onOpenTag: onOpenTag,
+                                        onDoubleTap: interactionMode == .reading ? {
+                                            pendingDoubleTapProseBlockID = blockID
+                                            pendingDoubleTapBottomCanvas = false
+                                            onRequestEdit()
+                                        } : nil
                                     )
                                     .padding(.horizontal, 20)
                                     .id(blockID)
@@ -393,28 +411,45 @@ struct SegmentedNoteEditor: View {
                         Spacer(minLength: 0)
                             .frame(maxWidth: .infinity, minHeight: max(360, geo.size.height * 0.65))
                             .contentShape(Rectangle())
+                            .accessibilityIdentifier("note-body-canvas")
                             .onTapGesture {
                                 session.handleBottomCanvasTap()
                             }
+                            .simultaneousGesture(
+                                TapGesture(count: 2).onEnded {
+                                    guard interactionMode == .reading else { return }
+                                    pendingDoubleTapProseBlockID = nil
+                                    pendingDoubleTapBottomCanvas = true
+                                    onRequestEdit()
+                                }
+                            )
                     }
                     .frame(maxWidth: 760, minHeight: geo.size.height, alignment: .topLeading)
                     .frame(maxWidth: .infinity, alignment: .center)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        guard interactionMode == .reading else { return }
+                        pendingDoubleTapProseBlockID = nil
+                        pendingDoubleTapBottomCanvas = false
+                        onRequestEdit()
+                    }
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .background(Color(uiColor: .systemBackground))
-                .onChange(of: focusLastItemTrigger) { _, newVal in
-                    guard newVal != lastFocusLastItemTrigger, interactionMode.allowsChecklistEditing else { return }
-                    lastFocusLastItemTrigger = newVal
-                    if session.persistedBody != bodyText {
-                        session.loadFromBody(bodyText)
-                    }
-                    session.focusPendingSelection(pendingSelectionRange, proxy: proxy)
-                }
                 .onChange(of: focusEditorTrigger) { _, _ in
                     guard allowsDocumentEditing else { return }
                     session.commitQuickNoteIfNeeded()
                     session.pruneEmptyChecklistItems(keeping: nil)
-                    if let firstProse = session.parsed.blocks.first(where: { if case .prose = $0 { return true }; return false }) {
+                    let targetProseID = pendingDoubleTapProseBlockID
+                    let focusBottom = pendingDoubleTapBottomCanvas
+                    pendingDoubleTapProseBlockID = nil
+                    pendingDoubleTapBottomCanvas = false
+                    if let targetProseID,
+                       session.parsed.blocks.contains(where: { if case .prose(let id, _) = $0 { return id == targetProseID }; return false }) {
+                        session.focusProseBlock(targetProseID)
+                    } else if focusBottom {
+                        session.handleBottomCanvasTap()
+                    } else if let firstProse = session.parsed.blocks.first(where: { if case .prose = $0 { return true }; return false }) {
                         session.focusProseBlock(firstProse.id)
                     } else {
                         session.handleBottomCanvasTap()
@@ -460,7 +495,6 @@ struct SegmentedNoteEditor: View {
             session.loadFromBody(bodyText)
             lastInsertToken = pendingInsertToken
             lastFocusTitleTrigger = focusTitleTrigger
-            lastFocusLastItemTrigger = focusLastItemTrigger
             if autoFocus && allowsDocumentEditing && session.parsed.blocks.isEmpty {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                     activeField = .title

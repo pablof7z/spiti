@@ -823,4 +823,26 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertGreaterThan(store.sidebarRevisionTick, afterTitleTick)
         XCTAssertEqual(WorkspaceSidebarTree.node(forNotePath: "projects/kitchen.md", in: store.sidebarTree)?.icon, "🍳")
     }
+
+    @MainActor
+    func testFlushPendingPersistPreservesFastDebouncedEditsBeforeLeavingEditMode() {
+        let session = SegmentedEditorSession()
+        var saved = "# Title\n\nInitial prose\n"
+        session.interactionMode = .editing
+        session.onEdit = { _, updated in
+            saved = updated
+            return true
+        }
+        session.loadFromBody(saved)
+
+        guard case .prose(let proseID, _) = session.parsed.blocks.first else {
+            return XCTFail("Expected initial prose block")
+        }
+        session.updateProse(blockID: proseID, text: "Initial prose updated quickly")
+        // Flush before transitioning out of .editing (simulating toolbar Done / Lock within debounce window)
+        session.flushPendingPersist()
+        session.interactionMode = .reading
+
+        XCTAssertTrue(saved.contains("Initial prose updated quickly"), "Expected fast prose edit to persist, got: \(saved)")
+    }
 }
