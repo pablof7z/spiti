@@ -2595,9 +2595,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             dy: ten.frame.minY + hourHeight / 2 - app.frame.minY
         ))
         expectedEventCenter.tap()
-        let noteTitle = app.descendants(matching: .any)["segmented-note-title"].firstMatch
-        XCTAssertTrue(noteTitle.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(noteTitle.value as? String, "Plumber Visit")
+        XCTAssertTrue(app.navigationBars["Plumber Visit"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Check kitchen faucet #home"].exists)
         app.buttons["nav-back-button"].tap()
         XCTAssertTrue(ten.waitForExistence(timeout: 5), app.debugDescription)
 
@@ -2624,16 +2623,19 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         today.tap()
         XCTAssertTrue(period.wait(for: \.label, toEqual: currentMonth, timeout: 5))
 
-        app.buttons["calendar-new-event-button"].tap()
-        let eventTitle = app.textFields["calendar-event-title-field"]
-        XCTAssertTrue(eventTitle.waitForExistence(timeout: 5), app.debugDescription)
-        app.buttons["calendar-event-cancel-button"].tap()
-        XCTAssertTrue(eventTitle.waitForNonExistence(timeout: 5))
-
         selectCalendarLayout("Week", from: "Month", in: app)
         XCTAssertTrue(ten.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(plumber.exists)
         capture("Calendar Week with no matching events", in: app)
+
+        app.buttons["calendar-new-event-button"].tap()
+        let eventEditor = app.navigationBars["New Event"]
+        XCTAssertTrue(eventEditor.waitForExistence(timeout: 5), app.debugDescription)
+        let cancelEvent = app.buttons["Cancel"].firstMatch
+        for _ in 0..<5 where !cancelEvent.isHittable { app.swipeUp() }
+        XCTAssertTrue(cancelEvent.isHittable, app.debugDescription)
+        cancelEvent.tap()
+        XCTAssertTrue(eventEditor.waitForNonExistence(timeout: 5))
     }
 
     @MainActor
