@@ -16,6 +16,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var assetRevisionTick: Int = 0
     var unseenPaths: Set<String> = []
     var hasUnseenContacts: Bool = false
+    var showsAgent: Bool = true
     var folderIconImage: ((String) -> UIImage?)? = nil
     var noteIconImage: ((String, String?) -> UIImage?)? = nil
     @Binding var selection: WorkspaceSidebarSelection?
@@ -60,6 +61,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             assetRevisionTick: assetRevisionTick,
             unseenPaths: unseenPaths,
             hasUnseenContacts: hasUnseenContacts,
+            showsAgent: showsAgent,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
             selectedFilterPaths: selectedFilterPaths
@@ -94,6 +96,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             assetRevisionTick: assetRevisionTick,
             unseenPaths: unseenPaths,
             hasUnseenContacts: hasUnseenContacts,
+            showsAgent: showsAgent,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
             selectedFilterPaths: selectedFilterPaths
@@ -923,6 +926,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         }
     }
 
+    private var showsAgent = true
+
     func update(
         mode: WorkspaceSidebarMode = .fullSidebar,
         tree: [WorkspaceSidebarNode],
@@ -932,11 +937,14 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         assetRevisionTick: Int = 0,
         unseenPaths: Set<String> = [],
         hasUnseenContacts: Bool = false,
+        showsAgent: Bool = true,
         selection: WorkspaceSidebarSelection?,
         expandedNodeIDs: Set<String>,
         selectedFilterPaths: Set<String> = []
     ) {
         let modeChanged = (mode != self.mode)
+        let agentVisibilityChanged = (showsAgent != self.showsAgent)
+        self.showsAgent = showsAgent
         self.mode = mode
         let assetsChanged = (assetRevisionTick != currentAssetRevisionTick)
         currentAssetRevisionTick = assetRevisionTick
@@ -950,7 +958,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let expandedChanged = (expandedNodeIDs != self.expandedNodeIDs)
         let selectionChanged = (selection != currentSelection)
 
-        guard modeChanged || treeChanged || viewsChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || selectedFilterPathsChanged else { return }
+        guard modeChanged || agentVisibilityChanged || treeChanged || viewsChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || selectedFilterPathsChanged else { return }
         let previousUnseenByNode = unseenKindByNodeID
         let previousUnseenLower = self.unseenPathsLower
         let previousHasUnseenContacts = self.hasUnseenContacts
@@ -1017,7 +1025,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             collectionView.allowsMultipleSelection = (mode == .fullSidebar)
             collectionView.dragInteractionEnabled = (mode == .fullSidebar)
         }
-        if modeChanged || treeChanged || viewsChanged || pinnedChanged || expandedChanged {
+        if modeChanged || agentVisibilityChanged || treeChanged || viewsChanged || pinnedChanged || expandedChanged {
             applySnapshots(treeChanged: treeChanged, viewsChanged: viewsChanged, pinnedChanged: pinnedChanged)
         }
         if unseenChanged || expandedChanged {
@@ -1966,11 +1974,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
         if showsTopSection {
             var topSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
-            if mode == .fullSidebar {
-                topSnapshot.append([.home, .agent, .search])
-            } else {
-                topSnapshot.append([.home, .agent])
-            }
+            topSnapshot.append([.home])
+            if showsAgent { topSnapshot.append([.agent]) }
+            if mode == .fullSidebar { topSnapshot.append([.search]) }
             dataSource.apply(topSnapshot, to: .top, animatingDifferences: false)
         }
 

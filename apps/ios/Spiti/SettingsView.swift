@@ -1309,12 +1309,6 @@ struct GroupAdvancedView: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
     var agentStore: AgentStore? = nil
 
-    private var agentStatusText: String {
-        if agentStore?.isPaused == true { return "Paused" }
-        if agentStore?.isOffline == true { return "Offline" }
-        return "Connected"
-    }
-
     var body: some View {
         Form {
             Section {
@@ -1332,7 +1326,7 @@ struct GroupAdvancedView: View {
                 }
                 .accessibilityIdentifier("group-properties-row")
 
-                if let rawID = try? store.notes.groupId(), let groupID = UUID(uuidString: rawID) {
+                if let agentStore, let rawID = try? store.notes.groupId(), let groupID = UUID(uuidString: rawID) {
                     NavigationLink {
                         GroupAgentSettingsView(
                             store: store,
@@ -1344,9 +1338,6 @@ struct GroupAdvancedView: View {
                             SettingsIconBadge(systemImage: "sparkles", color: .purple, size: 26)
                             Text("Agent")
                                 .foregroundStyle(.primary)
-                            Spacer(minLength: 8)
-                            Text(agentStatusText)
-                                .foregroundStyle(HighContrastTint.secondaryText)
                         }
                     }
                     .accessibilityIdentifier("group-agent-row")
@@ -1361,55 +1352,77 @@ struct GroupAdvancedView: View {
 
 struct GroupAgentSettingsView: View {
     @ObservedObject var store: WorkspaceStore
-    var agentStore: AgentStore? = nil
+    @ObservedObject var agentStore: AgentStore
     let groupID: UUID
+    @State private var endpoint: URL
     @State private var draftEndpoint: String
     @FocusState private var endpointFocused: Bool
 
-    init(store: WorkspaceStore, agentStore: AgentStore? = nil, groupID: UUID) {
+    init(store: WorkspaceStore, agentStore: AgentStore, groupID: UUID) {
         self.store = store
         self.agentStore = agentStore
         self.groupID = groupID
-        _draftEndpoint = State(initialValue: AgentEndpointPreferences.url(for: groupID).absoluteString)
-    }
-
-    private var statusText: String {
-        if agentStore?.isPaused == true { return "Paused" }
-        if agentStore?.isOffline == true { return "Offline" }
-        return "Connected"
+        let endpoint = AgentPreferences.url(for: groupID)
+        _endpoint = State(initialValue: endpoint)
+        _draftEndpoint = State(initialValue: endpoint.absoluteString)
     }
 
     var body: some View {
         Form {
             Section {
-                LabeledContent("Status") {
-                    Text(statusText)
-                        .foregroundStyle(HighContrastTint.secondaryText)
-                }
-                LabeledContent("Endpoint") {
-                    TextField("https://agent.f7z.io", text: $draftEndpoint)
-                        .multilineTextAlignment(DevicePlatform.isMac ? .trailing : .leading)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.done)
-                        .focused($endpointFocused)
-                        .onSubmit(saveEndpoint)
-                        .onChange(of: endpointFocused) { _, focused in
-                            if !focused { saveEndpoint() }
+                Toggle("Enable Agent", isOn: Binding(
+                    get: { agentStore.isEnabled },
+                    set: { agentStore.setEnabled($0, for: groupID) }
+                ))
+                .accessibilityHint("Shows Agent in the sidebar for this group on this device.")
+                .accessibilityIdentifier("group-agent-enabled")
+            }
+
+            if agentStore.isEnabled {
+                Section {
+                    LabeledContent("Status") {
+                        Text(agentStore.statusText)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                    }
+                    LabeledContent("Endpoint") {
+                        TextField(HTTPAAgentClient.defaultBaseURL.absoluteString, text: $draftEndpoint)
+                            .multilineTextAlignment(DevicePlatform.isMac ? .trailing : .leading)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .focused($endpointFocused)
+                            .onSubmit(saveEndpoint)
+                            .onChange(of: endpointFocused) { _, focused in
+                                if !focused { saveEndpoint() }
+                            }
+                            .accessibilityIdentifier("group-agent-endpoint-field")
+                    }
+                    if let message = agentStore.unavailabilityMessage, !agentStore.isLoadingSessions {
+                        Text(message)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                        Button("Try Again") {
+                            Task { await agentStore.refreshSessions() }
                         }
-                        .accessibilityIdentifier("group-agent-endpoint-field")
+                    }
                 }
             }
         }
         .formStyle(.grouped)
         .navigationTitle("Agent")
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: agentStore.isEnabled ? endpoint : nil) {
+            guard agentStore.isEnabled else { return }
+            await agentStore.refreshSessions()
+        }
     }
 
     private func saveEndpoint() {
-        AgentEndpointPreferences.setURLString(draftEndpoint, for: groupID)
-        agentStore?.reloadEndpoint(peer: store.notes)
+        guard draftEndpoint != endpoint.absoluteString else { return }
+        AgentPreferences.setURLString(draftEndpoint, for: groupID)
+        agentStore.reloadEndpoint(for: groupID, peer: store.notes)
+        endpoint = AgentPreferences.url(for: groupID)
+        draftEndpoint = endpoint.absoluteString
     }
 }
 

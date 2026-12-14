@@ -20,6 +20,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
     let fallbackGroupName: String?
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
+    let showsAgent: Bool
     let currentSelection: WorkspaceSidebarSelection
     let onSelectDestination: (WorkspaceSidebarSelection) -> Void
     let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
@@ -103,6 +104,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                             assetRevisionTick: store.assetRevisionTick,
                             unseenPaths: store.unseenPaths,
                             hasUnseenContacts: store.hasUnseenContacts,
+                            showsAgent: showsAgent,
                             folderIconImage: { store.folderIconImage(forDirectory: $0) },
                             noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
                             selection: drawerSelection,

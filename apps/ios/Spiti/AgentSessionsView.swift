@@ -40,13 +40,20 @@ struct AgentSessionsView: View {
                 } description: {
                     Text(unavailable)
                 } actions: {
+                    Button("Try Again") {
+                        Task { await agentStore.refreshSessions() }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(agentStore.isLoadingSessions)
                     if let onShowSettings {
                         Button("Open Settings") { onShowSettings() }
                             .buttonStyle(.borderedProminent)
                     }
                 }
                 .accessibilityIdentifier("agent-unavailable-state")
-            } else if agentStore.sessions.isEmpty && !agentStore.isLoadingSessions {
+            } else if agentStore.sessions.isEmpty && agentStore.isLoadingSessions {
+                ProgressView("Checking Agent…")
+            } else if agentStore.sessions.isEmpty {
                 ContentUnavailableView {
                     Label("No Agent Sessions Yet", systemImage: "sparkles")
                 } description: {
@@ -58,7 +65,7 @@ struct AgentSessionsView: View {
                         Label("New Session", systemImage: "square.and.pencil")
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(agentStore.isPaused || agentStore.isLocalFolderOnly)
+                    .disabled(!agentStore.canStartSession)
                     .accessibilityIdentifier("agent-empty-new-session")
                 }
             } else {
@@ -70,6 +77,12 @@ struct AgentSessionsView: View {
                                 .foregroundStyle(.orange)
                         }
                         .accessibilityIdentifier("agent-paused-banner")
+                    } else if let message = agentStore.unavailabilityMessage {
+                        Section {
+                            Label(message, systemImage: "exclamationmark.triangle")
+                                .font(.subheadline)
+                                .foregroundStyle(HighContrastTint.secondaryText)
+                        }
                     } else if agentStore.isOffline {
                         Section {
                             Label("Offline — showing saved sessions. Pull to refresh when reconnected.", systemImage: "wifi.slash")
@@ -143,7 +156,7 @@ struct AgentSessionsView: View {
                 } label: {
                     Image(systemName: "square.and.pencil")
                 }
-                .disabled(agentStore.isLocalFolderOnly || (agentStore.unavailabilityMessage != nil && agentStore.sessions.isEmpty))
+                .disabled(!agentStore.canStartSession)
                 .accessibilityLabel("New Agent Session")
                 .accessibilityIdentifier("agent-new-session-button")
             }

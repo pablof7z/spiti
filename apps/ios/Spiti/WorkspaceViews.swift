@@ -167,11 +167,12 @@ struct WorkspaceRootView: View {
                         fallbackGroupName: store.groupName,
                         joinedGroups: joinedGroups,
                         activeGroupLocation: activeGroupLocation,
+                        showsAgent: agentStore.isEnabled,
                         currentSelection: sidebarSelection ?? .home,
                         onSelectDestination: { destination in
                             showingTreeSheet = false
                             if destination == .agent {
-                                showingAgentSheet = true
+                                showingAgentSheet = agentStore.isEnabled
                             } else {
                                 compactNavPath = []
                                 navigateSidebar(to: destination)
@@ -207,6 +208,16 @@ struct WorkspaceRootView: View {
             }
             recordSidebarHistoryIfNeeded(newValue)
         }
+        .onChange(of: agentStore.isEnabled) { _, enabled in
+            guard !enabled else { return }
+            showingAgentSheet = false
+            let previousAgentEntries = sidebarHistory.prefix(sidebarHistoryIndex + 1).filter { $0 == .agent }
+            sidebarHistory.removeAll { $0 == .agent }
+            sidebarHistoryIndex = max(0, sidebarHistoryIndex - previousAgentEntries.count)
+            if sidebarSelection == .agent {
+                navigateSidebar(to: .home)
+            }
+        }
         .onChange(of: usesSidebarNavigation) { _, isSidebar in
             if isSidebar {
                 if showingAgentSheet {
@@ -227,14 +238,14 @@ struct WorkspaceRootView: View {
                 compactNavPath = []
                 navigateSidebar(to: .home)
             },
-            showAgent: {
+            showAgent: agentStore.isEnabled ? {
                 if usesSidebarNavigation {
                     splitDetailNavPath = []
                     navigateSidebar(to: .agent)
                 } else {
                     showingAgentSheet = true
                 }
-            },
+            } : nil,
             newNote: {
                 createNewNote(inDirectory: activeNewNoteDirectory)
             },

@@ -189,7 +189,7 @@ struct AgentSSEParser {
 }
 
 final class HTTPAAgentClient: AgentBackend {
-    static let defaultBaseURL = URL(string: "https://agent.f7z.io")!
+    static let defaultBaseURL = URL(string: "https://notes.f7z.io/agent")!
 
     private let baseURL: URL
     private let signer: AgentAuthSigner
@@ -265,7 +265,7 @@ final class HTTPAAgentClient: AgentBackend {
                     throw AgentClientError.serverError(404, msg)
                 }
             }
-            throw AgentClientError.serverError(404, "Household agent endpoint isn’t reachable right now.")
+            throw AgentClientError.serverError(404, "The server at this endpoint doesn’t provide the Spiti+ Agent API.")
         case 423:
             throw AgentClientError.paused
         default:
@@ -276,7 +276,9 @@ final class HTTPAAgentClient: AgentBackend {
 
     func fetchStatus(groupID: UUID) async throws -> AgentServerStatus {
         let path = "/v1/groups/\(groupID.uuidString.lowercased())/status"
-        let data = try await perform(buildRequest(method: "GET", path: path, groupID: groupID))
+        var request = try buildRequest(method: "GET", path: path, groupID: groupID)
+        request.timeoutInterval = 10
+        let data = try await perform(request)
         return try JSONDecoder().decode(AgentServerStatus.self, from: data)
     }
 

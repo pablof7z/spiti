@@ -3,7 +3,7 @@ import SwiftUI
 struct WorkspaceCommandActions {
     let openQuickSwitcher: () -> Void
     let showHome: () -> Void
-    let showAgent: () -> Void
+    let showAgent: (() -> Void)?
     let newNote: () -> Void
     let showSearch: () -> Void
     let showSettings: () -> Void
@@ -83,10 +83,10 @@ struct SpitiCommands: Commands {
             .disabled(actions == nil)
 
             Button("Agent") {
-                actions?.showAgent()
+                actions?.showAgent?()
             }
             .keyboardShortcut("2", modifiers: .command)
-            .disabled(actions == nil)
+            .disabled(actions?.showAgent == nil)
 
             Button("Search") {
                 actions?.showSearch()

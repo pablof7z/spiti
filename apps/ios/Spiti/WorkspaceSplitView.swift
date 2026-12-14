@@ -237,6 +237,7 @@ struct WorkspaceSplitView: View {
             assetRevisionTick: store.assetRevisionTick,
             unseenPaths: store.unseenPaths,
             hasUnseenContacts: store.hasUnseenContacts,
+            showsAgent: agentStore.isEnabled,
             folderIconImage: { store.folderIconImage(forDirectory: $0) },
             noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
             selection: $selection,
