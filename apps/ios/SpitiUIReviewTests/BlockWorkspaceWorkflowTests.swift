@@ -306,6 +306,148 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testCreatePageFromKeyboardOpensForEditing() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Uses the iPhone keyboard toolbar") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "checklist-quick-add"
+        app.launch()
+
+        let menu = app.buttons["note-actions"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        app.buttons["Edit"].tap()
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        editor.typeText("\n\nPassport renewal")
+        let create = app.buttons["New Linked Note"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 5))
+        create.tap()
+
+        let title = app.descendants(matching: .any)["segmented-note-title"].firstMatch
+        let done = app.buttons["note-edit-toggle"]
+        let back = app.buttons["nav-back-button"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.value as? String, "Passport renewal")
+        XCTAssertTrue(title.isEnabled)
+        XCTAssertTrue(done.isHittable)
+        capture("New linked note open in edit mode", in: app)
+        app.otherElements["note-body-canvas"].firstMatch.tap()
+        let childEditor = app.textViews.firstMatch
+        XCTAssertTrue(childEditor.waitForExistence(timeout: 5))
+        childEditor.typeText("Gather the documents")
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        back.tap()
+        let linkedRow = app.links["Passport renewal"].firstMatch
+        XCTAssertTrue(linkedRow.waitForExistence(timeout: 5), app.debugDescription)
+        linkedRow.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertFalse(done.exists)
+        XCTAssertTrue(app.staticTexts["Gather the documents"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testTodoDateAssigneePickersAndRowSwipe() {
+        let isPhone = UIDevice.current.userInterfaceIdiom == .phone
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "checklist-quick-add"
+        app.launchEnvironment["SPITI_UI_REVIEW_ROSTER"] = "1"
+        app.launch()
+
+        let todo = app.textFields.matching(NSPredicate(format: "value == %@", "Check the weather")).firstMatch
+        XCTAssertTrue(todo.waitForExistence(timeout: 10))
+        if isPhone {
+            swipeRow(in: app, at: todo, toLeft: false)
+            XCTAssertTrue(app.buttons["Open"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+            capture("To-do with Open swipe action", in: app)
+        }
+
+        todo.tap()
+        let dueButton = app.buttons["Due Date"].firstMatch
+        XCTAssertTrue(dueButton.waitForExistence(timeout: 5))
+        dueButton.tap()
+        let dueBar = app.navigationBars["Due Date"]
+        XCTAssertTrue(dueBar.waitForExistence(timeout: 5), app.debugDescription)
+        capture(isPhone ? "To-do due date sheet" : "To-do due date popover", in: app)
+        dueBar.buttons["Done"].tap()
+        XCTAssertTrue(dueBar.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Today"].waitForExistence(timeout: 5))
+
+        let assignee = app.buttons["Assignee"].firstMatch
+        if !assignee.isHittable { todo.tap() }
+        XCTAssertTrue(assignee.waitForExistence(timeout: 5))
+        assignee.tap()
+        let assigneeBar = app.navigationBars["Assignee"]
+        XCTAssertTrue(assigneeBar.waitForExistence(timeout: 5))
+        let member = app.buttons["Alex (Garden)"].firstMatch
+        XCTAssertTrue(member.isHittable)
+        capture("To-do assignee sheet", in: app)
+        member.tap()
+        XCTAssertTrue(assigneeBar.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Alex (Garden)"].waitForExistence(timeout: 5))
+
+        guard isPhone else { return }
+        swipeRow(in: app, at: todo)
+        let remove = app.buttons["Remove"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 5), app.debugDescription)
+        capture("To-do with Remove swipe action", in: app)
+        remove.tap()
+        let confirmation = app.sheets["Remove to-do?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Remove"].tap()
+        XCTAssertTrue(todo.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testMarkdownBulletRowsRevealRemove() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Exercises compact row swipes") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "link-list-showcase"
+        app.launch()
+
+        let linked = app.cells["markdown-link-list-row-0"].firstMatch
+        XCTAssertTrue(linked.waitForExistence(timeout: 10), app.debugDescription)
+        swipeRow(in: app, at: linked)
+        let remove = app.buttons["Remove"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Linked bullet with Remove swipe action", in: app)
+        remove.tap()
+        let confirmation = app.sheets["Remove bullet?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Remove"].tap()
+        XCTAssertTrue(linked.waitForExistence(timeout: 5))
+        XCTAssertTrue(linked.label.contains("Pod0"), app.debugDescription)
+
+        let plain = app.staticTexts["Plain bullet item without a link"].firstMatch
+        for _ in 0..<4 where !plain.isHittable { app.swipeUp() }
+        XCTAssertTrue(plain.isHittable, app.debugDescription)
+        swipeRow(in: app, at: plain)
+        XCTAssertTrue(remove.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Plain bullet with Remove swipe action", in: app)
+        remove.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Remove"].tap()
+        XCTAssertTrue(plain.waitForNonExistence(timeout: 5))
+    }
+
+    private func swipeRow(in app: XCUIApplication, at row: XCUIElement, toLeft: Bool = true) {
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let y = row.frame.midY - app.frame.minY
+        let left = origin.withOffset(CGVector(dx: app.frame.width * 0.30, dy: y))
+        let right = origin.withOffset(CGVector(dx: app.frame.width * 0.74, dy: y))
+        let (start, end) = toLeft ? (right, left) : (left, right)
+        start.press(forDuration: 0.04, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+    }
+
+    @MainActor
     func testReadOnlyDefaultChecklistEditingAndLockedByMetadata() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

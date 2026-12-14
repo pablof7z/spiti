@@ -30,6 +30,7 @@ struct MarkdownReadTableCell: Equatable, Identifiable {
 struct MarkdownReadListItem: Equatable, Identifiable {
     let id: Int
     let blocks: [MarkdownReadBlock]
+    var sourceLines: Range<Int>? = nil
 }
 
 enum MarkdownReadInline: Equatable {
@@ -255,7 +256,11 @@ enum MarkdownProseParser {
 
                 case let list as UnorderedList:
                     let items: [MarkdownReadListItem] = list.listItems.map { item in
-                        MarkdownReadListItem(id: makeID(), blocks: convertBlocks(item.children))
+                        MarkdownReadListItem(
+                            id: makeID(),
+                            blocks: convertBlocks(item.children),
+                            sourceLines: item.range.map { ($0.lowerBound.line - 1)..<$0.upperBound.line }
+                        )
                     }
                     blocks.append(.unorderedList(id: makeID(), items: items))
 

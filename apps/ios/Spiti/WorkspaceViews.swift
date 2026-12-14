@@ -348,7 +348,7 @@ struct WorkspaceRootView: View {
             WorkspaceDocumentScreen(
                 path: WorkspacePath.rootReadme,
                 isRoot: true,
-                autoFocus: false,
+                autoFocus: pendingAutoFocusPath == WorkspacePath.rootReadme,
                 showsBackButton: false,
                 showsRootUtilities: false,
                 store: store,
@@ -538,9 +538,7 @@ struct WorkspaceRootView: View {
     }
 
     private func navigateSidebar(to target: WorkspaceSidebarSelection) {
-        if case .note(let path) = target, path == pendingAutoFocusPath {
-            // Preserve auto-focus when promoting a newly committed draft to its file path.
-        } else {
+        if target.activeNotePath != pendingAutoFocusPath {
             pendingAutoFocusPath = nil
         }
         sidebarSelection = target
@@ -1028,7 +1026,7 @@ struct WorkspaceDocumentScreen: View {
                             editorFlushHandle.flush?()
                             isEditing = false
                         }
-                        .fontWeight(.semibold)
+                        .buttonStyle(.glassProminent)
                         .accessibilityIdentifier("note-edit-toggle")
                     }
                     if let path = activePath {
@@ -1152,6 +1150,12 @@ struct WorkspaceDocumentScreen: View {
                 sync.showNote(activePath, editing: isEditorFocused)
             }
         }
+        .onChange(of: autoFocus) { _, shouldFocus in
+            if shouldFocus && !isLocked {
+                isEditing = true
+                focusEditorTrigger += 1
+            }
+        }
         .onChange(of: isEditing) { _, editing in
             if !editing && !isContact {
                 showsProperties = false
@@ -1254,6 +1258,10 @@ struct WorkspaceDocumentScreen: View {
                 return true
             },
             onOpenLinkedTarget: handleOpenLinkedTarget,
+            onOpenCreatedPage: { target in
+                guard let resolved = WorkspacePath.resolveLink(target, from: effectivePath) else { return }
+                onNavigate(.file(path: resolved, autoFocus: true))
+            },
             onOpenPendingSubNote: handleCreateOrOpenSubNote,
             onOpenTag: onOpenTagSearch,
             onTapImage: { assetPath, alt in

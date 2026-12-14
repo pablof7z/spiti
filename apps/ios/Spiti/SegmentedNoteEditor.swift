@@ -49,6 +49,7 @@ struct SegmentedNoteEditor: View {
 
     let onEdit: (_ original: String, _ updated: String) -> Bool
     let onOpenLinkedTarget: (String, Bool) -> Void
+    let onOpenCreatedPage: (String) -> Void
     let onOpenPendingSubNote: (MarkdownBlock) -> Void
     let onOpenTag: (String) -> Void
     let onTapImage: (String, String) -> Void
@@ -58,6 +59,7 @@ struct SegmentedNoteEditor: View {
     let onFocusChange: (Bool) -> Void
     let onSelectionChange: (Range<Int>?) -> Void
 
+    @State private var revealedSwipeRow: UUID?
     @State private var session = SegmentedEditorSession()
     @State private var lastInsertToken: Int = 0
     @State private var lastFocusTitleTrigger: Int = 0
@@ -234,6 +236,10 @@ struct SegmentedNoteEditor: View {
                                     onPromoteLine: { title in
                                         session.createCompanionPage(title: title, initialNote: nil, dueISODate: nil)
                                     },
+                                    onOpenCreatedPage: { target in
+                                        session.flushPendingPersist()
+                                        onOpenCreatedPage(target)
+                                    },
                                     onSpawnChecklist: { before, itemTitle, after in
                                         session.spawnChecklistFromProse(
                                             blockIndex: blockIndex,
@@ -280,6 +286,10 @@ struct SegmentedNoteEditor: View {
                                             onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
                                         },
                                         onOpenTag: onOpenTag,
+                                        revealedSwipeRow: $revealedSwipeRow,
+                                        onRemoveBullet: interactionMode.allowsChecklistEditing ? { lines in
+                                            session.removeBullet(blockID: blockID, source: text, lines: lines)
+                                        } : nil,
                                         onDoubleTap: interactionMode == .reading ? {
                                             pendingDoubleTapProseBlockID = blockID
                                             pendingDoubleTapBottomCanvas = false
@@ -306,6 +316,7 @@ struct SegmentedNoteEditor: View {
                                         get: { session.quickNoteDraft },
                                         set: { session.quickNoteDraft = $0 }
                                     ),
+                                    revealedSwipeRow: $revealedSwipeRow,
                                     duePickerItemID: Binding(
                                         get: { session.duePickerItemID },
                                         set: { session.duePickerItemID = $0 }
@@ -316,7 +327,7 @@ struct SegmentedNoteEditor: View {
                                     ),
                                     displayTitleForItem: { session.displayTitle(for: $0) },
                                     dueDateForItem: { session.dueDate(for: $0) },
-                                    assignedMemberForItem: { session.assignedMemberName(for: $0) },
+                                    assignedReferenceForItem: { session.assignedMemberReference(for: $0) },
                                     previewForItem: { session.notePreview(for: $0) },
                                     onToggle: { session.toggleItem(blockIndex: blockIndex, itemID: $0) },
                                     onTitleChange: { session.updateItemTitle(blockIndex: blockIndex, itemID: $0, newTitle: $1) },
@@ -331,6 +342,7 @@ struct SegmentedNoteEditor: View {
                                     onToolbarInsertPhoto: onInsertPhoto,
                                     onSetDueDate: { session.setDueDate(blockIndex: blockIndex, itemID: $0, date: $1) },
                                     onSelectMention: { session.assignMentionedMember($1, blockIndex: blockIndex, itemID: $0) },
+                                    onSetAssignee: { session.setAssignee($1, blockIndex: blockIndex, itemID: $0) },
                                     onIndent: { session.indentItem(blockIndex: blockIndex, itemID: $0, delta: $1) },
                                     onReorder: { session.reorderItem(blockIndex: blockIndex, draggedID: $0, targetID: $1) },
                                     onDelete: { session.deleteItem(blockIndex: blockIndex, itemID: $0) },
@@ -426,6 +438,7 @@ struct SegmentedNoteEditor: View {
                     }
                 }
                 .onChange(of: activeField) { _, newField in
+                    revealedSwipeRow = nil
                     switch newField {
                     case .checklistItem(let itemID), .quickNote(let itemID):
                         if showsProperties {

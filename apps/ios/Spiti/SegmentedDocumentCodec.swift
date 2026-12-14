@@ -57,6 +57,24 @@ enum SegmentedDocumentCodec {
         pattern: #"^!\[([^\[\]\r\n]*)\]\(([^)\r\n]+)\)$"#
     )
 
+    static func removingProseLines(
+        from body: String,
+        blockRange: NSRange,
+        expectedSource: String,
+        lines: Range<Int>
+    ) -> String? {
+        let source = body as NSString
+        guard NSMaxRange(blockRange) <= source.length,
+              source.substring(with: blockRange).utf16.elementsEqual(expectedSource.utf16) else { return nil }
+
+        let sourceLines = expectedSource.components(separatedBy: "\n")
+        guard !lines.isEmpty, lines.lowerBound >= 0, lines.upperBound <= sourceLines.count else { return nil }
+        let start = blockRange.location + sourceLines.prefix(lines.lowerBound).reduce(0) { $0 + $1.utf16.count + 1 }
+        let length = sourceLines[lines].reduce(0) { $0 + $1.utf16.count + 1 } - 1
+        let removal = source.lineRange(for: NSRange(location: start, length: length))
+        return source.replacingCharacters(in: removal, with: "")
+    }
+
     static func parse(_ body: String, preservingIDsFrom existingBlocks: [SegmentedBlock] = []) -> SegmentedDocument {
         let rawLines = body.components(separatedBy: "\n")
         var title = ""

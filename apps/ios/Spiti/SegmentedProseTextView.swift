@@ -183,6 +183,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     let onOpenLink: (String) -> Void
     let onOpenTag: (String) -> Void
     let onPromoteLine: (String) -> String?
+    var onOpenCreatedPage: (String) -> Void = { _ in }
     let onSpawnChecklist: (String, String, String) -> Void
     let onInsertPhoto: () -> Void
     let onPasteImage: (UIImage) -> Void
@@ -1191,7 +1192,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     let updated = ns.replacingCharacters(in: sel, with: replacement)
                     commitSource(updated, selection: NSRange(location: sel.location + (replacement as NSString).length, length: 0))
                     tv.resignFirstResponder()
-                    parent.onOpenLink(relLink)
+                    parent.onOpenCreatedPage(relLink)
                     return
                 }
                 let lineRange = currentLineRange(in: ns, at: sel.location)
@@ -1208,7 +1209,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 let updated = ns.replacingCharacters(in: lineRange, with: replacement)
                 commitSource(updated, selection: NSRange(location: lineRange.location + (replacement as NSString).length, length: 0))
                 tv.resignFirstResponder()
-                parent.onOpenLink(relLink)
+                parent.onOpenCreatedPage(relLink)
             }
         }
 

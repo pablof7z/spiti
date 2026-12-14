@@ -533,7 +533,7 @@ struct WorkspaceSplitView: View {
                 WorkspaceDocumentScreen(
                     path: WorkspacePath.rootReadme,
                     isRoot: true,
-                    autoFocus: false,
+                    autoFocus: pendingAutoFocusPath == WorkspacePath.rootReadme,
                     showsBackButton: false,
                     store: store,
                     sync: sync,
