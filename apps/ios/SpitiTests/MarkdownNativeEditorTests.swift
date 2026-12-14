@@ -54,6 +54,39 @@ final class MarkdownNativeEditorTests: XCTestCase {
         }
     }
 
+    func testNativeReturnSplitsBoldHeadingWithoutExposingMarkers() throws {
+        try withEditor(markdown: "## **word**") { editor, document in
+            editor.selectedRange = NSRange(location: 2, length: 0)
+            editor.insertText("\n")
+            XCTAssertEqual(editor.text, "wo\nrd")
+            XCTAssertEqual(document.markdown, "## **wo**\n**rd**")
+        }
+    }
+
+    func testLatestSourceWinsWhenRemoteChangeRevertsDuringComposition() throws {
+        let original = "[Pantelis](contacts/pantelis.md) "
+        try withEditor(markdown: original) { editor, document in
+            editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+            editor.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0))
+            document.markdown = "Remote: " + original
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            document.markdown = original
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            editor.unmarkText()
+            XCTAssertEqual(editor.text, "Pantelis に")
+            XCTAssertEqual(document.markdown, original + "に")
+        }
+    }
+
+    func testNativeBackspaceAtEndOfBoldKeepsTheSpaceAndRemainingBold() throws {
+        try withEditor(markdown: "See **a b**.") { editor, document in
+            editor.selectedRange = NSRange(location: "See a b".utf16.count, length: 0)
+            editor.deleteBackward()
+            XCTAssertEqual(editor.text, "See a .")
+            XCTAssertEqual(document.markdown, "See **a** .")
+        }
+    }
+
     private func withEditor(markdown: String, _ test: (UITextView, Document) throws -> Void) throws {
         let document = Document(markdown: markdown)
         let host = UIHostingController(rootView: EditorHost(document: document))

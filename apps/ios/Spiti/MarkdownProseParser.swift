@@ -999,7 +999,7 @@ enum MarkdownProseStyler {
         }
 
         let projection = MarkdownEditingProjection(source: markdown, replacements: replacements, delimiters: delimiters)
-        for replacement in replacements.sorted(by: { $0.range.location > $1.range.location }) {
+        for replacement in projection.replacements.reversed() {
             output.replaceCharacters(in: replacement.range, with: replacement.text)
         }
         return StyledResult(

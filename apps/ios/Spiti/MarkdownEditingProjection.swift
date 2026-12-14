@@ -26,6 +26,8 @@ struct MarkdownEditingProjection {
 
     let source: String
     let displayText: String
+    let replacements: [Replacement]
+    let inlineDelimiters: [Delimiters]
 
     private let spans: [Span]
     private let delimiters: [Delimiters]
@@ -38,6 +40,7 @@ struct MarkdownEditingProjection {
         var displayOffset = 0
         var text = ""
         var spans: [Span] = []
+        var acceptedReplacements: [Replacement] = []
 
         let ordered = replacements.sorted {
             if $0.range.location == $1.range.location { return $0.range.length > $1.range.length }
@@ -52,6 +55,7 @@ struct MarkdownEditingProjection {
             text += original.substring(with: NSRange(location: sourceOffset, length: gap))
             text += replacement.text
             spans.append(Span(source: range, display: display, startsHeading: replacement.startsHeading))
+            acceptedReplacements.append(replacement)
             sourceOffset = NSMaxRange(range)
             displayOffset = NSMaxRange(display)
         }
@@ -62,12 +66,23 @@ struct MarkdownEditingProjection {
         self.displayText = text
         self.displayLength = displayOffset + original.length - sourceOffset
         self.spans = spans
-        self.delimiters = delimiters.filter { pair in
+        self.replacements = acceptedReplacements
+        let validDelimiters = delimiters.filter { pair in
             pair.opening.location >= 0 && pair.opening.length >= 0 &&
                 pair.opening.location <= pair.closing.location &&
                 pair.opening.length <= pair.closing.location - pair.opening.location &&
                 pair.closing.location <= original.length && pair.closing.length > 0 &&
                 pair.closing.length <= original.length - pair.closing.location
+        }
+        self.delimiters = validDelimiters
+        self.inlineDelimiters = validDelimiters.filter { pair in
+            let marker = original.substring(with: pair.opening)
+            switch marker {
+            case "*", "**", "_", "__", "~", "~~":
+                return marker == original.substring(with: pair.closing)
+            default:
+                return false
+            }
         }
     }
 
@@ -89,8 +104,11 @@ struct MarkdownEditingProjection {
         let selected = sourceRange(forDisplayRange: displayRange)
         let replacementLength = replacement.utf16.count
         guard selected.length > 0 else {
-            return MarkdownEdit(range: selected, replacement: replacement,
-                                selection: NSRange(location: selected.location + replacementLength, length: 0))
+            let insertion = MarkdownEdit(
+                range: selected, replacement: replacement,
+                selection: NSRange(location: selected.location + replacementLength, length: 0)
+            )
+            return placingInlineWhitespaceOutside(insertion, selected: selected, removals: [], insertedLength: replacementLength)
         }
 
         let original = source as NSString
@@ -145,8 +163,88 @@ struct MarkdownEditingProjection {
             insertAt -= max(0, min(selected.location, NSMaxRange(range)) - range.location)
         }
         updated.insert(replacement, at: insertAt)
-        return MarkdownEdit(range: patch, replacement: updated as String,
-                            selection: NSRange(location: patch.location + insertAt + replacementLength, length: 0))
+        let edit = MarkdownEdit(range: patch, replacement: updated as String,
+                                selection: NSRange(location: patch.location + insertAt + replacementLength, length: 0))
+        return placingInlineWhitespaceOutside(edit, selected: selected, removals: merged, insertedLength: replacementLength)
+    }
+
+    private func placingInlineWhitespaceOutside(
+        _ edit: MarkdownEdit,
+        selected: NSRange,
+        removals: [NSRange],
+        insertedLength: Int
+    ) -> MarkdownEdit {
+        let survivingPairs = inlineDelimiters.filter { pair in
+            selected.location <= pair.closing.location && NSMaxRange(selected) >= NSMaxRange(pair.opening) &&
+                !removals.contains { removal in
+                    NSIntersectionRange(removal, pair.opening).length > 0 ||
+                        NSIntersectionRange(removal, pair.closing).length > 0
+                }
+        }.sorted {
+            NSMaxRange($0.closing) - $0.opening.location < NSMaxRange($1.closing) - $1.opening.location
+        }
+        guard !survivingPairs.isEmpty else { return edit }
+
+        let scope = survivingPairs.reduce(edit.range) { NSUnionRange($0, NSUnionRange($1.opening, $1.closing)) }
+        let text = NSMutableString(string: (source as NSString).substring(with: scope))
+        text.replaceCharacters(
+            in: NSRange(location: edit.range.location - scope.location, length: edit.range.length),
+            with: edit.replacement
+        )
+        var caret = edit.selection.location - scope.location
+        var movedWhitespace = false
+
+        func position(of marker: NSRange) -> Int {
+            let removedBefore = removals.reduce(0) { count, removal in
+                count + max(0, min(marker.location, NSMaxRange(removal)) - removal.location)
+            }
+            let insertedBefore = selected.location <= marker.location ? insertedLength : 0
+            return marker.location - scope.location - removedBefore + insertedBefore
+        }
+
+        for pair in survivingPairs {
+            let opening = position(of: pair.opening)
+            let contentStart = opening + pair.opening.length
+            let closing = position(of: pair.closing)
+            var leadingEnd = contentStart
+            while leadingEnd < closing, Self.isHorizontalWhitespace(text.character(at: leadingEnd)) {
+                leadingEnd += 1
+            }
+            guard leadingEnd < closing else { continue }
+            if leadingEnd > contentStart {
+                let whitespace = text.substring(with: NSRange(location: contentStart, length: leadingEnd - contentStart))
+                let marker = text.substring(with: NSRange(location: opening, length: pair.opening.length))
+                text.replaceCharacters(in: NSRange(location: opening, length: leadingEnd - opening), with: whitespace + marker)
+                if caret >= contentStart && caret < leadingEnd {
+                    caret -= pair.opening.length
+                }
+                movedWhitespace = true
+            }
+
+            var trailingStart = closing
+            while trailingStart > leadingEnd, Self.isHorizontalWhitespace(text.character(at: trailingStart - 1)) {
+                trailingStart -= 1
+            }
+            if trailingStart < closing {
+                let whitespace = text.substring(with: NSRange(location: trailingStart, length: closing - trailingStart))
+                let marker = text.substring(with: NSRange(location: closing, length: pair.closing.length))
+                let end = closing + pair.closing.length
+                text.replaceCharacters(in: NSRange(location: trailingStart, length: end - trailingStart), with: marker + whitespace)
+                if caret >= trailingStart && caret <= closing {
+                    caret += pair.closing.length
+                }
+                movedWhitespace = true
+            }
+        }
+
+        guard movedWhitespace else { return edit }
+        return MarkdownEdit(range: scope, replacement: text as String,
+                            selection: NSRange(location: scope.location + caret, length: 0))
+    }
+
+    private static func isHorizontalWhitespace(_ codeUnit: UInt16) -> Bool {
+        guard let scalar = Unicode.Scalar(codeUnit) else { return false }
+        return CharacterSet.whitespaces.contains(scalar)
     }
 
     private func sourceOffset(at offset: Int, boundary: Boundary) -> Int {

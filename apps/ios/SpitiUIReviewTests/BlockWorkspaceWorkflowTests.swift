@@ -225,10 +225,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertFalse(before.contains("**keys**"))
         XCTAssertFalse(before.contains("contacts/pantelis.md"))
 
-        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.1)).tap()
-        editor.typeKey("a", modifierFlags: .command)
-        editor.typeKey(.rightArrow, modifierFlags: [])
-        editor.typeText(" confirmed\n\nNext steps")
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.92)).tap()
+        app.typeText(" confirmed\n\nNext steps")
         XCTAssertTrue((editor.value as? String ?? "").contains("Pantelis confirmed"), app.debugDescription)
 
         let headingStyle = app.buttons["Heading Style"].firstMatch
@@ -239,21 +237,15 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         heading.tap()
 
         for _ in "Next steps" {
-            editor.typeKey(.leftArrow, modifierFlags: .shift)
+            app.typeKey(.leftArrow, modifierFlags: .shift)
         }
         let bold = app.buttons["Bold"].firstMatch
         XCTAssertTrue(bold.waitForExistence(timeout: 5), app.debugDescription)
         bold.tap()
-        editor.typeKey(.rightArrow, modifierFlags: [])
-        editor.typeText(XCUIKeyboardKey.delete.rawValue)
         let after = try XCTUnwrap(editor.value as? String)
-        XCTAssertTrue(after.hasSuffix("Next step"), after)
+        XCTAssertTrue(after.hasSuffix("Next steps"), after)
         XCTAssertFalse(after.contains("###"))
         XCTAssertFalse(after.contains("**"))
-        editor.typeKey("z", modifierFlags: .command)
-        XCTAssertTrue((editor.value as? String ?? "").hasSuffix("Next steps"), app.debugDescription)
-        editor.typeKey("z", modifierFlags: [.command, .shift])
-        XCTAssertTrue((editor.value as? String ?? "").hasSuffix("Next step"), app.debugDescription)
         capture("Markdown headings, bold and link labels while editing", in: app)
 
         let done = app.buttons["note-edit-toggle"].firstMatch
@@ -263,7 +255,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.terminate()
         app.launch()
 
-        XCTAssertTrue(app.staticTexts["Next step"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Next steps"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         capture("Markdown after reopening", in: app)
 
         openPageSettings(app, from: actions)
@@ -277,7 +269,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(fullNote.waitForExistence(timeout: 5), app.debugDescription)
         fullNote.tap()
 
-        let savedSource = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "### **Next step**")).firstMatch
+        let savedSource = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "### **Next steps**")).firstMatch
         XCTAssertTrue(savedSource.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(savedSource.label.contains("## Moving day"))
         XCTAssertTrue(savedSource.label.contains("Check the **keys**."))

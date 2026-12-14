@@ -403,6 +403,22 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(getMD(), "Hello world")
     }
 
+    func testReturnWithBoldTextSelectedDoesNotLeaveEmptyMarkdownMarkers() {
+        let (tv, coordinator, getMarkdown) = makeProseHarness(initialMarkdown: "**word**")
+        let selection = NSRange(location: 0, length: 4)
+        XCTAssertFalse(coordinator.textView(tv, shouldChangeTextIn: selection, replacementText: "\n"))
+        XCTAssertEqual(tv.text, "\n")
+        XCTAssertEqual(getMarkdown(), "\n")
+    }
+
+    func testReturnFromInsideBoldHeadingRetainsFormattingOnBothLines() {
+        let (tv, coordinator, getMarkdown) = makeProseHarness(initialMarkdown: "## **word**")
+        let caret = NSRange(location: 2, length: 0)
+        XCTAssertFalse(coordinator.textView(tv, shouldChangeTextIn: caret, replacementText: "\n"))
+        XCTAssertEqual(tv.text, "wo\nrd")
+        XCTAssertEqual(getMarkdown(), "## **wo**\n**rd**")
+    }
+
     func testDeletingSpaceBetweenLiteralBracketsAndParenthesesKeepsThemVisible() {
         let (tv, coordinator, getMarkdown) = makeProseHarness(initialMarkdown: "Send [draft] (private.md) on Friday.")
         let space = (tv.text as NSString).range(of: " (").location

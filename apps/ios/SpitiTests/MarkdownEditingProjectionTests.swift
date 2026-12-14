@@ -83,6 +83,52 @@ final class MarkdownEditingProjectionTests: XCTestCase {
         XCTAssertEqual(apply(edit, to: source), "before **new** after")
     }
 
+    func testDeletingFinalBoldLetterKeepsSpaceOutsideBold() {
+        let source = "See **a b**."
+        let projection = boldProjection(source)
+        let displayedLetter = (projection.displayText as NSString).range(of: "b")
+        let edit = projection.edit(in: displayedLetter, replacement: "")
+        XCTAssertEqual(apply(edit, to: source), "See **a** .")
+        XCTAssertEqual(edit.selection.location, ("See **a** " as NSString).length)
+    }
+
+    func testDeletingFirstBoldLetterKeepsSpaceOutsideBold() {
+        let source = "See **a b**."
+        let projection = boldProjection(source)
+        let displayedLetter = (projection.displayText as NSString).range(of: "a")
+        let edit = projection.edit(in: displayedLetter, replacement: "")
+        XCTAssertEqual(apply(edit, to: source), "See  **b**.")
+        XCTAssertEqual(edit.selection.location, ("See " as NSString).length)
+    }
+
+    func testReplacingBoldWithPaddedTextMovesBothSpacesOutsideFormat() {
+        let source = "See **a b**."
+        let projection = boldProjection(source)
+        let displayedWords = (projection.displayText as NSString).range(of: "a b")
+        let edit = projection.edit(in: displayedWords, replacement: " z ")
+        XCTAssertEqual(apply(edit, to: source), "See  **z** .")
+        XCTAssertEqual(edit.selection.location, ("See  **z** " as NSString).length)
+    }
+
+    func testTrimmingWhitespaceAcrossNestedDelimitersPreservesBothStyles() {
+        let source = "See **_a b_**."
+        let projection = styledProjection(source, markers: ["**", "_"])
+        let first = projection.edit(in: (projection.displayText as NSString).range(of: "a"), replacement: "")
+        XCTAssertEqual(apply(first, to: source), "See  **_b_**.")
+        XCTAssertEqual(first.selection.location, ("See " as NSString).length)
+        let last = projection.edit(in: (projection.displayText as NSString).range(of: "b"), replacement: "")
+        XCTAssertEqual(apply(last, to: source), "See **_a_** .")
+        XCTAssertEqual(last.selection.location, ("See **_a_** " as NSString).length)
+    }
+
+    func testInlineCodeRetainsLiteralWhitespace() {
+        let source = "Use `a b`."
+        let projection = styledProjection(source, markers: ["`"])
+        let edit = projection.edit(in: (projection.displayText as NSString).range(of: "b"), replacement: "")
+        XCTAssertEqual(apply(edit, to: source), "Use `a `.")
+        XCTAssertTrue(projection.inlineDelimiters.isEmpty)
+    }
+
     func testDeletingNewlineThatPrecedesAHeadingJoinsItsTextWithoutMarkers() {
         let source = "Before\n## Heading\nAfter"
         let projection = MarkdownEditingProjection(source: source, replacements: [
@@ -94,11 +140,20 @@ final class MarkdownEditingProjectionTests: XCTestCase {
     }
 
     private func boldProjection(_ source: String) -> MarkdownEditingProjection {
-        let opening = (source as NSString).range(of: "**")
-        let closing = (source as NSString).range(of: "**", options: .backwards)
-        return MarkdownEditingProjection(source: source, replacements: [
-            .init(range: opening, text: ""), .init(range: closing, text: "")
-        ], delimiters: [.init(opening: opening, closing: closing)])
+        styledProjection(source, markers: ["**"])
+    }
+
+    private func styledProjection(_ source: String, markers: [String]) -> MarkdownEditingProjection {
+        let literal = source as NSString
+        let delimiters = markers.map { marker in
+            MarkdownEditingProjection.Delimiters(
+                opening: literal.range(of: marker), closing: literal.range(of: marker, options: .backwards)
+            )
+        }
+        let replacements = delimiters.flatMap { pair in
+            [pair.opening, pair.closing].map { MarkdownEditingProjection.Replacement(range: $0, text: "") }
+        }
+        return MarkdownEditingProjection(source: source, replacements: replacements, delimiters: delimiters)
     }
 
     private func apply(_ edit: MarkdownEdit, to source: String) -> String {
