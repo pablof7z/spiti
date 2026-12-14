@@ -554,7 +554,8 @@ final class SegmentedEditorTests: XCTestCase {
     }
 
     func testAutocompleteDismissalInvalidatesRowsAndToleratesLateCellRequests() throws {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 600))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
         let textView = UITextView(frame: window.bounds)
         window.addSubview(textView)
         let popover = SegmentedAutocompletePopover()
