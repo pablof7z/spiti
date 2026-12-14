@@ -152,6 +152,9 @@ struct HouseholdRoster: Codable, Equatable {
             if let currentMemberID, resolved?.id == currentMemberID {
                 continue
             }
+            if resolved?.hidden == true {
+                continue
+            }
             let key = resolved?.id.uuidString ?? "endpoint:\(peer.endpoint)"
             let normalized = PeerPresence(
                 endpoint: key,

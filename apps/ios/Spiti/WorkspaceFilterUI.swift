@@ -13,6 +13,7 @@ enum WorkspaceFilterHelpers {
         }
         for id in facets.mentionedMemberIDs where choicesByID[id] == nil {
             if let member = roster?.members.first(where: { $0.id == id }) {
+                guard !member.hidden else { continue }
                 let name = roster.map { member.choiceLabel(in: $0) } ?? member.name
                 choicesByID[id] = member.active ? name : "\(name) (former)"
             } else if let fallback = facets.fallbackNamesByMemberID[id] {

@@ -1,5 +1,6 @@
 import UIKit
 import XCTest
+import NotesPeer
 @testable import Spiti
 
 @MainActor
@@ -203,6 +204,23 @@ final class SettingsTests: XCTestCase {
             SegmentedDocumentCodec.extractingMemberMention(from: "Check server @Kind2", roster: hiddenRoster),
             "Hidden members must not auto-match @mention assignment"
         )
+        let presence = hiddenRoster.deduplicatedPresence([
+            PeerPresence(endpoint: hiddenKind2.endpoints.first ?? "ep-kind2", name: "Kind2", editing: true, selectionStart: 0, selectionEnd: 0)
+        ])
+        if !hiddenKind2.endpoints.isEmpty {
+            XCTAssertTrue(presence.isEmpty, "Hidden members must not appear in live presence")
+        }
+        let filterChoices = WorkspaceFilterHelpers.availablePersonChoices(
+            roster: hiddenRoster,
+            facets: WorkspaceFilterFacets(
+                tags: [],
+                folders: [],
+                pages: [],
+                mentionedMemberIDs: [kind2.id],
+                fallbackNamesByMemberID: [:]
+            )
+        )
+        XCTAssertFalse(filterChoices.contains { $0.id == kind2.id }, "Hidden members must not appear in filter choices")
 
         try sync.setMemberHidden(personID: kind2.id.uuidString, hidden: false)
         let restoredRoster = try XCTUnwrap(store.roster)
