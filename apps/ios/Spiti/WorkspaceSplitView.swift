@@ -894,14 +894,27 @@ struct WorkspaceSplitView: View {
                 )
             }
             baseContent
-                .safeAreaBar(edge: .top, spacing: 0) {
-                    WorkspaceTabStripView(
-                        items: tabItems,
-                        onSelectTab: { controller.selectTab(id: $0) },
-                        onCloseTab: { _ = controller.closeTab(id: $0) },
-                        onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) },
-                        onNewTab: { controller.createTab(opening: .home) }
-                    )
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        WorkspaceTabStripView(
+                            items: tabItems,
+                            onSelectTab: { controller.selectTab(id: $0) },
+                            onCloseTab: { _ = controller.closeTab(id: $0) },
+                            onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) }
+                        )
+                        .frame(minWidth: 220, idealWidth: 460, maxWidth: 720)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            controller.createTab(opening: .home)
+                        } label: {
+                            Label("New Tab", systemImage: "plus")
+                        }
+                        .help("New Tab")
+                        .accessibilityIdentifier("workspace-new-tab-button")
+                    }
                 }
         } else {
             baseContent
@@ -1063,9 +1076,10 @@ struct WorkspaceSplitView: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
                             .frame(width: 24, height: 24)
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.plain)
                     .help("Close Pane")
                     .accessibilityLabel("Close Pane")
                     .accessibilityIdentifier("pane-close-\(pane.id.uuidString)")

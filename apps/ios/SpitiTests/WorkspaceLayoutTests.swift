@@ -171,10 +171,18 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertEqual(controller.activeTabID, tab1ID)
         XCTAssertFalse(controller.hasMultipleTabs)
 
-        // Create two more tabs and test closeOtherTabs
-        _ = controller.createTab(opening: .search)
+        // Create two more tabs and test selectTab(at:) and closeOtherTabs
+        let tab2bID = controller.createTab(opening: .search)
         let tab3ID = controller.createTab(opening: .agent)
         XCTAssertEqual(controller.tabs.count, 3)
+        controller.selectTab(at: 0)
+        XCTAssertEqual(controller.activeTabID, tab1ID)
+        controller.selectTab(at: 1)
+        XCTAssertEqual(controller.activeTabID, tab2bID)
+        controller.selectTab(at: 2)
+        XCTAssertEqual(controller.activeTabID, tab3ID)
+        controller.selectTab(at: 8) // out of bounds safely no-ops
+        XCTAssertEqual(controller.activeTabID, tab3ID)
         controller.closeOtherTabs(keeping: tab3ID)
         XCTAssertEqual(controller.tabs.count, 1)
         XCTAssertEqual(controller.activeTabID, tab3ID)

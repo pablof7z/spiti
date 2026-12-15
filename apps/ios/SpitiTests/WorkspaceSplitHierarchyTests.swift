@@ -105,8 +105,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
             items: items,
             onSelectTab: { _ in },
             onCloseTab: { _ in },
-            onCloseOtherTabs: { _ in },
-            onNewTab: {}
+            onCloseOtherTabs: { _ in }
         )
 
         let (window, _) = hostView(view, size: CGSize(width: 800, height: 60))

@@ -19,6 +19,7 @@ struct WorkspaceCommandActions {
     var focusPane: ((SplitDirection) -> Void)? = nil
     var previousTab: (() -> Void)? = nil
     var nextTab: (() -> Void)? = nil
+    var selectTabAtIndex: ((Int) -> Void)? = nil
 }
 
 #if targetEnvironment(macCatalyst)
@@ -179,6 +180,22 @@ struct SpitiCommands: Commands {
 
             Divider()
 
+            #if targetEnvironment(macCatalyst)
+            Button("Home") {
+                actions?.showHome()
+            }
+            .disabled(actions == nil)
+
+            Button("Agent") {
+                actions?.showAgent?()
+            }
+            .disabled(actions?.showAgent == nil)
+
+            Button("Search") {
+                actions?.showSearch()
+            }
+            .disabled(actions == nil)
+            #else
             Button("Home") {
                 actions?.showHome()
             }
@@ -196,6 +213,7 @@ struct SpitiCommands: Commands {
             }
             .keyboardShortcut("3", modifiers: .command)
             .disabled(actions == nil)
+            #endif
 
             Divider()
 
@@ -251,6 +269,16 @@ struct SpitiCommands: Commands {
             }
             .keyboardShortcut("]", modifiers: [.command, .shift])
             .disabled(actions?.nextTab == nil)
+
+            Divider()
+
+            ForEach(0..<9, id: \.self) { index in
+                Button("Tab \(index + 1)") {
+                    actions?.selectTabAtIndex?(index)
+                }
+                .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                .disabled(actions?.selectTabAtIndex == nil)
+            }
             #endif
         }
     }

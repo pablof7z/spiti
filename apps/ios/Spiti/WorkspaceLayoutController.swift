@@ -290,6 +290,11 @@ final class WorkspaceLayoutController: ObservableObject {
         persistImmediately()
     }
 
+    func selectTab(at index: Int) {
+        guard index >= 0, index < tabs.count else { return }
+        selectTab(id: tabs[index].id)
+    }
+
     func selectAdjacentTab(delta: Int) {
         guard tabs.count > 1 else { return }
         let count = tabs.count

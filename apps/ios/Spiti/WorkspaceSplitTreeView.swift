@@ -142,7 +142,7 @@ struct WorkspaceSplitTreeView<LeafContent: View>: View {
                         if showsFocusIndicator {
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
                                 .strokeBorder(
-                                    isActive ? Color.accentColor.opacity(0.7) : Color(.separator).opacity(0.45),
+                                    isActive ? Color(.label).opacity(0.22) : Color(.separator).opacity(0.35),
                                     lineWidth: isActive ? 1.5 : 1
                                 )
                                 .allowsHitTesting(false)
@@ -439,32 +439,14 @@ struct WorkspaceTabStripView: View {
     let onSelectTab: (UUID) -> Void
     let onCloseTab: (UUID) -> Void
     let onCloseOtherTabs: (UUID) -> Void
-    let onNewTab: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                WorkspaceTabStripCollectionView(
-                    items: items,
-                    onSelectTab: onSelectTab,
-                    onCloseTab: onCloseTab,
-                    onCloseOtherTabs: onCloseOtherTabs
-                )
-                .frame(height: 36)
-
-                Button(action: onNewTab) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 13, weight: .medium))
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(.borderless)
-                .padding(.trailing, 8)
-                .help("New Tab")
-                .accessibilityLabel("New Tab")
-                .accessibilityIdentifier("workspace-new-tab-button")
-            }
-            Divider()
-        }
-        .background(Color(.secondarySystemBackground))
+        WorkspaceTabStripCollectionView(
+            items: items,
+            onSelectTab: onSelectTab,
+            onCloseTab: onCloseTab,
+            onCloseOtherTabs: onCloseOtherTabs
+        )
+        .frame(height: 32)
     }
 }

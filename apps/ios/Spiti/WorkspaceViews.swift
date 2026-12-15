@@ -166,7 +166,8 @@ struct WorkspaceRootView: View {
             closePaneOrTab: macClosePaneOrTabAction,
             focusPane: macFocusPaneAction,
             previousTab: macPreviousTabAction,
-            nextTab: macNextTabAction
+            nextTab: macNextTabAction,
+            selectTabAtIndex: macSelectTabAtIndexAction
         )
         #if targetEnvironment(macCatalyst)
         let _ = { MacWorkspaceCommandRouter.shared.actions = commandActions }()
@@ -698,6 +699,17 @@ struct WorkspaceRootView: View {
         #if targetEnvironment(macCatalyst)
         layoutController.hasMultipleTabs ? {
             layoutController.selectAdjacentTab(delta: 1)
+            sidebarSelection = layoutController.activeSelection
+        } : nil
+        #else
+        nil
+        #endif
+    }
+
+    private var macSelectTabAtIndexAction: ((Int) -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        layoutController.hasMultipleTabs ? { index in
+            layoutController.selectTab(at: index)
             sidebarSelection = layoutController.activeSelection
         } : nil
         #else
@@ -1241,10 +1253,13 @@ struct WorkspaceDocumentScreen: View {
                             } label: {
                                 Image(systemName: "ellipsis")
                                     .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(.secondary)
                                     .frame(width: 24, height: 24)
                             }
                             .menuStyle(.button)
-                            .buttonStyle(.borderless)
+                            .menuIndicator(.hidden)
+                            .buttonStyle(.plain)
+                            .tint(.primary)
                             .accessibilityLabel("Note Actions")
                             .accessibilityValue(isLocked ? "Locked" : "")
                             .accessibilityIdentifier("note-actions")
@@ -1253,9 +1268,10 @@ struct WorkspaceDocumentScreen: View {
                             Button(action: onClosePane) {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
                                     .frame(width: 24, height: 24)
                             }
-                            .buttonStyle(.borderless)
+                            .buttonStyle(.plain)
                             .help("Close Pane")
                             .accessibilityLabel("Close Pane")
                         }
