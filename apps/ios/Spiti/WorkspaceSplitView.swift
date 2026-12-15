@@ -834,14 +834,15 @@ struct WorkspaceSplitView: View {
     ) -> Bool {
         guard let layoutController else { return false }
         if MacKeyModifiers.isCommandPressed {
+            MacKeyModifiers.clear()
             layoutController.createBackgroundTab(opening: target)
             return true
         }
         if MacKeyModifiers.isShiftPressed {
+            MacKeyModifiers.clear()
             let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
             let paneID = sourcePaneID ?? layoutController.activePaneID
-            layoutController.splitPane(id: paneID, axis: .vertical, opening: target, availableSize: size)
-            return true
+            return layoutController.splitPane(id: paneID, axis: .vertical, opening: target, availableSize: size)
         }
         return false
     }
@@ -884,18 +885,31 @@ struct WorkspaceSplitView: View {
         return nil
     }
 
-    private func macTabSystemImage(for selection: WorkspaceSidebarSelection) -> String {
+    private func macTabIcon(
+        for selection: WorkspaceSidebarSelection
+    ) -> (systemImage: String, emoji: String?, image: UIImage?, cacheKey: String?) {
+        let _ = store.assetRevisionTick
         switch selection {
         case .home:
-            return "house"
+            let path = WorkspacePath.rootReadme
+            let rawIcon = store.index.entry(forPath: path)?.icon
+            let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
+            let emoji = (img == nil && rawIcon.map { !$0.isEmpty && !WorkspacePath.isSupportedImagePath($0) } == true) ? rawIcon : nil
+            return ("house", emoji, img, rawIcon)
         case .agent:
-            return "sparkles"
+            return ("sparkles", nil, nil, nil)
         case .search:
-            return "magnifyingglass"
+            return ("magnifyingglass", nil, nil, nil)
         case .savedView(let id):
-            return store.savedView(id: id)?.systemIcon ?? "line.3.horizontal.decrease.circle"
-        case .note, .newDraft:
-            return "doc.text"
+            let view = store.savedView(id: id)
+            return (view?.systemIcon ?? "line.3.horizontal.decrease.circle", nil, nil, view?.icon)
+        case .note(let path):
+            let rawIcon = store.index.entry(forPath: path)?.icon
+            let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
+            let emoji = (img == nil && rawIcon.map { !$0.isEmpty && !WorkspacePath.isSupportedImagePath($0) } == true) ? rawIcon : nil
+            return ("doc.text", emoji, img, rawIcon)
+        case .newDraft:
+            return ("doc.text", nil, nil, nil)
         }
     }
 
@@ -907,10 +921,14 @@ struct WorkspaceSplitView: View {
             let isActive = tab.id == controller.activeTabID
             let nextIsActive = (index + 1 < tabs.count) && (tabs[index + 1].id == controller.activeTabID)
             let isLast = index == tabs.count - 1
+            let resolvedIcon = macTabIcon(for: tab.activePane.selection)
             return WorkspaceTabStripItem(
                 id: tab.id,
                 title: tab.displayTitle(using: store),
-                systemImage: macTabSystemImage(for: tab.activePane.selection),
+                systemImage: resolvedIcon.systemImage,
+                emojiIcon: resolvedIcon.emoji,
+                iconImage: resolvedIcon.image,
+                iconCacheKey: resolvedIcon.cacheKey,
                 isActive: isActive,
                 showsTrailingSeparator: !isActive && !nextIsActive && !isLast
             )

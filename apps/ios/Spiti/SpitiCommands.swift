@@ -35,17 +35,41 @@ final class MacWorkspaceCommandRouter: ObservableObject {
 
 @MainActor
 enum MacKeyModifiers {
-    static var isShiftPressed: Bool = false
-    static var isCommandPressed: Bool = false
+    private static var rawShiftPressed: Bool = false
+    private static var rawCommandPressed: Bool = false
+    private static var lastTouchUptime: TimeInterval = 0
+    private static let activeWindowSeconds: TimeInterval = 0.35
+
+    static var isShiftPressed: Bool {
+        rawShiftPressed && (ProcessInfo.processInfo.systemUptime - lastTouchUptime) <= activeWindowSeconds
+    }
+
+    static var isCommandPressed: Bool {
+        rawCommandPressed && (ProcessInfo.processInfo.systemUptime - lastTouchUptime) <= activeWindowSeconds
+    }
+
+    static func record(flags: UIKeyModifierFlags) {
+        rawShiftPressed = flags.contains(.shift)
+        rawCommandPressed = flags.contains(.command)
+        lastTouchUptime = ProcessInfo.processInfo.systemUptime
+    }
+
+    static func clear() {
+        rawShiftPressed = false
+        rawCommandPressed = false
+        lastTouchUptime = 0
+    }
 
     static func installTrackerIfNeeded(on window: UIWindow) {
         let alreadyInstalled = window.gestureRecognizers?.contains(where: { $0 is MacShiftTrackingGestureRecognizer }) ?? false
         guard !alreadyInstalled else { return }
-        window.addGestureRecognizer(MacShiftTrackingGestureRecognizer())
+        let recognizer = MacShiftTrackingGestureRecognizer()
+        recognizer.delegate = recognizer
+        window.addGestureRecognizer(recognizer)
     }
 }
 
-private final class MacShiftTrackingGestureRecognizer: UIGestureRecognizer {
+private final class MacShiftTrackingGestureRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     override init(target: Any?, action: Selector?) {
         super.init(target: target, action: action)
         cancelsTouchesInView = false
@@ -53,22 +77,31 @@ private final class MacShiftTrackingGestureRecognizer: UIGestureRecognizer {
         delaysTouchesEnded = false
     }
 
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        let shift = event.modifierFlags.contains(.shift)
-        let command = event.modifierFlags.contains(.command)
+        let flags = event.modifierFlags
         MainActor.assumeIsolated {
-            MacKeyModifiers.isShiftPressed = shift
-            MacKeyModifiers.isCommandPressed = command
+            MacKeyModifiers.record(flags: flags)
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        let flags = event.modifierFlags
+        MainActor.assumeIsolated {
+            MacKeyModifiers.record(flags: flags)
         }
         state = .failed
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        let shift = event.modifierFlags.contains(.shift)
-        let command = event.modifierFlags.contains(.command)
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         MainActor.assumeIsolated {
-            MacKeyModifiers.isShiftPressed = shift
-            MacKeyModifiers.isCommandPressed = command
+            MacKeyModifiers.clear()
         }
         state = .failed
     }

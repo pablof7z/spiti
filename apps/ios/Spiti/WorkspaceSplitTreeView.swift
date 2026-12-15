@@ -318,6 +318,9 @@ struct WorkspaceTabStripItem: Equatable, Hashable {
     let id: UUID
     let title: String
     let systemImage: String
+    let emojiIcon: String?
+    let iconImage: UIImage?
+    let iconCacheKey: String?
     let isActive: Bool
     let showsTrailingSeparator: Bool
 
@@ -325,14 +328,41 @@ struct WorkspaceTabStripItem: Equatable, Hashable {
         id: UUID,
         title: String,
         systemImage: String = "doc.text",
+        emojiIcon: String? = nil,
+        iconImage: UIImage? = nil,
+        iconCacheKey: String? = nil,
         isActive: Bool,
         showsTrailingSeparator: Bool = false
     ) {
         self.id = id
         self.title = title
         self.systemImage = systemImage
+        self.emojiIcon = emojiIcon
+        self.iconImage = iconImage
+        self.iconCacheKey = iconCacheKey
         self.isActive = isActive
         self.showsTrailingSeparator = showsTrailingSeparator
+    }
+
+    static func == (lhs: WorkspaceTabStripItem, rhs: WorkspaceTabStripItem) -> Bool {
+        lhs.id == rhs.id
+            && lhs.title == rhs.title
+            && lhs.systemImage == rhs.systemImage
+            && lhs.emojiIcon == rhs.emojiIcon
+            && lhs.iconCacheKey == rhs.iconCacheKey
+            && (lhs.iconImage != nil) == (rhs.iconImage != nil)
+            && lhs.isActive == rhs.isActive
+            && lhs.showsTrailingSeparator == rhs.showsTrailingSeparator
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(title)
+        hasher.combine(systemImage)
+        hasher.combine(emojiIcon)
+        hasher.combine(iconCacheKey)
+        hasher.combine(isActive)
+        hasher.combine(showsTrailingSeparator)
     }
 }
 
@@ -340,6 +370,7 @@ final class WorkspaceTabCollectionViewCell: UICollectionViewCell {
     static let reuseIdentifier = "WorkspaceTabCollectionViewCell"
 
     private let iconView = UIImageView()
+    private let emojiLabel = UILabel()
     private let titleLabel = UILabel()
     private let closeButton: UIButton
     private let trailingSeparator = UIView()
@@ -364,6 +395,16 @@ final class WorkspaceTabCollectionViewCell: UICollectionViewCell {
             iconView.heightAnchor.constraint(equalToConstant: 14),
         ])
 
+        emojiLabel.font = UIFont.systemFont(ofSize: 12)
+        emojiLabel.textAlignment = .center
+        emojiLabel.setContentHuggingPriority(.required, for: .horizontal)
+        emojiLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        emojiLabel.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            emojiLabel.widthAnchor.constraint(equalToConstant: 16),
+            emojiLabel.heightAnchor.constraint(equalToConstant: 16),
+        ])
+
         titleLabel.font = UIFont.preferredFont(forTextStyle: .footnote)
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -376,7 +417,7 @@ final class WorkspaceTabCollectionViewCell: UICollectionViewCell {
         closeButton.setContentHuggingPriority(.required, for: .horizontal)
         closeButton.addTarget(self, action: #selector(handleCloseTap), for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [iconView, titleLabel, closeButton])
+        let stack = UIStackView(arrangedSubviews: [iconView, emojiLabel, titleLabel, closeButton])
         stack.axis = .horizontal
         stack.alignment = .center
         stack.spacing = 7
@@ -411,10 +452,28 @@ final class WorkspaceTabCollectionViewCell: UICollectionViewCell {
         self.onClose = onClose
         self.isTabActive = item.isActive
 
-        let iconColor: UIColor = item.isActive ? .label : .secondaryLabel
-        let iconConfig = UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)
-        iconView.image = UIImage(systemName: item.systemImage, withConfiguration: iconConfig)?
-            .withTintColor(iconColor, renderingMode: .alwaysOriginal)
+        if let iconImage = item.iconImage {
+            iconView.isHidden = false
+            emojiLabel.isHidden = true
+            iconView.contentMode = .scaleAspectFill
+            iconView.layer.cornerRadius = 3
+            iconView.clipsToBounds = true
+            iconView.image = iconImage
+        } else if let emoji = item.emojiIcon, !emoji.isEmpty {
+            iconView.isHidden = true
+            emojiLabel.isHidden = false
+            emojiLabel.text = emoji
+        } else {
+            iconView.isHidden = false
+            emojiLabel.isHidden = true
+            iconView.contentMode = .scaleAspectFit
+            iconView.layer.cornerRadius = 0
+            iconView.clipsToBounds = false
+            let iconColor: UIColor = item.isActive ? .label : .secondaryLabel
+            let iconConfig = UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+            iconView.image = UIImage(systemName: item.systemImage, withConfiguration: iconConfig)?
+                .withTintColor(iconColor, renderingMode: .alwaysOriginal)
+        }
 
         titleLabel.text = item.title
         titleLabel.textColor = item.isActive ? .label : .secondaryLabel
@@ -526,6 +585,8 @@ struct WorkspaceTabStripCollectionView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UICollectionView, context: Context) {
+        let previousActiveID = context.coordinator.items.first(where: \.isActive)?.id
+        let previousCount = context.coordinator.items.count
         let changed = context.coordinator.items != items
         context.coordinator.items = items
         context.coordinator.onSelectTab = onSelectTab
@@ -533,6 +594,21 @@ struct WorkspaceTabStripCollectionView: UIViewRepresentable {
         context.coordinator.onCloseOtherTabs = onCloseOtherTabs
         if changed {
             uiView.reloadData()
+        }
+        let nextActiveIndex = items.firstIndex(where: \.isActive)
+        let nextActiveID = nextActiveIndex.map { items[$0].id }
+        if let activeIdx = nextActiveIndex,
+           (nextActiveID != previousActiveID || items.count != previousCount) {
+            DispatchQueue.main.async {
+                guard activeIdx < uiView.numberOfItems(inSection: 0) else { return }
+                uiView.layoutIfNeeded()
+                let indexPath = IndexPath(item: activeIdx, section: 0)
+                if let attrs = uiView.layoutAttributesForItem(at: indexPath),
+                   uiView.bounds.contains(attrs.frame) {
+                    return
+                }
+                uiView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: true)
+            }
         }
     }
 
