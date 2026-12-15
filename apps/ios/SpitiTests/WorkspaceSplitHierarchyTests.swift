@@ -460,5 +460,44 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(switcherRect.minX, 0, "Switcher overflowed left edge: \(switcherRect)")
         XCTAssertLessThanOrEqual(switcherRect.maxX, 340, "Switcher overflowed right edge: \(switcherRect)")
     }
+
+    func testMacHostNoteViewSwitcherDoesNotClipShortTitlesInSplitHeaderWithSpacer() {
+        for (title, path, headerWidth) in [
+            ("Work Board", "views/Work Board.md", CGFloat(340)),
+            ("Household Tasks", "views/Household Tasks.md", CGFloat(420)),
+        ] {
+            let spec = AttachedViewSpec.viewNote(path: path)
+            let switcher = HostNoteViewSwitcher(
+                views: [spec],
+                selectedID: spec.id,
+                onSelect: { _ in }
+            )
+            let header = HStack(spacing: 8) {
+                Text("Project")
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                HostNoteViewSwitcherMenu(switcher: switcher)
+                Button("Close") {}
+            }
+            .padding(.horizontal, 12)
+            .frame(width: headerWidth, height: 40)
+
+            let (window, _) = hostView(header, size: CGSize(width: headerWidth, height: 80))
+            defer { window.isHidden = true }
+
+            let buttons = collectSubviews(of: UIButton.self, in: window)
+            guard let switcherButton = buttons.first(where: { $0.accessibilityIdentifier == "host-note-view-switcher-menu" }) else {
+                XCTFail("Expected switcher button in \(headerWidth)pt split header for \(title)")
+                continue
+            }
+            let intrinsicWidth = switcherButton.intrinsicContentSize.width
+            let renderedWidth = switcherButton.convert(switcherButton.bounds, to: window).width
+            XCTAssertGreaterThanOrEqual(
+                renderedWidth + 0.5,
+                intrinsicWidth,
+                "Expected '\(title)' switcher to render full intrinsic width (\(intrinsicWidth)pt) when Spacer has slack, got \(renderedWidth)pt"
+            )
+        }
+    }
     #endif
 }

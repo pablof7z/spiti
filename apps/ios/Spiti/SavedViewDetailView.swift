@@ -124,7 +124,7 @@ private struct MacHostNoteViewSwitcherButton: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
         let size = uiView.intrinsicContentSize
         guard size.width > 0, size.height > 0 else { return nil }
-        if let proposedWidth = proposal.width, proposedWidth.isFinite, proposedWidth > 0 {
+        if let proposedWidth = proposal.width, proposedWidth.isFinite, proposedWidth >= 0 {
             return CGSize(width: min(size.width, proposedWidth), height: size.height)
         }
         return size
