@@ -317,51 +317,89 @@ private struct SplitNodeView<LeafContent: View>: View {
 struct WorkspaceTabStripItem: Equatable, Hashable {
     let id: UUID
     let title: String
+    let systemImage: String
     let isActive: Bool
+    let showsTrailingSeparator: Bool
+
+    init(
+        id: UUID,
+        title: String,
+        systemImage: String = "doc.text",
+        isActive: Bool,
+        showsTrailingSeparator: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.systemImage = systemImage
+        self.isActive = isActive
+        self.showsTrailingSeparator = showsTrailingSeparator
+    }
 }
 
 final class WorkspaceTabCollectionViewCell: UICollectionViewCell {
     static let reuseIdentifier = "WorkspaceTabCollectionViewCell"
 
+    private let iconView = UIImageView()
     private let titleLabel = UILabel()
     private let closeButton: UIButton
+    private let trailingSeparator = UIView()
     private var onClose: (() -> Void)?
+    private var isTabActive = false
+    private var isHovered = false
 
     override init(frame: CGRect) {
         var buttonConfig = UIButton.Configuration.plain()
-        buttonConfig.image = UIImage(
-            systemName: "xmark",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
-        )
         buttonConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)
-        buttonConfig.baseForegroundColor = .secondaryLabel
         self.closeButton = UIButton(configuration: buttonConfig)
         super.init(frame: frame)
+
+        tintColor = .secondaryLabel
+
+        iconView.contentMode = .scaleAspectFit
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+        iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 14),
+            iconView.heightAnchor.constraint(equalToConstant: 14),
+        ])
 
         titleLabel.font = UIFont.preferredFont(forTextStyle: .footnote)
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        closeButton.tintColor = .secondaryLabel
         closeButton.accessibilityLabel = "Close Tab"
         closeButton.accessibilityIdentifier = "workspace-tab-close"
         closeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         closeButton.setContentHuggingPriority(.required, for: .horizontal)
         closeButton.addTarget(self, action: #selector(handleCloseTap), for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [titleLabel, closeButton])
+        let stack = UIStackView(arrangedSubviews: [iconView, titleLabel, closeButton])
         stack.axis = .horizontal
         stack.alignment = .center
-        stack.spacing = 6
+        stack.spacing = 7
         stack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(stack)
 
+        trailingSeparator.backgroundColor = .separator
+        trailingSeparator.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(trailingSeparator)
+
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 10),
-            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -6),
             stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
             stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2),
+            trailingSeparator.widthAnchor.constraint(equalToConstant: 1),
+            trailingSeparator.heightAnchor.constraint(equalToConstant: 14),
+            trailingSeparator.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            trailingSeparator.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
         ])
+
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        contentView.addGestureRecognizer(hover)
     }
 
     @available(*, unavailable)
@@ -371,20 +409,65 @@ final class WorkspaceTabCollectionViewCell: UICollectionViewCell {
 
     func configure(item: WorkspaceTabStripItem, onClose: @escaping () -> Void) {
         self.onClose = onClose
+        self.isTabActive = item.isActive
+
+        let iconColor: UIColor = item.isActive ? .label : .secondaryLabel
+        let iconConfig = UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+        iconView.image = UIImage(systemName: item.systemImage, withConfiguration: iconConfig)?
+            .withTintColor(iconColor, renderingMode: .alwaysOriginal)
+
         titleLabel.text = item.title
         titleLabel.textColor = item.isActive ? .label : .secondaryLabel
         titleLabel.font = item.isActive
-            ? UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .semibold)
+            ? UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .medium)
             : UIFont.preferredFont(forTextStyle: .footnote)
 
-        var bg = UIBackgroundConfiguration.listPlainCell()
-        bg.cornerRadius = 6
-        bg.backgroundColor = item.isActive ? .tertiarySystemFill : .clear
-        backgroundConfiguration = bg
+        trailingSeparator.isHidden = !item.showsTrailingSeparator
+
+        updateVisualState()
 
         accessibilityLabel = item.title
         accessibilityTraits = item.isActive ? [.button, .selected] : [.button]
         accessibilityIdentifier = "workspace-tab-\(item.id.uuidString)"
+    }
+
+    private func updateVisualState() {
+        let closeColor: UIColor = isTabActive ? .label : .secondaryLabel
+        let xmarkConfig = UIImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
+        var config = closeButton.configuration ?? UIButton.Configuration.plain()
+        config.image = UIImage(systemName: "xmark", withConfiguration: xmarkConfig)?
+            .withTintColor(closeColor, renderingMode: .alwaysOriginal)
+        config.baseForegroundColor = closeColor
+        closeButton.configuration = config
+        closeButton.alpha = (isTabActive || isHovered) ? 1.0 : 0.0
+
+        var bg = UIBackgroundConfiguration.listPlainCell()
+        bg.cornerRadius = 8
+        if isTabActive {
+            bg.backgroundColor = .tertiarySystemFill
+        } else if isHovered {
+            bg.backgroundColor = .quaternarySystemFill
+        } else {
+            bg.backgroundColor = .clear
+        }
+        backgroundConfiguration = bg
+    }
+
+    @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
+        switch recognizer.state {
+        case .began, .changed:
+            if !isHovered {
+                isHovered = true
+                updateVisualState()
+            }
+        case .ended, .cancelled:
+            if isHovered {
+                isHovered = false
+                updateVisualState()
+            }
+        default:
+            break
+        }
     }
 
     @objc private func handleCloseTap() {
@@ -409,18 +492,18 @@ struct WorkspaceTabStripCollectionView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UICollectionView {
         let itemSize = NSCollectionLayoutSize(
-            widthDimension: .estimated(150),
+            widthDimension: .absolute(176),
             heightDimension: .absolute(28)
         )
         let layoutItem = NSCollectionLayoutItem(layoutSize: itemSize)
         let groupSize = NSCollectionLayoutSize(
-            widthDimension: .estimated(150),
+            widthDimension: .absolute(176),
             heightDimension: .absolute(28)
         )
         let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitems: [layoutItem])
         let section = NSCollectionLayoutSection(group: group)
-        section.interGroupSpacing = 4
-        section.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 4)
+        section.interGroupSpacing = 2
+        section.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 2, bottom: 2, trailing: 2)
 
         let config = UICollectionViewCompositionalLayoutConfiguration()
         config.scrollDirection = .horizontal
@@ -428,6 +511,7 @@ struct WorkspaceTabStripCollectionView: UIViewRepresentable {
 
         let collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collectionView.backgroundColor = .clear
+        collectionView.tintColor = .secondaryLabel
         collectionView.showsHorizontalScrollIndicator = false
         collectionView.showsVerticalScrollIndicator = false
         collectionView.alwaysBounceVertical = false

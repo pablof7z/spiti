@@ -149,19 +149,6 @@ struct SpitiCommands: Commands {
             #endif
         }
 
-        #if targetEnvironment(macCatalyst)
-        CommandGroup(replacing: .saveItem) {
-            Button(actions?.closePaneOrTab != nil ? "Close Pane" : "Close Window") {
-                if let closePaneOrTab = actions?.closePaneOrTab {
-                    closePaneOrTab()
-                } else {
-                    Self.closeActiveMacWindow()
-                }
-            }
-            .keyboardShortcut("w", modifiers: .command)
-        }
-        #endif
-
         CommandGroup(after: .textEditing) {
             Divider()
             Button("Search Workspace…") {
@@ -299,7 +286,7 @@ struct SpitiCommands: Commands {
 
     #if targetEnvironment(macCatalyst)
     @MainActor
-    private static func closeActiveMacWindow() {
+    static func closeActiveMacWindow() {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let targetScene = scenes.first(where: { scene in
             scene.activationState == .foregroundActive && scene.windows.contains(where: \.isKeyWindow)

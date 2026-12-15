@@ -884,14 +884,35 @@ struct WorkspaceSplitView: View {
         return nil
     }
 
+    private func macTabSystemImage(for selection: WorkspaceSidebarSelection) -> String {
+        switch selection {
+        case .home:
+            return "house"
+        case .agent:
+            return "sparkles"
+        case .search:
+            return "magnifyingglass"
+        case .savedView(let id):
+            return store.savedView(id: id)?.systemIcon ?? "line.3.horizontal.decrease.circle"
+        case .note, .newDraft:
+            return "doc.text"
+        }
+    }
+
     @ViewBuilder
     private func macDetailContainer(controller: WorkspaceLayoutController) -> some View {
-        let stripWidth: CGFloat = min(max(CGFloat(controller.tabs.count) * 155, 220), 680)
-        let tabItems = controller.tabs.map { tab in
-            WorkspaceTabStripItem(
+        let stripWidth: CGFloat = min(max(CGFloat(controller.tabs.count) * 180, 220), 740)
+        let tabs = controller.tabs
+        let tabItems = tabs.enumerated().map { index, tab in
+            let isActive = tab.id == controller.activeTabID
+            let nextIsActive = (index + 1 < tabs.count) && (tabs[index + 1].id == controller.activeTabID)
+            let isLast = index == tabs.count - 1
+            return WorkspaceTabStripItem(
                 id: tab.id,
                 title: tab.displayTitle(using: store),
-                isActive: tab.id == controller.activeTabID
+                systemImage: macTabSystemImage(for: tab.activePane.selection),
+                isActive: isActive,
+                showsTrailingSeparator: !isActive && !nextIsActive && !isLast
             )
         }
 

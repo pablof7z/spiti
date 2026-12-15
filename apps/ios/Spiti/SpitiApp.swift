@@ -192,9 +192,23 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
     override func buildMenu(with builder: UIMenuBuilder) {
         super.buildMenu(with: builder)
         guard builder.system == .main else { return }
-        // Remove UIKit's default File > Close (⌘W) so SpitiCommands owns ⌘W
-        // (closes active split pane / tab first, and only closes the window at 1 tab × 1 pane).
-        builder.remove(menu: .close)
+        let closeCommand = UIKeyCommand(
+            title: "Close",
+            action: #selector(handleCloseCommand),
+            input: "w",
+            modifierFlags: .command
+        )
+        builder.replaceChildren(ofMenu: .close) { _ in [closeCommand] }
+    }
+
+    @objc private func handleCloseCommand() {
+        MainActor.assumeIsolated {
+            if let closePaneOrTab = MacWorkspaceCommandRouter.shared.actions?.closePaneOrTab {
+                closePaneOrTab()
+            } else {
+                SpitiCommands.closeActiveMacWindow()
+            }
+        }
     }
 }
 #endif
