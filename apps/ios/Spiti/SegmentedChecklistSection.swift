@@ -368,6 +368,9 @@ private struct SegmentedChecklistRow: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .focused($activeField, equals: .quickNote(item.id))
+                #if targetEnvironment(macCatalyst)
+                .autocorrectionDisabled(true)
+                #endif
                 .padding(.top, 2)
 
             HStack(spacing: 10) {
@@ -837,6 +840,15 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
         tf.isEnabled = isEditable
         tf.isUserInteractionEnabled = isEditable
         tf.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        #if targetEnvironment(macCatalyst)
+        tf.autocorrectionType = .no
+        tf.autocapitalizationType = .none
+        tf.spellCheckingType = .no
+        tf.inlinePredictionType = .no
+        tf.smartQuotesType = .no
+        tf.smartDashesType = .no
+        tf.smartInsertDeleteType = .no
+        #endif
         tf.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
         tf.onDeleteWhenEmpty = { [weak coord = context.coordinator] in
             coord?.parent.onBackspaceWhenEmpty()

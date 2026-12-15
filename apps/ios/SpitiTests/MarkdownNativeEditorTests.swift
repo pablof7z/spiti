@@ -749,6 +749,194 @@ final class MarkdownNativeEditorTests: XCTestCase {
         try test(editor, document)
     }
 
+    #if targetEnvironment(macCatalyst)
+    func testMacCatalystDisablesSystemAutocorrectAndInlinePredictions() throws {
+        let initial = """
+        hello world
+
+        ```swift
+        let x = 1
+        ```
+
+        tail
+        """
+        try withEditor(markdown: initial) { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            func assertDisabled(file: StaticString = #filePath, line: UInt = #line) {
+                XCTAssertEqual(editor.autocorrectionType, .no, file: file, line: line)
+                XCTAssertEqual(editor.autocapitalizationType, .none, file: file, line: line)
+                XCTAssertEqual(editor.spellCheckingType, .no, file: file, line: line)
+                XCTAssertEqual(editor.inlinePredictionType, .no, file: file, line: line)
+                XCTAssertEqual(editor.smartQuotesType, .no, file: file, line: line)
+                XCTAssertEqual(editor.smartDashesType, .no, file: file, line: line)
+                XCTAssertEqual(editor.smartInsertDeleteType, .no, file: file, line: line)
+            }
+
+            assertDisabled()
+
+            // Enter fenced code block and then exit back to prose: traits must remain disabled.
+            let codeRange = (editor.text as NSString).range(of: "let x = 1")
+            XCTAssertNotEqual(codeRange.location, NSNotFound)
+            editor.selectedRange = NSRange(location: codeRange.location, length: 0)
+            coordinator.textViewDidChangeSelection(editor)
+            assertDisabled()
+
+            let tailRange = (editor.text as NSString).range(of: "tail")
+            XCTAssertNotEqual(tailRange.location, NSNotFound)
+            editor.selectedRange = NSRange(location: NSMaxRange(tailRange), length: 0)
+            coordinator.textViewDidChangeSelection(editor)
+            assertDisabled()
+
+            // Typing a new line + lowercase word + space keeps caret at the end and preserves exact text.
+            editor.insertText("\n")
+            for ch in "test " {
+                editor.insertText(String(ch))
+            }
+            XCTAssertTrue(document.markdown.hasSuffix("tail\ntest "))
+            XCTAssertEqual(editor.selectedRange, NSRange(location: editor.text.utf16.count, length: 0))
+        }
+    }
+    #endif
+
+    func testPlainNewlineInsertDeleteAndFirstCharUseFastPathWithByteParity() throws {
+        let initial = """
+        # Plan
+
+        Check **important** items with [Sam](contacts/sam.md) and #home.
+
+        Plain trailing paragraph
+        """
+        try withEditor(markdown: initial) { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+
+            func assertParity(file: StaticString = #filePath, line: UInt = #line) {
+                let fresh = MarkdownProseStyler.style(markdown: document.markdown, accentColor: .systemBlue, appearance: .default)
+                let snap = coordinator.debugMetadataSnapshot()
+                XCTAssertEqual(snap.projection.source, fresh.projection.source, file: file, line: line)
+                XCTAssertEqual(snap.projection.displayText, fresh.projection.displayText, file: file, line: line)
+                XCTAssertEqual(editor.text, fresh.projection.displayText, file: file, line: line)
+                XCTAssertEqual(snap.links.map(\.range), fresh.links.map(\.range), file: file, line: line)
+                XCTAssertEqual(snap.hashtags.map(\.range), fresh.hashtags.map(\.range), file: file, line: line)
+                XCTAssertEqual(snap.headings.map(\.range), fresh.headingSourceRanges.map(\.range), file: file, line: line)
+            }
+
+            editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+            let beforeCount = coordinator.nativeFastPathEditCount
+
+            // Press Enter twice, type first letter + word on the new line, then delete back the newlines.
+            editor.insertText("\n")
+            editor.insertText("\n")
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, beforeCount + 2)
+            assertParity()
+
+            for ch in "hello" {
+                editor.insertText(String(ch))
+            }
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, beforeCount + 7)
+            assertParity()
+
+            for _ in 0..<5 {
+                editor.deleteBackward()
+            }
+            editor.deleteBackward()
+            editor.deleteBackward()
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, beforeCount + 14)
+            XCTAssertEqual(document.markdown, initial)
+            assertParity()
+
+            // Verify Enter on a bullet list still uses full path and continues the list.
+            editor.insertText("\n")
+            editor.insertText("\n")
+            for ch in "- item" {
+                editor.insertText(String(ch))
+            }
+            let beforeBulletEnter = coordinator.nativeFastPathEditCount
+            editor.insertText("\n")
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, beforeBulletEnter)
+            XCTAssertTrue(document.markdown.hasSuffix("- item\n- "), "Actual: \(document.markdown)")
+        }
+    }
+
+    func testPlainNewlineTimingProbeOn8400CharRichDocument() throws {
+        let richDoc = (0..<65).map { idx in
+            """
+            ## Section \(idx)
+
+            Household notes for **item \(idx)** with [Ref \(idx)](docs/ref-\(idx).md), [[notes/page-\(idx).md|Page \(idx)]], and #tag\(idx % 7) in normal prose.
+            """
+        }.joined(separator: "\n\n")
+        XCTAssertGreaterThanOrEqual(richDoc.utf16.count, 8400)
+
+        try withEditor(markdown: richDoc) { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            _ = coordinator.fittedHeight(forWidth: 390, in: editor)
+            editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+
+            // Warm up
+            editor.insertText("\n")
+            editor.deleteBackward()
+
+            let countBefore = coordinator.nativeFastPathEditCount
+            var enterSamples: [Double] = []
+            for _ in 0..<15 {
+                let t0 = CFAbsoluteTimeGetCurrent()
+                editor.insertText("\n")
+                enterSamples.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+            }
+            var deleteSamples: [Double] = []
+            for _ in 0..<15 {
+                let t0 = CFAbsoluteTimeGetCurrent()
+                editor.deleteBackward()
+                deleteSamples.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+            }
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, countBefore + 30)
+            let enterMedian = enterSamples.sorted()[enterSamples.count / 2]
+            let delMedian = deleteSamples.sorted()[deleteSamples.count / 2]
+            print(String(
+                format: "PERF_BENCHMARK_NEWLINE_FAST_PATH_8400: chars=%d enter_median=%.4fms del_median=%.4fms",
+                document.markdown.utf16.count,
+                enterMedian,
+                delMedian
+            ))
+            XCTAssertLessThan(enterMedian, 1.0, "Newline insert fast path median regressed: \(enterMedian) ms")
+            XCTAssertLessThan(delMedian, 1.0, "Newline delete fast path median regressed: \(delMedian) ms")
+        }
+    }
+
+    func testProseEditKeepsPinnedViewSummariesAndSidebarCachesWarm() throws {
+        let scratchDir = FileManager.default.temporaryDirectory.appendingPathComponent("prose-cache-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratchDir) }
+
+        let store = try WorkspaceStore(rootDirectory: scratchDir)
+        let path = store.createNote(inDirectory: "", title: "Draft", body: "# Draft\n\nInitial line\n")
+        let initialText = store.text(for: path)
+        _ = store.sidebarTree
+        _ = store.rootReadmeIcon
+        _ = store.pinnedEntries
+        _ = store.pinnedViewSummariesByPath
+
+        let sidebarBefore = store.sidebarRevisionTick
+        let viewsBefore = store.pinnedViewSummariesTick
+
+        // Plain prose edit (adding newlines and words) should NOT invalidate sidebar or pinned view summaries.
+        let withProse = initialText + "\nSecond line\n"
+        store.edit(path, text: withProse)
+        XCTAssertEqual(store.sidebarRevisionTick, sidebarBefore)
+        XCTAssertEqual(store.pinnedViewSummariesTick, viewsBefore)
+
+        // Adding a hashtag DOES invalidate pinned view summaries.
+        let withTag = withProse + "Follow up #urgent\n"
+        store.edit(path, text: withTag)
+        XCTAssertEqual(store.pinnedViewSummariesTick, viewsBefore + 1)
+
+        // Editing frontmatter DOES invalidate pinned view summaries.
+        let viewsAfterTag = store.pinnedViewSummariesTick
+        let withFrontmatter = try NoteDocument(withTag).settingDueDate("2026-12-20")
+        store.edit(path, text: withFrontmatter)
+        XCTAssertEqual(store.pinnedViewSummariesTick, viewsAfterTag + 1)
+    }
+
     private func findEditor(in view: UIView) -> UITextView? {
         if let editor = view as? UITextView { return editor }
         for child in view.subviews {

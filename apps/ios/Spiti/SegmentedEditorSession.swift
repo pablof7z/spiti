@@ -81,7 +81,7 @@ final class SegmentedEditorSession {
 
     /// Debounce interval for high-frequency typing edits (`updateProse`, `updateTitle`, unlinked `updateItemTitle`).
     /// Set to `0` in tests that want synchronous persistence.
-    @ObservationIgnored var persistDebounceNanoseconds: UInt64 = 180_000_000
+    @ObservationIgnored var persistDebounceNanoseconds: UInt64 = 350_000_000
     @ObservationIgnored private var pendingPersistTask: Task<Void, Never>?
     @ObservationIgnored private var pendingPersistScope: PersistenceScope?
 

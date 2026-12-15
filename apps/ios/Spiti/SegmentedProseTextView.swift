@@ -210,6 +210,18 @@ final class MarkdownInputTextView: UITextView {
     override var undoManager: UndoManager? { sourceUndoManager }
     var isComposing: Bool { settingMarkedText || markedTextRange != nil }
 
+    #if targetEnvironment(macCatalyst)
+    func disableSystemTextSubstitutions() {
+        autocorrectionType = .no
+        autocapitalizationType = .none
+        spellCheckingType = .no
+        inlinePredictionType = .no
+        smartQuotesType = .no
+        smartDashesType = .no
+        smartInsertDeleteType = .no
+    }
+    #endif
+
     func beginSuppressingNativeUndo() {
         guard !isSuppressingNativeUndo else { return }
         isSuppressingNativeUndo = true
@@ -413,6 +425,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.adjustsFontForContentSizeCategory = true
         tv.tintColor = accentUIColor
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        #if targetEnvironment(macCatalyst)
+        tv.disableSystemTextSubstitutions()
+        #endif
         tv.onDeleteAtStart = { [weak coord = context.coordinator] in
             coord?.handleDeleteAtStart() ?? false
         }
@@ -689,6 +704,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         private func syncCodeInputTraits(insideCodeBlock: Bool) {
+            #if targetEnvironment(macCatalyst)
+            textView?.disableSystemTextSubstitutions()
+            appliedCodeInputTraits = insideCodeBlock
+            #else
             guard let tv = textView, insideCodeBlock != appliedCodeInputTraits else { return }
             appliedCodeInputTraits = insideCodeBlock
             tv.smartQuotesType = insideCodeBlock ? .no : .default
@@ -696,6 +715,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             tv.autocorrectionType = insideCodeBlock ? .no : .default
             tv.autocapitalizationType = insideCodeBlock ? .none : .sentences
             tv.spellCheckingType = insideCodeBlock ? .no : .default
+            #endif
         }
 
         func handleCodeBackspace() -> Bool {
@@ -1470,7 +1490,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         return true
                     }
                 } else if !fencedCodeBlocks.contains(where: { $0.contains(offset: mapped.location) }),
-                          let fastEdit = prepareNativeFastEdit(in: range, replacement: text, textView: tv) {
+                          let fastEdit = prepareNativeFastEdit(in: range, replacement: text, textView: tv)
+                            ?? preparePlainNewlineFastEdit(in: range, replacement: text, textView: tv) {
                     pendingNativeFastEdit = fastEdit
                     tv.beginSuppressingNativeUndo()
                     return true
@@ -1501,14 +1522,211 @@ struct SegmentedProseTextView: UIViewRepresentable {
             return false
         }
 
+        private static func isPlainASCIILetter(_ codeUnit: UInt16) -> Bool {
+            (codeUnit >= 65 && codeUnit <= 90) || (codeUnit >= 97 && codeUnit <= 122)
+        }
+
         private static func isSafePlainASCII(_ codeUnit: UInt16) -> Bool {
-            (codeUnit >= 65 && codeUnit <= 90)      // A-Z
-                || (codeUnit >= 97 && codeUnit <= 122) // a-z
+            isPlainASCIILetter(codeUnit)
                 || (codeUnit >= 48 && codeUnit <= 57)  // 0-9
                 || codeUnit == 32                      // space
                 || codeUnit == 44                      // ,
                 || codeUnit == 46                      // .
                 || codeUnit == 39                      // '
+        }
+
+        private func isPlainProseLine(in ns: NSString, lineRange: NSRange) -> Bool {
+            if lineRange.length == 0 { return true }
+            let lineEnd = NSMaxRange(lineRange)
+            for heading in headings {
+                if heading.range.location < lineEnd && NSMaxRange(heading.range) > lineRange.location {
+                    return false
+                }
+            }
+            var idx = lineRange.location
+            var leadingSpaces = 0
+            while idx < lineEnd && ns.character(at: idx) == 32 {
+                leadingSpaces += 1
+                idx += 1
+            }
+            if leadingSpaces >= 4 { return false }
+            if idx >= lineEnd { return true }
+            let first = ns.character(at: idx)
+            switch first {
+            case 9, 35, 42, 43, 45, 61, 62, 91, 95, 96, 124, 126:
+                // tab, '#', '*', '+', '-', '=', '>', '[', '_', '`', '|', '~'
+                return false
+            case 48...57:
+                // Reject ordered-list prefixes like "1. " or "1) ".
+                var digitsEnd = idx
+                while digitsEnd < lineEnd {
+                    let ch = ns.character(at: digitsEnd)
+                    if ch >= 48 && ch <= 57 {
+                        digitsEnd += 1
+                    } else {
+                        break
+                    }
+                }
+                if digitsEnd < lineEnd {
+                    let delim = ns.character(at: digitsEnd)
+                    if delim == 46 || delim == 41 { // '.' or ')'
+                        return false
+                    }
+                }
+                return true
+            default:
+                return true
+            }
+        }
+
+        private func startsWithSetextMarker(in ns: NSString, lineStart: Int) -> Bool {
+            guard lineStart < ns.length else { return false }
+            let lineRange = currentLineRange(in: ns, at: lineStart)
+            var idx = lineRange.location
+            let end = NSMaxRange(lineRange)
+            while idx < end && ns.character(at: idx) == 32 {
+                idx += 1
+            }
+            guard idx < end else { return false }
+            let ch = ns.character(at: idx)
+            return ch == 45 || ch == 61 // '-' or '='
+        }
+
+        private func preparePlainNewlineFastEdit(
+            in range: NSRange,
+            replacement text: String,
+            textView: UITextView,
+            alreadyAppliedDisplayText: String? = nil
+        ) -> PendingNativeFastEdit? {
+            let alreadyAppliedInStorage = alreadyAppliedDisplayText != nil
+            guard !typingBold, activeAutocompleteTrigger == nil, !isAutocompleteVisible, !needsRefreshAfterComposition else {
+                return nil
+            }
+            let isNewlineInsert = range.length == 0 && text == "\n"
+            let isNewlineDelete = range.length == 1 && text.isEmpty
+            guard isNewlineInsert || isNewlineDelete else { return nil }
+
+            let displayNS = projection.displayText as NSString
+            guard range.location >= 0, NSMaxRange(range) <= displayNS.length else { return nil }
+            guard projection.isOutsideAllSpans(displayRange: range) else { return nil }
+
+            if isNewlineInsert {
+                if alreadyAppliedInStorage {
+                    if range.location < textView.textStorage.length {
+                        if textView.textStorage.attribute(.segmentedPillColor, at: range.location, effectiveRange: nil) != nil
+                            || textView.textStorage.attribute(.link, at: range.location, effectiveRange: nil) != nil {
+                            return nil
+                        }
+                    }
+                } else {
+                    if textView.typingAttributes[.segmentedPillColor] != nil
+                        || textView.typingAttributes[.link] != nil {
+                        return nil
+                    }
+                }
+            }
+
+            let editStart = range.location
+            let editEnd = NSMaxRange(range)
+            for link in styledLinks where editEnd >= link.range.location && editStart <= NSMaxRange(link.range) {
+                return nil
+            }
+            for tag in styledHashtags where editEnd >= tag.range.location && editStart <= NSMaxRange(tag.range) {
+                return nil
+            }
+            for mention in styledMentions where editEnd >= mention.location && editStart <= NSMaxRange(mention) {
+                return nil
+            }
+
+            let sourceRange = projection.sourceRange(forDisplayRange: range)
+            let sourceNS = projection.source as NSString
+            guard sourceRange.length == range.length,
+                  sourceRange.location >= 0,
+                  NSMaxRange(sourceRange) <= sourceNS.length else {
+                return nil
+            }
+
+            if isNewlineDelete {
+                guard sourceNS.character(at: sourceRange.location) == 10 else { return nil }
+            }
+
+            for block in fencedCodeBlocks {
+                let start = max(0, block.fullRange.location - 1)
+                let end = min(sourceNS.length, NSMaxRange(block.fullRange) + 1)
+                if sourceRange.location >= start && sourceRange.location <= end {
+                    return nil
+                }
+            }
+            for delim in projection.inlineDelimiters {
+                if delim.opening.location <= sourceRange.location && sourceRange.location <= NSMaxRange(delim.closing) {
+                    return nil
+                }
+            }
+
+            if isNewlineInsert {
+                let lineRange = currentLineRange(in: sourceNS, at: sourceRange.location)
+                guard isPlainProseLine(in: sourceNS, lineRange: lineRange) else { return nil }
+                // Ensure text after the caret on the same line wouldn't start a block construct when pushed to a new line.
+                var tailIdx = sourceRange.location
+                let lineEnd = NSMaxRange(lineRange)
+                while tailIdx < lineEnd && sourceNS.character(at: tailIdx) == 32 {
+                    tailIdx += 1
+                }
+                if tailIdx < lineEnd {
+                    let tailFirst = sourceNS.character(at: tailIdx)
+                    if !Self.isPlainASCIILetter(tailFirst) {
+                        return nil
+                    }
+                }
+                // Ensure the following line isn't a setext heading underline.
+                if lineEnd < sourceNS.length {
+                    let nextLineStart = lineEnd + (sourceNS.character(at: lineEnd) == 10 ? 1 : 0)
+                    if startsWithSetextMarker(in: sourceNS, lineStart: nextLineStart) {
+                        return nil
+                    }
+                }
+            } else {
+                let prevLineRange = currentLineRange(in: sourceNS, at: sourceRange.location)
+                let nextLineStart = NSMaxRange(sourceRange)
+                let nextLineRange = nextLineStart < sourceNS.length
+                    ? currentLineRange(in: sourceNS, at: nextLineStart)
+                    : NSRange(location: sourceNS.length, length: 0)
+                // Only fast-path newline deletion when at least one side is empty (e.g. deleting blank/trailing newlines).
+                guard prevLineRange.length == 0 || nextLineRange.length == 0 else { return nil }
+                guard isPlainProseLine(in: sourceNS, lineRange: prevLineRange),
+                      isPlainProseLine(in: sourceNS, lineRange: nextLineRange) else {
+                    return nil
+                }
+                if prevLineRange.length == 0 && sourceRange.location > 0 {
+                    let aboveLineRange = currentLineRange(in: sourceNS, at: sourceRange.location - 1)
+                    guard isPlainProseLine(in: sourceNS, lineRange: aboveLineRange) else { return nil }
+                }
+                if nextLineRange.length == 0 {
+                    let afterNextEnd = NSMaxRange(nextLineRange)
+                    if afterNextEnd < sourceNS.length {
+                        let followingStart = afterNextEnd + (sourceNS.character(at: afterNextEnd) == 10 ? 1 : 0)
+                        if startsWithSetextMarker(in: sourceNS, lineStart: followingStart) {
+                            return nil
+                        }
+                    }
+                }
+            }
+
+            let updatedSource = sourceNS.replacingCharacters(in: sourceRange, with: text)
+            let expectedDisplayText = alreadyAppliedDisplayText ?? displayNS.replacingCharacters(in: range, with: text)
+            let priorSel = alreadyAppliedInStorage
+                ? NSRange(location: isNewlineDelete ? NSMaxRange(sourceRange) : sourceRange.location, length: 0)
+                : sourceSelection
+            return PendingNativeFastEdit(
+                displayRange: range,
+                sourceRange: sourceRange,
+                replacement: text,
+                priorSource: projection.source,
+                priorSelection: priorSel,
+                expectedDisplayText: expectedDisplayText,
+                updatedSource: updatedSource,
+                codeBlockIndex: nil
+            )
         }
 
         private func prepareNativeFastEdit(
@@ -1566,7 +1784,18 @@ struct SegmentedProseTextView: UIViewRepresentable {
             }
 
             let prevChar = sourceNS.character(at: sourceRange.location - 1)
-            guard Self.isSafePlainASCII(prevChar) else { return nil }
+            if prevChar == 10 {
+                let isFirstLetterInsert = isPlainInsert && text.utf16.allSatisfy(Self.isPlainASCIILetter)
+                let isSoleLetterDelete = isSingleDelete
+                    && Self.isPlainASCIILetter(sourceNS.character(at: sourceRange.location))
+                    && (NSMaxRange(sourceRange) == sourceNS.length || sourceNS.character(at: NSMaxRange(sourceRange)) == 10)
+                guard (isFirstLetterInsert || isSoleLetterDelete),
+                      isPlainProseLine(in: sourceNS, lineRange: currentLineRange(in: sourceNS, at: sourceRange.location)) else {
+                    return nil
+                }
+            } else {
+                guard Self.isSafePlainASCII(prevChar) else { return nil }
+            }
 
             if isSingleDelete {
                 let deletedChar = sourceNS.character(at: sourceRange.location)
@@ -2150,6 +2379,11 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     let mappedFast = projection.sourceRange(forDisplayRange: fastDiff.range)
                     if !fencedCodeBlocks.contains(where: { $0.contains(offset: mappedFast.location) }) {
                         fastEdit = prepareNativeFastEdit(
+                            in: fastDiff.range,
+                            replacement: fastDiff.replacement,
+                            textView: tv,
+                            alreadyAppliedDisplayText: currentText
+                        ) ?? preparePlainNewlineFastEdit(
                             in: fastDiff.range,
                             replacement: fastDiff.replacement,
                             textView: tv,

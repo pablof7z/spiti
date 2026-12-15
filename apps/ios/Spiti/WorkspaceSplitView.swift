@@ -256,7 +256,7 @@ struct WorkspaceSplitView: View {
 
     @ViewBuilder
     private func sidebar(tree: [WorkspaceSidebarNode]) -> some View {
-        let rootIcon = store.index.iconsByPath[WorkspacePath.rootReadme.lowercased()]
+        let rootIcon = store.rootReadmeIcon
         let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootReadme.lowercased())
 
         #if targetEnvironment(macCatalyst)

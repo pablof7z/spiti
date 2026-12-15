@@ -10,6 +10,7 @@ final class WorkspaceStore: ObservableObject {
     private(set) var sidebarRevisionTick = 0
     private(set) var todosRevisionTick = 0
     private(set) var linkMetadataTick = 0
+    private(set) var pinnedViewSummariesTick = 0
     @Published private(set) var assetRevisionTick = 0
     @Published private(set) var displayName = ""
     @Published private(set) var avatarData: Data?
@@ -69,6 +70,11 @@ final class WorkspaceStore: ObservableObject {
 
     private var cachedSidebarTick = -1
     private var cachedSidebarTree: [WorkspaceSidebarNode] = []
+    private var cachedRootReadmeIconTick = -1
+    private var cachedRootReadmeIcon: String?
+    private var cachedPinnedEntriesTick = -1
+    private var cachedPinnedEntriesPaths: [String] = []
+    private var cachedPinnedEntries: [WorkspaceEntrySummary] = []
     private var sidebarSignatureByPath: [String: WorkspaceSidebarTree.SidebarSignature] = [:]
     private struct NoteSummaryCacheKey: Hashable {
         let path: String
@@ -671,6 +677,7 @@ final class WorkspaceStore: ObservableObject {
             }
             todosRevisionTick += 1
             linkMetadataTick += 1
+            pinnedViewSummariesTick += 1
             revisionTick += 1
         }
     }
@@ -815,6 +822,7 @@ final class WorkspaceStore: ObservableObject {
         reviewModifiedAtOverrides[path] = date
         modifiedAtByPath[path] = date
         todosRevisionTick += 1
+        pinnedViewSummariesTick += 1
         revisionTick += 1
     }
     #endif
@@ -1085,6 +1093,7 @@ final class WorkspaceStore: ObservableObject {
         sidebarRevisionTick += 1
         todosRevisionTick += 1
         linkMetadataTick += 1
+        pinnedViewSummariesTick += 1
         revisionTick += 1
         didSave?()
         reconcileAppleCalendarMirrorsIfNeeded()
@@ -1096,6 +1105,7 @@ final class WorkspaceStore: ObservableObject {
         sidebarRevisionTick += 1
         todosRevisionTick += 1
         linkMetadataTick += 1
+        pinnedViewSummariesTick += 1
         revisionTick += 1
     }
 
@@ -1103,6 +1113,7 @@ final class WorkspaceStore: ObservableObject {
         let now = Date()
         var sidebarChanged = false
         var todosChanged = false
+        var viewsMetadataChanged = false
         for (path, text) in updates {
             let previousText = failedDrafts[path] ?? markdown[path]
             let newSig = WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: text)
@@ -1125,6 +1136,23 @@ final class WorkspaceStore: ObservableObject {
                     todosChanged = true
                 }
             }
+            if !viewsMetadataChanged && !sidebarChanged && !todosChanged {
+                if let previousText {
+                    let prevDoc = NoteDocument(previousText)
+                    let nextDoc = NoteDocument(text)
+                    if prevDoc.propertiesSource != nextDoc.propertiesSource
+                        || WorkspaceHashtags.extract(from: prevDoc.body) != WorkspaceHashtags.extract(from: nextDoc.body) {
+                        viewsMetadataChanged = true
+                    } else if roster != nil,
+                              (prevDoc.body.contains("@") || nextDoc.body.contains("@")),
+                              WorkspaceMentions.extract(from: prevDoc.body, roster: roster).map(\.id)
+                                != WorkspaceMentions.extract(from: nextDoc.body, roster: roster).map(\.id) {
+                        viewsMetadataChanged = true
+                    }
+                } else {
+                    viewsMetadataChanged = true
+                }
+            }
             sidebarSignatureByPath[path] = newSig
             markdown[path] = text
             modifiedAtByPath[path] = now
@@ -1142,6 +1170,9 @@ final class WorkspaceStore: ObservableObject {
         }
         if todosChanged {
             todosRevisionTick += 1
+        }
+        if sidebarChanged || todosChanged || viewsMetadataChanged {
+            pinnedViewSummariesTick += 1
         }
         revisionTick += 1
         didSave?()
@@ -1497,6 +1528,7 @@ final class WorkspaceStore: ObservableObject {
         sidebarRevisionTick += 1
         todosRevisionTick += 1
         linkMetadataTick += 1
+        pinnedViewSummariesTick += 1
         revisionTick += 1
         didSave?()
         reconcileAppleCalendarMirrorsIfNeeded()
@@ -1749,8 +1781,22 @@ final class WorkspaceStore: ObservableObject {
         return result
     }
 
+    var rootReadmeIcon: String? {
+        if cachedRootReadmeIconTick != sidebarRevisionTick {
+            cachedRootReadmeIcon = index.iconsByPath[WorkspacePath.rootReadme.lowercased()]
+            cachedRootReadmeIconTick = sidebarRevisionTick
+        }
+        return cachedRootReadmeIcon
+    }
+
     var pinnedEntries: [WorkspaceEntrySummary] {
-        pinnedPaths.compactMap { index.entry(forPath: $0) }
+        let currentPinned = pinnedPaths
+        if cachedPinnedEntriesTick != sidebarRevisionTick || cachedPinnedEntriesPaths != currentPinned {
+            cachedPinnedEntries = currentPinned.compactMap { index.entry(forPath: $0) }
+            cachedPinnedEntriesTick = sidebarRevisionTick
+            cachedPinnedEntriesPaths = currentPinned
+        }
+        return cachedPinnedEntries
     }
 
     func isPinned(path: String) -> Bool {
@@ -2072,7 +2118,7 @@ final class WorkspaceStore: ObservableObject {
             return res.resolvedView
         }
         let key = SavedViewSidebarSummariesCacheKey(
-            revisionTick: revisionTick,
+            revisionTick: pinnedViewSummariesTick,
             pinnedViews: pinnedViews,
             currentMemberID: roster?.currentMember?.id,
             rosterSignature: WorkspaceMentions.RosterSignature(roster: roster),

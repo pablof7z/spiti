@@ -146,6 +146,9 @@ struct SegmentedNoteEditor: View {
                                     .foregroundStyle(.primary)
                                     .disabled(!allowsDocumentEditing)
                                     .focused($activeField, equals: .title)
+                                    #if targetEnvironment(macCatalyst)
+                                    .autocorrectionDisabled(true)
+                                    #endif
                                     .accessibilityIdentifier("segmented-note-title")
                             }
                             .padding(.horizontal, 20)
