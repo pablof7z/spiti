@@ -114,9 +114,11 @@ struct WorkspaceSplitTreeView<LeafContent: View>: View {
     let showsFocusIndicator: Bool
     let onFocusPane: (UUID) -> Void
     let onUpdateRatio: (UUID, Double) -> Void
+    var onSwapPanes: ((UUID, UUID) -> Void)? = nil
     let leafContent: (WorkspacePaneState, Bool) -> LeafContent
 
     @State private var dragStartRatios: [UUID: Double] = [:]
+    @State private var dropTargetPaneID: UUID? = nil
 
     var body: some View {
         renderNode(node)
@@ -126,6 +128,7 @@ struct WorkspaceSplitTreeView<LeafContent: View>: View {
         switch current {
         case .leaf(let pane):
             let isActive = pane.id == activePaneID
+            let isDropTarget = dropTargetPaneID == pane.id
             return AnyView(
                 leafContent(pane, isActive)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -139,13 +142,33 @@ struct WorkspaceSplitTreeView<LeafContent: View>: View {
                         }
                     )
                     .overlay {
-                        if showsFocusIndicator {
+                        if isDropTarget {
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(Color(.label).opacity(0.5), lineWidth: 2)
+                                .allowsHitTesting(false)
+                        } else if showsFocusIndicator {
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
                                 .strokeBorder(
                                     isActive ? Color(.label).opacity(0.22) : Color(.separator).opacity(0.35),
                                     lineWidth: isActive ? 1.5 : 1
                                 )
                                 .allowsHitTesting(false)
+                        }
+                    }
+                    .dropDestination(for: String.self) { items, _ in
+                        guard let raw = items.first,
+                              let sourceID = UUID(uuidString: raw),
+                              sourceID != pane.id,
+                              let onSwapPanes else {
+                            return false
+                        }
+                        onSwapPanes(sourceID, pane.id)
+                        return true
+                    } isTargeted: { targeted in
+                        if targeted {
+                            dropTargetPaneID = pane.id
+                        } else if dropTargetPaneID == pane.id {
+                            dropTargetPaneID = nil
                         }
                     }
                     .simultaneousGesture(
@@ -168,60 +191,61 @@ struct WorkspaceSplitTreeView<LeafContent: View>: View {
                         minChildLength: minChild
                     )
                     let usable = max(1, totalLength - SplitNode.dividerThickness)
+                    let handleHitThickness: CGFloat = 11
 
-                    let divider = ZStack {
-                        Divider()
-                        SplitDividerHandleView(
-                            axis: axis,
-                            onDragDelta: { delta in
-                                let renderedRatio = Double(lengths.first / usable)
-                                let baseRatio = dragStartRatios[splitID] ?? renderedRatio
-                                if dragStartRatios[splitID] == nil {
-                                    dragStartRatios[splitID] = renderedRatio
-                                }
-                                let minAllowedRatio: Double
-                                let maxAllowedRatio: Double
-                                if usable > minChild * 2 {
-                                    minAllowedRatio = max(SplitNode.minRatio, Double(minChild / usable))
-                                    maxAllowedRatio = min(SplitNode.maxRatio, 1.0 - Double(minChild / usable))
-                                } else {
-                                    minAllowedRatio = 0.5
-                                    maxAllowedRatio = 0.5
-                                }
-                                let rawNext = baseRatio + Double(delta / usable)
-                                let clampedNext = min(max(rawNext, minAllowedRatio), maxAllowedRatio)
-                                onUpdateRatio(splitID, clampedNext)
-                            },
-                            onDragEnded: {
-                                dragStartRatios.removeValue(forKey: splitID)
+                    let dragHandle = SplitDividerHandleView(
+                        axis: axis,
+                        onDragDelta: { delta in
+                            let renderedRatio = Double(lengths.first / usable)
+                            let baseRatio = dragStartRatios[splitID] ?? renderedRatio
+                            if dragStartRatios[splitID] == nil {
+                                dragStartRatios[splitID] = renderedRatio
                             }
-                        )
-                        .frame(
-                            width: axis == .vertical ? 9 : nil,
-                            height: axis == .horizontal ? 9 : nil
-                        )
-                    }
-                    .frame(
-                        width: axis == .vertical ? SplitNode.dividerThickness : geo.size.width,
-                        height: axis == .horizontal ? SplitNode.dividerThickness : geo.size.height
-                    )
-                    .zIndex(1)
-
-                    if axis == .vertical {
-                        HStack(spacing: 0) {
-                            renderNode(first)
-                                .frame(width: lengths.first, height: geo.size.height)
-                            divider
-                            renderNode(second)
-                                .frame(width: lengths.second, height: geo.size.height)
+                            let minAllowedRatio: Double
+                            let maxAllowedRatio: Double
+                            if usable > minChild * 2 {
+                                minAllowedRatio = max(SplitNode.minRatio, Double(minChild / usable))
+                                maxAllowedRatio = min(SplitNode.maxRatio, 1.0 - Double(minChild / usable))
+                            } else {
+                                minAllowedRatio = 0.5
+                                maxAllowedRatio = 0.5
+                            }
+                            let rawNext = baseRatio + Double(delta / usable)
+                            let clampedNext = min(max(rawNext, minAllowedRatio), maxAllowedRatio)
+                            onUpdateRatio(splitID, clampedNext)
+                        },
+                        onDragEnded: {
+                            dragStartRatios.removeValue(forKey: splitID)
                         }
-                    } else {
-                        VStack(spacing: 0) {
-                            renderNode(first)
-                                .frame(width: geo.size.width, height: lengths.first)
-                            divider
-                            renderNode(second)
-                                .frame(width: geo.size.width, height: lengths.second)
+                    )
+
+                    ZStack(alignment: .topLeading) {
+                        if axis == .vertical {
+                            HStack(spacing: 0) {
+                                renderNode(first)
+                                    .frame(width: lengths.first, height: geo.size.height)
+                                Divider()
+                                    .frame(width: SplitNode.dividerThickness, height: geo.size.height)
+                                renderNode(second)
+                                    .frame(width: lengths.second, height: geo.size.height)
+                            }
+                            dragHandle
+                                .frame(width: handleHitThickness, height: geo.size.height)
+                                .offset(x: max(0, lengths.first - (handleHitThickness - SplitNode.dividerThickness) / 2))
+                                .zIndex(10)
+                        } else {
+                            VStack(spacing: 0) {
+                                renderNode(first)
+                                    .frame(width: geo.size.width, height: lengths.first)
+                                Divider()
+                                    .frame(width: geo.size.width, height: SplitNode.dividerThickness)
+                                renderNode(second)
+                                    .frame(width: geo.size.width, height: lengths.second)
+                            }
+                            dragHandle
+                                .frame(width: geo.size.width, height: handleHitThickness)
+                                .offset(y: max(0, lengths.first - (handleHitThickness - SplitNode.dividerThickness) / 2))
+                                .zIndex(10)
                         }
                     }
                 }

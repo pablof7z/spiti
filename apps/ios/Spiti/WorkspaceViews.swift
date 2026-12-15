@@ -21,6 +21,7 @@ struct PendingSubNote: Hashable {
 
 extension Notification.Name {
     static let spitiCreateNewNote = Notification.Name("app.pfer.spiti.createNewNote")
+    static let spitiToggleSidebar = Notification.Name("app.pfer.spiti.toggleSidebar")
 }
 
 struct WorkspaceRootView: View {
@@ -167,7 +168,8 @@ struct WorkspaceRootView: View {
             focusPane: macFocusPaneAction,
             previousTab: macPreviousTabAction,
             nextTab: macNextTabAction,
-            selectTabAtIndex: macSelectTabAtIndexAction
+            selectTabAtIndex: macSelectTabAtIndexAction,
+            toggleSidebar: macToggleSidebarAction
         )
         #if targetEnvironment(macCatalyst)
         let _ = { MacWorkspaceCommandRouter.shared.actions = commandActions }()
@@ -717,6 +719,16 @@ struct WorkspaceRootView: View {
         #endif
     }
 
+    private var macToggleSidebarAction: (() -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        {
+            NotificationCenter.default.post(name: .spitiToggleSidebar, object: nil)
+        }
+        #else
+        nil
+        #endif
+    }
+
     private func navigateSidebar(to target: WorkspaceSidebarSelection) {
         if target.activeNotePath != pendingAutoFocusPath {
             pendingAutoFocusPath = nil
@@ -907,6 +919,7 @@ struct WorkspaceDocumentScreen: View {
     let onOpenSearch: (() -> Void)?
     let isActivePane: Bool
     let embedsToolbarInPaneHeader: Bool
+    let paneDragID: String?
     let paneHeaderLeading: AnyView?
     let onClosePane: (() -> Void)?
     let onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)?
@@ -971,6 +984,7 @@ struct WorkspaceDocumentScreen: View {
         onOpenSearch: (() -> Void)? = nil,
         isActivePane: Bool = true,
         embedsToolbarInPaneHeader: Bool = false,
+        paneDragID: String? = nil,
         paneHeaderLeading: AnyView? = nil,
         onClosePane: (() -> Void)? = nil,
         onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)? = nil,
@@ -995,6 +1009,7 @@ struct WorkspaceDocumentScreen: View {
         self.onOpenSearch = onOpenSearch
         self.isActivePane = isActivePane
         self.embedsToolbarInPaneHeader = embedsToolbarInPaneHeader
+        self.paneDragID = paneDragID
         self.paneHeaderLeading = paneHeaderLeading
         self.onClosePane = onClosePane
         self.onRegisterFlush = onRegisterFlush
@@ -1279,6 +1294,7 @@ struct WorkspaceDocumentScreen: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(isActivePane ? Color(.secondarySystemBackground) : Color(.systemBackground))
+                    .draggable(paneDragID ?? "")
                     Divider()
                 }
             }

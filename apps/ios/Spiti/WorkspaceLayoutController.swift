@@ -242,6 +242,22 @@ final class WorkspaceLayoutController: ObservableObject {
     }
 
     @discardableResult
+    func swapPanes(_ firstID: UUID, _ secondID: UUID) -> Bool {
+        let tabIdx = activeTabIndex
+        guard firstID != secondID,
+              tabs[tabIdx].root.containsPane(id: firstID),
+              tabs[tabIdx].root.containsPane(id: secondID) else {
+            return false
+        }
+        flushPane(id: firstID)
+        flushPane(id: secondID)
+        tabs[tabIdx].root = tabs[tabIdx].root.swappingPanes(firstID, secondID)
+        tabs[tabIdx].activePaneID = firstID
+        persistImmediately()
+        return true
+    }
+
+    @discardableResult
     func closePane(id: UUID) -> Bool {
         let tabIdx = activeTabIndex
         guard tabs[tabIdx].root.containsPane(id: id) else { return false }
@@ -279,6 +295,15 @@ final class WorkspaceLayoutController: ObservableObject {
         let newTab = WorkspaceTab(selection: target)
         tabs.append(newTab)
         activeTabID = newTab.id
+        persistImmediately()
+        return newTab.id
+    }
+
+    @discardableResult
+    func createBackgroundTab(opening target: WorkspaceSidebarSelection) -> UUID {
+        let newTab = WorkspaceTab(selection: target)
+        let insertIndex = min(activeTabIndex + 1, tabs.count)
+        tabs.insert(newTab, at: insertIndex)
         persistImmediately()
         return newTab.id
     }

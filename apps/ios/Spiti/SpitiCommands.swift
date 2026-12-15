@@ -20,6 +20,7 @@ struct WorkspaceCommandActions {
     var previousTab: (() -> Void)? = nil
     var nextTab: (() -> Void)? = nil
     var selectTabAtIndex: ((Int) -> Void)? = nil
+    var toggleSidebar: (() -> Void)? = nil
 }
 
 #if targetEnvironment(macCatalyst)
@@ -35,6 +36,7 @@ final class MacWorkspaceCommandRouter: ObservableObject {
 @MainActor
 enum MacKeyModifiers {
     static var isShiftPressed: Bool = false
+    static var isCommandPressed: Bool = false
 
     static func installTrackerIfNeeded(on window: UIWindow) {
         let alreadyInstalled = window.gestureRecognizers?.contains(where: { $0 is MacShiftTrackingGestureRecognizer }) ?? false
@@ -53,16 +55,20 @@ private final class MacShiftTrackingGestureRecognizer: UIGestureRecognizer {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         let shift = event.modifierFlags.contains(.shift)
+        let command = event.modifierFlags.contains(.command)
         MainActor.assumeIsolated {
             MacKeyModifiers.isShiftPressed = shift
+            MacKeyModifiers.isCommandPressed = command
         }
         state = .failed
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         let shift = event.modifierFlags.contains(.shift)
+        let command = event.modifierFlags.contains(.command)
         MainActor.assumeIsolated {
             MacKeyModifiers.isShiftPressed = shift
+            MacKeyModifiers.isCommandPressed = command
         }
         state = .failed
     }
@@ -230,6 +236,14 @@ struct SpitiCommands: Commands {
             .disabled(actions?.goForward == nil)
 
             #if targetEnvironment(macCatalyst)
+            Divider()
+
+            Button("Toggle Sidebar") {
+                actions?.toggleSidebar?()
+            }
+            .keyboardShortcut("b", modifiers: [.command, .shift])
+            .disabled(actions?.toggleSidebar == nil)
+
             Divider()
 
             Button("Focus Pane Left") {

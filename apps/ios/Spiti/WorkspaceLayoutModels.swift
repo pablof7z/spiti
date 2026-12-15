@@ -319,6 +319,19 @@ indirect enum SplitNode: Equatable, Identifiable {
         }
     }
 
+    func swappingPanes(_ firstID: UUID, _ secondID: UUID) -> SplitNode {
+        guard firstID != secondID,
+              let firstPane = pane(id: firstID),
+              let secondPane = pane(id: secondID) else {
+            return self
+        }
+        return mappingLeaves { leaf in
+            if leaf.id == firstID { return secondPane }
+            if leaf.id == secondID { return firstPane }
+            return leaf
+        }
+    }
+
     func splittingPane(
         id targetID: UUID,
         axis: SplitAxis,

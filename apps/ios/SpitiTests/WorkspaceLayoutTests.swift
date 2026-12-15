@@ -352,4 +352,31 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertTrue(controller.tabs[1].root.allLeaves.contains { $0.selection == .home })
         XCTAssertTrue(controller.tabs[1].root.allLeaves.contains { $0.selection == .agent })
     }
+
+    func testSwapPanesReordersLeavesAndPreservesState() {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "left.md"))
+        let leftID = controller.activePaneID
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "right.md")))
+        let rightID = controller.activePaneID
+
+        XCTAssertEqual(controller.activeTab.root.allLeaves.map(\.id), [leftID, rightID])
+        XCTAssertTrue(controller.swapPanes(leftID, rightID))
+        XCTAssertEqual(controller.activeTab.root.allLeaves.map(\.id), [rightID, leftID])
+        XCTAssertEqual(controller.activeTab.root.pane(id: leftID)?.selection, .note(path: "left.md"))
+        XCTAssertEqual(controller.activeTab.root.pane(id: rightID)?.selection, .note(path: "right.md"))
+        XCTAssertEqual(controller.activePaneID, leftID)
+    }
+
+    func testCreateBackgroundTabInsertsNextToActiveWithoutSwitching() {
+        let controller = WorkspaceLayoutController(initialSelection: .home)
+        let tab1ID = controller.activeTabID
+        let tab3ID = controller.createTab(opening: .note(path: "third.md"))
+        controller.selectTab(id: tab1ID)
+        XCTAssertEqual(controller.activeTabID, tab1ID)
+
+        let bgTabID = controller.createBackgroundTab(opening: .note(path: "bg.md"))
+        XCTAssertEqual(controller.activeTabID, tab1ID, "Background tab must not steal active focus")
+        XCTAssertEqual(controller.tabs.map(\.id), [tab1ID, bgTabID, tab3ID])
+        XCTAssertEqual(controller.tabs[1].activePane.selection, .note(path: "bg.md"))
+    }
 }
