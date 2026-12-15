@@ -22,6 +22,16 @@ struct HostNoteViewSwitcherMenu: View {
     }
 
     var body: some View {
+        #if targetEnvironment(macCatalyst)
+        MacHostNoteViewSwitcherButton(
+            switcher: switcher,
+            activeTitle: activeTitle,
+            activeIcon: activeIcon
+        )
+        .fixedSize()
+        .accessibilityLabel("Active view: \(activeTitle)")
+        .accessibilityIdentifier("host-note-view-switcher-menu")
+        #else
         Menu {
             Button {
                 switcher.onSelect(nil)
@@ -50,8 +60,77 @@ struct HostNoteViewSwitcherMenu: View {
         }
         .accessibilityLabel("Active view: \(activeTitle)")
         .accessibilityIdentifier("host-note-view-switcher-menu")
+        #endif
     }
 }
+
+#if targetEnvironment(macCatalyst)
+private struct MacHostNoteViewSwitcherButton: UIViewRepresentable {
+    let switcher: HostNoteViewSwitcher
+    let activeTitle: String
+    let activeIcon: String
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .system)
+        button.showsMenuAsPrimaryAction = true
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        configure(button)
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        configure(button)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
+        uiView.intrinsicContentSize
+    }
+
+    private func configure(_ button: UIButton) {
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: activeIcon)
+        config.title = activeTitle
+        config.imagePadding = 5
+        config.baseForegroundColor = .label
+        config.titleLineBreakMode = .byTruncatingTail
+        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 4)
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = UIFont.systemFont(ofSize: 13, weight: .medium)
+            return out
+        }
+        config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        config.indicator = .automatic
+        button.configuration = config
+
+        let noteAction = UIAction(
+            title: "Note",
+            image: UIImage(systemName: switcher.selectedID == nil ? "checkmark" : "doc.text"),
+            state: .off
+        ) { _ in
+            switcher.onSelect(nil)
+        }
+
+        let viewActions = switcher.views.map { spec in
+            UIAction(
+                title: spec.displayName,
+                image: UIImage(systemName: switcher.selectedID == spec.id ? "checkmark" : "rectangle.stack"),
+                state: .off
+            ) { _ in
+                switcher.onSelect(spec.id)
+            }
+        }
+
+        let noteSection = UIMenu(options: .displayInline, children: [noteAction])
+        let viewsSection = UIMenu(options: .displayInline, children: viewActions)
+        button.menu = UIMenu(children: [noteSection, viewsSection])
+        button.accessibilityLabel = "Active view: \(activeTitle)"
+        button.accessibilityIdentifier = "host-note-view-switcher-menu"
+        button.invalidateIntrinsicContentSize()
+    }
+}
+#endif
 
 enum SavedViewSource: Equatable {
     case viewNote(path: String)

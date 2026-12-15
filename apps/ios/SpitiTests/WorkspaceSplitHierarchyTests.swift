@@ -276,4 +276,52 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
             XCTAssertEqual(titleValue, "Needs Pablo")
         }
     }
+
+    #if targetEnvironment(macCatalyst)
+    func testMacHostNoteViewSwitcherMenuShowsActiveViewLabelAndIcon() {
+        let boardSpec = AttachedViewSpec.viewNote(path: "views/Work Board.md")
+
+        func inspectToolbarButton(selectedID: String?) -> UIButton? {
+            let switcher = HostNoteViewSwitcher(
+                views: [boardSpec],
+                selectedID: selectedID,
+                onSelect: { _ in }
+            )
+            let view = NavigationStack {
+                Color.clear
+                    .navigationTitle("Project")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItemGroup(placement: .topBarTrailing) {
+                            HostNoteViewSwitcherMenu(switcher: switcher)
+                        }
+                    }
+            }
+            let (window, _) = hostView(view, size: CGSize(width: 900, height: 600))
+            defer { window.isHidden = true }
+
+            guard let navBar = collectSubviews(of: UINavigationBar.self, in: window).first else {
+                return nil
+            }
+            let groups = navBar.topItem?.trailingItemGroups ?? []
+            let items = groups.flatMap(\.barButtonItems) + (navBar.topItem?.rightBarButtonItems ?? [])
+            guard let customView = items.first?.customView else { return nil }
+            return collectSubviews(of: UIButton.self, in: customView).first
+        }
+
+        let boardButton = inspectToolbarButton(selectedID: boardSpec.id)
+        XCTAssertNotNil(boardButton, "Expected Mac toolbar view switcher to host a UIButton customView")
+        XCTAssertEqual(boardButton?.configuration?.title, "Work Board")
+        XCTAssertNotNil(boardButton?.configuration?.image)
+        XCTAssertEqual(boardButton?.showsMenuAsPrimaryAction, true)
+        XCTAssertNotNil(boardButton?.menu)
+
+        let noteButton = inspectToolbarButton(selectedID: nil)
+        XCTAssertNotNil(noteButton, "Expected Mac toolbar view switcher to host a UIButton customView for Note")
+        XCTAssertEqual(noteButton?.configuration?.title, "Note")
+        XCTAssertNotNil(noteButton?.configuration?.image)
+        XCTAssertEqual(noteButton?.showsMenuAsPrimaryAction, true)
+        XCTAssertNotNil(noteButton?.menu)
+    }
+    #endif
 }
