@@ -680,7 +680,6 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
         } label: {
             toolbarLabel(Image(systemName: SegmentedEditorToolbarSpec.checklistSymbol(for: state)))
         }
-        .tint(state.isInChecklist ? HighContrastTint.accent : nil)
         .accessibilityLabel(SegmentedEditorToolbarSpec.checklistAccessibilityLabel(for: state))
 
         Button {
@@ -688,7 +687,6 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
         } label: {
             toolbarLabel(Image(systemName: SegmentedEditorToolbarSpec.bulletSymbol))
         }
-        .tint(SegmentedEditorToolbarSpec.isBulletActive(in: state) ? HighContrastTint.accent : nil)
         .accessibilityLabel(SegmentedEditorToolbarSpec.bulletAccessibilityLabel)
 
         Button {

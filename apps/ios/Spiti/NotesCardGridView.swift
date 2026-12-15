@@ -66,7 +66,7 @@ private struct NotePreviewCard: View {
             if let due = entry.dueLabel() {
                 Label(due.text, systemImage: due.isOverdue ? "exclamationmark.circle.fill" : "calendar")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(due.isOverdue ? .red : (due.isToday ? Color.spitiAccent : .secondary))
+                    .foregroundStyle(due.isOverdue ? .red : (due.isToday ? HighContrastTint.todayText : .secondary))
                     .lineLimit(1)
             }
 

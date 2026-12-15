@@ -753,7 +753,6 @@ struct SavedViewDetailView: View {
                             : "line.3.horizontal.decrease.circle.fill"
                     )
                 }
-                .tint((draftFilter.isEmpty && draftArchived == .exclude) ? nil : Color.spitiAccent)
                 .accessibilityIdentifier("saved-view-filter-button")
                 .popover(isPresented: $showingFilterPopover) {
                     FilterBuilderPopover(

@@ -478,7 +478,7 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         disclosureButton.addTarget(self, action: #selector(handleDisclosureTap), for: .touchUpInside)
 
         let dotDiameter = Self.unreadDotDiameter
-        unreadDot.backgroundColor = .systemBlue
+        unreadDot.backgroundColor = .spitiAccent
         unreadDot.layer.cornerRadius = dotDiameter / 2
         unreadDot.isHidden = true
         unreadDot.isAccessibilityElement = false
@@ -582,7 +582,7 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         let checkPointSize: CGFloat = isAccessibility ? 20 : 18
         let checkConfig = UIImage.SymbolConfiguration(pointSize: checkPointSize, weight: isSelected ? .semibold : .regular)
         let symbolName = isSelected ? "checkmark.circle.fill" : "circle"
-        let tintColor = isSelected ? UIColor.spitiAccent : UIColor.tertiaryLabel
+        let tintColor = isSelected ? UIColor.label : UIColor.tertiaryLabel
         pickerCheckmarkView.image = UIImage(systemName: symbolName, withConfiguration: checkConfig)?
             .withTintColor(tintColor, renderingMode: .alwaysOriginal)
         let checkWidth: CGFloat = isAccessibility ? 28 : 24

@@ -662,7 +662,6 @@ struct InlinePropertiesPanel: View {
                         )
                         .font(.footnote)
                         .controlSize(PropertyPanelMetrics.isMac ? .small : .regular)
-                        .tint(Color.spitiAccent)
                         .accessibilityIdentifier("date-range-time-toggle")
                     }
                     .padding(.vertical, 2)
@@ -940,7 +939,7 @@ struct InlinePropertiesPanel: View {
                     } label: {
                         Image(systemName: "checkmark")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.spitiAccent)
+                            .foregroundStyle(.primary)
                             .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
                             .contentShape(Rectangle())
                     }
@@ -961,7 +960,7 @@ struct InlinePropertiesPanel: View {
                     } label: {
                         Image(systemName: "checkmark")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.spitiAccent)
+                            .foregroundStyle(.primary)
                             .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
                             .contentShape(Rectangle())
                     }
@@ -985,14 +984,13 @@ struct InlinePropertiesPanel: View {
                         Toggle("Include time", isOn: $draftRangeHasTime)
                             .font(.footnote)
                             .controlSize(PropertyPanelMetrics.isMac ? .small : .regular)
-                            .tint(Color.spitiAccent)
                         Button {
                             apply(.setDateRange(WorkspaceDateRange(start: draftRangeStart, end: max(draftRangeEnd, draftRangeStart), hasTime: draftRangeHasTime)))
                             resetDraft(refocusKey: false)
                         } label: {
                             Image(systemName: "checkmark")
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Color.spitiAccent)
+                                .foregroundStyle(.primary)
                                 .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
                                 .contentShape(Rectangle())
                         }
@@ -1048,7 +1046,7 @@ struct InlinePropertiesPanel: View {
                         } label: {
                             Image(systemName: "checkmark")
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Color.spitiAccent)
+                                .foregroundStyle(.primary)
                                 .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
                                 .contentShape(Rectangle())
                         }
@@ -1334,7 +1332,7 @@ private struct InlineCustomPropertyRow: View {
                     } label: {
                         Image(systemName: "phone")
                             .font(.subheadline)
-                            .foregroundStyle(Color.spitiAccent)
+                            .foregroundStyle(.primary)
                             .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
                             .contentShape(Rectangle())
                     }
@@ -1368,7 +1366,7 @@ private struct InlineCustomPropertyRow: View {
                     } label: {
                         Image(systemName: "message")
                             .font(.subheadline)
-                            .foregroundStyle(Color.spitiAccent)
+                            .foregroundStyle(.primary)
                             .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
                             .contentShape(Rectangle())
                     }
@@ -1384,7 +1382,7 @@ private struct InlineCustomPropertyRow: View {
                 } label: {
                     Image(systemName: "envelope")
                         .font(.subheadline)
-                        .foregroundStyle(Color.spitiAccent)
+                        .foregroundStyle(.primary)
                         .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
                         .contentShape(Rectangle())
                 }
@@ -1413,7 +1411,7 @@ private struct InlineCustomPropertyRow: View {
                 } label: {
                     Image(systemName: "arrow.up.right.square")
                         .font(.subheadline)
-                        .foregroundStyle(Color.spitiAccent)
+                        .foregroundStyle(.primary)
                         .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
                         .contentShape(Rectangle())
                 }

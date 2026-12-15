@@ -935,7 +935,6 @@ private struct FilterGroupBuilderList: View {
                             )
                         )
                         .toggleStyle(.switch)
-                        .tint(Color.spitiAccent)
                         .accessibilityIdentifier("filter-match-any-toggle")
                     }
                 }
@@ -1144,7 +1143,6 @@ struct FilterCriterionEditorView: View {
 
                 Toggle("Exclude", isOn: $state.isNegated)
                     .toggleStyle(.switch)
-                    .tint(Color.spitiAccent)
                     .accessibilityIdentifier("criterion-negate-toggle")
 
                 if let preview = englishPreview {
@@ -1160,7 +1158,7 @@ struct FilterCriterionEditorView: View {
                             state.selectedValues.removeAll()
                         }
                         .font(.footnote.weight(.medium))
-                        .foregroundStyle(Color.spitiAccent)
+                        .foregroundStyle(.primary)
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("criterion-path-clear")
                     }
@@ -1267,7 +1265,6 @@ struct FilterCriterionEditorView: View {
                 Section {
                     Toggle("Exclude", isOn: $state.isNegated)
                         .toggleStyle(.switch)
-                        .tint(Color.spitiAccent)
                         .accessibilityIdentifier("criterion-negate-toggle")
                 } footer: {
                     if let preview = englishPreview {
@@ -1436,7 +1433,6 @@ struct FilterCriterionEditorView: View {
                     }
                 }
                 .toggleStyle(.switch)
-                .tint(Color.spitiAccent)
                 .accessibilityIdentifier("criterion-member-\(member.name)")
             }
         }
@@ -1480,7 +1476,6 @@ struct FilterCriterionEditorView: View {
                     }
                 }
                 .toggleStyle(.switch)
-                .tint(Color.spitiAccent)
                 .accessibilityIdentifier("criterion-mention-member-\(member.name)")
             }
         }
@@ -1589,7 +1584,6 @@ struct FilterCriterionEditorView: View {
                     )
                 )
                 .toggleStyle(.switch)
-                .tint(Color.spitiAccent)
                 if state.useRelativeDays {
                     Picker("When", selection: $state.dateComparisonOp) {
                         Text("On or before").tag(FilterOperator.lessThanOrEqual)
@@ -1620,7 +1614,6 @@ struct FilterCriterionEditorView: View {
                     )
                 )
                 .toggleStyle(.switch)
-                .tint(Color.spitiAccent)
                 .accessibilityIdentifier("criterion-absolute-date-toggle")
                 if state.useAbsoluteDate {
                     Picker("When", selection: $state.dateComparisonOp) {
@@ -1649,7 +1642,7 @@ struct FilterCriterionEditorView: View {
                 Spacer()
                 if selected {
                     Image(systemName: "checkmark")
-                        .foregroundStyle(Color.spitiAccent)
+                        .foregroundStyle(.primary)
                         .fontWeight(.semibold)
                         .accessibilityHidden(true)
                 }
@@ -1688,7 +1681,6 @@ struct FilterCriterionEditorView: View {
             }
         }
         .toggleStyle(.switch)
-        .tint(Color.spitiAccent)
         .accessibilityIdentifier("criterion-option-\(token)")
     }
 
@@ -1719,7 +1711,6 @@ struct FilterCriterionEditorView: View {
             }
         }
         .toggleStyle(.switch)
-        .tint(Color.spitiAccent)
         .accessibilityIdentifier("criterion-presence-\(op.rawValue)")
     }
 }

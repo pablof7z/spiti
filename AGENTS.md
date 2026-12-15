@@ -43,6 +43,7 @@
 | Never construct `NoteSummary(...)` in `WorkspaceSidebarTree.swift` (use `NoteSummary.explicitTitle(from:)`) | `check-ios-guardrails.py` (`no-notesummary-in-sidebar-signature`) + CI `ios-guardrails` |
 | Pass `store.linkMetadataTick` to `MarkdownReadView` and key `TodosView` on `store.todosRevisionTick` (never raw `store.revisionTick`) | `check-ios-guardrails.py` (`no-raw-revisiontick-in-read-or-todos`) + CI `ios-guardrails` |
 | Keep `apps/ios/Spiti.xcodeproj/project.pbxproj` in sync with `apps/ios/project.yml` and `.swift` files | `check-ios-guardrails.py` (`pbxproj-in-sync`) + CI `ios-guardrails` |
+| Keep global `AccentColor` neutral monochrome and reserve `Color.spitiAccent` (Hearth Terracotta) for primary action buttons (never switches, icons, labels, dropdowns, or toolbar filters) | `check-ios-guardrails.py` (`neutral-global-accent-color`) + CI `ios-guardrails` |
 | Keep catalog decodes sublinear (no O(N²) `Catalog::load` in per-item/per-room loops), keep `reconcile_folder()` strictly idempotent across all file types, and yield `LocalNotes.store` mutex across chunks | `crates/notes-peer/tests/scaling_invariants.rs` (`perf_counters`) + CI `rust` (`tools/bazelw test //...`) |
 | Never drop concurrent external edits during background folder reconciliation or trigger `FolderWatcher` on staging dotfiles | `SpitiTests/WorkspaceStoreTests.swift` |
 | Preserve Markdown round-trip, bullet/heading edits, lead notes, and hidden leaf todo tree items | `SpitiTests/SegmentedEditorTests.swift` |

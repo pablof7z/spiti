@@ -116,7 +116,7 @@ struct AgentSessionsView: View {
                                 } label: {
                                     Label("Rename", systemImage: "pencil")
                                 }
-                                .tint(.blue)
+                                .tint(.secondary)
                             }
                         }
                     } header: {

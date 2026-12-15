@@ -161,7 +161,6 @@ struct WorkspaceSearchView: View {
                             : "line.3.horizontal.decrease.circle.fill"
                     )
                 }
-                .tint((filterGroup.isEmpty && archivedFilter == .exclude) ? nil : Color.spitiAccent)
                 .accessibilityIdentifier("add-filter-menu-button")
                 .popover(isPresented: $showingFilterPopover) {
                     FilterBuilderPopover(
@@ -490,7 +489,6 @@ struct TagFilterSwitch: View {
             }
         }
         .toggleStyle(.switch)
-        .tint(Color.spitiAccent)
         .accessibilityLabel("#\(tag)")
         .accessibilityHint(count.map { Text("^[\($0) item](inflect: true)") } ?? Text(""))
     }
@@ -691,7 +689,7 @@ struct WorkspaceEntryRow: View {
                             Text(due.text)
                         }
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(due.isOverdue ? HighContrastTint.overdueText : (due.isToday ? HighContrastTint.todayText : HighContrastTint.linkText))
+                        .foregroundStyle(due.isOverdue ? HighContrastTint.overdueText : (due.isToday ? HighContrastTint.todayText : .secondary))
                         .fixedSize(horizontal: false, vertical: true)
                     }
                     if let dir = entry.directoryLabel, !entry.isContact {

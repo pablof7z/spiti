@@ -14,6 +14,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   10. no-mirror-fullfsync: do not call .sync_all() on recoverable .md mirror files in crates/notes-peer/src/markdown.rs; SQLite WAL + file_projection.pending is authoritative.
   11. no-notesummary-in-sidebar-signature: do not construct NoteSummary(...) in WorkspaceSidebarTree.swift; use NoteSummary.explicitTitle(from:).
   12. no-raw-revisiontick-in-read-or-todos: pass store.linkMetadataTick to MarkdownReadView and key TodosView on store.todosRevisionTick instead of store.revisionTick.
+  13. neutral-global-accent-color: keep AccentColor.colorset neutral monochrome so native chrome (dropdowns, labels, icons, carets) never inherits saturated blue; reserve Color.spitiAccent for primary actions only.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -22,6 +23,7 @@ Inline exceptions require reason, expiry date, and human approval:
 from __future__ import annotations
 
 import datetime
+import json
 import pathlib
 import re
 import sys
@@ -352,11 +354,66 @@ def check_performance_guardrails(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_accent_color_guardrail(root: pathlib.Path) -> list[str]:
+    errors: list[str] = []
+    accent_json = root / "apps" / "ios" / "Spiti" / "Assets.xcassets" / "AccentColor.colorset" / "Contents.json"
+    if accent_json.is_file():
+        rel = accent_json.relative_to(root)
+        try:
+            payload = json.loads(accent_json.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            errors.append(f"{rel}: [neutral-global-accent-color] invalid JSON: {exc}")
+        else:
+            for idx, entry in enumerate(payload.get("colors", [])):
+                comps = entry.get("color", {}).get("components", {})
+                try:
+                    rgb = [float(comps["red"]), float(comps["green"]), float(comps["blue"])]
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if max(rgb) - min(rgb) > 0.05:
+                    errors.append(
+                        f"{rel}: [neutral-global-accent-color] color entry #{idx} is saturated "
+                        f"(rgb={rgb}); keep global AccentColor neutral monochrome so native dropdowns, "
+                        "icons, labels, and carets never inherit blue/accent tint. Use Color.spitiAccent "
+                        "explicitly on primary action buttons (e.g. Save, Retry)."
+                    )
+
+    theme_file = root / "apps" / "ios" / "Spiti" / "SpitiTheme.swift"
+    if theme_file.is_file():
+        rel = theme_file.relative_to(root)
+        text = theme_file.read_text(encoding="utf-8", errors="replace")
+        if "0.980" in text or "0.922" in text:
+            errors.append(
+                f"{rel}: [neutral-global-accent-color] cobalt blue fallback detected in SpitiTheme.swift; "
+                "use Hearth Terracotta for Color.spitiAccent."
+            )
+
+    spiti_dir = root / "apps" / "ios" / "Spiti"
+    today = datetime.date.today()
+    for swift_file in sorted(spiti_dir.rglob("*.swift")):
+        rel = swift_file.relative_to(root)
+        lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        for idx in range(len(lines) - 1):
+            if ".toggleStyle(.switch)" in lines[idx] and ".tint(Color.spitiAccent)" in lines[idx + 1]:
+                check_line_rule(
+                    rel,
+                    idx + 2,
+                    lines[idx + 1],
+                    "neutral-global-accent-color",
+                    "Do not apply .tint(Color.spitiAccent) to Toggle switches; reserve Color.spitiAccent for primary action buttons.",
+                    today,
+                    errors,
+                )
+
+    return errors
+
+
 def main(argv: list[str]) -> int:
     root = pathlib.Path(argv[1]).resolve() if len(argv) > 1 else ROOT
     errors = (
         check_swift_files(root)
         + check_performance_guardrails(root)
+        + check_accent_color_guardrail(root)
         + check_pbxproj_sync(root)
     )
     if errors:

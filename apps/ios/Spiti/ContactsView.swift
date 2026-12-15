@@ -646,7 +646,7 @@ struct ContactDetailView: View {
                 .font(.caption.weight(.medium))
                 .lineLimit(1)
         }
-        .foregroundStyle(Color.spitiAccent)
+        .foregroundStyle(.primary)
         .frame(maxWidth: .infinity, minHeight: 56)
         .padding(.horizontal, 8)
         .padding(.vertical, 8)

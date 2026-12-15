@@ -694,7 +694,7 @@ struct TodosView: View {
             } label: {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.title3)
-                    .foregroundStyle(HighContrastTint.accent)
+                    .foregroundStyle(.secondary)
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
@@ -870,7 +870,7 @@ struct TodosView: View {
     private func undoBanner(for undo: Undo) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(Color.spitiAccent)
+                .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
 
             Text(undo.message)

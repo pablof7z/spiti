@@ -5,12 +5,7 @@ import SwiftUI
 import UIKit
 
 enum HighContrastTint {
-    static let accent = Color(uiColor: UIColor { traits in
-        if traits.userInterfaceStyle == .dark {
-            return UIColor(red: 0.30, green: 0.28, blue: 0.80, alpha: 1)
-        }
-        return UIColor(red: 0.22, green: 0.20, blue: 0.68, alpha: 1)
-    })
+    static let accent = Color.spitiAccent
 
     static let secondaryText = Color(uiColor: UIColor { traits in
         if traits.userInterfaceStyle == .dark {
@@ -19,12 +14,7 @@ enum HighContrastTint {
         return UIColor(white: 0.30, alpha: 1)
     })
 
-    static let linkText = Color(uiColor: UIColor { traits in
-        if traits.userInterfaceStyle == .dark {
-            return UIColor(red: 0.48, green: 0.68, blue: 1.0, alpha: 1)
-        }
-        return UIColor(red: 0.16, green: 0.25, blue: 0.72, alpha: 1)
-    })
+    static let linkText = Color.spitiAccent
 
     static let overdueText = Color(uiColor: UIColor { traits in
         if traits.userInterfaceStyle == .dark {
