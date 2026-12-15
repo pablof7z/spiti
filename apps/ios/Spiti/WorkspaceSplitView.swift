@@ -880,7 +880,16 @@ struct WorkspaceSplitView: View {
 
     @ViewBuilder
     private func macDetailContainer(controller: WorkspaceLayoutController) -> some View {
-        let baseContent = Group {
+        let stripWidth: CGFloat = min(max(CGFloat(controller.tabs.count) * 155, 220), 680)
+        let tabItems = controller.tabs.map { tab in
+            WorkspaceTabStripItem(
+                id: tab.id,
+                title: tab.displayTitle(using: store),
+                isActive: tab.id == controller.activeTabID
+            )
+        }
+
+        Group {
             if controller.isSingleTabSinglePane {
                 detailPane
                     .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: rootBreadcrumbDestination))
@@ -901,26 +910,81 @@ struct WorkspaceSplitView: View {
                         }
                     }
             } else {
-                WorkspaceSplitTreeView(
-                    node: controller.activeTab.root,
-                    activePaneID: controller.activePaneID,
-                    showsFocusIndicator: controller.hasMultiplePanesInActiveTab,
-                    onFocusPane: { paneID in
-                        controller.focusPane(id: paneID)
-                    },
-                    onUpdateRatio: { splitID, ratio in
-                        controller.updateSplitRatio(splitID: splitID, ratio: ratio)
-                    },
-                    onSwapPanes: { firstID, secondID in
-                        controller.swapPanes(firstID, secondID)
-                    },
-                    leafContent: { pane, isActive in
-                        macSplitLeafView(pane: pane, isActive: isActive, controller: controller)
+                // Enclosing NavigationStack owns the macOS window chrome (NSToolbar) so
+                // the tab strip (.topBarLeading) and New Tab [+] (.topBarTrailing) always
+                // render directly inside the window titlebar.
+                NavigationStack {
+                    Group {
+                        if controller.hasMultiplePanesInActiveTab {
+                            WorkspaceSplitTreeView(
+                                node: controller.activeTab.root,
+                                activePaneID: controller.activePaneID,
+                                showsFocusIndicator: true,
+                                onFocusPane: { paneID in
+                                    controller.focusPane(id: paneID)
+                                },
+                                onUpdateRatio: { splitID, ratio in
+                                    controller.updateSplitRatio(splitID: splitID, ratio: ratio)
+                                },
+                                onSwapPanes: { firstID, secondID in
+                                    controller.swapPanes(firstID, secondID)
+                                },
+                                leafContent: { pane, isActive in
+                                    macSplitLeafView(pane: pane, isActive: isActive, controller: controller)
+                                }
+                            )
+                            .coordinateSpace(name: "workspace-split-tree")
+                            .onPreferenceChange(WorkspacePaneFramesPreferenceKey.self) { frames in
+                                onPaneFramesChange?(frames)
+                            }
+                        } else {
+                            let pane = controller.activePane
+                            macSinglePaneInMultiTabContent(pane: pane, controller: controller)
+                        }
                     }
-                )
-                .coordinateSpace(name: "workspace-split-tree")
-                .onPreferenceChange(WorkspacePaneFramesPreferenceKey.self) { frames in
-                    onPaneFramesChange?(frames)
+                    .toolbar(removing: .sidebarToggle)
+                    .toolbar {
+                        if columnVisibility == .detailOnly {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button {
+                                    toggleMacSidebar()
+                                } label: {
+                                    Image(systemName: "sidebar.left")
+                                        .font(.system(size: 15, weight: .regular))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 28, height: 28)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Show Sidebar (⇧⌘B)")
+                                .accessibilityLabel("Show Sidebar")
+                                .accessibilityIdentifier("mac-sidebar-toggle")
+                            }
+                            .sharedBackgroundVisibility(.hidden)
+                        }
+
+                        if controller.hasMultipleTabs {
+                            ToolbarItem(placement: .topBarLeading) {
+                                WorkspaceTabStripView(
+                                    items: tabItems,
+                                    onSelectTab: { controller.selectTab(id: $0) },
+                                    onCloseTab: { _ = controller.closeTab(id: $0) },
+                                    onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) }
+                                )
+                                .frame(width: stripWidth, height: 32)
+                            }
+                            .sharedBackgroundVisibility(.hidden)
+
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button {
+                                    controller.createTab(opening: .home)
+                                } label: {
+                                    Label("New Tab", systemImage: "plus")
+                                }
+                                .help("New Tab (⌘T)")
+                                .accessibilityIdentifier("workspace-new-tab-button")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -928,82 +992,86 @@ struct WorkspaceSplitView: View {
             macSplitContainerSize = size
             onSplitContainerSizeChange?(size)
         }
+    }
 
-        if controller.hasMultipleTabs {
-            let tabItems = controller.tabs.map { tab in
-                WorkspaceTabStripItem(
-                    id: tab.id,
-                    title: tab.displayTitle(using: store),
-                    isActive: tab.id == controller.activeTabID
-                )
+    @ViewBuilder
+    private func macSinglePaneInMultiTabContent(
+        pane: WorkspacePaneState,
+        controller: WorkspaceLayoutController
+    ) -> some View {
+        let perPaneLinkHandler: (String, WorkspaceLinkOpenMode) -> Void = { target, mode in
+            let fromPath = pane.selection.activeNotePath ?? WorkspacePath.rootReadme
+            guard let resolved = WorkspacePath.resolveLink(target, from: fromPath) else { return }
+            let targetSelection: WorkspaceSidebarSelection = resolved.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                ? .home
+                : .note(path: resolved)
+            let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+            switch mode {
+            case .splitVertical:
+                controller.splitPane(id: pane.id, axis: .vertical, opening: targetSelection, availableSize: size)
+            case .splitHorizontal:
+                controller.splitPane(id: pane.id, axis: .horizontal, opening: targetSelection, availableSize: size)
+            case .newTab:
+                controller.createTab(opening: targetSelection)
             }
-            baseContent
-                .toolbar(removing: .sidebarToggle)
-                .toolbar {
-                    if columnVisibility == .detailOnly && !controller.isSingleTabSinglePane {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button {
-                                toggleMacSidebar()
-                            } label: {
-                                Image(systemName: "sidebar.left")
-                                    .font(.system(size: 15, weight: .regular))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 28, height: 28)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Show Sidebar (⇧⌘B)")
-                            .accessibilityLabel("Show Sidebar")
-                            .accessibilityIdentifier("mac-sidebar-toggle")
-                        }
-                        .sharedBackgroundVisibility(.hidden)
-                    }
-
-                    ToolbarItem(placement: .principal) {
-                        WorkspaceTabStripView(
-                            items: tabItems,
-                            onSelectTab: { controller.selectTab(id: $0) },
-                            onCloseTab: { _ = controller.closeTab(id: $0) },
-                            onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) }
-                        )
-                        .frame(minWidth: 220, idealWidth: 460, maxWidth: 720)
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            controller.createTab(opening: .home)
-                        } label: {
-                            Label("New Tab", systemImage: "plus")
-                        }
-                        .help("New Tab")
-                        .accessibilityIdentifier("workspace-new-tab-button")
-                    }
-                }
-        } else if !controller.isSingleTabSinglePane {
-            baseContent
-                .toolbar(removing: .sidebarToggle)
-                .toolbar {
-                    if columnVisibility == .detailOnly {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button {
-                                toggleMacSidebar()
-                            } label: {
-                                Image(systemName: "sidebar.left")
-                                    .font(.system(size: 15, weight: .regular))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 28, height: 28)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Show Sidebar (⇧⌘B)")
-                            .accessibilityLabel("Show Sidebar")
-                            .accessibilityIdentifier("mac-sidebar-toggle")
-                        }
-                        .sharedBackgroundVisibility(.hidden)
-                    }
-                }
-        } else {
-            baseContent
         }
+
+        Group {
+            if case .agent = pane.selection {
+                AgentSessionsView(
+                    agentStore: agentStore,
+                    groupName: store.groupName,
+                    onOpenNote: { path in
+                        let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                            ? .home
+                            : .note(path: path)
+                        if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
+                        controller.navigatePane(id: pane.id, to: target)
+                    },
+                    onShowSettings: nil,
+                    onOpenSession: { route in
+                        controller.focusPane(id: pane.id)
+                        controller.updatePane(id: pane.id) { $0.agentNavPath.append(route) }
+                    }
+                )
+            } else {
+                macSplitLeafRootContent(pane: pane, isActive: true, controller: controller)
+            }
+        }
+        .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
+        .navigationDestination(for: WorkspaceDestination.self) { destination in
+            WorkspaceDestinationRouter(
+                destination: destination,
+                store: store,
+                sync: sync,
+                onNavigate: { next in
+                    if case .file(let path, _, _) = next {
+                        let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                            ? .home
+                            : .note(path: path)
+                        if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
+                    }
+                    controller.updatePane(id: pane.id) { $0.detailNavPath.append(next) }
+                },
+                onNavigateBack: {
+                    controller.updatePane(id: pane.id) {
+                        if !$0.detailNavPath.isEmpty { $0.detailNavPath.removeLast() }
+                    }
+                },
+                onJumpToHierarchy: { target in
+                    switch target {
+                    case .note(let path):
+                        controller.navigatePane(id: pane.id, to: .note(path: path))
+                    case .contactsRoot:
+                        controller.navigatePane(id: pane.id, to: .savedView(id: SavedView.defaultContactsID))
+                    }
+                },
+                onOpenTagSearch: { tag in
+                    onShowSearch(tag, false)
+                }
+            )
+        }
+        .id(pane.id)
     }
 
     @ViewBuilder
