@@ -2368,10 +2368,13 @@ struct WorkspaceDocumentScreen: View {
                         .sharedBackgroundVisibility(.hidden)
                 }
                 #endif
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if activeAttachedSpec == nil, let viewSwitcher {
+                if activeAttachedSpec == nil, let viewSwitcher {
+                    ToolbarItem(placement: .topBarTrailing) {
                         HostNoteViewSwitcherMenu(switcher: viewSwitcher)
                     }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     if activeAttachedSpec == nil {
                         if !isDraft && !isLocked && !sync.collaborators.isEmpty {
                             peopleMenu

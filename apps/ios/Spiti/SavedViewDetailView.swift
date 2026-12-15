@@ -613,6 +613,7 @@ struct SavedViewDetailView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     HostNoteViewSwitcherMenu(switcher: hostViewSwitcher)
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
     }
@@ -667,10 +668,13 @@ struct SavedViewDetailView: View {
                     WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
                 }
             }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if let hostViewSwitcher {
+            if let hostViewSwitcher {
+                ToolbarItem(placement: .topBarTrailing) {
                     HostNoteViewSwitcherMenu(switcher: hostViewSwitcher)
                 }
+                .sharedBackgroundVisibility(.hidden)
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 if draftViewAs == .calendar {
                     Button {
                         calendarNewEventTrigger += 1
