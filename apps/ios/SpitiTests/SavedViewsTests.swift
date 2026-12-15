@@ -1282,4 +1282,111 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(todosResult.matchingCount, 1)
         XCTAssertEqual(todosResult.matchingNotePaths, Set(["parent.md"]))
     }
+
+    func testSavedViewParsingAndResolutionAreDeterministic() {
+        // 1. View note with no spiti-view code fence.
+        let bareMarkdown = """
+        ---
+        type: view
+        ---
+
+        # Bare View
+        """
+        let bareA = SavedViewDocument.parse(path: "views/bare.md", markdown: bareMarkdown)
+        let bareB = SavedViewDocument.parse(path: "views/bare.md", markdown: bareMarkdown)
+        XCTAssertNotNil(bareA)
+        XCTAssertEqual(bareA, bareB)
+
+        // 2. View note with spiti-view JSON omitting `where`.
+        let noWhereMarkdown = """
+        ---
+        type: view
+        ---
+
+        # All Notes
+
+        ```spiti-view
+        {
+          "viewAs": "notes",
+          "notesLayout": "list"
+        }
+        ```
+        """
+        let noWhereA = SavedViewDocument.parse(path: "views/all.md", markdown: noWhereMarkdown)
+        let noWhereB = SavedViewDocument.parse(path: "views/all.md", markdown: noWhereMarkdown)
+        XCTAssertNotNil(noWhereA)
+        XCTAssertEqual(noWhereA, noWhereB)
+
+        // 3. View note with `extends` and empty filters on both base and child.
+        let childMarkdown = """
+        ---
+        type: view
+        ---
+
+        # Child View
+
+        ```spiti-view
+        {
+          "extends": "views/all.md",
+          "viewAs": "notes"
+        }
+        ```
+        """
+        let childA = SavedViewDocument.parse(path: "views/child.md", markdown: childMarkdown)!
+        let childB = SavedViewDocument.parse(path: "views/child.md", markdown: childMarkdown)!
+        let resolvedA = SavedViewDocument.resolve(childA) { path in
+            path == "views/all.md" ? SavedViewDocument.parse(path: path, markdown: noWhereMarkdown) : nil
+        }
+        let resolvedB = SavedViewDocument.resolve(childB) { path in
+            path == "views/all.md" ? SavedViewDocument.parse(path: path, markdown: noWhereMarkdown) : nil
+        }
+        XCTAssertEqual(resolvedA, resolvedB)
+
+        // 4. Legacy date preset expansion in `where` produces deterministic IDs.
+        let legacyDateMarkdown = """
+        ---
+        type: view
+        ---
+
+        # Next 7 Days
+
+        ```spiti-view
+        {
+          "where": {
+            "all": [
+              ["due", "!=", "next7Days"],
+              ["due", "!=", "overdue"]
+            ]
+          }
+        }
+        ```
+        """
+        let dateA = SavedViewDocument.parse(path: "views/dates.md", markdown: legacyDateMarkdown)
+        let dateB = SavedViewDocument.parse(path: "views/dates.md", markdown: legacyDateMarkdown)
+        XCTAssertNotNil(dateA)
+        XCTAssertEqual(dateA, dateB)
+
+        // 5. Attached overlay view without `where:` in frontmatter is deterministic.
+        let hostMarkdown = """
+        ---
+        views:
+          - name: Board
+            extends: views/all.md
+            viewAs: kanban
+        ---
+
+        # Project
+        """
+        let attachedA = NoteDocument(hostMarkdown).attachedViews
+        let attachedB = NoteDocument(hostMarkdown).attachedViews
+        XCTAssertEqual(attachedA.count, 1)
+        XCTAssertEqual(attachedA, attachedB)
+        let attachedResA = SavedViewDocument.resolve(attached: attachedA[0], hostPath: "project.md") { path in
+            path == "views/all.md" ? SavedViewDocument.parse(path: path, markdown: noWhereMarkdown) : nil
+        }
+        let attachedResB = SavedViewDocument.resolve(attached: attachedB[0], hostPath: "project.md") { path in
+            path == "views/all.md" ? SavedViewDocument.parse(path: path, markdown: noWhereMarkdown) : nil
+        }
+        XCTAssertEqual(attachedResA, attachedResB)
+    }
 }

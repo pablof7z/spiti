@@ -637,7 +637,7 @@ struct NoteDocument {
         let id = (dict["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             ?? (name.isEmpty ? "view-\(index)" : name.lowercased().replacingOccurrences(of: " ", with: "-"))
 
-        var filter = FilterGroup()
+        var filter = FilterGroup(id: "where")
         if let whereObj = dict["where"] ?? dict["filters"] {
             if JSONSerialization.isValidJSONObject(whereObj),
                let data = try? JSONSerialization.data(withJSONObject: whereObj),

@@ -828,22 +828,22 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
             return nil
         }
 
-        func bound(_ op: FilterOperator, _ days: Int) -> FilterNode {
-            .rule(FilterRule(field: rule.field, op: op, value: .date(.relativeDays(days))))
+        func bound(_ op: FilterOperator, _ days: Int, suffix: String = "bound") -> FilterNode {
+            .rule(FilterRule(id: "\(rule.id)-\(suffix)", field: rule.field, op: op, value: .date(.relativeDays(days))))
         }
-        let missing: FilterNode = .rule(FilterRule(field: rule.field, op: .isEmpty))
+        let missing: FilterNode = .rule(FilterRule(id: "\(rule.id)-missing", field: rule.field, op: .isEmpty))
         if !rule.op.requiresValue {
-            return .rule(FilterRule(field: rule.field, op: rule.op))
+            return .rule(FilterRule(id: rule.id, field: rule.field, op: rule.op))
         }
         let negated = rule.op == .notEquals
         switch preset {
         case .hasDate:
-            return negated ? missing : .rule(FilterRule(field: rule.field, op: .exists))
+            return negated ? missing : .rule(FilterRule(id: rule.id, field: rule.field, op: .exists))
         case .today:
             return bound(negated ? .notEquals : .equals, 0)
         case .overdue:
             if negated {
-                return .group(FilterGroup(match: .any, children: [missing, bound(.greaterThanOrEqual, 0)]))
+                return .group(FilterGroup(id: rule.id, match: .any, children: [missing, bound(.greaterThanOrEqual, 0)]))
             }
             return bound(.lessThan, 0)
         case .past7Days, .next7Days:
@@ -853,17 +853,17 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
 
     private static func expandDateWindow(_ window: RelativeDateWindow, rule: FilterRule) -> FilterNode {
         let bounds = window.bounds
-        func bound(_ op: FilterOperator, _ days: Int) -> FilterNode {
-            .rule(FilterRule(field: rule.field, op: op, value: .date(.relativeDays(days))))
+        func bound(_ op: FilterOperator, _ days: Int, suffix: String) -> FilterNode {
+            .rule(FilterRule(id: "\(rule.id)-\(suffix)", field: rule.field, op: op, value: .date(.relativeDays(days))))
         }
         if rule.op == .notEquals {
-            let missing = FilterNode.rule(FilterRule(field: rule.field, op: .isEmpty))
-            return .group(FilterGroup(match: .any, children: [
-                missing, bound(.lessThan, bounds.lowerBound), bound(.greaterThan, bounds.upperBound)
+            let missing = FilterNode.rule(FilterRule(id: "\(rule.id)-missing", field: rule.field, op: .isEmpty))
+            return .group(FilterGroup(id: rule.id, match: .any, children: [
+                missing, bound(.lessThan, bounds.lowerBound, suffix: "lower"), bound(.greaterThan, bounds.upperBound, suffix: "upper")
             ]))
         }
-        return .group(FilterGroup(children: [
-            bound(.greaterThanOrEqual, bounds.lowerBound), bound(.lessThanOrEqual, bounds.upperBound)
+        return .group(FilterGroup(id: rule.id, children: [
+            bound(.greaterThanOrEqual, bounds.lowerBound, suffix: "lower"), bound(.lessThanOrEqual, bounds.upperBound, suffix: "upper")
         ]))
     }
 
@@ -1350,7 +1350,7 @@ enum SavedViewDocument {
         guard let json = extractViewBlockJSON(from: doc.body),
               let data = json.data(using: .utf8),
               let payload = try? JSONDecoder().decode(BlockPayload.self, from: data) else {
-            return SavedView(id: path, title: title, icon: icon)
+            return SavedView(id: path, title: title, icon: icon, filter: FilterGroup(id: "where"))
         }
 
         let trimmedExtends = payload.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1359,7 +1359,7 @@ enum SavedViewDocument {
             title: title,
             icon: icon,
             extendsPath: (trimmedExtends?.isEmpty == false) ? trimmedExtends : nil,
-            filter: payload.filter ?? FilterGroup(),
+            filter: payload.filter ?? FilterGroup(id: "where"),
             sort: payload.sort ?? .defaultRecent,
             viewAs: payload.viewAs ?? .notes,
             notesLayout: payload.notesLayout ?? .list,
@@ -1426,7 +1426,7 @@ enum SavedViewDocument {
     static func conjoin(_ base: FilterGroup, _ overlay: FilterGroup) -> FilterGroup {
         let baseEmpty = base.children.isEmpty
         let overlayEmpty = overlay.children.isEmpty
-        if baseEmpty && overlayEmpty { return FilterGroup(match: .all, children: []) }
+        if baseEmpty && overlayEmpty { return FilterGroup(id: "resolved-where", match: .all, children: []) }
         if baseEmpty { return overlay }
         if overlayEmpty { return base }
 

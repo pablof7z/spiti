@@ -79,6 +79,8 @@ final class WorkspaceStore: ObservableObject {
     }
     private var noteSummaryCacheRevisionTick = -1
     private var noteSummaryCache: [NoteSummaryCacheKey: NoteSummary] = [:]
+    private var parsedViewCacheRevisionTick = -1
+    private var parsedViewCache: [String: SavedView?] = [:]
     private var cachedSavedViewSidebarSummariesKey: SavedViewSidebarSummariesCacheKey?
     private var cachedSavedViewSidebarSummaries: [SavedViewSidebarSummary] = []
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
@@ -1637,14 +1639,23 @@ final class WorkspaceStore: ObservableObject {
     var allSavedViews: [SavedView] {
         index.entries
             .filter(\.isView)
-            .compactMap { SavedViewDocument.parse(path: $0.path, markdown: text(for: $0.path)) }
+            .compactMap { savedView(at: $0.path) }
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
     func savedView(at path: String) -> SavedView? {
         let normalized = notePath(path) ?? SavedViewDocument.normalizedViewPath(path)
         guard exists(normalized) else { return nil }
-        return SavedViewDocument.parse(path: normalized, markdown: text(for: normalized))
+        if parsedViewCacheRevisionTick != revisionTick {
+            parsedViewCacheRevisionTick = revisionTick
+            parsedViewCache.removeAll(keepingCapacity: true)
+        }
+        if let cached = parsedViewCache[normalized] {
+            return cached
+        }
+        let parsed = SavedViewDocument.parse(path: normalized, markdown: text(for: normalized))
+        parsedViewCache[normalized] = parsed
+        return parsed
     }
 
     func resolveSavedView(at path: String) -> SavedViewResolution? {

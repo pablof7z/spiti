@@ -190,7 +190,7 @@ struct SavedViewDetailView: View {
             }
         }()
         _draftTitle = State(initialValue: initial?.title ?? "")
-        _draftFilter = State(initialValue: initial?.filter ?? FilterGroup())
+        _draftFilter = State(initialValue: initial?.filter ?? FilterGroup(id: "where"))
         _draftSort = State(initialValue: initial?.sort ?? .defaultRecent)
         _draftViewAs = State(initialValue: initial?.viewAs ?? .notes)
         _draftNotesLayout = State(initialValue: initial?.notesLayout ?? .list)
@@ -377,7 +377,7 @@ struct SavedViewDetailView: View {
                     }
                 }
                 .onChange(of: original) { _, updated in
-                    if let baseline = lastSyncedView, !isDirty(comparedTo: baseline) {
+                    if let baseline = lastSyncedView, updated != baseline, !isDirty(comparedTo: baseline) {
                         loadDraft(from: updated)
                     }
                 }
