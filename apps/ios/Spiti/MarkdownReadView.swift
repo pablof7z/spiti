@@ -1142,6 +1142,10 @@ struct MarkdownReadView: View {
     }
 
     private func handleMarkdownURL(_ url: URL) {
+        didHandleLinkTap = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            didHandleLinkTap = false
+        }
         if url.scheme == Self.linkScheme,
            let target = Self.decodePayload(from: url) {
             onOpenLink(target)

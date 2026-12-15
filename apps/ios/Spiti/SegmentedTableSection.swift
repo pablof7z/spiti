@@ -6,7 +6,13 @@ import UIKit
 struct SegmentedTableSection: View {
     let table: SegmentedTable
     let appearance: AppearanceSettings
+    let accentColor: Color
+    let roster: HouseholdRoster?
+    let workspaceRevisionTick: Int
     let allowsEditing: Bool
+    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
+    let onOpenLink: (String) -> Void
+    let onOpenTag: (String) -> Void
 
     let onUpdate: (SegmentedTable, Bool) -> Void
     let onEditRawMarkdown: () -> Void
@@ -160,20 +166,25 @@ struct SegmentedTableSection: View {
                 }
                 .frame(minWidth: 80, maxWidth: .infinity, alignment: frameAlignment(for: align))
             } else {
-                formattedCellText(text)
-                    .font(font)
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(textAlignment(for: align))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(minWidth: 80, maxWidth: .infinity, alignment: frameAlignment(for: align))
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        guard allowsEditing else { return }
+                MarkdownReadView(
+                    markdown: text.isEmpty ? " " : (isHeader ? "**\(text)**" : text),
+                    accentColor: accentColor,
+                    appearance: appearance,
+                    roster: roster,
+                    workspaceRevisionTick: workspaceRevisionTick,
+                    liveMarkers: [],
+                    liveHighlights: [],
+                    resolveLinkedEntry: resolveLinkedEntry,
+                    onOpenLink: onOpenLink,
+                    onOpenTag: onOpenTag,
+                    onSingleTap: allowsEditing ? {
                         editingCell = cellID
                         DispatchQueue.main.async {
                             focusedCell = cellID
                         }
-                    }
+                    } : nil
+                )
+                .frame(minWidth: 80, maxWidth: .infinity, alignment: frameAlignment(for: align))
             }
         }
         .padding(.horizontal, 12)
@@ -181,6 +192,17 @@ struct SegmentedTableSection: View {
         .background(isHeader ? Color(uiColor: .secondarySystemGroupedBackground) : Color.clear)
         .contextMenu {
             if allowsEditing {
+                Button {
+                    editingCell = cellID
+                    DispatchQueue.main.async {
+                        focusedCell = cellID
+                    }
+                } label: {
+                    Label("Edit Cell", systemImage: "pencil")
+                }
+
+                Divider()
+
                 Button {
                     addRow(after: row)
                 } label: {
@@ -247,20 +269,6 @@ struct SegmentedTableSection: View {
                 }
             }
         }
-    }
-
-    private func formattedCellText(_ raw: String) -> Text {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            return Text(" ")
-        }
-        if let attributed = try? AttributedString(
-            markdown: raw,
-            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            return Text(attributed)
-        }
-        return Text(raw)
     }
 
     private func cellText(row: Int, col: Int) -> String {

@@ -438,7 +438,17 @@ struct SegmentedNoteEditor: View {
                                 SegmentedTableSection(
                                     table: table,
                                     appearance: appearance,
+                                    accentColor: accent,
+                                    roster: store.roster,
+                                    workspaceRevisionTick: store.linkMetadataTick,
                                     allowsEditing: allowsDocumentEditing,
+                                    resolveLinkedEntry: { target in
+                                        store.index.checklistLinkedNote(target, from: path)
+                                    },
+                                    onOpenLink: { target in
+                                        onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
+                                    },
+                                    onOpenTag: onOpenTag,
                                     onUpdate: { updatedTable, debounced in
                                         session.updateTable(blockID: blockID, table: updatedTable, debounced: debounced)
                                     },
