@@ -246,7 +246,7 @@ enum SavedViewEvaluator {
                 title: "Maybe?",
                 color: .indigo,
                 isCatchAll: true,
-                startsFolded: false,
+                startsFolded: config.maybeStartsFolded,
                 entries: unmatched
             )
             // Fizzy layout: place Maybe? right after a leading Not Now column if present, else at start.

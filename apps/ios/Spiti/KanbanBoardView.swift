@@ -17,6 +17,7 @@ struct KanbanBoardView<FilterBar: View>: View {
     let onMoveCard: (String, KanbanColumn) -> Void
     var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
     var supportsSplitOpen: Bool = false
+    var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
     let onEditColumns: (() -> Void)?
     let onEnableMaybeColumn: (() -> Void)?
     let onEditFilters: (() -> Void)?
@@ -45,6 +46,7 @@ struct KanbanBoardView<FilterBar: View>: View {
                 onMoveCard: onMoveCard,
                 onCreateCard: onCreateCard,
                 supportsSplitOpen: supportsSplitOpen,
+                onToggleColumnFolded: onToggleColumnFolded,
                 filterBar: filterBar
             )
         } else {
@@ -59,6 +61,7 @@ struct KanbanBoardView<FilterBar: View>: View {
                 onMoveCard: onMoveCard,
                 onCreateCard: onCreateCard,
                 supportsSplitOpen: supportsSplitOpen,
+                onToggleColumnFolded: onToggleColumnFolded,
                 filterBar: filterBar
             )
         }
@@ -134,6 +137,7 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
     let onMoveCard: (String, KanbanColumn) -> Void
     var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
     var supportsSplitOpen: Bool = false
+    var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
     @ViewBuilder let filterBar: () -> FilterBar
 
     @State private var expandedByBucketID: [String: Bool] = [:]
@@ -202,7 +206,11 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
                         Spacer()
                         if bucket.column != nil, onCreateCard != nil {
                             Button {
+                                let wasCollapsed = !(expandedByBucketID[bucket.id] ?? !bucket.startsFolded)
                                 expandedByBucketID[bucket.id] = true
+                                if wasCollapsed {
+                                    onToggleColumnFolded?(bucket.id, false)
+                                }
                                 composingColumnID = bucket.id
                             } label: {
                                 Image(systemName: "plus")
@@ -236,15 +244,18 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
     private func expansionBinding(for bucket: KanbanColumnBucket) -> Binding<Bool> {
         Binding(
             get: { expandedByBucketID[bucket.id] ?? !bucket.startsFolded },
-            set: { expandedByBucketID[bucket.id] = $0 }
+            set: { isExpanded in
+                let previous = expandedByBucketID[bucket.id] ?? !bucket.startsFolded
+                expandedByBucketID[bucket.id] = isExpanded
+                if previous != isExpanded {
+                    onToggleColumnFolded?(bucket.id, !isExpanded)
+                }
+            }
         )
     }
 
     private func seedCompactExpansionIfNeeded() {
         guard !board.buckets.isEmpty else { return }
-        let isInitialSeed = expandedByBucketID.isEmpty
-
-        var expandedOne = false
         var next: [String: Bool] = [:]
         var nextDefaults: [String: Bool] = [:]
         for bucket in board.buckets {
@@ -253,22 +264,11 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
                 && lastDefaultStartsFolded[bucket.id] != bucket.startsFolded
             if defaultChanged {
                 next[bucket.id] = !bucket.startsFolded
-                if !bucket.startsFolded { expandedOne = true }
             } else if let existing = expandedByBucketID[bucket.id] {
                 next[bucket.id] = existing
-                if existing { expandedOne = true }
-            } else if isInitialSeed && !expandedOne && !bucket.startsFolded {
-                next[bucket.id] = true
-                expandedOne = true
-            } else if !isInitialSeed {
-                next[bucket.id] = !bucket.startsFolded
-                if !bucket.startsFolded { expandedOne = true }
             } else {
-                next[bucket.id] = false
+                next[bucket.id] = !bucket.startsFolded
             }
-        }
-        if isInitialSeed && !expandedOne, let first = board.buckets.first {
-            next[first.id] = true
         }
         expandedByBucketID = next
         lastDefaultStartsFolded = nextDefaults
@@ -288,6 +288,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
     let onMoveCard: (String, KanbanColumn) -> Void
     var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
     var supportsSplitOpen: Bool = false
+    var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
     @ViewBuilder let filterBar: () -> FilterBar
 
     @State private var foldedByBucketID: [String: Bool] = [:]
@@ -360,6 +361,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
             withAnimation(.snappy(duration: 0.2)) {
                 foldedByBucketID[bucket.id] = false
             }
+            onToggleColumnFolded?(bucket.id, false)
         } label: {
             VStack(spacing: 12) {
                 Circle()
@@ -469,6 +471,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
                     withAnimation(.snappy(duration: 0.2)) {
                         foldedByBucketID[bucket.id] = true
                     }
+                    onToggleColumnFolded?(bucket.id, true)
                 } label: {
                     Image(systemName: "arrow.right.to.line.compact")
                         .font(.caption.weight(.semibold))

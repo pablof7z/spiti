@@ -451,6 +451,9 @@ struct WorkspaceSearchView: View {
                         kanbanAlertMessage = message
                     }
                 },
+                onToggleKanbanColumnFolded: { bucketID, isFolded in
+                    kanbanConfig.setColumnFolded(isFolded, forBucketID: bucketID)
+                },
                 onEditKanbanColumns: { showingKanbanColumnsEditor = true },
                 onEnableKanbanMaybeColumn: { kanbanConfig.showMaybeColumn = true },
                 onEditKanbanFilters: {

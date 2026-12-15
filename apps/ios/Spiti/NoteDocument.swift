@@ -725,7 +725,7 @@ struct NoteDocument {
             if !overlay.filter.children.isEmpty,
                let data = try? JSONEncoder().encode(overlay.filter),
                let json = try? JSONSerialization.jsonObject(with: data) {
-                dict["where"] = json
+                dict["where"] = nativeSwiftJSONValue(json)
             }
             if let archived = overlay.archived, archived != .exclude { dict["archived"] = archived.rawValue }
             if let viewAs = overlay.viewAs { dict["viewAs"] = viewAs.rawValue }
@@ -735,17 +735,32 @@ struct NoteDocument {
             if let sort = overlay.sort,
                let data = try? JSONEncoder().encode(sort),
                let json = try? JSONSerialization.jsonObject(with: data) {
-                dict["sort"] = json
+                dict["sort"] = nativeSwiftJSONValue(json)
             }
             if let kanban = overlay.kanbanConfig,
                let data = try? JSONEncoder().encode(kanban),
                let json = try? JSONSerialization.jsonObject(with: data) {
-                dict["kanbanConfig"] = json
+                dict["kanbanConfig"] = nativeSwiftJSONValue(json)
             }
             if let showCount = overlay.showMatchingCount { dict["showMatchingCount"] = showCount }
             if let showUnread = overlay.showUnreadIndicator { dict["showUnreadIndicator"] = showUnread }
             return dict
         }
+    }
+
+    /// Converts Foundation JSON objects (`NSDictionary`/`NSArray`/`__NSCFBoolean`) into native Swift
+    /// values so `Yams.dump` emits YAML booleans (`true`/`false`) instead of integer `1`/`0`.
+    private static func nativeSwiftJSONValue(_ value: Any) -> Any {
+        if let dict = value as? [String: Any] {
+            return dict.mapValues { nativeSwiftJSONValue($0) }
+        }
+        if let array = value as? [Any] {
+            return array.map { nativeSwiftJSONValue($0) }
+        }
+        if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
+            return number.boolValue
+        }
+        return value
     }
 
     func settingPinned(_ pinned: Bool) throws -> String {

@@ -23,6 +23,10 @@ struct KanbanColumnsEditorSheet: View {
                 Section {
                     Toggle("Show \"Maybe?\" Column", isOn: $draft.showMaybeColumn)
                         .accessibilityIdentifier("kanban-editor-show-maybe-toggle")
+                    if draft.showMaybeColumn {
+                        Toggle("Start \"Maybe?\" Folded", isOn: $draft.maybeStartsFolded)
+                            .accessibilityIdentifier("kanban-editor-maybe-folded-toggle")
+                    }
                 } header: {
                     Text("Board Options")
                 } footer: {

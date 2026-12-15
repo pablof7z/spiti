@@ -213,13 +213,46 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
 
     var columns: [KanbanColumn]
     var showMaybeColumn: Bool
+    var maybeStartsFolded: Bool
 
     init(
         columns: [KanbanColumn],
-        showMaybeColumn: Bool = true
+        showMaybeColumn: Bool = true,
+        maybeStartsFolded: Bool = false
     ) {
         self.columns = columns
         self.showMaybeColumn = showMaybeColumn
+        self.maybeStartsFolded = maybeStartsFolded
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case columns
+        case showMaybeColumn
+        case maybeStartsFolded
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        columns = try c.decode([KanbanColumn].self, forKey: .columns)
+        showMaybeColumn = try c.decode(Bool.self, forKey: .showMaybeColumn)
+        maybeStartsFolded = try c.decodeIfPresent(Bool.self, forKey: .maybeStartsFolded) ?? false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(columns, forKey: .columns)
+        try c.encode(showMaybeColumn, forKey: .showMaybeColumn)
+        if maybeStartsFolded {
+            try c.encode(true, forKey: .maybeStartsFolded)
+        }
+    }
+
+    mutating func setColumnFolded(_ folded: Bool, forBucketID bucketID: String) {
+        if bucketID == Self.maybeColumnID {
+            maybeStartsFolded = folded
+        } else if let idx = columns.firstIndex(where: { $0.id == bucketID }) {
+            columns[idx].startsFolded = folded
+        }
     }
 
     static var fizzyDefaults: KanbanBoardConfig {

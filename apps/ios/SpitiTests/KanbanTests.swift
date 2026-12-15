@@ -247,6 +247,106 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(legacyDecoded.effectiveKanbanConfig, .fizzyDefaults)
     }
 
+    func testKanbanBoardConfigFoldMutationAndMaybeFoldedPersistence() throws {
+        var config = KanbanBoardConfig.fizzyDefaults
+        XCTAssertFalse(config.maybeStartsFolded)
+        XCTAssertTrue(config.columns[0].startsFolded)
+        XCTAssertTrue(config.columns[1].startsFolded)
+
+        // Folding Maybe? and unfolding Not Now updates config cleanly.
+        config.setColumnFolded(true, forBucketID: KanbanBoardConfig.maybeColumnID)
+        config.setColumnFolded(false, forBucketID: KanbanBoardConfig.defaultNotNowID)
+        XCTAssertTrue(config.maybeStartsFolded)
+        XCTAssertFalse(config.columns[0].startsFolded)
+        XCTAssertTrue(config.columns[1].startsFolded)
+
+        // Codable round-trip preserves maybeStartsFolded == true.
+        let encoded = try JSONEncoder().encode(config)
+        let decoded = try JSONDecoder().decode(KanbanBoardConfig.self, from: encoded)
+        XCTAssertEqual(decoded, config)
+        XCTAssertTrue(decoded.maybeStartsFolded)
+
+        // Legacy KanbanBoardConfig JSON without maybeStartsFolded decodes as false.
+        let legacyJSON = #"{"columns":[],"showMaybeColumn":true}"#.data(using: .utf8)!
+        let legacyDecoded = try JSONDecoder().decode(KanbanBoardConfig.self, from: legacyJSON)
+        XCTAssertFalse(legacyDecoded.maybeStartsFolded)
+
+        // Evaluator passes maybeStartsFolded through to the Maybe? bucket.
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("idea.md", text: "# Untriaged\n")
+        let view = SavedView(title: "Board", viewAs: .kanban, kanbanConfig: config)
+        let board = try XCTUnwrap(store.evaluateSavedView(view).kanbanBoard)
+        let maybeBucket = try XCTUnwrap(board.buckets.first(where: { $0.id == KanbanBoardConfig.maybeColumnID }))
+        XCTAssertTrue(maybeBucket.startsFolded)
+        let notNowBucket = try XCTUnwrap(board.buckets.first(where: { $0.id == KanbanBoardConfig.defaultNotNowID }))
+        XCTAssertFalse(notNowBucket.startsFolded)
+    }
+
+    func testPersistKanbanConfigSurvivesReloadForViewNoteAndAttachedOverlay() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+
+        // 1. Standalone saved view note.
+        let viewPath = "views/work-board.md"
+        let baseView = SavedView(id: viewPath, title: "Work Board", viewAs: .kanban, kanbanConfig: .fizzyDefaults)
+        try sync.saveViewNote(baseView, at: viewPath)
+
+        var updatedConfig = KanbanBoardConfig.fizzyDefaults
+        updatedConfig.setColumnFolded(false, forBucketID: KanbanBoardConfig.defaultDoneID)
+        updatedConfig.setColumnFolded(true, forBucketID: KanbanBoardConfig.maybeColumnID)
+        updatedConfig.showMaybeColumn = true
+
+        try SavedViewDetailView.persistKanbanConfig(
+            updatedConfig,
+            for: .viewNote(path: viewPath),
+            store: store,
+            sync: sync
+        )
+
+        let reloadedView = try XCTUnwrap(store.savedView(at: viewPath))
+        XCTAssertEqual(reloadedView.effectiveKanbanConfig, updatedConfig)
+        XCTAssertFalse(reloadedView.effectiveKanbanConfig.columns[1].startsFolded)
+        XCTAssertTrue(reloadedView.effectiveKanbanConfig.maybeStartsFolded)
+
+        // 2. Attached overlay extending the base view preserves its own filter without duplicating base filter.
+        let hostPath = "projects/spiti/README.md"
+        let overlay = SavedViewOverlay(
+            id: "board",
+            name: "Board",
+            extendsPath: viewPath,
+            filter: FilterGroup(match: .all, children: [
+                .rule(FilterRule(field: .path, op: .startsWith, value: .string("projects/spiti")))
+            ]),
+            viewAs: .kanban
+        )
+        let hostDoc = try NoteDocument("# Spiti\n").settingAttachedViews([.overlay(overlay)])
+        store.edit(hostPath, text: hostDoc)
+
+        var overlayConfig = KanbanBoardConfig.fizzyDefaults
+        overlayConfig.showMaybeColumn = false
+        overlayConfig.setColumnFolded(false, forBucketID: KanbanBoardConfig.defaultNotNowID)
+
+        try SavedViewDetailView.persistKanbanConfig(
+            overlayConfig,
+            for: .attached(hostPath: hostPath, spec: .overlay(overlay)),
+            store: store,
+            sync: sync
+        )
+
+        let reloadedSpecs = store.attachedViews(for: hostPath)
+        guard case .overlay(let reloadedOverlay)? = reloadedSpecs.first else {
+            return XCTFail("Expected attached overlay after persisting kanban config")
+        }
+        XCTAssertEqual(reloadedOverlay.kanbanConfig, overlayConfig)
+        XCTAssertEqual(reloadedOverlay.extendsPath, viewPath)
+        XCTAssertEqual(reloadedOverlay.filter.ruleCount, 1)
+    }
+
     func testBodyMentionsDoNotHijackAssigneeRulesAndNonAssigneeCurrentUserUsesOwnProperty() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -277,7 +277,8 @@ struct SavedViewDetailView: View {
             case .viewNote(let path):
                 return store.resolveSavedView(at: path)?.resolvedView
             case .attached(let hostPath, let spec):
-                return store.resolveAttachedView(spec, on: hostPath).resolvedView
+                let latestSpec = store.attachedViews(for: hostPath).first(where: { $0.id == spec.id }) ?? spec
+                return store.resolveAttachedView(latestSpec, on: hostPath).resolvedView
             }
         }()
         _draftTitle = State(initialValue: initial?.title ?? "")
@@ -300,7 +301,8 @@ struct SavedViewDetailView: View {
         case .viewNote(let path):
             return store.resolveSavedView(at: path)
         case .attached(let hostPath, let spec):
-            return store.resolveAttachedView(spec, on: hostPath)
+            let latestSpec = store.attachedViews(for: hostPath).first(where: { $0.id == spec.id }) ?? spec
+            return store.resolveAttachedView(latestSpec, on: hostPath)
         }
     }
 
@@ -436,7 +438,10 @@ struct SavedViewDetailView: View {
                     showingColumnsEditor: $showingKanbanColumnsEditor,
                     draftKanbanConfig: $draftKanbanConfig,
                     alertTitle: kanbanAlertTitle,
-                    alertMessage: $kanbanAlertMessage
+                    alertMessage: $kanbanAlertMessage,
+                    onSaveKanbanConfig: { updatedConfig in
+                        applyAndPersistKanbanConfig(updatedConfig, original: original)
+                    }
                 ))
                 .compactFilterSheet(
                     item: $compactFilterEditor,
@@ -642,7 +647,7 @@ struct SavedViewDetailView: View {
                 .padding(.vertical, 8)
                 Divider()
             }
-            resultsContent(activeView: activeView, evaluation: evaluation, resolved: resolved)
+            resultsContent(original: original, activeView: activeView, evaluation: evaluation, resolved: resolved)
         }
         .navigationTitle(activeView.viewAs == .calendar
             ? [activeView.emojiIcon, activeView.title].compactMap { $0 }.joined(separator: " ")
@@ -764,7 +769,11 @@ struct SavedViewDetailView: View {
         let showMaybeBinding: Binding<Bool>? = activeView.viewAs == .kanban
             ? Binding(
                 get: { draftKanbanConfig.showMaybeColumn },
-                set: { draftKanbanConfig.showMaybeColumn = $0 }
+                set: { newValue in
+                    var updated = draftKanbanConfig
+                    updated.showMaybeColumn = newValue
+                    applyAndPersistKanbanConfig(updated, original: original)
+                }
             )
             : nil
         let editKanbanColumns: (() -> Void)? = activeView.viewAs == .kanban
@@ -815,6 +824,7 @@ struct SavedViewDetailView: View {
 
     @ViewBuilder
     private func resultsContent(
+        original: SavedView,
         activeView: SavedView,
         evaluation: SavedViewEvaluationResult,
         resolved: SavedViewStickyRetention.Resolved
@@ -861,8 +871,17 @@ struct SavedViewDetailView: View {
                 }
             },
             supportsKanbanSplitOpen: onOpenPageInSplit != nil,
+            onToggleKanbanColumnFolded: { bucketID, isFolded in
+                var updated = draftKanbanConfig
+                updated.setColumnFolded(isFolded, forBucketID: bucketID)
+                applyAndPersistKanbanConfig(updated, original: original)
+            },
             onEditKanbanColumns: { showingKanbanColumnsEditor = true },
-            onEnableKanbanMaybeColumn: { draftKanbanConfig.showMaybeColumn = true },
+            onEnableKanbanMaybeColumn: {
+                var updated = draftKanbanConfig
+                updated.showMaybeColumn = true
+                applyAndPersistKanbanConfig(updated, original: original)
+            },
             onEditKanbanFilters: {
                 if horizontalSizeClass == .compact {
                     compactFilterEditor = .builder
@@ -910,6 +929,61 @@ struct SavedViewDetailView: View {
         draftShowUnread = view.showUnreadIndicator
     }
 
+    private func applyAndPersistKanbanConfig(_ updatedConfig: KanbanBoardConfig, original: SavedView) {
+        guard draftKanbanConfig != updatedConfig || original.effectiveKanbanConfig != updatedConfig else { return }
+        draftKanbanConfig = updatedConfig
+        guard original.viewAs == .kanban else { return }
+        do {
+            try persistKanbanConfigToCurrentLayer(updatedConfig)
+            if var synced = lastSyncedView {
+                synced.kanbanConfig = updatedConfig
+                lastSyncedView = synced
+            }
+        } catch {
+            saveErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func persistKanbanConfigToCurrentLayer(_ updatedConfig: KanbanBoardConfig) throws {
+        try Self.persistKanbanConfig(updatedConfig, for: source, store: store, sync: sync)
+    }
+
+    @MainActor
+    static func persistKanbanConfig(
+        _ updatedConfig: KanbanBoardConfig,
+        for source: SavedViewSource,
+        store: WorkspaceStore,
+        sync: WorkspaceSyncCoordinator
+    ) throws {
+        switch source {
+        case .viewNote(let path):
+            guard var rawView = store.savedView(at: path) else { return }
+            rawView.kanbanConfig = updatedConfig
+            try sync.saveViewNote(rawView, at: path)
+        case .attached(let hostPath, let spec):
+            switch spec {
+            case .viewNote(let targetPath):
+                guard var rawView = store.savedView(at: targetPath) else { return }
+                rawView.kanbanConfig = updatedConfig
+                try sync.saveViewNote(rawView, at: targetPath)
+            case .overlay(let existing):
+                var specs = store.attachedViews(for: hostPath)
+                if let idx = specs.firstIndex(where: { $0.id == spec.id }) {
+                    var updatedOverlay: SavedViewOverlay
+                    if case .overlay(let latest) = specs[idx] {
+                        updatedOverlay = latest
+                    } else {
+                        updatedOverlay = existing
+                    }
+                    updatedOverlay.kanbanConfig = updatedConfig
+                    specs[idx] = .overlay(updatedOverlay)
+                    let updatedText = try NoteDocument(store.text(for: hostPath)).settingAttachedViews(specs)
+                    store.edit(hostPath, text: updatedText)
+                }
+            }
+        }
+    }
+
     private func saveToCurrentLayer(_ view: SavedView) throws {
         switch source {
         case .viewNote(let path):
@@ -919,7 +993,14 @@ struct SavedViewDetailView: View {
             case .viewNote(let targetPath):
                 try sync.saveViewNote(view, at: targetPath)
             case .overlay(let existing):
-                var updatedOverlay = existing
+                var specs = store.attachedViews(for: hostPath)
+                let idx = specs.firstIndex(where: { $0.id == spec.id })
+                var updatedOverlay: SavedViewOverlay
+                if let idx, case .overlay(let latest) = specs[idx] {
+                    updatedOverlay = latest
+                } else {
+                    updatedOverlay = existing
+                }
                 updatedOverlay.name = view.title
                 updatedOverlay.icon = view.icon
                 updatedOverlay.filter = view.filter
@@ -934,8 +1015,7 @@ struct SavedViewDetailView: View {
                 }
                 updatedOverlay.showMatchingCount = view.showMatchingCount
                 updatedOverlay.showUnreadIndicator = view.showUnreadIndicator
-                var specs = store.attachedViews(for: hostPath)
-                if let idx = specs.firstIndex(where: { $0.id == spec.id }) {
+                if let idx {
                     specs[idx] = .overlay(updatedOverlay)
                 }
                 let updatedText = try NoteDocument(store.text(for: hostPath)).settingAttachedViews(specs)
@@ -1053,6 +1133,7 @@ struct SavedViewResultsView<FilterBar: View>: View {
     var onMoveKanbanCard: ((String, KanbanColumn) -> Void)? = nil
     var onCreateKanbanCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
     var supportsKanbanSplitOpen: Bool = false
+    var onToggleKanbanColumnFolded: ((String, Bool) -> Void)? = nil
     var onEditKanbanColumns: (() -> Void)? = nil
     var onEnableKanbanMaybeColumn: (() -> Void)? = nil
     var onEditKanbanFilters: (() -> Void)? = nil
@@ -1153,6 +1234,7 @@ struct SavedViewResultsView<FilterBar: View>: View {
                 },
                 onCreateCard: onCreateKanbanCard,
                 supportsSplitOpen: supportsKanbanSplitOpen,
+                onToggleColumnFolded: onToggleKanbanColumnFolded,
                 onEditColumns: onEditKanbanColumns,
                 onEnableMaybeColumn: onEnableKanbanMaybeColumn,
                 onEditFilters: onEditKanbanFilters,
@@ -1384,12 +1466,13 @@ private struct SavedViewKanbanPresentationModifier: ViewModifier {
     @Binding var draftKanbanConfig: KanbanBoardConfig
     let alertTitle: String
     @Binding var alertMessage: String?
+    let onSaveKanbanConfig: (KanbanBoardConfig) -> Void
 
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: $showingColumnsEditor) {
                 KanbanColumnsEditorSheet(config: draftKanbanConfig) { updatedConfig in
-                    draftKanbanConfig = updatedConfig
+                    onSaveKanbanConfig(updatedConfig)
                 }
             }
             .alert(alertTitle, isPresented: Binding(
