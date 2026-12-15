@@ -106,6 +106,102 @@ struct SplitDividerHandleView: UIViewRepresentable {
     }
 }
 
+// MARK: - Passive Pane Focus Observer (Never Cancels Child UICollectionView Touches)
+
+private final class PaneFocusTouchRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private weak var targetView: UIView?
+    var onTouchDown: () -> Void
+
+    init(targetView: UIView, onTouchDown: @escaping () -> Void) {
+        self.targetView = targetView
+        self.onTouchDown = onTouchDown
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let touch = touches.first,
+           let targetView,
+           let superview = targetView.superview,
+           !targetView.isHidden,
+           targetView.window != nil,
+           let touchedView = touch.view,
+           touchedView.isDescendant(of: superview) {
+            let point = touch.location(in: targetView)
+            if targetView.bounds.contains(point) {
+                onTouchDown()
+            }
+        }
+        state = .failed
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+}
+
+private final class PaneFocusObserverUIView: UIView {
+    var onTouchDown: () -> Void {
+        didSet { recognizer?.onTouchDown = onTouchDown }
+    }
+    private weak var attachedWindow: UIWindow?
+    private var recognizer: PaneFocusTouchRecognizer?
+
+    init(onTouchDown: @escaping () -> Void) {
+        self.onTouchDown = onTouchDown
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if let attachedWindow, let recognizer {
+            attachedWindow.removeGestureRecognizer(recognizer)
+        }
+        attachedWindow = nil
+        recognizer = nil
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard let window else { return }
+        let gr = PaneFocusTouchRecognizer(targetView: self, onTouchDown: onTouchDown)
+        window.addGestureRecognizer(gr)
+        attachedWindow = window
+        recognizer = gr
+    }
+
+    deinit {
+        if let attachedWindow, let recognizer {
+            attachedWindow.removeGestureRecognizer(recognizer)
+        }
+    }
+}
+
+private struct PaneFocusObserverView: UIViewRepresentable {
+    let onTouchDown: () -> Void
+
+    func makeUIView(context: Context) -> PaneFocusObserverUIView {
+        PaneFocusObserverUIView(onTouchDown: onTouchDown)
+    }
+
+    func updateUIView(_ uiView: PaneFocusObserverUIView, context: Context) {
+        uiView.onTouchDown = onTouchDown
+    }
+}
+
 // MARK: - Recursive Split Tree View
 
 struct WorkspaceSplitTreeView<LeafContent: View>: View {
@@ -192,8 +288,8 @@ private struct SplitNodeView<LeafContent: View>: View {
                         dropTargetPaneID = nil
                     }
                 }
-                .simultaneousGesture(
-                    TapGesture().onEnded {
+                .background(
+                    PaneFocusObserverView {
                         onFocusPane(pane.id)
                     }
                 )
