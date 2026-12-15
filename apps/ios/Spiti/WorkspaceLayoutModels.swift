@@ -286,6 +286,9 @@ struct WorkspacePaneState: Equatable, Identifiable {
             if let title = webTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
                 return title
             }
+            if WorkspacePath.isBlankBrowserURLString(urlString) {
+                return "Browser"
+            }
             if let url = WorkspacePath.webURL(from: urlString) {
                 return WorkspacePath.displayHost(for: url)
             }

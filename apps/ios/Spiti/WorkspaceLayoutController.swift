@@ -662,7 +662,7 @@ final class WorkspaceLayoutController: ObservableObject {
                     updated.navigate(to: .home, recordHistory: false)
                     changed = true
                 case .web(let url):
-                    if WorkspacePath.webURL(from: url) == nil {
+                    if WorkspacePath.browserPaneURL(from: url) == nil {
                         updated.navigate(to: .home, recordHistory: false)
                         changed = true
                     }

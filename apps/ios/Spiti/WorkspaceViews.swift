@@ -211,6 +211,7 @@ struct WorkspaceRootView: View {
             goBack: canGoBack ? goBackInSidebar : nil,
             goForward: canGoForward ? goForwardInSidebar : nil,
             newTab: macNewTabAction,
+            newBrowserTab: macNewBrowserTabAction,
             splitVertically: macSplitVerticallyAction,
             splitHorizontally: macSplitHorizontallyAction,
             closePaneOrTab: macClosePaneOrTabAction,
@@ -807,6 +808,17 @@ struct WorkspaceRootView: View {
         #if targetEnvironment(macCatalyst)
         {
             layoutController.createTab(opening: .home)
+            sidebarSelection = layoutController.activeSelection
+        }
+        #else
+        nil
+        #endif
+    }
+
+    private var macNewBrowserTabAction: (() -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        {
+            layoutController.createTab(opening: .web(url: WorkspacePath.blankBrowserURLString))
             sidebarSelection = layoutController.activeSelection
         }
         #else
@@ -1442,6 +1454,19 @@ struct WorkspaceRootView: View {
                 keywords: ["tab", "open", "new"],
                 hotkeyAction: .newTab,
                 perform: newTab
+            ))
+        }
+
+        if let newBrowserTab = macNewBrowserTabAction {
+            items.append(WorkspaceCommandItem(
+                id: "open-browser-tab",
+                title: "Open Browser Tab",
+                subtitle: "Open a new in-app browser tab",
+                category: .window,
+                systemImage: "globe",
+                keywords: ["browser", "web", "url", "tab", "open", "new", "safari", "http"],
+                hotkeyAction: .newBrowserTab,
+                perform: newBrowserTab
             ))
         }
 

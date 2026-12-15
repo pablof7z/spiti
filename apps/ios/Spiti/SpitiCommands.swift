@@ -14,6 +14,7 @@ struct WorkspaceCommandActions {
     let goBack: (() -> Void)?
     let goForward: (() -> Void)?
     var newTab: (() -> Void)? = nil
+    var newBrowserTab: (() -> Void)? = nil
     var splitVertically: (() -> Void)? = nil
     var splitHorizontally: (() -> Void)? = nil
     var closePaneOrTab: (() -> Void)? = nil
@@ -235,6 +236,12 @@ struct SpitiCommands: Commands {
             }
             .hotkeyShortcut(hotkeys.activeShortcut(for: .newTab))
             .disabled(actions?.newTab == nil)
+
+            Button("New Browser Tab") {
+                actions?.newBrowserTab?()
+            }
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .newBrowserTab))
+            .disabled(actions?.newBrowserTab == nil)
 
             Button("Split Vertically") {
                 actions?.splitVertically?()

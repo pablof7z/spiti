@@ -103,6 +103,9 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         self.paneID = paneID
         self.currentURL = initialURL
         self.title = initialTitle
+        if WorkspacePath.isBlankBrowserURL(initialURL) {
+            self.focusLocationBarToken = 1
+        }
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
@@ -178,10 +181,19 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         guard !hasStartedInitialLoad else { return }
         hasStartedInitialLoad = true
         loadError = nil
+        guard !WorkspacePath.isBlankBrowserURL(currentURL) else { return }
         webView.load(URLRequest(url: currentURL))
     }
 
     func navigateIfNeeded(to url: URL) {
+        if WorkspacePath.isBlankBrowserURL(url) {
+            if !hasStartedInitialLoad {
+                currentURL = url
+                hasStartedInitialLoad = true
+                loadError = nil
+            }
+            return
+        }
         if !hasStartedInitialLoad {
             currentURL = url
             loadInitialIfNeeded()
@@ -215,8 +227,17 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         loadError?.url ?? currentURL
     }
 
+    var isBlank: Bool {
+        WorkspacePath.isBlankBrowserURL(effectiveURL)
+    }
+
+    var locationBarText: String {
+        isBlank ? "" : effectiveURL.absoluteString
+    }
+
     func retry() {
         let targetURL = loadError?.url ?? currentURL
+        guard !WorkspacePath.isBlankBrowserURL(targetURL) else { return }
         currentURL = targetURL
         loadError = nil
         hasStartedInitialLoad = true
@@ -224,6 +245,7 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
     }
 
     func reloadOrStop() {
+        guard !isBlank else { return }
         if isLoading {
             webView.stopLoading()
         } else if loadError != nil {
@@ -555,6 +577,7 @@ final class WebLocationTextField: UITextField, UITextFieldDelegate {
 
     private var displayedURLString: String = ""
     private var lastHandledFocusToken: Int = 0
+    private var pendingFocusOnWindowAttach = false
     private var showingInvalidFeedback = false
 
     override init(frame: CGRect) {
@@ -629,11 +652,27 @@ final class WebLocationTextField: UITextField, UITextFieldDelegate {
         }
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil && pendingFocusOnWindowAttach {
+            pendingFocusOnWindowAttach = false
+            DispatchQueue.main.async { [weak self] in
+                self?.focusAndSelectAll()
+            }
+        }
+    }
+
     func applyFocusTokenIfNeeded(_ token: Int) {
         guard token != lastHandledFocusToken else { return }
         lastHandledFocusToken = token
         guard token > 0 else { return }
-        focusAndSelectAll()
+        if window != nil {
+            DispatchQueue.main.async { [weak self] in
+                self?.focusAndSelectAll()
+            }
+        } else {
+            pendingFocusOnWindowAttach = true
+        }
     }
 
     func focusAndSelectAll() {
@@ -731,7 +770,7 @@ struct WorkspaceWebLocationBar: View {
 
     var body: some View {
         WorkspaceWebLocationFieldRepresentable(
-            urlString: session.effectiveURL.absoluteString,
+            urlString: session.locationBarText,
             focusToken: session.focusLocationBarToken,
             onFocusPane: onFocusPane,
             onSubmitURL: onSubmitURL
@@ -792,6 +831,7 @@ final class WebPaneToolbarContainerView: UIView {
         let paneID: UUID
         let title: String
         let urlString: String
+        let focusToken: Int
         let isActive: Bool
         let isMultiPane: Bool
         let canGoBack: Bool
@@ -963,6 +1003,21 @@ final class WebPaneToolbarContainerView: UIView {
         }
 
         locationField.setDisplayedURL(urlString)
+        locationField.applyFocusTokenIfNeeded(config.focusToken)
+
+        let hasURL = !urlString.isEmpty
+        if reloadItem.isEnabled != hasURL {
+            reloadItem.isEnabled = hasURL
+        }
+        if copyItem.isEnabled != hasURL {
+            copyItem.isEnabled = hasURL
+        }
+        if openBrowserItem.isEnabled != hasURL {
+            openBrowserItem.isEnabled = hasURL
+        }
+        if moreItem.isEnabled != hasURL {
+            moreItem.isEnabled = hasURL
+        }
 
         let expectedCopyImage = copiedLink ? "checkmark" : "link"
         if copyItem.accessibilityValue != expectedCopyImage {
@@ -1036,6 +1091,7 @@ struct WorkspaceWebPaneToolbarRepresentable: UIViewRepresentable {
     let paneID: UUID
     let title: String
     let urlString: String
+    let focusToken: Int
     let isActive: Bool
     let isMultiPane: Bool
     let canGoBack: Bool
@@ -1076,6 +1132,7 @@ struct WorkspaceWebPaneToolbarRepresentable: UIViewRepresentable {
                 paneID: paneID,
                 title: title,
                 urlString: urlString,
+                focusToken: focusToken,
                 isActive: isActive,
                 isMultiPane: isMultiPane,
                 canGoBack: canGoBack,
@@ -1116,6 +1173,9 @@ struct WorkspaceWebPaneView: View {
     }
 
     private var headerTitle: String {
+        if session.isBlank {
+            return "Browser"
+        }
         if let error = session.loadError {
             return WorkspacePath.displayHost(for: error.url)
         }
@@ -1143,7 +1203,8 @@ struct WorkspaceWebPaneView: View {
                 WorkspaceWebPaneToolbarRepresentable(
                     paneID: paneID,
                     title: headerTitle,
-                    urlString: session.effectiveURL.absoluteString,
+                    urlString: session.locationBarText,
+                    focusToken: session.focusLocationBarToken,
                     isActive: isActive,
                     isMultiPane: isMultiPane,
                     canGoBack: effectiveCanGoBack,
@@ -1198,6 +1259,14 @@ struct WorkspaceWebPaneView: View {
                     onOpenExternalBrowser: onOpenExternalBrowser
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if session.isBlank {
+                ContentUnavailableView(
+                    "New Browser Tab",
+                    systemImage: "globe",
+                    description: Text("Enter a URL in the address bar above.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityIdentifier("web-pane-blank-view")
             } else {
                 WorkspaceWebViewRepresentable(webView: session.webView)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1217,6 +1286,7 @@ struct WorkspaceWebPaneView: View {
                     }
                     .help(session.isLoading ? "Stop Loading" : "Reload")
                     .accessibilityIdentifier("web-pane-reload")
+                    .disabled(session.isBlank)
 
                     Button {
                         performCopyLink()
@@ -1225,6 +1295,7 @@ struct WorkspaceWebPaneView: View {
                     }
                     .help("Copy Link")
                     .accessibilityIdentifier("web-pane-copy-link")
+                    .disabled(session.isBlank)
 
                     Button {
                         onOpenExternalBrowser(session.effectiveURL)
@@ -1233,6 +1304,7 @@ struct WorkspaceWebPaneView: View {
                     }
                     .help("Open in Default Browser")
                     .accessibilityIdentifier("web-pane-open-browser")
+                    .disabled(session.isBlank)
 
                     Menu {
                         Section {
@@ -1269,6 +1341,7 @@ struct WorkspaceWebPaneView: View {
                     }
                     .help("Web Pane Actions")
                     .accessibilityIdentifier("web-pane-more-menu")
+                    .disabled(session.isBlank)
                 }
             }
         }

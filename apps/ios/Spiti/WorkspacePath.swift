@@ -5,6 +5,8 @@ enum WorkspacePath {
     static let rootReadme = "README.md"
     static let assetsDirectory = "assets"
     static let supportedImageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "heic"]
+    static let blankBrowserURLString = "about:blank"
+    static let blankBrowserURL = URL(string: blankBrowserURLString)!
 
     static func normalize(_ input: String) -> String? {
         normalizeNotePath(path: input)
@@ -101,6 +103,23 @@ enum WorkspacePath {
             return nil
         }
         return url
+    }
+
+    static func isBlankBrowserURL(_ url: URL) -> Bool {
+        url.absoluteString.caseInsensitiveCompare(blankBrowserURLString) == .orderedSame
+    }
+
+    static func isBlankBrowserURLString(_ target: String) -> Bool {
+        target.trimmingCharacters(in: .whitespacesAndNewlines)
+            .caseInsensitiveCompare(blankBrowserURLString) == .orderedSame
+    }
+
+    /// Returns a valid `http`/`https` URL or the sentinel `about:blank` URL for an open browser tab awaiting user input.
+    static func browserPaneURL(from target: String) -> URL? {
+        if isBlankBrowserURLString(target) {
+            return blankBrowserURL
+        }
+        return webURL(from: target)
     }
 
     /// Parses user-typed location bar input into a navigable `http` or `https` URL.

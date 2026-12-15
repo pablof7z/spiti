@@ -749,7 +749,7 @@ struct WorkspaceSplitView: View {
         case .web(let urlString):
             #if targetEnvironment(macCatalyst)
             if let controller = layoutController,
-               let validURL = WorkspacePath.webURL(from: urlString) {
+               let validURL = WorkspacePath.browserPaneURL(from: urlString) {
                 macWebPaneContent(
                     pane: controller.activePane,
                     url: validURL,
@@ -1167,7 +1167,7 @@ struct WorkspaceSplitView: View {
                             }
                         }
 
-                        if let activeWebURL = activePane.selection.webURLString.flatMap({ WorkspacePath.webURL(from: $0) }) {
+                        if let activeWebURL = activePane.selection.webURLString.flatMap({ WorkspacePath.browserPaneURL(from: $0) }) {
                             if canGoBack || canGoForward {
                                 ToolbarSpacer(.fixed, placement: .topBarLeading)
                             }
@@ -1717,7 +1717,7 @@ struct WorkspaceSplitView: View {
             EmptyView()
 
         case .web(let urlString):
-            if let validURL = WorkspacePath.webURL(from: urlString) {
+            if let validURL = WorkspacePath.browserPaneURL(from: urlString) {
                 macWebPaneContent(
                     pane: pane,
                     url: validURL,
@@ -1735,7 +1735,7 @@ struct WorkspaceSplitView: View {
         controller: WorkspaceLayoutController,
         maxWidth: CGFloat
     ) -> AnyView? {
-        if let webURL = pane.selection.webURLString.flatMap({ WorkspacePath.webURL(from: $0) }) {
+        if let webURL = pane.selection.webURLString.flatMap({ WorkspacePath.browserPaneURL(from: $0) }) {
             return AnyView(
                 macWebLocationBar(
                     for: pane,

@@ -475,6 +475,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
 
     // Tabs (Mac)
     case newTab
+    case newBrowserTab
     case previousTab
     case nextTab
     case selectTab1
@@ -515,6 +516,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
         case .goSearch: return "Search"
         case .calendarToday: return "Jump to Today"
         case .newTab: return "New Tab"
+        case .newBrowserTab: return "New Browser Tab"
         case .previousTab: return "Previous Tab"
         case .nextTab: return "Next Tab"
         case .selectTab1: return "Tab 1"
@@ -551,7 +553,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
             return .search
         case .commandPalette, .back, .forward, .toggleSidebar, .goHome, .goAgent, .goSearch, .calendarToday:
             return .navigation
-        case .newTab, .previousTab, .nextTab,
+        case .newTab, .newBrowserTab, .previousTab, .nextTab,
              .selectTab1, .selectTab2, .selectTab3, .selectTab4, .selectTab5,
              .selectTab6, .selectTab7, .selectTab8, .selectTab9:
             return .tabs
@@ -571,7 +573,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
     var isMacOnly: Bool {
         switch self {
         case .close, .toggleSidebar,
-             .newTab, .previousTab, .nextTab,
+             .newTab, .newBrowserTab, .previousTab, .nextTab,
              .selectTab1, .selectTab2, .selectTab3, .selectTab4, .selectTab5,
              .selectTab6, .selectTab7, .selectTab8, .selectTab9,
              .splitVertically, .splitHorizontally,
@@ -657,6 +659,8 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
                 : HotkeyBinding(key: .character("t"), modifiers: .command)
         case .newTab:
             return isMac ? HotkeyBinding(key: .character("t"), modifiers: .command) : nil
+        case .newBrowserTab:
+            return isMac ? HotkeyBinding(key: .character("t"), modifiers: [.command, .option]) : nil
         case .previousTab:
             return isMac ? HotkeyBinding(key: .character("["), modifiers: [.command, .shift]) : nil
         case .nextTab:

@@ -501,6 +501,74 @@ final class WorkspaceWebLinkTests: XCTestCase {
         session.stopAndRelease()
     }
 
+    func testBlankBrowserTabLifecycleAndLocationBar() {
+        XCTAssertNil(WorkspacePath.webURL(from: WorkspacePath.blankBrowserURLString))
+        XCTAssertEqual(
+            WorkspacePath.browserPaneURL(from: WorkspacePath.blankBrowserURLString),
+            WorkspacePath.blankBrowserURL
+        )
+
+        let controller = WorkspaceLayoutController(initialSelection: .home)
+        controller.createTab(opening: .web(url: WorkspacePath.blankBrowserURLString))
+        XCTAssertTrue(controller.activeSelection.isWeb)
+        XCTAssertEqual(controller.activeSelection.webURLString, WorkspacePath.blankBrowserURLString)
+
+        let paneID = controller.activePaneID
+        let session = WebPaneSession(paneID: paneID, initialURL: WorkspacePath.blankBrowserURL)
+        XCTAssertTrue(session.isBlank)
+        XCTAssertEqual(session.locationBarText, "")
+        XCTAssertEqual(session.focusLocationBarToken, 1)
+
+        // Blank session does not start a network load for about:blank
+        session.loadInitialIfNeeded()
+        XCTAssertNil(session.webView.url)
+
+        // Location bar displays empty string (placeholder) instead of about:blank
+        let locationBar = WorkspaceWebLocationBar(
+            session: session,
+            width: 360,
+            onFocusPane: {},
+            onSubmitURL: { nextURL in
+                session.navigateToUserInput(nextURL)
+            }
+        )
+        let barHost = mountInLiveWindow(locationBar)
+        let fields = descendants(of: barHost.view, matching: WebLocationTextField.self)
+        XCTAssertEqual(fields.count, 1)
+        XCTAssertEqual(fields[0].text ?? "", "")
+
+        // Blank pane renders empty state rather than an empty WKWebView
+        let paneView = WorkspaceWebPaneView(
+            paneID: paneID,
+            url: WorkspacePath.blankBrowserURL,
+            initialTitle: nil,
+            isActive: true,
+            isMultiPane: false,
+            canGoBackInPaneHistory: false,
+            canGoForwardInPaneHistory: false,
+            session: session,
+            onGoBackPaneHistory: {},
+            onGoForwardPaneHistory: {},
+            onOpenExternalBrowser: { _ in },
+            onOpenWebLink: { _, _ in },
+            onClosePane: nil,
+            onFocusPane: {},
+            onMetadataChange: { updatedURL, updatedTitle in
+                controller.updateWebPane(id: paneID, url: updatedURL, title: updatedTitle)
+            }
+        )
+        let paneHost = mountInLiveWindow(paneView)
+        XCTAssertTrue(descendants(of: paneHost.view, matching: WKWebView.self).isEmpty)
+
+        // Navigating to a real URL exits blank mode and updates layout state
+        let targetURL = URL(string: "https://example.com")!
+        session.navigateToUserInput(targetURL)
+        XCTAssertFalse(session.isBlank)
+        XCTAssertEqual(session.locationBarText, "https://example.com")
+        XCTAssertEqual(controller.activeSelection.webURLString, "https://example.com")
+        session.stopAndRelease()
+    }
+
     // MARK: - Live Window Helpers
 
     private func mountInLiveWindow<V: View>(_ view: V) -> UIHostingController<V> {

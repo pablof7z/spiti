@@ -143,7 +143,7 @@ final class HotkeysTests: XCTestCase {
 
         let macStore = HotkeysStore(defaults: defaults, isMac: true)
         XCTAssertEqual(macStore.availableCategories, [.general, .search, .navigation, .tabs, .splitPanes])
-        XCTAssertEqual(macStore.primaryActions(in: .tabs), [.newTab, .previousTab, .nextTab])
+        XCTAssertEqual(macStore.primaryActions(in: .tabs), [.newTab, .newBrowserTab, .previousTab, .nextTab])
 
         let iosStore = HotkeysStore(defaults: defaults, isMac: false)
         XCTAssertEqual(iosStore.availableCategories, [.general, .search, .navigation])
