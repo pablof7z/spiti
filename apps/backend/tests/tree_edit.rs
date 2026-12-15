@@ -86,7 +86,12 @@ impl TestDaemon {
         self.spawn_daemon();
     }
 
-    fn run_spiti(&self, args: &[&str], stdin_body: Option<&str>, session_id: Option<&str>) -> (i32, String, String) {
+    fn run_spiti(
+        &self,
+        args: &[&str],
+        stdin_body: Option<&str>,
+        session_id: Option<&str>,
+    ) -> (i32, String, String) {
         let bin = env!("CARGO_BIN_EXE_spiti");
         let mut cmd = Command::new(bin);
         cmd.args([
@@ -111,7 +116,12 @@ impl TestDaemon {
         let mut child = cmd.spawn().expect("spawn spiti");
         if let Some(body) = stdin_body {
             use std::io::Write;
-            child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(body.as_bytes())
+                .unwrap();
         }
         let out = child.wait_with_output().expect("wait spiti");
         (
@@ -171,23 +181,48 @@ fn groceries_three_level_create_promote_check_delete_and_zero_hashes() {
             ]
         }
     });
-    let (code, stdout, stderr) = d.run_spiti(&["edit", "--json"], Some(&create_payload.to_string()), Some("sess-1"));
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&create_payload.to_string()),
+        Some("sess-1"),
+    );
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
-    assert!(!stdout.contains("sha256"), "output must not contain any sha256: {stdout}");
+    assert!(
+        !stdout.contains("sha256"),
+        "output must not contain any sha256: {stdout}"
+    );
 
     // Verify clean Markdown on disk with title-less relative links and single-line YAML frontmatter.
     let groceries_md = d.read_disk("groceries.md").expect("groceries.md");
-    assert!(groceries_md.contains("- [ ] Buy milk"), "got: {groceries_md}");
-    assert!(groceries_md.contains("- [ ] [groceries/buy-cheese.md]"), "got: {groceries_md}");
-    assert!(groceries_md.contains("- [ ] [groceries/buy-olive-oil.md]"), "got: {groceries_md}");
+    assert!(
+        groceries_md.contains("- [ ] Buy milk"),
+        "got: {groceries_md}"
+    );
+    assert!(
+        groceries_md.contains("- [ ] [groceries/buy-cheese.md]"),
+        "got: {groceries_md}"
+    );
+    assert!(
+        groceries_md.contains("- [ ] [groceries/buy-olive-oil.md]"),
+        "got: {groceries_md}"
+    );
 
-    let cheese_md = d.read_disk("groceries/buy-cheese.md").expect("buy-cheese.md");
-    assert!(cheese_md.starts_with("---\nassigned-to: eleni\n---\n\n# Buy cheese\n"), "got: {cheese_md}");
+    let cheese_md = d
+        .read_disk("groceries/buy-cheese.md")
+        .expect("buy-cheese.md");
+    assert!(
+        cheese_md.starts_with("---\nassigned-to: eleni\n---\n\n# Buy cheese\n"),
+        "got: {cheese_md}"
+    );
 
     // 2. Read groceries --json: zero hashes, typed properties, shallow children.
-    let (code, read_out, stderr) = d.run_spiti(&["read", "groceries", "--json"], None, Some("sess-1"));
+    let (code, read_out, stderr) =
+        d.run_spiti(&["read", "groceries", "--json"], None, Some("sess-1"));
     assert_eq!(code, 0, "stderr: {stderr}");
-    assert!(!read_out.contains("sha256"), "read output must not contain sha256: {read_out}");
+    assert!(
+        !read_out.contains("sha256"),
+        "read output must not contain sha256: {read_out}"
+    );
     let read_json: Value = serde_json::from_str(&read_out).unwrap();
     assert_eq!(read_json["path"], "groceries");
     assert_eq!(read_json["title"], "Groceries");
@@ -195,7 +230,10 @@ fn groceries_three_level_create_promote_check_delete_and_zero_hashes() {
     assert_eq!(items.len(), 3);
     assert_eq!(items[1]["assigned-to"], "eleni");
     assert_eq!(items[2]["short-description"], "Bulk order from Greece");
-    assert!(items[2].get("content").is_none(), "default read should be shallow");
+    assert!(
+        items[2].get("content").is_none(),
+        "default read should be shallow"
+    );
 
     // 3. Promote grandchild `identify-distributors` with notes + properties + checked: true.
     let promote_payload = json!({
@@ -205,17 +243,29 @@ fn groceries_three_level_create_promote_check_delete_and_zero_hashes() {
             "content": "## Candidates\n- Farm A (ships to EU)\n- Farm B (minimum 10L)"
         }
     });
-    let (code, stdout, stderr) = d.run_spiti(&["edit", "--json"], Some(&promote_payload.to_string()), Some("sess-1"));
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&promote_payload.to_string()),
+        Some("sess-1"),
+    );
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
 
     let dist_md = d
         .read_disk("groceries/buy-olive-oil/identify-distributors.md")
         .expect("promoted grandchild");
-    assert!(dist_md.contains("short-description: Shortlist of 3 Kalamata farms"), "got: {dist_md}");
-    assert!(dist_md.contains("# Identify distributors"), "got: {dist_md}");
+    assert!(
+        dist_md.contains("short-description: Shortlist of 3 Kalamata farms"),
+        "got: {dist_md}"
+    );
+    assert!(
+        dist_md.contains("# Identify distributors"),
+        "got: {dist_md}"
+    );
     assert!(dist_md.contains("- Farm A (ships to EU)"), "got: {dist_md}");
 
-    let olive_md = d.read_disk("groceries/buy-olive-oil.md").expect("buy-olive-oil.md");
+    let olive_md = d
+        .read_disk("groceries/buy-olive-oil.md")
+        .expect("buy-olive-oil.md");
     assert!(
         olive_md.contains("- [x] [buy-olive-oil/identify-distributors.md]"),
         "expected title-less checked link, got: {olive_md}"
@@ -230,20 +280,36 @@ fn groceries_three_level_create_promote_check_delete_and_zero_hashes() {
             "replace": { "old": "~20L for the year", "new": "~25L for the year" }
         }
     });
-    let (code, stdout, stderr) = d.run_spiti(&["edit", "--json"], Some(&patch_payload.to_string()), Some("sess-1"));
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&patch_payload.to_string()),
+        Some("sess-1"),
+    );
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
 
     let groceries_after = d.read_disk("groceries.md").unwrap();
-    assert!(groceries_after.contains("- [x] Buy milk"), "got: {groceries_after}");
-    assert!(!groceries_after.contains("buy-cheese"), "got: {groceries_after}");
-    assert!(groceries_after.contains("- [ ] Buy diapers"), "got: {groceries_after}");
+    assert!(
+        groceries_after.contains("- [x] Buy milk"),
+        "got: {groceries_after}"
+    );
+    assert!(
+        !groceries_after.contains("buy-cheese"),
+        "got: {groceries_after}"
+    );
+    assert!(
+        groceries_after.contains("- [ ] Buy diapers"),
+        "got: {groceries_after}"
+    );
     assert!(
         d.read_disk("groceries/buy-cheese.md").is_none(),
         "unreferenced companion child should be removed on delete"
     );
 
     let olive_after = d.read_disk("groceries/buy-olive-oil.md").unwrap();
-    assert!(olive_after.contains("~25L for the year"), "got: {olive_after}");
+    assert!(
+        olive_after.contains("~25L for the year"),
+        "got: {olive_after}"
+    );
 }
 
 #[test]
@@ -260,7 +326,11 @@ fn ios_autosort_concurrent_edits_merge_cleanly_and_ambiguous_duplicates_fail_lou
             ]
         }
     });
-    assert_eq!(d.run_spiti(&["edit", "--json"], Some(&init.to_string()), Some("s1")).0, 0);
+    assert_eq!(
+        d.run_spiti(&["edit", "--json"], Some(&init.to_string()), Some("s1"))
+            .0,
+        0
+    );
 
     // Simulate iOS `toggleAndSortChecklist` moving `Buy milk` to the bottom while checked.
     let ios_reordered = json!({
@@ -277,14 +347,26 @@ fn ios_autosort_concurrent_edits_merge_cleanly_and_ambiguous_duplicates_fail_lou
             ]
         }
     });
-    assert_eq!(d.run_spiti(&["edit", "--json", "--force"], Some(&ios_reordered.to_string()), None).0, 0);
+    assert_eq!(
+        d.run_spiti(
+            &["edit", "--json", "--force"],
+            Some(&ios_reordered.to_string()),
+            None
+        )
+        .0,
+        0
+    );
 
     // Agent concurrently checks `buy-cheese` and adds `Buy diapers` — AST op must succeed!
     let agent_ops = json!({
         "errands/today/buy-cheese": { "checked": true },
         "errands/today": { "add": ["Buy diapers"] }
     });
-    let (code, stdout, stderr) = d.run_spiti(&["edit", "--json"], Some(&agent_ops.to_string()), Some("s1"));
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&agent_ops.to_string()),
+        Some("s1"),
+    );
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
     let md = d.read_disk("errands.md").unwrap();
     assert!(md.contains("- [x] Buy milk"), "got: {md}");
@@ -295,7 +377,11 @@ fn ios_autosort_concurrent_edits_merge_cleanly_and_ambiguous_duplicates_fail_lou
     let dup = json!({
         "errands/today": { "add": ["Call back", "Call back"] }
     });
-    assert_eq!(d.run_spiti(&["edit", "--json"], Some(&dup.to_string()), Some("s1")).0, 0);
+    assert_eq!(
+        d.run_spiti(&["edit", "--json"], Some(&dup.to_string()), Some("s1"))
+            .0,
+        0
+    );
     let ambig = json!({ "errands/today/call-back": { "delete": true } });
     let (code, stdout, _) = d.run_spiti(&["edit", "--json"], Some(&ambig.to_string()), Some("s1"));
     assert_eq!(code, 3, "expected exit 3 on ambiguous duplicate: {stdout}");
@@ -314,7 +400,15 @@ fn atomic_locked_tree_rollback_and_session_baseline_survives_daemon_restart() {
             "content": "Do not touch."
         }
     });
-    assert_eq!(d.run_spiti(&["edit", "--json"], Some(&locked_child.to_string()), Some("s1")).0, 0);
+    assert_eq!(
+        d.run_spiti(
+            &["edit", "--json"],
+            Some(&locked_child.to_string()),
+            Some("s1")
+        )
+        .0,
+        0
+    );
 
     // Attempt a multi-note batch creating `proj/ok` AND modifying locked `proj/secret`:
     // the entire batch must abort atomically so `proj/ok` is NOT created!
@@ -325,28 +419,58 @@ fn atomic_locked_tree_rollback_and_session_baseline_survives_daemon_restart() {
     let (code, stdout, _) = d.run_spiti(&["edit", "--json"], Some(&mixed.to_string()), Some("s1"));
     assert_eq!(code, 3, "expected exit 3 on locked note: {stdout}");
     assert!(stdout.contains("\"locked\""), "got: {stdout}");
-    assert!(d.read_disk("proj/ok.md").is_none(), "atomic rollback failed: orphan proj/ok.md created");
+    assert!(
+        d.read_disk("proj/ok.md").is_none(),
+        "atomic rollback failed: orphan proj/ok.md created"
+    );
 
     // Test SQLite session baseline survival across daemon restart.
     let create_note = json!({ "doc": { "title": "Doc", "content": "Version 1." } });
-    assert_eq!(d.run_spiti(&["edit", "--json"], Some(&create_note.to_string()), Some("s1")).0, 0);
-    assert_eq!(d.run_spiti(&["read", "doc", "--json"], None, Some("s1")).0, 0);
+    assert_eq!(
+        d.run_spiti(
+            &["edit", "--json"],
+            Some(&create_note.to_string()),
+            Some("s1")
+        )
+        .0,
+        0
+    );
+    assert_eq!(
+        d.run_spiti(&["read", "doc", "--json"], None, Some("s1")).0,
+        0
+    );
 
     // Restart daemon: SQLite baseline for `s1` on `doc` must survive.
     d.restart();
 
     // Whole-note overwrite by `s1` succeeds because baseline matches.
     let overwrite_ok = json!({ "doc": { "content": "Version 2." } });
-    let (code, stdout, stderr) = d.run_spiti(&["edit", "--json"], Some(&overwrite_ok.to_string()), Some("s1"));
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&overwrite_ok.to_string()),
+        Some("s1"),
+    );
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
 
     // Another session `s2` modifies `doc` with `--force`.
     let other_edit = json!({ "doc": { "content": "Human edit." } });
-    assert_eq!(d.run_spiti(&["edit", "--json", "--force"], Some(&other_edit.to_string()), Some("s2")).0, 0);
+    assert_eq!(
+        d.run_spiti(
+            &["edit", "--json", "--force"],
+            Some(&other_edit.to_string()),
+            Some("s2")
+        )
+        .0,
+        0
+    );
 
     // `s1` tries to overwrite `doc` without re-reading -> conflict!
     let stale_overwrite = json!({ "doc": { "content": "Stale overwrite." } });
-    let (code, stdout, _) = d.run_spiti(&["edit", "--json"], Some(&stale_overwrite.to_string()), Some("s1"));
+    let (code, stdout, _) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&stale_overwrite.to_string()),
+        Some("s1"),
+    );
     assert_eq!(code, 3, "expected conflict on stale overwrite: {stdout}");
     assert!(stdout.contains("\"conflict\""), "got: {stdout}");
     assert!(d.read_disk("doc.md").unwrap().contains("Human edit."));
@@ -361,28 +485,49 @@ fn cli_shorthand_and_global_flag_isolation_and_unreconciled_disk_conflict() {
             "content": [{ "checkboxes": "Items", "items": ["Alpha"] }]
         }
     });
-    assert_eq!(d.run_spiti(&["edit", "--json"], Some(&init.to_string()), Some("s1")).0, 0);
+    assert_eq!(
+        d.run_spiti(&["edit", "--json"], Some(&init.to_string()), Some("s1"))
+            .0,
+        0
+    );
 
     // Global flag isolation: `--add "--group"` must NOT be hijacked by global `--group` parser!
-    let (code, stdout, stderr) = d.run_spiti(&["edit", "list/items", "--add", "--group"], None, Some("s1"));
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "list/items", "--add", "--group"],
+        None,
+        Some("s1"),
+    );
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
     assert!(d.read_disk("list.md").unwrap().contains("- [ ] --group"));
 
     // Fixed-arity CLI shorthand: `--check` and `--prop` promote cleanly.
     let (code, stdout, stderr) = d.run_spiti(
-        &["edit", "list/items/alpha", "--check", "--prop", "priority=high"],
+        &[
+            "edit",
+            "list/items/alpha",
+            "--check",
+            "--prop",
+            "priority=high",
+        ],
         None,
         Some("s1"),
     );
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
     let alpha = d.read_disk("list/alpha.md").expect("promoted alpha.md");
     assert!(alpha.contains("priority: high"), "got: {alpha}");
-    assert!(d.read_disk("list.md").unwrap().contains("- [x] [list/alpha.md]"));
+    assert!(
+        d.read_disk("list.md")
+            .unwrap()
+            .contains("- [x] [list/alpha.md]")
+    );
 
     // Unreconciled disk edit must be detected as `conflict` (require_projection: true).
     let list_path = Path::new(&d.markdown_dir).join("list.md");
     std::fs::write(&list_path, "# List\n\n## Items\n- [ ] Human on-disk edit\n").unwrap();
     let (code, stdout, _) = d.run_spiti(&["edit", "list/items", "--add", "Beta"], None, Some("s1"));
-    assert_eq!(code, 3, "expected conflict on unreconciled disk edit: {stdout}");
+    assert_eq!(
+        code, 3,
+        "expected conflict on unreconciled disk edit: {stdout}"
+    );
     assert!(stdout.contains("\"conflict\""), "got: {stdout}");
 }

@@ -5,9 +5,19 @@ on:
     paths:
       - Cargo.toml
       - Cargo.lock
+      - MODULE.bazel
+      - MODULE.bazel.lock
+      - BUILD.bazel
+      - .bazelignore
+      - .bazelrc
+      - .bazelversion
       - rust-toolchain.toml
+      - tools/bazelw
+      - tools/worktree-rm
+      - crates/notes-peer/BUILD.bazel
       - crates/notes-peer/**
       - apps/backend/Cargo.toml
+      - apps/backend/BUILD.bazel
       - apps/backend/src/**/*.rs
       - apps/backend/tests/**
       - apps/backend/search-engine/**
@@ -27,22 +37,32 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: rustup show
-      - run: cargo fmt --all --check
-      - run: cargo test --locked --workspace
+      - uses: bazel-contrib/setup-bazel@0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
+      - run: tools/bazelw build --config=fmt-check //...
+      - run: tools/bazelw test //... --test_output=errors
 
   search-cli:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: bazel-contrib/setup-bazel@0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
       - run: swift --version
-      - run: cargo build --locked --release -p spiti --bin spiti
+      - run: tools/bazelw build -c opt //apps/backend:spiti
       - run: apps/backend/scripts/build-search-engine.sh
       - run: swift test --package-path build/spiti-search -c release --jobs 4
       - run: |
           engine_dir=$(swift build --package-path build/spiti-search -c release --show-bin-path)
+          spiti_bin=$(tools/bazelw info bazel-bin -c opt)/apps/backend/spiti
           python3 apps/backend/tests/search_cli.py \
-            target/release/spiti "$engine_dir/spiti-search-engine"
+            "$spiti_bin" "$engine_dir/spiti-search-engine"
 
   ios-guardrails:
     runs-on: ubuntu-latest

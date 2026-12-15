@@ -1144,7 +1144,10 @@ impl LocalNotes {
         let now_ms = unix_timestamp_ms();
         for (path, markdown) in parsed_notes {
             let key = path.comparison_key();
-            let existing = claims.get(&key).and_then(|matches| matches.first()).cloned();
+            let existing = claims
+                .get(&key)
+                .and_then(|matches| matches.first())
+                .cloned();
             let id = if let Some(entry) = existing {
                 if entry.path == path {
                     entry.document
@@ -1157,26 +1160,20 @@ impl LocalNotes {
                     let id = Uuid::new_v4();
                     catalog.insert(&catalog_doc.document, id, &path)?;
                     catalog.record_insert(id, path.clone());
-                    claims
-                        .entry(key)
-                        .or_default()
-                        .push(CatalogEntry {
-                            document: id,
-                            path: path.clone(),
-                        });
+                    claims.entry(key).or_default().push(CatalogEntry {
+                        document: id,
+                        path: path.clone(),
+                    });
                     id
                 }
             } else {
                 let id = Uuid::new_v4();
                 catalog.insert(&catalog_doc.document, id, &path)?;
                 catalog.record_insert(id, path.clone());
-                claims
-                    .entry(key)
-                    .or_default()
-                    .push(CatalogEntry {
-                        document: id,
-                        path: path.clone(),
-                    });
+                claims.entry(key).or_default().push(CatalogEntry {
+                    document: id,
+                    path: path.clone(),
+                });
                 id
             };
             let room = format!("note/{id}");

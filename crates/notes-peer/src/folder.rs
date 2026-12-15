@@ -1462,9 +1462,7 @@ pub(crate) fn resolve_catalog_conflicts_in_doc(
 
             let mut new_id = deterministic_conflict_uuid("spiti-conflict-note", loser.document);
             if catalog.entries().any(|e| e.document == new_id)
-                || catalog
-                    .tombstoned_entries()
-                    .any(|e| e.document == new_id)
+                || catalog.tombstoned_entries().any(|e| e.document == new_id)
             {
                 new_id = Uuid::new_v4();
             }

@@ -83,8 +83,10 @@ fn needs_yaml_quotes(s: &str) -> bool {
     if s.parse::<i64>().is_ok() || s.parse::<f64>().is_ok() {
         return true;
     }
-    if s.starts_with(['-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`'])
-        || s.contains(": ")
+    if s.starts_with([
+        '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@',
+        '`',
+    ]) || s.contains(": ")
         || s.contains(" #")
     {
         return true;
@@ -319,10 +321,16 @@ impl<'a> Frontmatter<'a> {
         let clean_key = format_yaml_key(key)?;
         if let Some(mapping) = self.document.as_mapping().filter(Mapping::is_flow_style) {
             let parsed: Document = format!("value: {formatted}\n").parse()?;
-            mapping.set(&clean_key, parsed.get("value").context("invalid property value")?);
+            mapping.set(
+                &clean_key,
+                parsed.get("value").context("invalid property value")?,
+            );
             return Ok(self.document.to_string());
         }
-        Ok(format!("{}{clean_key}: {formatted}{}", self.header, self.newline))
+        Ok(format!(
+            "{}{clean_key}: {formatted}{}",
+            self.header, self.newline
+        ))
     }
 }
 

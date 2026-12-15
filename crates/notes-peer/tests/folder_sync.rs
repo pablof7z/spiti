@@ -654,6 +654,7 @@ async fn non_utf8_or_directory_at_tombstoned_path_does_not_brick_open_with_folde
 }
 
 // Finding #8: macOS NFD filenames on disk must be normalized to NFC and imported cleanly.
+#[cfg(target_os = "macos")]
 #[test]
 fn nfd_filename_on_disk_is_imported_and_reconciled_as_nfc() -> Result<()> {
     let fixture = tempdir()?;
