@@ -1140,6 +1140,55 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testSidebarTitlesStayOnOneLine() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-title-layout"
+        app.launch()
+
+        let sidebarButton = app.buttons["scope-title-button"]
+        func openSidebarOnPhone() {
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                XCTAssertTrue(sidebarButton.waitForExistence(timeout: 10))
+                sidebarButton.tap()
+            }
+        }
+        openSidebarOnPhone()
+
+        let longView = app.cells["sidebar-view-long-title"]
+        let shortView = app.cells["sidebar-view-short-title"]
+        let longNote = app.cells["sidebar-note-a-long-note.md"]
+        let shortNote = app.cells["sidebar-note-b-short-note.md"]
+        XCTAssertTrue(shortView.waitForExistence(timeout: 10), app.debugDescription)
+        capture("Saved view titles in the sidebar", in: app)
+        XCTAssertEqual(longView.frame.height, shortView.frame.height, accuracy: 1)
+        let viewTitle = "All supplies and measurements for the upstairs renovation"
+        XCTAssertEqual(longView.label, viewTitle)
+        XCTAssertTrue((longView.value as? String)?.contains("items") == true)
+        longView.tap()
+        let savedViewTitle = app.textFields["saved-view-title-field"]
+        XCTAssertTrue(savedViewTitle.waitForExistence(timeout: 5))
+        XCTAssertEqual(savedViewTitle.value as? String, viewTitle)
+        openSidebarOnPhone()
+
+        let sidebar = app.collectionViews.containing(.cell, identifier: "sidebar-view-long-title").firstMatch
+        for _ in 0..<4 where !shortNote.isHittable { sidebar.swipeUp() }
+        XCTAssertTrue(shortNote.isHittable)
+        capture("Note titles in the sidebar", in: app)
+        XCTAssertEqual(longNote.frame.height, shortNote.frame.height, accuracy: 1)
+        let noteTitle = "A detailed list of supplies and measurements for the upstairs renovation"
+        XCTAssertTrue(longNote.label.contains(noteTitle))
+        longNote.tap()
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCTAssertTrue(app.navigationBars[noteTitle].waitForExistence(timeout: 5), app.debugDescription)
+        } else {
+            XCTAssertTrue(app.textFields["segmented-note-title"].waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(longNote.isSelected)
+        }
+    }
+
+    @MainActor
     func testDirectoryEmojiUpdatesSidebar() throws {
         guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires the regular-width sidebar.") }
         continueAfterFailure = false

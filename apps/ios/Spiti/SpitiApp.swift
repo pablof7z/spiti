@@ -15,6 +15,7 @@ private enum UIReviewScenario: String {
     case sampleWorkspace = "sample-workspace"
     case checklistQuickAdd = "checklist-quick-add"
     case sidebarShowcase = "sidebar-showcase"
+    case sidebarTitleLayout = "sidebar-title-layout"
     case onboarding = "onboarding"
     case linkedSettings = "linked-settings"
     case todosShowcase = "todos-showcase"
@@ -730,6 +731,7 @@ struct SpitiApp: App {
                 || scenario == .gfmShowcase
                 || scenario == .wysiwygMarkdown
                 || scenario == .sidebarShowcase
+                || scenario == .sidebarTitleLayout
                 || scenario == .saveFailure
                 || scenario == .linkedSettings
                 || scenario == .todosShowcase
@@ -941,6 +943,17 @@ struct SpitiApp: App {
 
                 Fixed the kitchen sink quickly. #plumber #home
                 """)
+            }
+            if reviewScenario == .sidebarTitleLayout, store.paths.isEmpty {
+                store.edit("a-long-note.md", text: "# A detailed list of supplies and measurements for the upstairs renovation")
+                store.edit("b-short-note.md", text: "# Supplies")
+                store.upsertPersonalSavedView(SavedView(
+                    id: "long-title",
+                    title: "All supplies and measurements for the upstairs renovation",
+                    scope: .personal,
+                    order: 10
+                ))
+                store.upsertPersonalSavedView(SavedView(id: "short-title", title: "Supplies", scope: .personal, order: 11))
             }
             if reviewScenario == .linkedNoteRendering, store.paths.isEmpty {
                 store.edit("README.md", text: """

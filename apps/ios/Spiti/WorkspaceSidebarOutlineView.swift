@@ -546,6 +546,33 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         treeGuideDepth = depth
     }
 
+    func configureMatchingCount(_ count: Int?) {
+        guard let count else {
+            clearAccessories()
+            return
+        }
+
+        let font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
+            for: .monospacedDigitSystemFont(ofSize: 13, weight: .regular),
+            compatibleWith: traitCollection
+        )
+        let options = UICellAccessory.LabelOptions(
+            tintColor: .secondaryLabel,
+            font: font,
+            adjustsFontForContentSizeCategory: false
+        )
+        accessories = [.label(text: "\(count)", options: options)]
+    }
+
+    func clearAccessories() {
+        onDisclosureTap = nil
+        hasDisclosureAccessory = false
+        isPickerAccessoryMode = false
+        if !accessories.isEmpty {
+            accessories = []
+        }
+    }
+
     func configurePickerAccessories(
         isSelected: Bool,
         hasChildren: Bool,
@@ -652,11 +679,7 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
     ) {
         defer { isPickerAccessoryMode = false }
         guard isVisible else {
-            onDisclosureTap = nil
-            if !accessories.isEmpty {
-                accessories = []
-            }
-            hasDisclosureAccessory = false
+            clearAccessories()
             return
         }
 
@@ -1841,17 +1864,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             listCell.indentationWidth = metrics.indentStep
 
             content.text = title
-            if case .savedView(let id) = itemID,
-               let summary = self.savedViewByID[id],
-               summary.view.showMatchingCount {
-                content.secondaryText = "\(summary.matchingCount)"
-                content.prefersSideBySideTextAndSecondaryText = true
-                content.secondaryTextProperties.color = UIColor.secondaryLabel
-                content.secondaryTextProperties.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
-                    for: .monospacedDigitSystemFont(ofSize: 13, weight: .regular),
-                    compatibleWith: listCell.traitCollection
-                )
-            }
             let effectiveSystemImage: String? = (isPlaceholder && self.isPinnedSectionDropTargeted) ? "pin.fill" : systemImage
             if let customIconImage {
                 content.image = Self.scaledSidebarIcon(customIconImage, pointSize: isAccessibility ? 20 : 16)
@@ -1863,7 +1875,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 content.image = nil
             }
             let hasImage = (content.image != nil)
-            content.textProperties.numberOfLines = isAccessibility ? 3 : 1
+            content.textProperties.numberOfLines = 1
             content.textProperties.lineBreakMode = .byTruncatingTail
 
             #if targetEnvironment(macCatalyst)
@@ -1900,14 +1912,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 content.imageProperties.reservedLayoutSize = hasImage ? CGSize(width: 22, height: 22) : .zero
             }
             #endif
-
-            if content.secondaryText != nil {
-                #if targetEnvironment(macCatalyst)
-                content.directionalLayoutMargins.trailing = 14
-                #else
-                content.directionalLayoutMargins.trailing = 20
-                #endif
-            }
 
             let accent = UIColor.spitiAccent
             if isPlaceholder {
@@ -2053,36 +2057,20 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     listCell.accessibilityCustomActions = customActions.isEmpty ? nil : customActions
                 }
             } else if case .savedView(let id) = itemID {
-                listCell.configureDisclosureCaret(
-                    isVisible: false,
-                    isExpanded: false,
-                    title: title,
-                    notePath: "",
-                    isSelected: isSelected && !isDropTarget,
-                    isAccessibility: isAccessibility,
-                    onTap: {}
-                )
+                let summary = self.savedViewByID[id]
+                let matchingCount = summary?.view.showMatchingCount == true ? summary?.matchingCount : nil
+                listCell.configureMatchingCount(matchingCount)
                 var parts: [String] = []
-                if let summary = self.savedViewByID[id] {
-                    if summary.view.showMatchingCount {
-                        parts.append("\(summary.matchingCount) items")
-                    }
-                    if let unseenAccessibilitySuffix {
-                        parts.append(unseenAccessibilitySuffix)
-                    }
+                if let matchingCount {
+                    parts.append("\(matchingCount) items")
+                }
+                if let unseenAccessibilitySuffix {
+                    parts.append(unseenAccessibilitySuffix)
                 }
                 listCell.accessibilityValue = parts.isEmpty ? nil : parts.joined(separator: ", ")
                 listCell.accessibilityCustomActions = nil
             } else {
-                listCell.configureDisclosureCaret(
-                    isVisible: false,
-                    isExpanded: false,
-                    title: title,
-                    notePath: "",
-                    isSelected: isSelected && !isDropTarget,
-                    isAccessibility: isAccessibility,
-                    onTap: {}
-                )
+                listCell.clearAccessories()
                 listCell.accessibilityValue = unseenAccessibilitySuffix
                 if rowUnseenKind == .direct {
                     let markPath: String? = switch itemID {
