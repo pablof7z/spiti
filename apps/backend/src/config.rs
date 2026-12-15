@@ -78,6 +78,8 @@ pub struct HookConfig {
     pub command: Vec<String>,
     #[serde(default)]
     pub include_body: bool,
+    #[serde(default)]
+    pub include_diff: bool,
 }
 
 impl HookConfig {
@@ -521,6 +523,7 @@ mod tests {
         assert!(resolved.hooks[0].ignore_local);
         assert!(resolved.hooks[0].ignore_agent_edits);
         assert!(!resolved.hooks[0].include_body);
+        assert!(!resolved.hooks[0].include_diff);
         assert_eq!(resolved.hooks[0].debounce_secs, 3);
         assert_eq!(resolved.hooks[0].timeout_secs, 30);
         assert_eq!(resolved.hooks[0].events, vec![HookEvent::NoteUpdated]);

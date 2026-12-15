@@ -22,12 +22,53 @@ group="${SPITI_GROUP:-personal}"
 note_path="${SPITI_NOTE_PATH:-}"
 author="${SPITI_AUTHOR:-Pablo}"
 
-msg="$author updated Spiti+ note ($group): $note_path. Run \`spiti --group $group read $note_path\` to read the latest changes."
+# Extract optional unified diff from stdin JSON (present when include_diff=true).
+diff_text="$(printf '%s' "$payload" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("diff") or "", end="")' 2>/dev/null || true)"
 
-exec mosaico session send "$target" "$msg"
+header="$author updated Spiti+ note ($group): $note_path"
+hint="Run \`spiti --group $group read $note_path\` to read the full note."
+max_chars=600
+
+if [ -n "$diff_text" ]; then
+  inline_msg="$(printf '%s\n\n```diff\n%s\n```' "$header" "$diff_text")"
+  if [ "${#inline_msg}" -le "$max_chars" ]; then
+    msg="$inline_msg"
+    if [ -n "${MOSAICO_CHANNEL:-}" ]; then
+      exec mosaico channel send "$MOSAICO_CHANNEL" "$target $msg"
+    fi
+    exec mosaico session send --nsec "${MOSAICO_NSEC:-}" "$target" "$msg"
+  fi
+
+  diff_file="$(mktemp /tmp/spiti-hook-diff.XXXXXX.patch)"
+  printf '%s\n' "$diff_text" > "$diff_file"
+
+  if [ -n "${MOSAICO_CHANNEL:-}" ]; then
+    trap 'rm -f "$diff_file"' EXIT
+    mosaico channel send "$MOSAICO_CHANNEL" --attach "diff.patch=$diff_file" "$target $header ($hint)"
+    exit 0
+  fi
+
+  # For direct session sends, keep message <= 600 chars with a truncated preview + local patch path.
+  prefix="$(printf '%s\nDiff saved to %s (%s)\n\n```diff\n' "$header" "$diff_file" "$hint")"
+  suffix="$(printf '\n```')"
+  budget=$((max_chars - ${#prefix} - ${#suffix} - 4))
+  if [ "$budget" -gt 0 ]; then
+    preview="$(printf '%s' "$diff_text" | cut -c1-"$budget")"
+    msg="${prefix}${preview}...${suffix}"
+  else
+    msg="$header. Diff saved to $diff_file. $hint"
+  fi
+  exec mosaico session send --nsec "${MOSAICO_NSEC:-}" "$target" "$msg"
+fi
+
+msg="$header. $hint"
+if [ -n "${MOSAICO_CHANNEL:-}" ]; then
+  exec mosaico channel send "$MOSAICO_CHANNEL" "$target $msg"
+fi
+exec mosaico session send --nsec "${MOSAICO_NSEC:-}" "$target" "$msg"
 ```
 
-> **Note**: By default `include_body` is `false`, so the note's private body is never sent to stdin or written to `hooks.log.jsonl`. The agent reads the note directly via `spiti --group <group> read <path>`.
+> **Note**: By default both `include_body` and `include_diff` are `false`, so private note content is never sent to stdin or written to `hooks.log.jsonl`. Setting `"include_diff": true` opts in to sending only the unified line diff in stdin JSON (still never written to `hooks.log.jsonl`).
 
 ## 2. Configure `~/.spiti/daemon/hooks.json`
 
@@ -51,6 +92,7 @@ exec mosaico session send "$target" "$msg"
     "debounce_secs": 3,
     "timeout_secs": 30,
     "include_body": false,
+    "include_diff": true,
     "command": ["/bin/sh", "-c", "exec \"$HOME/.spiti/daemon/hooks/notify-mosaico.sh\""]
   }
 ]

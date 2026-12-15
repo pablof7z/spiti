@@ -40,6 +40,196 @@ const MAX_ERROR_SNIPPET_BYTES: usize = 512;
 const SEARCH_ENGINE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_SEARCH_STDOUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SEARCH_STDERR_BYTES: usize = 8 * 1024;
+const DIFF_CONTEXT_LINES: usize = 2;
+const DIFF_LCS_CELL_LIMIT: usize = 250_000;
+
+#[derive(Clone, Copy)]
+enum DiffOp {
+    Equal(usize, usize),
+    Delete(usize),
+    Insert(usize),
+}
+
+/// Computes a unified line diff with 2 lines of context and `@@` hunk headers.
+/// Returns `None` when `before` and `after` have identical lines.
+/// Falls back to a linear `-`/`+` hunk if `lines_before * lines_after > 250_000`
+/// on the changed middle region so pathological files stay O(N) fast.
+pub fn unified_line_diff(before: &str, after: &str) -> Option<String> {
+    if before == after {
+        return None;
+    }
+    let a: Vec<&str> = before.lines().collect();
+    let b: Vec<&str> = after.lines().collect();
+    if a == b {
+        return None;
+    }
+
+    let mut prefix = 0usize;
+    while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix + prefix < a.len()
+        && suffix + prefix < b.len()
+        && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let a_mid = &a[prefix..a.len() - suffix];
+    let b_mid = &b[prefix..b.len() - suffix];
+
+    let mut ops = Vec::with_capacity(a.len() + b.len());
+    for i in 0..prefix {
+        ops.push(DiffOp::Equal(i, i));
+    }
+
+    if a_mid.is_empty() {
+        for j in 0..b_mid.len() {
+            ops.push(DiffOp::Insert(prefix + j));
+        }
+    } else if b_mid.is_empty() {
+        for i in 0..a_mid.len() {
+            ops.push(DiffOp::Delete(prefix + i));
+        }
+    } else if a_mid.len().saturating_mul(b_mid.len()) <= DIFF_LCS_CELL_LIMIT {
+        let m = a_mid.len();
+        let n = b_mid.len();
+        let cols = n + 1;
+        let mut dp = vec![0u32; (m + 1) * cols];
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                dp[i * cols + j] = if a_mid[i] == b_mid[j] {
+                    dp[(i + 1) * cols + (j + 1)] + 1
+                } else {
+                    dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+                };
+            }
+        }
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < m && j < n {
+            if a_mid[i] == b_mid[j] {
+                ops.push(DiffOp::Equal(prefix + i, prefix + j));
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+                ops.push(DiffOp::Delete(prefix + i));
+                i += 1;
+            } else {
+                ops.push(DiffOp::Insert(prefix + j));
+                j += 1;
+            }
+        }
+        while i < m {
+            ops.push(DiffOp::Delete(prefix + i));
+            i += 1;
+        }
+        while j < n {
+            ops.push(DiffOp::Insert(prefix + j));
+            j += 1;
+        }
+    } else {
+        for i in 0..a_mid.len() {
+            ops.push(DiffOp::Delete(prefix + i));
+        }
+        for j in 0..b_mid.len() {
+            ops.push(DiffOp::Insert(prefix + j));
+        }
+    }
+
+    let a_suf_start = a.len() - suffix;
+    let b_suf_start = b.len() - suffix;
+    for k in 0..suffix {
+        ops.push(DiffOp::Equal(a_suf_start + k, b_suf_start + k));
+    }
+
+    let mut hunks: Vec<(usize, usize)> = Vec::new();
+    for (idx, op) in ops.iter().enumerate() {
+        if matches!(op, DiffOp::Equal(_, _)) {
+            continue;
+        }
+        let start = idx.saturating_sub(DIFF_CONTEXT_LINES);
+        let end = (idx + DIFF_CONTEXT_LINES + 1).min(ops.len());
+        if let Some(last) = hunks.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            hunks.push((start, end));
+        }
+    }
+    if hunks.is_empty() {
+        return None;
+    }
+
+    let mut out = String::new();
+    for (start, end) in hunks {
+        let slice = &ops[start..end];
+        let a_count = slice
+            .iter()
+            .filter(|op| matches!(op, DiffOp::Equal(_, _) | DiffOp::Delete(_)))
+            .count();
+        let b_count = slice
+            .iter()
+            .filter(|op| matches!(op, DiffOp::Equal(_, _) | DiffOp::Insert(_)))
+            .count();
+
+        let a_start = if a_count == 0 {
+            ops[..start]
+                .iter()
+                .rev()
+                .find_map(|op| match *op {
+                    DiffOp::Equal(ai, _) | DiffOp::Delete(ai) => Some(ai + 1),
+                    DiffOp::Insert(_) => None,
+                })
+                .unwrap_or(0)
+        } else {
+            slice
+                .iter()
+                .find_map(|op| match *op {
+                    DiffOp::Equal(ai, _) | DiffOp::Delete(ai) => Some(ai + 1),
+                    DiffOp::Insert(_) => None,
+                })
+                .unwrap_or(1)
+        };
+        let b_start = if b_count == 0 {
+            ops[..start]
+                .iter()
+                .rev()
+                .find_map(|op| match *op {
+                    DiffOp::Equal(_, bi) | DiffOp::Insert(bi) => Some(bi + 1),
+                    DiffOp::Delete(_) => None,
+                })
+                .unwrap_or(0)
+        } else {
+            slice
+                .iter()
+                .find_map(|op| match *op {
+                    DiffOp::Equal(_, bi) | DiffOp::Insert(bi) => Some(bi + 1),
+                    DiffOp::Delete(_) => None,
+                })
+                .unwrap_or(1)
+        };
+
+        use std::fmt::Write as _;
+        let _ = writeln!(out, "@@ -{a_start},{a_count} +{b_start},{b_count} @@");
+        for op in slice {
+            match *op {
+                DiffOp::Equal(ai, _) => {
+                    let _ = writeln!(out, " {}", a[ai]);
+                }
+                DiffOp::Delete(ai) => {
+                    let _ = writeln!(out, "-{}", a[ai]);
+                }
+                DiffOp::Insert(bi) => {
+                    let _ = writeln!(out, "+{}", b[bi]);
+                }
+            }
+        }
+    }
+
+    Some(out)
+}
 
 /// Matches a workspace note path against a glob pattern supporting `*` (single
 /// segment), `**` (zero or more segments), and `?` (single non-slash char).
@@ -233,6 +423,7 @@ pub struct NoteEventContext {
     pub removed_lines: u32,
     pub frontmatter: BTreeMap<String, Value>,
     pub body: Option<String>,
+    pub diff: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -683,6 +874,8 @@ pub struct HookPayload {
     pub frontmatter: BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
 }
 
 impl HookPayload {
@@ -706,6 +899,11 @@ impl HookPayload {
             frontmatter: ctx.frontmatter.clone(),
             body: if hook.include_body {
                 ctx.body.clone()
+            } else {
+                None
+            },
+            diff: if hook.include_diff {
+                ctx.diff.clone()
             } else {
                 None
             },
@@ -1086,6 +1284,7 @@ pub fn build_note_context_from_store(
             removed_lines: 0,
             frontmatter: BTreeMap::new(),
             body: None,
+            diff: None,
         });
     }
 
@@ -1118,6 +1317,7 @@ pub fn build_note_context_from_store(
         is_local_device,
         added_lines,
         removed_lines,
+        previous_markdown,
     ) = if let Some(change) = latest {
         (
             if change.timestamp_ms > 0 {
@@ -1131,10 +1331,23 @@ pub fn build_note_context_from_store(
             change.is_local_device,
             change.added_lines,
             change.removed_lines,
+            change.previous_markdown,
         )
     } else {
-        (now_epoch_ms(), None, None, None, fallback_is_local, 0, 0)
+        (
+            now_epoch_ms(),
+            None,
+            None,
+            None,
+            fallback_is_local,
+            0,
+            0,
+            None,
+        )
     };
+    let diff = previous_markdown
+        .as_deref()
+        .and_then(|prev| unified_line_diff(prev, &text));
 
     Ok(NoteEventContext {
         event,
@@ -1153,6 +1366,7 @@ pub fn build_note_context_from_store(
         removed_lines,
         frontmatter,
         body: Some(text),
+        diff,
     })
 }
 
@@ -1608,6 +1822,7 @@ fn process_ready_note(
             )?;
             ctx.is_local_device = !saw_remote;
             ctx.frontmatter = prev.frontmatter;
+            ctx.diff = unified_line_diff(&prev.last_markdown, "");
             ctx.body = Some(prev.last_markdown);
             return Ok(Some(ctx));
         };
@@ -1643,6 +1858,12 @@ fn process_ready_note(
         {
             return Ok(None);
         }
+
+        let prev_markdown = known_notes
+            .get(&note_uuid)
+            .map(|prev| prev.last_markdown.as_str())
+            .unwrap_or("");
+        ctx.diff = unified_line_diff(prev_markdown, ctx.body.as_deref().unwrap_or(""));
 
         known_notes.insert(
             note_uuid,
@@ -1735,6 +1956,7 @@ mod tests {
             timeout_secs: 5,
             command,
             include_body: false,
+            include_diff: false,
         }
     }
 
@@ -1759,6 +1981,7 @@ mod tests {
                 Value::String("@tango-agy".into()),
             )]),
             body: Some("SECRET PRIVATE BODY".to_owned()),
+            diff: Some("@@ -1,1 +1,1 @@\n-old\n+SECRET PRIVATE DIFF\n".to_owned()),
         }
     }
 
@@ -1815,6 +2038,7 @@ mod tests {
 
         let log_raw = fs::read_to_string(&log_file)?;
         assert!(!log_raw.contains("SECRET PRIVATE BODY"));
+        assert!(!log_raw.contains("SECRET PRIVATE DIFF"));
         let entries = read_hook_log(&log_file, 10)?;
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].hook_id, "mosaico-reply");
@@ -2553,6 +2777,156 @@ mod tests {
 
         let fires = fs::read_to_string(&fires_file)?;
         assert_eq!(fires.lines().count(), 1, "matching where must fire once");
+        Ok(())
+    }
+
+    #[test]
+    fn unified_line_diff_handles_edits_additions_removals_unchanged_and_large_fallback() {
+        // Unchanged -> None
+        assert_eq!(unified_line_diff("a\nb\n", "a\nb\n"), None);
+
+        // Addition at end with 2 lines of context
+        let added = unified_line_diff("l1\nl2\nl3\nl4\n", "l1\nl2\nl3\nl4\nl5\n").unwrap();
+        assert!(added.contains("@@ -3,2 +3,3 @@"));
+        assert!(added.contains(" l3\n l4\n+l5\n"));
+
+        // Removal
+        let removed = unified_line_diff("a\nb\nc\n", "a\nc\n").unwrap();
+        assert!(removed.contains("@@ -1,3 +1,2 @@"));
+        assert!(removed.contains(" a\n-b\n c\n"));
+
+        // Edit in the middle
+        let edited =
+            unified_line_diff("1\n2\n3\nold\n5\n6\n7\n", "1\n2\n3\nnew\n5\n6\n7\n").unwrap();
+        assert!(edited.contains("@@ -2,5 +2,5 @@"));
+        assert!(edited.contains(" 2\n 3\n-old\n+new\n 5\n 6\n"));
+
+        // Pathological large middle region (> 250_000 cells) falls back cleanly without OOM.
+        let big_before: String = (0..600).map(|i| format!("before-{i}\n")).collect();
+        let big_after: String = (0..600).map(|i| format!("after-{i}\n")).collect();
+        let big_diff = unified_line_diff(&big_before, &big_after).unwrap();
+        assert!(big_diff.contains("@@ -1,600 +1,600 @@"));
+        assert!(big_diff.contains("-before-0\n"));
+        assert!(big_diff.contains("+after-599\n"));
+    }
+
+    #[test]
+    fn hook_payload_respects_include_diff_flag() {
+        let mut hook = sample_hook("diff-flag", vec!["/usr/bin/true".into()]);
+        let ctx = sample_ctx(false, None);
+
+        hook.include_diff = false;
+        let payload_off = HookPayload::from_context(&hook, &ctx);
+        assert!(payload_off.diff.is_none());
+        let json_off = serde_json::to_value(&payload_off).unwrap();
+        assert!(json_off.get("diff").is_none());
+
+        hook.include_diff = true;
+        let payload_on = HookPayload::from_context(&hook, &ctx);
+        assert_eq!(payload_on.diff, ctx.diff);
+        let json_on = serde_json::to_value(&payload_on).unwrap();
+        assert_eq!(
+            json_on["diff"].as_str(),
+            Some("@@ -1,1 +1,1 @@\n-old\n+SECRET PRIVATE DIFF\n")
+        );
+    }
+
+    #[tokio::test]
+    async fn watcher_include_diff_delivers_changed_lines_and_keeps_log_private() -> Result<()> {
+        let dir = tempdir()?;
+        let db_path = dir.path().join("workspace.sqlite");
+        let md_dir = dir.path().join("markdown");
+        fs::create_dir_all(&md_dir)?;
+
+        let ws = Arc::new(FolderWorkspace::open(&db_path, &md_dir)?);
+        let peer = Arc::new(ws.peer()?);
+        peer.create_group("Personal".into(), "Daemon".into(), false)?;
+        let group_id = Uuid::parse_str(&peer.group_id()?.unwrap())?;
+
+        let note_uuid = Uuid::new_v4();
+        ws.with_checkpoint(|store, _| {
+            let cat_cp = store.load(CATALOG_ROOM)?;
+            let cat = Catalog::load(&cat_cp.document)?;
+            cat.insert(
+                &cat_cp.document,
+                note_uuid,
+                &WorkspacePath::parse("projects/spiti/diff-test.md")?,
+            )?;
+            store.save(CATALOG_ROOM, &cat_cp)?;
+
+            let note_doc = LoroDoc::new();
+            note_doc.set_peer_id(42)?;
+            note_doc.get_text("content").insert(
+                0,
+                "---\nmosaico: \"@tango-agy\"\n---\n# Plan\n\nline one\nold line\n",
+            )?;
+            note_doc.commit();
+            store.save(
+                &format!("note/{note_uuid}"),
+                &RoomCheckpoint {
+                    document: note_doc,
+                    confirmed_coverage: None,
+                },
+            )?;
+            Ok(())
+        })?;
+
+        let captured_json = dir.path().join("captured_diff.json");
+        let hook_script = dir.path().join("capture_diff.sh");
+        write_executable(
+            &hook_script,
+            &format!("#!/bin/sh\ncat > '{}'\n", captured_json.display()),
+        )?;
+
+        let mut hook = sample_hook("diff-watcher", vec![hook_script.to_string_lossy().into()]);
+        hook.debounce_secs = 0;
+        hook.include_diff = true;
+        hook.include_body = false;
+
+        let log_file = dir.path().join("hooks.log.jsonl");
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let handle = spawn_group_hook_watcher(
+            group_id,
+            Arc::new(RwLock::new(Some("Personal".into()))),
+            md_dir.clone(),
+            ws.clone(),
+            peer.clone(),
+            vec![hook],
+            log_file.clone(),
+            Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
+            stop_rx,
+        );
+
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        let remote_peer = iroh::SecretKey::generate().public();
+        ws.with_checkpoint(|store, _| {
+            let cp = store.load(&format!("note/{note_uuid}"))?;
+            cp.document.set_peer_id(999)?;
+            let text = cp.document.get_text("content");
+            let len = text.len_unicode();
+            text.delete(0, len)?;
+            text.insert(
+                0,
+                "---\nmosaico: \"@tango-agy\"\n---\n# Plan\n\nline one\nPABLO_REPLY_SECRET\n",
+            )?;
+            cp.document.commit();
+            store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, true)?;
+            Ok(())
+        })?;
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let _ = stop_tx.send(true);
+        let _ = handle.await;
+
+        let payload: Value = serde_json::from_str(&fs::read_to_string(&captured_json)?)?;
+        assert!(payload.get("body").is_none());
+        let diff = payload["diff"].as_str().expect("diff should be present");
+        assert!(diff.contains("-old line\n"));
+        assert!(diff.contains("+PABLO_REPLY_SECRET\n"));
+
+        let log_raw = fs::read_to_string(&log_file)?;
+        assert!(!log_raw.contains("PABLO_REPLY_SECRET"));
         Ok(())
     }
 }
