@@ -352,25 +352,6 @@ struct WorkspaceSplitView: View {
                 macProfileSettingsFooter
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { macBottomBarHeight = $0 }
             }
-            .toolbar(removing: .sidebarToggle)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button {
-                    toggleMacSidebar()
-                } label: {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 15, weight: .regular))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .help("Toggle Sidebar (⇧⌘B)")
-                .accessibilityLabel("Toggle Sidebar")
-                .accessibilityIdentifier("mac-sidebar-toggle")
-            }
-            .sharedBackgroundVisibility(.hidden)
-        }
         #else
         outline
             .ignoresSafeArea(edges: .bottom)
@@ -608,16 +589,6 @@ struct WorkspaceSplitView: View {
 
     private var detailHistoryToolbarModifier: DetailHistoryToolbarModifier {
         DetailHistoryToolbarModifier(
-            showsSidebarToggle: columnVisibility == .detailOnly,
-            onShowSidebar: {
-                #if targetEnvironment(macCatalyst)
-                toggleMacSidebar()
-                #else
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    columnVisibility = .all
-                }
-                #endif
-            },
             canGoBack: canGoBack,
             canGoForward: canGoForward,
             onGoBack: onGoBack,
@@ -1142,26 +1113,7 @@ struct WorkspaceSplitView: View {
                             }
                         }
                     }
-                    .toolbar(removing: .sidebarToggle)
                     .toolbar {
-                        if columnVisibility == .detailOnly {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button {
-                                    toggleMacSidebar()
-                                } label: {
-                                    Image(systemName: "sidebar.left")
-                                        .font(.system(size: 15, weight: .regular))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 28, height: 28)
-                                }
-                                .buttonStyle(.plain)
-                                .help("Show Sidebar (⇧⌘B)")
-                                .accessibilityLabel("Show Sidebar")
-                                .accessibilityIdentifier("mac-sidebar-toggle")
-                            }
-                            .sharedBackgroundVisibility(.hidden)
-                        }
-
                         if canGoBack || canGoForward {
                             ToolbarItemGroup(placement: .topBarLeading) {
                                 if canGoBack {
@@ -1184,7 +1136,7 @@ struct WorkspaceSplitView: View {
                         }
 
                         if let activeCrumbs {
-                            if columnVisibility == .detailOnly || controller.canGoBackInActivePane || controller.canGoForwardInActivePane {
+                            if controller.canGoBackInActivePane || controller.canGoForwardInActivePane {
                                 ToolbarSpacer(.fixed, placement: .topBarLeading)
                             }
                             ToolbarItem(placement: .topBarLeading) {
@@ -1282,23 +1234,7 @@ struct WorkspaceSplitView: View {
         pane: WorkspacePaneState,
         controller: WorkspaceLayoutController
     ) -> some View {
-        let isFirstLeaf = pane.id == controller.activeTab.root.firstLeafID
-        let showsSidebarToggle = isFirstLeaf && columnVisibility == .detailOnly
         HStack(spacing: 6) {
-            if showsSidebarToggle {
-                Button {
-                    withAnimation { columnVisibility = .all }
-                } label: {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 13, weight: .regular))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                }
-                .buttonStyle(.plain)
-                .help("Show Sidebar")
-                .accessibilityLabel("Show Sidebar")
-                .accessibilityIdentifier("mac-sidebar-toggle")
-            }
             if pane.canGoBack || pane.canGoForward {
                 HStack(spacing: 2) {
                     Button {
@@ -1788,8 +1724,6 @@ extension EnvironmentValues {
 #endif
 
 private struct DetailHistoryToolbarModifier: ViewModifier {
-    let showsSidebarToggle: Bool
-    let onShowSidebar: () -> Void
     let canGoBack: Bool
     let canGoForward: Bool
     let onGoBack: () -> Void
@@ -1802,24 +1736,7 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
         #if targetEnvironment(macCatalyst)
         content
-            .toolbar(removing: .sidebarToggle)
             .toolbar {
-                if showsSidebarToggle {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button(action: onShowSidebar) {
-                            Image(systemName: "sidebar.left")
-                                .font(.system(size: 15, weight: .regular))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 28, height: 28)
-                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Show Sidebar")
-                        .accessibilityLabel("Show Sidebar")
-                        .accessibilityIdentifier("mac-sidebar-toggle")
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                }
                 if canGoBack || canGoForward {
                     ToolbarItemGroup(placement: .topBarLeading) {
                         if canGoBack {
@@ -1838,7 +1755,7 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
                     }
                 }
                 if let breadcrumbTitle {
-                    if showsSidebarToggle || canGoBack || canGoForward {
+                    if canGoBack || canGoForward {
                         ToolbarSpacer(.fixed, placement: .topBarLeading)
                     }
                     ToolbarItem(placement: .topBarLeading) { breadcrumbTitle }

@@ -1011,9 +1011,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         applyExtraContentInsetsIfNeeded()
-        #if targetEnvironment(macCatalyst)
-        hideNativeSidebarToggleIfNeeded()
-        #endif
     }
 
     private func applyExtraContentInsetsIfNeeded() {
@@ -1034,42 +1031,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }
         }
     }
-
-    #if targetEnvironment(macCatalyst)
-    override func didMove(toParent parent: UIViewController?) {
-        super.didMove(toParent: parent)
-        hideNativeSidebarToggleIfNeeded()
-    }
-
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        hideNativeSidebarToggleIfNeeded()
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        hideNativeSidebarToggleIfNeeded()
-    }
-
-    private func hideNativeSidebarToggleIfNeeded() {
-        guard mode == .fullSidebar else { return }
-        if let splitVC = splitViewController {
-            if splitVC.displayModeButtonVisibility != .never {
-                splitVC.displayModeButtonVisibility = .never
-            }
-            if splitVC.showsSecondaryOnlyButton {
-                splitVC.showsSecondaryOnlyButton = false
-            }
-        }
-        if let toolbar = view.window?.windowScene?.titlebar?.toolbar {
-            for index in toolbar.items.indices.reversed() {
-                if toolbar.items[index].itemIdentifier == .toggleSidebar {
-                    toolbar.removeItem(at: index)
-                }
-            }
-        }
-    }
-    #endif
 
     private var showsAgent = true
 
