@@ -31,7 +31,7 @@ exec mosaico session send "$target" "$msg"
 
 ## 2. Configure `~/.spiti/daemon/hooks.json`
 
-`spiti daemon` automatically loads `~/.spiti/daemon/hooks.json` alongside `~/.spiti/daemon/config.json`:
+`spiti daemon` automatically loads `~/.spiti/daemon/hooks.json` alongside `~/.spiti/daemon/config.json`. Use the same Saved View `where` expression syntax as `spiti search` (`specs/039-spiti-cli-search/contracts/search.md`) — or point `view_path` at a Saved View `.md` note in the same group:
 
 ```json
 [
@@ -40,9 +40,11 @@ exec mosaico session send "$target" "$msg"
     "enabled": true,
     "group": "personal",
     "events": ["note.updated"],
-    "paths": ["projects/**/*.md"],
-    "frontmatter": {
-      "mosaico": "*"
+    "where": {
+      "all": [
+        ["path", "under", "projects"],
+        ["property:mosaico", "exists"]
+      ]
     },
     "ignore_local": true,
     "ignore_agent_edits": true,
@@ -53,6 +55,24 @@ exec mosaico session send "$target" "$msg"
   }
 ]
 ```
+
+To reuse a Saved View note directly instead of inlining `where`:
+
+```json
+{
+  "id": "work-board-changes",
+  "group": "personal",
+  "events": ["note.created", "note.updated"],
+  "view_path": "views/work-board.md",
+  "command": ["/Users/<you>/.spiti/daemon/hooks/notify-mosaico.sh"]
+}
+```
+
+Optional query modifiers:
+- `view_as`: `"notes"` (default), `"todos"`, `"calendar"`, `"contacts"`, or `"kanban"`.
+- `time_zone`: IANA time zone (e.g. `"Europe/Athens"`) for relative date rules like `["due", "<=", [7, "days", "in the future"]]`.
+- `as_member`: member UUID for `"me"` resolution (defaults to the daemon peer's current member ID).
+- `paths` and `frontmatter` remain supported as optional fast pre-filters evaluated before `spiti-search-engine`.
 
 Or invoke the script directly without `/bin/sh -c` using an absolute path:
 

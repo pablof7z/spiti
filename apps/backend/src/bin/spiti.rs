@@ -21,7 +21,8 @@ use spiti::{
     control_socket::{ControlRequest, ControlSocketServer},
     daemon::{DaemonLock, GroupManager},
     hooks::{
-        HookPayload, build_note_context_from_store, evaluate_hook, execute_hook, read_hook_log,
+        HookPayload, MatchDecision, SearchRoster, build_note_context_from_store, evaluate_hook,
+        evaluate_search_query, execute_hook, load_view_notes_from_store, read_hook_log,
     },
     live_edit::EditSession,
     outline::{ContentInput, ItemInput, NodePatch, OrderedPatches, ReplaceSpec},
@@ -604,14 +605,28 @@ fn run_hooks_list(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        let query = if let Some(vp) = &hook.view_path {
+            format!("view_path={vp}")
+        } else if let Some(w) = &hook.where_clause {
+            let compact = serde_json::to_string(w).unwrap_or_else(|_| "...".to_owned());
+            let view_prefix = hook
+                .view_as
+                .as_deref()
+                .map(|v| format!("view_as={v} "))
+                .unwrap_or_default();
+            format!("{view_prefix}where={compact}")
+        } else {
+            "-".to_owned()
+        };
         println!(
-            "{}\t[{}]\tgroup={}\tevents={}\tpaths={}\tfrontmatter={}\tcmd={}",
+            "{}\t[{}]\tgroup={}\tevents={}\tpaths={}\tfrontmatter={}\tquery={}\tcmd={}",
             hook.id,
             state,
             group,
             events.join(","),
             paths,
             fm,
+            query,
             hook.command.join(" ")
         );
     }
@@ -734,7 +749,39 @@ async fn run_hooks_test(
         event,
         false,
     )?;
-    let decision = evaluate_hook(&hook, &ctx);
+    let mut decision = evaluate_hook(&hook, &ctx);
+    let mut search_error: Option<String> = None;
+    if decision.matched && hook.has_search_query() {
+        let roster = SearchRoster::from_peer(&peer);
+        let extra_notes_res = if let Some(ref vp) = hook.view_path {
+            load_view_notes_from_store(&store, vp, &ctx.path)
+        } else {
+            Ok(Vec::new())
+        };
+        let search_outcome = match extra_notes_res {
+            Ok(extra_notes) => {
+                evaluate_search_query(&hook, &ctx, roster.as_ref(), extra_notes).await
+            }
+            Err(err) => Err(err),
+        };
+        match search_outcome {
+            Ok(true) => {}
+            Ok(false) => {
+                decision = MatchDecision {
+                    matched: false,
+                    reason: Some("note did not match hook where/view_path query".to_owned()),
+                };
+            }
+            Err(err) => {
+                let msg = format!("{err:#}");
+                decision = MatchDecision {
+                    matched: false,
+                    reason: Some(format!("search query error: {msg}")),
+                };
+                search_error = Some(msg);
+            }
+        }
+    }
     let payload = HookPayload::from_context(&hook, &ctx);
 
     let should_execute = !dry_run && (decision.matched || force);
@@ -756,16 +803,20 @@ async fn run_hooks_test(
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "ok": true,
+                "ok": search_error.is_none(),
                 "hook_id": hook.id,
                 "matched": decision.matched,
                 "reason": decision.reason,
+                "search_error": search_error,
                 "dry_run": dry_run,
                 "force": force,
                 "payload": payload,
                 "execution": execution,
             }))?
         );
+        if let Some(err) = search_error {
+            bail!("search query evaluation failed: {err}");
+        }
         return Ok(());
     }
 
@@ -774,6 +825,8 @@ async fn run_hooks_test(
         hook.id,
         if decision.matched {
             "MATCHED".to_owned()
+        } else if let Some(ref err) = search_error {
+            format!("SEARCH ERROR ({err})")
         } else {
             format!(
                 "NOT MATCHED ({})",
@@ -797,10 +850,15 @@ async fn run_hooks_test(
                 .map(|e| format!(" error={e}"))
                 .unwrap_or_default()
         );
+    } else if search_error.is_some() {
+        println!("Skipped: search query evaluation failed (pass --force to execute anyway).");
     } else if dry_run {
         println!("Dry run: command not executed.");
     } else {
         println!("Skipped: hook did not match (pass --force to execute anyway).");
+    }
+    if let Some(err) = search_error {
+        bail!("search query evaluation failed: {err}");
     }
     Ok(())
 }

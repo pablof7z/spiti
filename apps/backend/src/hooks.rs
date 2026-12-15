@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
+    env,
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -9,7 +10,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use iroh::EndpointId;
 use notes_peer::{
     LocalNotes,
@@ -17,6 +18,7 @@ use notes_peer::{
     group::{PEOPLE_ROOM, People},
     history::extract_note_changes_with_limit,
     workspace::{CATALOG_ROOM, Catalog},
+    workspace_path::WorkspacePath,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -35,6 +37,9 @@ use crate::{
 
 pub const MAX_CONCURRENT_HOOKS: usize = 4;
 const MAX_ERROR_SNIPPET_BYTES: usize = 512;
+const SEARCH_ENGINE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_SEARCH_STDOUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SEARCH_STDERR_BYTES: usize = 8 * 1024;
 
 /// Matches a workspace note path against a glob pattern supporting `*` (single
 /// segment), `**` (zero or more segments), and `?` (single non-slash char).
@@ -283,6 +288,379 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
         return MatchDecision::no("note frontmatter does not match filter");
     }
     MatchDecision::yes()
+}
+
+/// A member record passed to `spiti-search-engine` for `"me"` / `@mention` / `assigned` rules.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct SearchMember {
+    pub id: String,
+    pub name: String,
+    pub detail: Option<String>,
+    pub active: bool,
+    pub hidden: bool,
+}
+
+/// Roster context passed to `spiti-search-engine`.
+#[derive(Clone, Debug, Default)]
+pub struct SearchRoster {
+    pub current_member_id: Option<String>,
+    pub members: Vec<SearchMember>,
+}
+
+impl SearchRoster {
+    pub fn from_peer(peer: &LocalNotes) -> Option<Self> {
+        let roster = peer.roster().ok().flatten()?;
+        Some(Self {
+            current_member_id: roster.current_member_id,
+            members: roster
+                .members
+                .into_iter()
+                .map(|member| SearchMember {
+                    id: member.id,
+                    name: member.name,
+                    detail: member.detail,
+                    active: member.active,
+                    hidden: member.hidden,
+                })
+                .collect(),
+        })
+    }
+}
+
+/// A note entry passed to `spiti-search-engine` (e.g., an extra Saved View note).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchNoteInput {
+    pub path: String,
+    pub text: String,
+    pub updated_at_ms: i64,
+}
+
+/// Resolves the `spiti-search-engine` executable path, checking `SPITI_SEARCH_ENGINE`
+/// first and falling back to a sibling binary beside the current executable.
+pub fn resolve_search_engine_path() -> Result<PathBuf> {
+    let path =
+        if let Some(override_path) = env::var_os("SPITI_SEARCH_ENGINE").filter(|v| !v.is_empty()) {
+            PathBuf::from(override_path)
+        } else {
+            env::current_exe()
+                .context("resolve current executable path")?
+                .with_file_name("spiti-search-engine")
+        };
+    ensure!(
+        path.is_file(),
+        "spiti-search-engine not found at {} (set SPITI_SEARCH_ENGINE or install beside spiti)",
+        path.display()
+    );
+    Ok(path)
+}
+
+/// Normalizes a Saved View path by trimming whitespace and leading/trailing `/`
+/// and appending `.md` when missing.
+pub fn normalize_view_path(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('/');
+    let with_ext = if trimmed.is_empty() || trimmed.to_ascii_lowercase().ends_with(".md") {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}.md")
+    };
+    WorkspacePath::parse(&with_ext)
+        .map(|p| p.as_str().to_owned())
+        .unwrap_or(with_ext)
+}
+
+fn load_note_from_catalog(
+    store: &CheckpointStore,
+    canonical: &str,
+    label: &str,
+) -> Result<SearchNoteInput> {
+    ensure!(
+        store.contains(CATALOG_ROOM)?,
+        "{label} '{canonical}' not found (catalog missing)"
+    );
+    let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+    let entry = catalog
+        .entries()
+        .find(|e| e.path.as_str().eq_ignore_ascii_case(canonical))
+        .with_context(|| format!("{label} '{canonical}' not found in group"))?;
+    let room = format!("note/{}", entry.document);
+    ensure!(
+        store.contains(&room)?,
+        "{label} '{canonical}' content room missing"
+    );
+    let text = store.load(&room)?.document.get_text("content").to_string();
+    Ok(SearchNoteInput {
+        path: entry.path.as_str().to_owned(),
+        text,
+        updated_at_ms: now_epoch_ms(),
+    })
+}
+
+/// Loads a Saved View `.md` note (plus any 1-level `extends:` base view note)
+/// from `CheckpointStore`, deduplicating against `target_path`.
+pub fn load_view_notes_from_store(
+    store: &CheckpointStore,
+    view_path: &str,
+    target_path: &str,
+) -> Result<Vec<SearchNoteInput>> {
+    let canonical = normalize_view_path(view_path);
+    let view_note = load_note_from_catalog(store, &canonical, "saved view note")?;
+
+    let mut extra_notes = Vec::new();
+    if !view_note.path.eq_ignore_ascii_case(target_path) {
+        extra_notes.push(view_note.clone());
+    }
+
+    let extends_path = Frontmatter::parse(&view_note.text)
+        .and_then(|fm| fm.properties_map())
+        .ok()
+        .and_then(|props| {
+            props.into_iter().find_map(|(k, v)| {
+                if normalized_key(&k) == "extends" {
+                    let s = scalar_value_string(&v);
+                    (!s.is_empty()).then_some(s)
+                } else {
+                    None
+                }
+            })
+        });
+
+    if let Some(raw_extends) = extends_path {
+        let base_canonical = normalize_view_path(&raw_extends);
+        if !base_canonical.is_empty()
+            && !base_canonical.eq_ignore_ascii_case(target_path)
+            && !base_canonical.eq_ignore_ascii_case(&view_note.path)
+        {
+            let base_note = load_note_from_catalog(store, &base_canonical, "base view note")?;
+            if !base_note.path.eq_ignore_ascii_case(target_path)
+                && !base_note.path.eq_ignore_ascii_case(&view_note.path)
+            {
+                extra_notes.push(base_note);
+            }
+        }
+    }
+
+    Ok(extra_notes)
+}
+
+fn build_search_engine_payload(
+    hook: &HookConfig,
+    ctx: &NoteEventContext,
+    roster: Option<&SearchRoster>,
+    extra_notes: &[SearchNoteInput],
+) -> Value {
+    let member_id = hook
+        .as_member
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| roster.and_then(|r| r.current_member_id.clone()));
+
+    let members: Vec<Value> = roster
+        .map(|r| {
+            r.members
+                .iter()
+                .map(|member| {
+                    serde_json::json!({
+                        "id": member.id,
+                        "name": member.name,
+                        "detail": member.detail,
+                        "active": member.active,
+                        "hidden": member.hidden,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut seen_paths = vec![ctx.path.to_ascii_lowercase()];
+    let mut notes = vec![serde_json::json!({
+        "path": ctx.path,
+        "text": ctx.body.as_deref().unwrap_or(""),
+        "updatedAtMs": ctx.timestamp_ms,
+    })];
+    for extra in extra_notes {
+        let key = extra.path.to_ascii_lowercase();
+        if seen_paths.contains(&key) {
+            continue;
+        }
+        seen_paths.push(key);
+        notes.push(serde_json::json!({
+            "path": extra.path,
+            "text": extra.text,
+            "updatedAtMs": extra.updated_at_ms,
+        }));
+    }
+
+    let view = if let Some(where_clause) = &hook.where_clause {
+        serde_json::json!({
+            "viewAs": hook.view_as.as_deref().unwrap_or("notes"),
+            "where": where_clause,
+        })
+    } else {
+        Value::Null
+    };
+
+    let normalized_view_path = hook.view_path.as_deref().map(normalize_view_path);
+
+    serde_json::json!({
+        "group_id": ctx.group_id.to_string(),
+        "memberId": member_id,
+        "members": members,
+        "notes": notes,
+        "view": view,
+        "viewPath": normalized_view_path,
+        "extraText": Value::Null,
+        "timeZone": hook.time_zone,
+    })
+}
+
+/// Evaluates a hook's `where` / `view_path` query against `ctx` by invoking
+/// `spiti-search-engine` with threaded stdin, chunked stdout/stderr draining,
+/// and a hard 10-second timeout.
+pub async fn evaluate_search_query(
+    hook: &HookConfig,
+    ctx: &NoteEventContext,
+    roster: Option<&SearchRoster>,
+    extra_notes: Vec<SearchNoteInput>,
+) -> Result<bool> {
+    let engine = resolve_search_engine_path()?;
+    evaluate_search_query_with_engine(&engine, hook, ctx, roster, extra_notes).await
+}
+
+pub async fn evaluate_search_query_with_engine(
+    engine_path: &Path,
+    hook: &HookConfig,
+    ctx: &NoteEventContext,
+    roster: Option<&SearchRoster>,
+    extra_notes: Vec<SearchNoteInput>,
+) -> Result<bool> {
+    let payload = build_search_engine_payload(hook, ctx, roster, &extra_notes);
+    let input_bytes =
+        serde_json::to_vec(&payload).context("serialize spiti-search-engine payload")?;
+    let engine = engine_path.to_path_buf();
+    let target_path = ctx.path.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let start = Instant::now();
+        let mut child = Command::new(&engine)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("spawn spiti-search-engine at {}", engine.display()))?;
+
+        let stdout_handle = child.stdout.take().map(|mut stdout| {
+            thread::spawn(move || {
+                let mut captured = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match stdout.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let remaining = MAX_SEARCH_STDOUT_BYTES.saturating_sub(captured.len());
+                            if remaining > 0 {
+                                captured.extend_from_slice(&chunk[..n.min(remaining)]);
+                            }
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+                captured
+            })
+        });
+
+        let stderr_handle = child.stderr.take().map(|mut stderr| {
+            thread::spawn(move || {
+                let mut captured = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match stderr.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let remaining = MAX_SEARCH_STDERR_BYTES.saturating_sub(captured.len());
+                            if remaining > 0 {
+                                captured.extend_from_slice(&chunk[..n.min(remaining)]);
+                            }
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+                String::from_utf8_lossy(&captured).trim().to_owned()
+            })
+        });
+
+        if let Some(mut stdin) = child.stdin.take() {
+            thread::spawn(move || {
+                let _ = stdin.write_all(&input_bytes);
+                let _ = stdin.flush();
+            });
+        }
+
+        let deadline = start + SEARCH_ENGINE_TIMEOUT;
+        let mut timed_out = false;
+        let exit_status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        timed_out = true;
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+
+        if timed_out {
+            bail!(
+                "spiti-search-engine timed out after {}s",
+                SEARCH_ENGINE_TIMEOUT.as_secs()
+            );
+        }
+
+        let Some(status) = exit_status else {
+            bail!("failed waiting for spiti-search-engine");
+        };
+
+        let stdout_bytes = stdout_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        let stderr_text = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+
+        if !status.success() {
+            let detail = if stderr_text.is_empty() {
+                format!("exited with status {}", status.code().unwrap_or(-1))
+            } else {
+                truncate_utf8(&stderr_text, MAX_ERROR_SNIPPET_BYTES)
+            };
+            bail!("spiti-search-engine failed: {detail}");
+        }
+
+        let result: Value = serde_json::from_slice(&stdout_bytes)
+            .context("invalid JSON from spiti-search-engine")?;
+        let matching_paths = result
+            .get("matchingNotePaths")
+            .and_then(Value::as_array)
+            .context("spiti-search-engine response missing matchingNotePaths")?;
+        Ok(matching_paths.iter().any(|p| {
+            p.as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&target_path))
+        }))
+    })
+    .await
+    .context("spiti-search-engine worker task failed")?
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -783,6 +1161,7 @@ struct KnownNoteState {
     path: String,
     content_sha256: String,
     frontmatter: BTreeMap<String, Value>,
+    last_markdown: String,
 }
 
 #[derive(Clone, Debug)]
@@ -822,6 +1201,7 @@ fn snapshot_known_notes(store: &CheckpointStore) -> HashMap<Uuid, KnownNoteState
                 path: entry.path.as_str().to_owned(),
                 content_sha256: sha,
                 frontmatter,
+                last_markdown: text,
             },
         );
     }
@@ -836,6 +1216,7 @@ fn parse_note_room_uuid(room: &str) -> Option<Uuid> {
 /// Spawns a background watcher for one `RunningGroup` that listens to
 /// `CheckpointStore::change_log()`, debounces bursts per `(note, hook)`, suppresses loops
 /// and duplicate content hashes, and runs matching hooks with bounded concurrency.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_group_hook_watcher(
     group_id: Uuid,
     group_name: Arc<RwLock<Option<String>>>,
@@ -845,7 +1226,34 @@ pub fn spawn_group_hook_watcher(
     hooks: Vec<HookConfig>,
     hooks_log_path: PathBuf,
     semaphore: Arc<Semaphore>,
+    stop_rx: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    spawn_group_hook_watcher_with_engine(
+        group_id,
+        group_name,
+        markdown_dir,
+        workspace,
+        peer,
+        hooks,
+        hooks_log_path,
+        semaphore,
+        stop_rx,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_group_hook_watcher_with_engine(
+    group_id: Uuid,
+    group_name: Arc<RwLock<Option<String>>>,
+    markdown_dir: PathBuf,
+    workspace: Arc<FolderWorkspace>,
+    peer: Arc<LocalNotes>,
+    hooks: Vec<HookConfig>,
+    hooks_log_path: PathBuf,
+    semaphore: Arc<Semaphore>,
     mut stop_rx: watch::Receiver<bool>,
+    engine_override: Option<PathBuf>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let local_endpoint: EndpointId = match peer.endpoint_id().parse() {
@@ -982,12 +1390,113 @@ pub fn spawn_group_hook_watcher(
                         let hook_clone = hook.clone();
                         let log_path = hooks_log_path.clone();
                         let sem = semaphore.clone();
-                        tokio::spawn(async move {
-                            let Ok(_permit) = sem.acquire_owned().await else {
-                                return;
+                        if hook.has_search_query() {
+                            let roster = SearchRoster::from_peer(&peer);
+                            let extra_notes_res: Result<Vec<SearchNoteInput>> =
+                                if let Some(ref vp) = hook.view_path {
+                                    workspace.with_checkpoint(|store, _| {
+                                        load_view_notes_from_store(store, vp, &ctx.path)
+                                    })
+                                } else {
+                                    Ok(Vec::new())
+                                };
+                            let extra_notes = match extra_notes_res {
+                                Ok(notes) => notes,
+                                Err(err) => {
+                                    let entry = HookLogEntry {
+                                        timestamp_ms: now_epoch_ms(),
+                                        hook_id: hook.id.clone(),
+                                        event: ctx.event,
+                                        group: ctx
+                                            .group_slug
+                                            .clone()
+                                            .unwrap_or_else(|| ctx.group_id.to_string()),
+                                        path: ctx.path.clone(),
+                                        status: "search_error".to_owned(),
+                                        exit_code: None,
+                                        duration_ms: 0,
+                                        error: Some(truncate_utf8(
+                                            &err.to_string(),
+                                            MAX_ERROR_SNIPPET_BYTES,
+                                        )),
+                                    };
+                                    if let Err(log_err) = append_hook_log(&log_path, &entry) {
+                                        eprintln!(
+                                            "Failed to write hook log {}: {log_err:#}",
+                                            log_path.display()
+                                        );
+                                    }
+                                    continue;
+                                }
                             };
-                            let _ = execute_hook(hook_clone, payload, Some(log_path)).await;
-                        });
+                            let engine_override_clone = engine_override.clone();
+                            tokio::spawn(async move {
+                                let Ok(_permit) = sem.acquire_owned().await else {
+                                    return;
+                                };
+                                let started = Instant::now();
+                                let search_result = match engine_override_clone {
+                                    Some(ref engine_path) => {
+                                        evaluate_search_query_with_engine(
+                                            engine_path,
+                                            &hook_clone,
+                                            &ctx,
+                                            roster.as_ref(),
+                                            extra_notes,
+                                        )
+                                        .await
+                                    }
+                                    None => {
+                                        evaluate_search_query(
+                                            &hook_clone,
+                                            &ctx,
+                                            roster.as_ref(),
+                                            extra_notes,
+                                        )
+                                        .await
+                                    }
+                                };
+                                match search_result {
+                                    Ok(true) => {
+                                        let _ = execute_hook(hook_clone, payload, Some(log_path))
+                                            .await;
+                                    }
+                                    Ok(false) => {}
+                                    Err(err) => {
+                                        let entry = HookLogEntry {
+                                            timestamp_ms: now_epoch_ms(),
+                                            hook_id: hook_clone.id.clone(),
+                                            event: ctx.event,
+                                            group: ctx
+                                                .group_slug
+                                                .clone()
+                                                .unwrap_or_else(|| ctx.group_id.to_string()),
+                                            path: ctx.path.clone(),
+                                            status: "search_error".to_owned(),
+                                            exit_code: None,
+                                            duration_ms: started.elapsed().as_millis() as u64,
+                                            error: Some(truncate_utf8(
+                                                &err.to_string(),
+                                                MAX_ERROR_SNIPPET_BYTES,
+                                            )),
+                                        };
+                                        if let Err(log_err) = append_hook_log(&log_path, &entry) {
+                                            eprintln!(
+                                                "Failed to write hook log {}: {log_err:#}",
+                                                log_path.display()
+                                            );
+                                        }
+                                    }
+                                }
+                            });
+                        } else {
+                            tokio::spawn(async move {
+                                let Ok(_permit) = sem.acquire_owned().await else {
+                                    return;
+                                };
+                                let _ = execute_hook(hook_clone, payload, Some(log_path)).await;
+                            });
+                        }
                     }
                 }
             }
@@ -1099,6 +1608,7 @@ fn process_ready_note(
             )?;
             ctx.is_local_device = !saw_remote;
             ctx.frontmatter = prev.frontmatter;
+            ctx.body = Some(prev.last_markdown);
             return Ok(Some(ctx));
         };
 
@@ -1140,6 +1650,7 @@ fn process_ready_note(
                 path,
                 content_sha256: new_sha,
                 frontmatter: ctx.frontmatter.clone(),
+                last_markdown: ctx.body.clone().unwrap_or_default(),
             },
         );
         Ok(Some(ctx))
@@ -1213,6 +1724,11 @@ mod tests {
             events: vec![HookEvent::NoteUpdated],
             paths: vec!["projects/**/*.md".to_owned()],
             frontmatter: BTreeMap::from([("mosaico".to_owned(), "*".to_owned())]),
+            where_clause: None,
+            view_as: None,
+            view_path: None,
+            time_zone: None,
+            as_member: None,
             ignore_local: true,
             ignore_agent_edits: true,
             debounce_secs: 0,
@@ -1734,6 +2250,309 @@ mod tests {
             "2s debounce hook must fire after its own debounce window"
         );
         assert_eq!(fs::read_to_string(&slow_file)?.lines().count(), 1);
+        Ok(())
+    }
+
+    fn write_executable(path: &Path, content: &str) -> Result<()> {
+        fs::write(path, content)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn evaluate_search_query_where_match_and_non_match() -> Result<()> {
+        let dir = tempdir()?;
+        let captured_path = dir.path().join("engine_input.json");
+        let mock_engine = dir.path().join("mock-search-engine.sh");
+        write_executable(
+            &mock_engine,
+            &format!(
+                "#!/bin/sh\ncat > '{}'\nprintf '{{\"matchingNotePaths\":[\"PROJECTS/SPITI/IDEAS/HOOKS.MD\"]}}'\n",
+                captured_path.display()
+            ),
+        )?;
+
+        let mut hook = sample_hook("where-hook", vec!["/usr/bin/true".into()]);
+        hook.where_clause = Some(serde_json::json!({
+            "all": [
+                ["path", "under", "projects/spiti"],
+                ["property:mosaico", "exists"]
+            ]
+        }));
+        hook.view_as = Some("todos".into());
+        hook.time_zone = Some("Europe/Athens".into());
+        hook.as_member = Some("11111111-2222-3333-4444-555555555555".into());
+
+        let ctx = sample_ctx(false, None);
+        let matched =
+            evaluate_search_query_with_engine(&mock_engine, &hook, &ctx, None, Vec::new()).await?;
+        assert!(matched, "case-insensitive matchingNotePaths must match");
+
+        let sent: Value = serde_json::from_str(&fs::read_to_string(&captured_path)?)?;
+        assert_eq!(sent["group_id"], ctx.group_id.to_string());
+        assert_eq!(sent["memberId"], "11111111-2222-3333-4444-555555555555");
+        assert_eq!(sent["view"]["viewAs"], "todos");
+        assert_eq!(sent["view"]["where"]["all"][0][0], "path");
+        assert!(sent["viewPath"].is_null());
+        assert!(sent["extraText"].is_null());
+        assert_eq!(sent["timeZone"], "Europe/Athens");
+        assert_eq!(sent["notes"].as_array().unwrap().len(), 1);
+        assert_eq!(sent["notes"][0]["path"], "projects/spiti/ideas/hooks.md");
+
+        // Non-match case.
+        let mock_no_match = dir.path().join("mock-no-match.sh");
+        write_executable(
+            &mock_no_match,
+            "#!/bin/sh\ncat >/dev/null\nprintf '{\"matchingNotePaths\":[]}'\n",
+        )?;
+        let not_matched =
+            evaluate_search_query_with_engine(&mock_no_match, &hook, &ctx, None, Vec::new())
+                .await?;
+        assert!(!not_matched);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn evaluate_search_query_view_path_includes_view_note_in_notes() -> Result<()> {
+        let dir = tempdir()?;
+        let captured_path = dir.path().join("view_input.json");
+        let mock_engine = dir.path().join("mock-view-engine.sh");
+        write_executable(
+            &mock_engine,
+            &format!(
+                "#!/bin/sh\ncat > '{}'\nprintf '{{\"matchingNotePaths\":[\"projects/spiti/ideas/hooks.md\"]}}'\n",
+                captured_path.display()
+            ),
+        )?;
+
+        let mut hook = sample_hook("view-path-hook", vec!["/usr/bin/true".into()]);
+        hook.view_path = Some(" /views/work-board ".into());
+
+        let view_note = SearchNoteInput {
+            path: "views/work-board.md".into(),
+            text: "---\ntype: view\n---\n```json\n{\"where\":[\"status\",\"=\",\"open\"]}\n```\n"
+                .into(),
+            updated_at_ms: 1_797_360_000_000,
+        };
+        let ctx = sample_ctx(false, None);
+        let matched =
+            evaluate_search_query_with_engine(&mock_engine, &hook, &ctx, None, vec![view_note])
+                .await?;
+        assert!(matched);
+
+        let sent: Value = serde_json::from_str(&fs::read_to_string(&captured_path)?)?;
+        assert!(sent["view"].is_null());
+        assert_eq!(sent["viewPath"], "views/work-board.md");
+        let notes = sent["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0]["path"], "projects/spiti/ideas/hooks.md");
+        assert_eq!(notes[1]["path"], "views/work-board.md");
+        Ok(())
+    }
+
+    #[test]
+    fn load_view_notes_normalizes_missing_md_and_loads_extends_base() -> Result<()> {
+        let dir = tempdir()?;
+        let db_path = dir.path().join("workspace.sqlite");
+        let mut store = CheckpointStore::open(&db_path)?;
+
+        let base_uuid = Uuid::new_v4();
+        let child_uuid = Uuid::new_v4();
+        let cat_doc = LoroDoc::new();
+        let cat = Catalog::load(&cat_doc)?;
+        cat.insert(&cat_doc, base_uuid, &WorkspacePath::parse("views/base.md")?)?;
+        cat.insert(
+            &cat_doc,
+            child_uuid,
+            &WorkspacePath::parse("views/child.md")?,
+        )?;
+        cat_doc.commit();
+        store.save(
+            CATALOG_ROOM,
+            &RoomCheckpoint {
+                document: cat_doc,
+                confirmed_coverage: None,
+            },
+        )?;
+
+        let base_doc = LoroDoc::new();
+        base_doc
+            .get_text("content")
+            .insert(0, "---\ntype: view\n---\n```json\n{}\n```\n")?;
+        base_doc.commit();
+        store.save(
+            &format!("note/{base_uuid}"),
+            &RoomCheckpoint {
+                document: base_doc,
+                confirmed_coverage: None,
+            },
+        )?;
+
+        let child_doc = LoroDoc::new();
+        child_doc.get_text("content").insert(
+            0,
+            "---\ntype: view\nextends: /views/base\n---\n```json\n{}\n```\n",
+        )?;
+        child_doc.commit();
+        store.save(
+            &format!("note/{child_uuid}"),
+            &RoomCheckpoint {
+                document: child_doc,
+                confirmed_coverage: None,
+            },
+        )?;
+
+        assert_eq!(normalize_view_path(" /views/child/ "), "views/child.md");
+        assert_eq!(normalize_view_path("views/child.MD"), "views/child.MD");
+
+        // Loading child without `.md` resolves both child.md and 1-level extends base.md.
+        let notes = load_view_notes_from_store(&store, " /views/child ", "projects/spiti/a.md")?;
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].path, "views/child.md");
+        assert_eq!(notes[1].path, "views/base.md");
+
+        // When target_path is child.md itself, child.md is deduplicated while base.md is still included.
+        let self_notes = load_view_notes_from_store(&store, "views/child", "views/child.md")?;
+        assert_eq!(self_notes.len(), 1);
+        assert_eq!(self_notes[0].path, "views/base.md");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watcher_where_query_fires_skips_and_logs_search_error_without_body() -> Result<()> {
+        let dir = tempdir()?;
+        let db_path = dir.path().join("workspace.sqlite");
+        let md_dir = dir.path().join("markdown");
+        fs::create_dir_all(&md_dir)?;
+
+        let ws = Arc::new(FolderWorkspace::open(&db_path, &md_dir)?);
+        let peer = Arc::new(ws.peer()?);
+        peer.create_group("Personal".into(), "Daemon".into(), false)?;
+        let group_id = Uuid::parse_str(&peer.group_id()?.unwrap())?;
+
+        let note_uuid = Uuid::new_v4();
+        ws.with_checkpoint(|store, _| {
+            let cat_cp = store.load(CATALOG_ROOM)?;
+            let cat = Catalog::load(&cat_cp.document)?;
+            cat.insert(
+                &cat_cp.document,
+                note_uuid,
+                &WorkspacePath::parse("projects/spiti/query.md")?,
+            )?;
+            store.save(CATALOG_ROOM, &cat_cp)?;
+
+            let note_doc = LoroDoc::new();
+            note_doc.set_peer_id(42)?;
+            note_doc
+                .get_text("content")
+                .insert(0, "---\nmosaico: \"@tango-agy\"\n---\ninitial\n")?;
+            note_doc.commit();
+            store.save(
+                &format!("note/{note_uuid}"),
+                &RoomCheckpoint {
+                    document: note_doc,
+                    confirmed_coverage: None,
+                },
+            )?;
+            Ok(())
+        })?;
+
+        // Mock engine: matches iff input note text contains "NOTE_TRIGGER_TOKEN"; exits 1 if input contains "FORCE_FAIL".
+        let mock_engine = dir.path().join("mock-engine.sh");
+        write_executable(
+            &mock_engine,
+            "#!/bin/sh\ninput=\"$(cat)\"\nif printf '%s' \"$input\" | grep -q 'FORCE_FAIL'; then\n  echo 'engine boom' >&2\n  exit 1\nfi\nif printf '%s' \"$input\" | grep -q 'NOTE_TRIGGER_TOKEN'; then\n  printf '{\"matchingNotePaths\":[\"projects/spiti/query.md\"]}'\nelse\n  printf '{\"matchingNotePaths\":[]}'\nfi\n",
+        )?;
+
+        let fires_file = dir.path().join("fires.txt");
+        let hook_script = dir.path().join("on_hook.sh");
+        write_executable(
+            &hook_script,
+            &format!("#!/bin/sh\necho fired >> '{}'\n", fires_file.display()),
+        )?;
+
+        let mut hook = sample_hook("where-watcher", vec![hook_script.to_string_lossy().into()]);
+        hook.paths.clear();
+        hook.frontmatter.clear();
+        hook.debounce_secs = 0;
+        hook.where_clause = Some(serde_json::json!(["property:mosaico", "exists"]));
+
+        let log_file = dir.path().join("hooks.log.jsonl");
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let handle = spawn_group_hook_watcher_with_engine(
+            group_id,
+            Arc::new(RwLock::new(Some("Personal".into()))),
+            md_dir.clone(),
+            ws.clone(),
+            peer.clone(),
+            vec![hook],
+            log_file.clone(),
+            Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
+            stop_rx,
+            Some(mock_engine),
+        );
+
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let remote_peer = iroh::SecretKey::generate().public();
+
+        // 1. Non-matching edit: must NOT fire.
+        ws.with_checkpoint(|store, _| {
+            let cp = store.load(&format!("note/{note_uuid}"))?;
+            cp.document.set_peer_id(999)?;
+            let len = cp.document.get_text("content").len_unicode();
+            cp.document
+                .get_text("content")
+                .insert(len, "boring edit\n")?;
+            cp.document.commit();
+            store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, true)?;
+            Ok(())
+        })?;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(!fires_file.exists(), "non-matching where must not fire");
+
+        // 2. Failing engine: must log `search_error` without note body and must NOT fire.
+        ws.with_checkpoint(|store, _| {
+            let cp = store.load(&format!("note/{note_uuid}"))?;
+            cp.document.set_peer_id(999)?;
+            let len = cp.document.get_text("content").len_unicode();
+            cp.document
+                .get_text("content")
+                .insert(len, "FORCE_FAIL SECRET_BODY_TEXT\n")?;
+            cp.document.commit();
+            store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, true)?;
+            Ok(())
+        })?;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(!fires_file.exists(), "engine error must not fire hook");
+        let log_raw = fs::read_to_string(&log_file)?;
+        assert!(!log_raw.contains("SECRET_BODY_TEXT"));
+        let entries = read_hook_log(&log_file, 10)?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].status, "search_error");
+
+        // 3. Matching edit (remove FORCE_FAIL, add NOTE_TRIGGER_TOKEN): must fire once.
+        ws.with_checkpoint(|store, _| {
+            let cp = store.load(&format!("note/{note_uuid}"))?;
+            cp.document.set_peer_id(999)?;
+            let text = cp.document.get_text("content");
+            let len = text.len_unicode();
+            text.delete(0, len)?;
+            text.insert(0, "---\nmosaico: \"@tango-agy\"\n---\nNOTE_TRIGGER_TOKEN\n")?;
+            cp.document.commit();
+            store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, true)?;
+            Ok(())
+        })?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        let _ = stop_tx.send(true);
+        let _ = handle.await;
+
+        let fires = fs::read_to_string(&fires_file)?;
+        assert_eq!(fires.lines().count(), 1, "matching where must fire once");
         Ok(())
     }
 }

@@ -12,13 +12,15 @@
 
 ### 2. Hook Configuration (`apps/backend/src/config.rs`)
 - Add `HookEvent` enum (`NoteCreated`, `NoteUpdated`, `NoteDeleted` serialized as `"note.created"`, `"note.updated"`, `"note.deleted"`).
-- Add `HookConfig` struct with serde defaults (`enabled = true`, `events = [NoteUpdated]`, `ignore_local = true`, `ignore_agent_edits = true`, `debounce_secs = 3`, `timeout_secs = 30`, `include_body = false`, `paths = []`, `frontmatter = {}`).
+- Add `HookConfig` struct with serde defaults (`enabled = true`, `events = [NoteUpdated]`, `ignore_local = true`, `ignore_agent_edits = true`, `debounce_secs = 3`, `timeout_secs = 30`, `include_body = false`, `paths = []`, `frontmatter = {}`) and Saved View query fields (`where`, `view_as`, `view_path`, `time_zone`, `as_member`) matching `specs/039-spiti-cli-search/contracts/search.md`.
 - Add `hooks_enabled: bool` (default `true`) and `hooks: Vec<HookConfig>` (default `[]`) to `DaemonConfig` and `ResolvedConfig`, plus `hooks_log_path: PathBuf` (`<config_dir>/hooks.log.jsonl`).
 - Also load optional `<config_dir>/hooks.json` (JSON array of `HookConfig`) if it exists, appending to `hooks` so users can manage hooks separately from `config.json`.
-- Validate hook configs on load (non-empty `id`, unique `id`, non-empty `command`).
+- Validate hook configs on load (non-empty `id`, unique `id`, non-empty `command`, `timeout_secs >= 1`, `where` and `view_path` mutually exclusive, `where` is JSON object or array, `view_as` in `notes|todos|calendar|contacts|kanban`, `as_member` valid UUID).
 
 ### 3. Hook Engine (`apps/backend/src/hooks.rs`)
-- **Path globbing**: Clean, zero-dependency `glob_matches(pattern, path)` supporting `*` (single segment), `**` (any segments including zero), and `?` (single non-slash char), with comprehensive unit tests.
+- **Saved View query evaluation (`evaluate_search_query`)**: Primary matching mechanism for hooks specifying `where` or `view_path`. Invokes `spiti-search-engine` (`SPITI_SEARCH_ENGINE` env override or sibling binary beside `spiti`) inside `tokio::task::spawn_blocking` with threaded stdin writes, chunked stdout/stderr draining, and a 10-second timeout. Passes `group_id`, `memberId`, `members` (from `peer.roster()`), `notes` (the target note plus the `view_path` note from `CheckpointStore` when distinct), `view`, `viewPath`, `extraText: null`, and `timeZone`. Matches iff `matchingNotePaths` contains the target note path (case-insensitive). On engine error, appends a privacy-safe `status: "search_error"` record to `hooks.log.jsonl` and skips the hook.
+- **Fast pre-filters**: `evaluate_hook` runs synchronous checks (`enabled`, `group`, `events`, `ignore_local`, `ignore_agent_edits`, optional `paths` globs supporting `*`/`**`/`?`, optional `frontmatter` exact/`*` rules) before invoking `spiti-search-engine`.
+- **Deleted note evaluation**: `KnownNoteState` retains `last_markdown` so `note.deleted` hooks with `where` / `view_path` can still evaluate against the note's last content while keeping `HookPayload.body` omitted unless `include_body: true`.
 - **Event payload (`HookPayload`)**:
   ```json
   {

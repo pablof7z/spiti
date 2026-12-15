@@ -57,6 +57,16 @@ pub struct HookConfig {
     pub paths: Vec<String>,
     #[serde(default)]
     pub frontmatter: BTreeMap<String, String>,
+    #[serde(rename = "where", default)]
+    pub where_clause: Option<serde_json::Value>,
+    #[serde(default)]
+    pub view_as: Option<String>,
+    #[serde(default)]
+    pub view_path: Option<String>,
+    #[serde(default)]
+    pub time_zone: Option<String>,
+    #[serde(default)]
+    pub as_member: Option<String>,
     #[serde(default = "default_true")]
     pub ignore_local: bool,
     #[serde(default = "default_true")]
@@ -68,6 +78,12 @@ pub struct HookConfig {
     pub command: Vec<String>,
     #[serde(default)]
     pub include_body: bool,
+}
+
+impl HookConfig {
+    pub fn has_search_query(&self) -> bool {
+        self.where_clause.is_some() || self.view_path.is_some()
+    }
 }
 
 fn default_true() -> bool {
@@ -103,6 +119,40 @@ pub fn validate_hooks(hooks: &[HookConfig]) -> Result<()> {
             hook.timeout_secs > 0,
             "hook '{id}' timeout_secs must be at least 1"
         );
+        ensure!(
+            !(hook.where_clause.is_some() && hook.view_path.is_some()),
+            "hook '{id}' cannot set both 'where' and 'view_path'"
+        );
+        ensure!(
+            !(hook.view_as.is_some() && hook.view_path.is_some()),
+            "hook '{id}' cannot set both 'view_as' and 'view_path'"
+        );
+        if let Some(where_clause) = &hook.where_clause {
+            ensure!(
+                where_clause.is_object() || where_clause.is_array(),
+                "hook '{id}' 'where' must be a JSON object or array"
+            );
+        }
+        if let Some(view_path) = &hook.view_path {
+            ensure!(
+                !view_path.trim().is_empty(),
+                "hook '{id}' 'view_path' must not be empty"
+            );
+        }
+        if let Some(view_as) = &hook.view_as {
+            ensure!(
+                matches!(
+                    view_as.as_str(),
+                    "notes" | "todos" | "calendar" | "contacts" | "kanban"
+                ),
+                "hook '{id}' view_as '{view_as}' must be one of notes, todos, calendar, contacts, or kanban"
+            );
+        }
+        if let Some(as_member) = &hook.as_member {
+            Uuid::parse_str(as_member.trim()).with_context(|| {
+                format!("hook '{id}' as_member '{as_member}' must be a valid UUID")
+            })?;
+        }
     }
     Ok(())
 }
@@ -503,6 +553,98 @@ mod tests {
             ]))?,
         )?;
         assert!(ResolvedConfig::load(Some(&cfg_path), None, None).is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn validates_where_view_path_view_as_and_as_member() -> Result<()> {
+        let member_uuid = "11111111-2222-3333-4444-555555555555";
+        let valid_where: HookConfig = serde_json::from_value(serde_json::json!({
+            "id": "with-where",
+            "where": {
+                "all": [
+                    ["path", "under", "projects"],
+                    ["property:mosaico", "exists"]
+                ]
+            },
+            "view_as": "todos",
+            "time_zone": "Europe/Athens",
+            "as_member": member_uuid,
+            "command": ["/usr/bin/true"]
+        }))?;
+        assert!(valid_where.has_search_query());
+        assert_eq!(valid_where.view_as.as_deref(), Some("todos"));
+        assert_eq!(valid_where.time_zone.as_deref(), Some("Europe/Athens"));
+        assert_eq!(valid_where.as_member.as_deref(), Some(member_uuid));
+        validate_hooks(&[valid_where])?;
+
+        // Single-rule array `where` is also valid.
+        let array_where: HookConfig = serde_json::from_value(serde_json::json!({
+            "id": "array-where",
+            "where": ["tags", "in", ["#urgent"]],
+            "command": ["/usr/bin/true"]
+        }))?;
+        validate_hooks(&[array_where])?;
+
+        // `view_path` without `where` or `view_as` is valid.
+        let valid_view_path: HookConfig = serde_json::from_value(serde_json::json!({
+            "id": "with-view-path",
+            "view_path": "views/work-board.md",
+            "command": ["/usr/bin/true"]
+        }))?;
+        assert!(valid_view_path.has_search_query());
+        validate_hooks(&[valid_view_path])?;
+
+        // `view_as` alongside `view_path` rejected.
+        let view_as_and_path: HookConfig = serde_json::from_value(serde_json::json!({
+            "id": "view-as-and-path-invalid",
+            "view_path": "views/work-board.md",
+            "view_as": "kanban",
+            "command": ["/usr/bin/true"]
+        }))?;
+        assert!(validate_hooks(&[view_as_and_path]).is_err());
+
+        // Both `where` and `view_path` rejected.
+        let both: HookConfig = serde_json::from_value(serde_json::json!({
+            "id": "both-invalid",
+            "where": ["tags", "in", ["#a"]],
+            "view_path": "views/work-board.md",
+            "command": ["/usr/bin/true"]
+        }))?;
+        assert!(validate_hooks(&[both]).is_err());
+
+        // Non-object/non-array `where` rejected.
+        let scalar_where: HookConfig = serde_json::from_value(serde_json::json!({
+            "id": "scalar-where",
+            "where": "not-an-expr",
+            "command": ["/usr/bin/true"]
+        }))?;
+        assert!(validate_hooks(&[scalar_where]).is_err());
+
+        // Invalid `view_as` rejected.
+        let bad_view_as: HookConfig = serde_json::from_value(serde_json::json!({
+            "id": "bad-view-as",
+            "view_as": "timeline",
+            "command": ["/usr/bin/true"]
+        }))?;
+        assert!(validate_hooks(&[bad_view_as]).is_err());
+
+        // Invalid `as_member` rejected.
+        let bad_member: HookConfig = serde_json::from_value(serde_json::json!({
+            "id": "bad-member",
+            "as_member": "not-a-uuid",
+            "command": ["/usr/bin/true"]
+        }))?;
+        assert!(validate_hooks(&[bad_member]).is_err());
+
+        // Empty `view_path` rejected.
+        let empty_view_path: HookConfig = serde_json::from_value(serde_json::json!({
+            "id": "empty-view-path",
+            "view_path": "   ",
+            "command": ["/usr/bin/true"]
+        }))?;
+        assert!(validate_hooks(&[empty_view_path]).is_err());
 
         Ok(())
     }
