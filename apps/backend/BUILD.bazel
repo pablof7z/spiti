@@ -1,0 +1,70 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+rust_library(
+    name = "lib",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/bin/**/*.rs"],
+    ),
+    aliases = aliases(),
+    crate_name = "spiti",
+    crate_root = "src/peer.rs",
+    edition = crate_edition(),
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = ["//crates/notes-peer:lib"] + all_crate_deps(normal = True),
+    visibility = ["//visibility:public"],
+)
+
+rust_binary(
+    name = "spiti",
+    srcs = glob(["src/bin/**/*.rs"]),
+    aliases = aliases(),
+    crate_name = "spiti_bin",
+    crate_root = "src/bin/spiti.rs",
+    edition = crate_edition(),
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = [
+        ":lib",
+        "//crates/notes-peer:lib",
+    ] + all_crate_deps(normal = True),
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "unit_test",
+    crate = ":lib",
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    deps = all_crate_deps(normal_dev = True),
+)
+
+[
+    rust_test(
+        name = name,
+        srcs = ["tests/" + name + ".rs"],
+        aliases = aliases(normal = True, normal_dev = True, proc_macro = True, proc_macro_dev = True),
+        crate_name = "spiti_" + name,
+        crate_root = "tests/" + name + ".rs",
+        data = [":spiti"],
+        edition = crate_edition(),
+        env_inherit = ["HOME", "PATH"],
+        proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+        rustc_env = {
+            "CARGO_BIN_EXE_spiti": "$(rootpath :spiti)",
+        },
+        timeout = "long",
+        deps = [
+            ":lib",
+            "//crates/notes-peer:lib",
+        ] + all_crate_deps(normal = True, normal_dev = True),
+    )
+    for name in [
+        "cli_batches",
+        "live_edit",
+        "peer_service",
+        "spiti_groups",
+        "tree_edit",
+        "workspace_files",
+    ]
+]

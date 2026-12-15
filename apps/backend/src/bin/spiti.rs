@@ -668,7 +668,10 @@ async fn run_read(socket: &Path, group: Option<String>, args: &[String]) -> Resu
             }
             "--depth" => {
                 let raw = args.get(i + 1).context("--depth requires an integer")?;
-                depth = Some(raw.parse::<u32>().context("--depth must be a non-negative integer")?);
+                depth = Some(
+                    raw.parse::<u32>()
+                        .context("--depth must be a non-negative integer")?,
+                );
                 i += 2;
             }
             arg if path.is_none() && !arg.starts_with("--") => {
@@ -815,20 +818,33 @@ async fn run_edit(socket: &Path, group: Option<String>, args: &[String]) -> Resu
                 i += 2;
             }
             "--unset-prop" => {
-                let key = args.get(i + 1).context("--unset-prop requires a KEY")?.trim();
+                let key = args
+                    .get(i + 1)
+                    .context("--unset-prop requires a KEY")?
+                    .trim();
                 patch
                     .properties
                     .insert(key.to_owned(), serde_json::Value::Null);
                 i += 2;
             }
             "--replace" => {
-                let old = args.get(i + 1).context("--replace requires OLD and NEW")?.clone();
-                let new = args.get(i + 2).context("--replace requires OLD and NEW")?.clone();
+                let old = args
+                    .get(i + 1)
+                    .context("--replace requires OLD and NEW")?
+                    .clone();
+                let new = args
+                    .get(i + 2)
+                    .context("--replace requires OLD and NEW")?
+                    .clone();
                 patch.replace = Some(ReplaceSpec { old, new });
                 i += 3;
             }
             "--content-file" => {
-                create_file = Some(args.get(i + 1).context("--content-file requires a path")?.clone());
+                create_file = Some(
+                    args.get(i + 1)
+                        .context("--content-file requires a path")?
+                        .clone(),
+                );
                 i += 2;
             }
             _ => bail!("{USAGE}"),

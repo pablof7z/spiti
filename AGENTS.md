@@ -4,6 +4,14 @@
 
 - Fetch `origin/master` before starting work. Use a separate worktree when the shared checkout has overlapping edits.
 - Commit and push your own verified changes promptly. Land ready PRs on `master` so the M1 can test them. Use the same Git remote for fixes developed on the M1.
+- Remove worktrees with `tools/worktree-rm <path>` so their Bazel output bases are expunged instead of orphaned.
+
+## Host Rust
+
+- Build host Rust with `tools/bazelw build //...` and run every host Rust test binary with `tools/bazelw test //...`.
+- Check Rust formatting with `tools/bazelw build --config=fmt-check //...`. Do not add Cargo build, test, lint, formatting, install, or release commands for host Rust.
+- `rules_rust` is pinned to 0.75.0 and Rust to 1.99.1. Keep `Cargo.toml` and `Cargo.lock`; crate_universe reads the lockfile.
+- Mobile Rust cross-compilation is not migrated yet. Keep `apps/ios/scripts/build-notes-peer.sh`, its UniFFI generation, and future Android `cargo-ndk` builds on Cargo until the Apple and Android rules_rust toolchains, native-library packaging, generated bindings, xcodegen, and the Xcode project move together.
 
 ## Spiti+ for Android
 
@@ -35,7 +43,7 @@
 | Never construct `NoteSummary(...)` in `WorkspaceSidebarTree.swift` (use `NoteSummary.explicitTitle(from:)`) | `check-ios-guardrails.py` (`no-notesummary-in-sidebar-signature`) + CI `ios-guardrails` |
 | Pass `store.linkMetadataTick` to `MarkdownReadView` and key `TodosView` on `store.todosRevisionTick` (never raw `store.revisionTick`) | `check-ios-guardrails.py` (`no-raw-revisiontick-in-read-or-todos`) + CI `ios-guardrails` |
 | Keep `apps/ios/Spiti.xcodeproj/project.pbxproj` in sync with `apps/ios/project.yml` and `.swift` files | `check-ios-guardrails.py` (`pbxproj-in-sync`) + CI `ios-guardrails` |
-| Keep catalog decodes sublinear (no O(N²) `Catalog::load` in per-item/per-room loops), keep `reconcile_folder()` strictly idempotent across all file types, and yield `LocalNotes.store` mutex across chunks | `crates/notes-peer/tests/scaling_invariants.rs` (`perf_counters`) + CI `rust` (`cargo test --locked --workspace`) |
+| Keep catalog decodes sublinear (no O(N²) `Catalog::load` in per-item/per-room loops), keep `reconcile_folder()` strictly idempotent across all file types, and yield `LocalNotes.store` mutex across chunks | `crates/notes-peer/tests/scaling_invariants.rs` (`perf_counters`) + CI `rust` (`tools/bazelw test //...`) |
 | Never drop concurrent external edits during background folder reconciliation or trigger `FolderWatcher` on staging dotfiles | `SpitiTests/WorkspaceStoreTests.swift` |
 | Preserve Markdown round-trip, bullet/heading edits, lead notes, and hidden leaf todo tree items | `SpitiTests/SegmentedEditorTests.swift` |
 | Keep `.agents/skills/verify-spiti/` feature map and harness in sync after UI/perf feature waves | `.agents/skills/speckit-maintain-verification/SKILL.md` (`after_implement` / `after_converge` hook, priority 15) |

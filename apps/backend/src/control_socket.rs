@@ -322,7 +322,8 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             };
             match (entry.peer.notes(), entry.peer.roster()) {
                 (Ok(notes), Ok(roster)) => {
-                    let current_member_id = roster.as_ref().and_then(|r| r.current_member_id.clone());
+                    let current_member_id =
+                        roster.as_ref().and_then(|r| r.current_member_id.clone());
                     let members: Vec<serde_json::Value> = roster
                         .map(|r| {
                             r.members
@@ -453,10 +454,19 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
 
             match entry.workspace.read_live_note(&parsed) {
                 Ok(Some((updated_at_ms, text))) => {
-                    if let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(sid) = session_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
                         let hash = sha256_hex(&text);
                         let _ = entry.workspace.with_checkpoint(|store, _| {
-                            store.record_session_baseline(sid, &parsed.comparison_key(), &hash, updated_at_ms)
+                            store.record_session_baseline(
+                                sid,
+                                &parsed.comparison_key(),
+                                &hash,
+                                updated_at_ms,
+                            )
                         });
                     }
                     let locked = has_frontmatter_lock(&text);
@@ -469,14 +479,20 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                         Ok(serde_json::Value::Object(map)) => map,
                         _ => {
                             let mut fallback = serde_json::Map::new();
-                            fallback.insert("path".into(), serde_json::Value::String(canonical_tree_path(&parsed)));
+                            fallback.insert(
+                                "path".into(),
+                                serde_json::Value::String(canonical_tree_path(&parsed)),
+                            );
                             fallback.insert("locked".into(), serde_json::Value::Bool(locked));
                             fallback
                         }
                     };
                     body.insert("exists".into(), serde_json::Value::Bool(true));
                     body.insert("text".into(), serde_json::Value::String(text));
-                    body.insert("updated_at_ms".into(), serde_json::Value::Number(updated_at_ms.into()));
+                    body.insert(
+                        "updated_at_ms".into(),
+                        serde_json::Value::Number(updated_at_ms.into()),
+                    );
                     ControlResponse::Ok {
                         ok: true,
                         body: serde_json::Value::Object(body),

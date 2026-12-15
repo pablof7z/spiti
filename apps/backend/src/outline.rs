@@ -289,9 +289,15 @@ pub fn resolve_link_target(source: &WorkspacePath, raw_target: &str) -> Option<W
 pub fn parse_item_link(text: &str) -> (Option<String>, Option<String>) {
     let trimmed = text.trim();
     // Wikilink: [[target]] or [[target|label]]
-    if let Some(inner) = trimmed.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")) {
+    if let Some(inner) = trimmed
+        .strip_prefix("[[")
+        .and_then(|s| s.strip_suffix("]]"))
+    {
         if let Some((target, label)) = inner.split_once('|') {
-            return (Some(target.trim().to_owned()), Some(label.trim().to_owned()));
+            return (
+                Some(target.trim().to_owned()),
+                Some(label.trim().to_owned()),
+            );
         }
         return (Some(inner.trim().to_owned()), None);
     }
@@ -316,9 +322,7 @@ pub fn parse_item_link(text: &str) -> (Option<String>, Option<String>) {
     // Title-less bracket link: [relPath.md]
     if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         let inner = inner.trim();
-        if !inner.is_empty()
-            && !inner.contains(']')
-            && inner.to_ascii_lowercase().ends_with(".md")
+        if !inner.is_empty() && !inner.contains(']') && inner.to_ascii_lowercase().ends_with(".md")
         {
             return (Some(inner.to_owned()), None);
         }
@@ -391,7 +395,10 @@ fn stem_from_target(target: &str) -> String {
 }
 
 fn parse_list_line(line: &str) -> Option<(usize, char, Option<bool>, &str)> {
-    let indent = line.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
+    let indent = line
+        .bytes()
+        .take_while(|&b| b == b' ' || b == b'\t')
+        .count();
     let rest = &line[indent..];
     let bytes = rest.as_bytes();
     if bytes.len() < 2 {
@@ -547,7 +554,8 @@ impl DocumentOutline {
                         }
                         end_line += 1;
                     } else {
-                        let cur_indent = cur.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
+                        let cur_indent =
+                            cur.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
                         if cur_indent > base_indent {
                             // Continuation prose inside the previous item's branch.
                             end_line += 1;
@@ -599,18 +607,16 @@ impl DocumentOutline {
     }
 
     /// Renders this outline into the hashless JSON object returned by `spiti read --json`.
-    pub fn to_read_json<F>(
-        &self,
-        locked: bool,
-        depth: u32,
-        read_child: &F,
-    ) -> Result<Value>
+    pub fn to_read_json<F>(&self, locked: bool, depth: u32, read_child: &F) -> Result<Value>
     where
         F: Fn(&WorkspacePath) -> Result<Option<String>>,
     {
         let mut obj = Map::new();
         obj.insert("ok".into(), Value::Bool(true));
-        obj.insert("path".into(), Value::String(canonical_tree_path(&self.path)));
+        obj.insert(
+            "path".into(),
+            Value::String(canonical_tree_path(&self.path)),
+        );
         if let Some(title) = &self.title {
             obj.insert("title".into(), Value::String(title.clone()));
         }
@@ -734,7 +740,10 @@ fn parse_item_tree(
                     }
                     break;
                 }
-                let ind = line.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
+                let ind = line
+                    .bytes()
+                    .take_while(|&b| b == b' ' || b == b'\t')
+                    .count();
                 if ind > base_indent {
                     branch_end += 1;
                 } else {
@@ -918,7 +927,9 @@ pub fn materialize_item_input(
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| anyhow::anyhow!("structured list item requires a non-empty \"title\""))?;
+                .ok_or_else(|| {
+                    anyhow::anyhow!("structured list item requires a non-empty \"title\"")
+                })?;
             let checked = if kind == ListKind::Checkboxes {
                 Some(patch.checked.unwrap_or(false))
             } else {

@@ -1,0 +1,76 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_static_library", "rust_test")
+
+LIB_SRCS = glob(
+    ["src/**/*.rs"],
+    exclude = ["src/bin/**/*.rs"],
+)
+
+rust_library(
+    name = "lib",
+    srcs = LIB_SRCS,
+    aliases = aliases(),
+    crate_name = "notes_peer",
+    compile_data = ["Cargo.toml"],
+    edition = crate_edition(),
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = all_crate_deps(normal = True),
+    visibility = ["//visibility:public"],
+)
+
+# The host Swift search evaluator consumes a static UniFFI library. Mobile
+# static libraries remain owned by apps/ios/scripts/build-notes-peer.sh until
+# the later cross-compilation phase of the Bazel migration.
+rust_static_library(
+    name = "staticlib",
+    srcs = LIB_SRCS,
+    aliases = aliases(),
+    crate_name = "notes_peer",
+    compile_data = ["Cargo.toml"],
+    edition = crate_edition(),
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = all_crate_deps(normal = True),
+    visibility = ["//visibility:public"],
+)
+
+rust_binary(
+    name = "notes-peer-bindgen",
+    srcs = ["src/bin/bindgen.rs"],
+    crate_features = ["bindgen"],
+    crate_name = "notes_peer_bindgen",
+    edition = crate_edition(),
+    deps = ["@crates//:uniffi"],
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "unit_test",
+    crate = ":lib",
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    deps = all_crate_deps(normal_dev = True),
+)
+
+[
+    rust_test(
+        name = name,
+        srcs = ["tests/" + name + ".rs"],
+        aliases = aliases(normal = True, normal_dev = True, proc_macro = True, proc_macro_dev = True),
+        crate_name = "notes_peer_" + name,
+        crate_root = "tests/" + name + ".rs",
+        edition = crate_edition(),
+        proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+        deps = [":lib"] + all_crate_deps(normal = True, normal_dev = True),
+    )
+    for name in [
+        "checkpoint",
+        "folder_sync",
+        "groups",
+        "history",
+        "multi_device",
+        "scaling_invariants",
+        "settings",
+        "unseen_metadata",
+        "workspace",
+    ]
+]

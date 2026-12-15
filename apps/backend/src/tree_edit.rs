@@ -230,7 +230,11 @@ impl WorkspaceOverlay {
         })
     }
 
-    fn count_incoming_links(&self, target: &WorkspacePath, exclude_parent: &WorkspacePath) -> usize {
+    fn count_incoming_links(
+        &self,
+        target: &WorkspacePath,
+        exclude_parent: &WorkspacePath,
+    ) -> usize {
         let target_key = target.comparison_key();
         let exclude_key = exclude_parent.comparison_key();
         let mut count = 0usize;
@@ -360,7 +364,9 @@ impl WorkspaceOverlay {
             .sections
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.id == seg || s.id == seg_slug || s.base_slug == seg || s.base_slug == seg_slug)
+            .filter(|(_, s)| {
+                s.id == seg || s.id == seg_slug || s.base_slug == seg || s.base_slug == seg_slug
+            })
             .map(|(idx, _)| idx)
             .collect();
 
@@ -376,25 +382,35 @@ impl WorkspaceOverlay {
                     ),
                     candidates: Some(vec![
                         format!("{}/{}", canonical_tree_path(&note_path), remaining[0]),
-                        format!("section {} in {}", remaining[0], canonical_tree_path(&note_path)),
+                        format!(
+                            "section {} in {}",
+                            remaining[0],
+                            canonical_tree_path(&note_path)
+                        ),
                     ]),
                 };
             }
             // Exact ID match vs ambiguous duplicate base slug.
-            let exact_sec = matching_sections
-                .iter()
-                .copied()
-                .find(|&idx| outline.sections[idx].id == seg || outline.sections[idx].id == seg_slug);
+            let exact_sec = matching_sections.iter().copied().find(|&idx| {
+                outline.sections[idx].id == seg || outline.sections[idx].id == seg_slug
+            });
             let sec_idx = if matching_sections.len() > 1 {
                 // If caller passed the bare base slug (e.g. `things-to-buy`) when duplicates exist, fail loudly!
-                if matching_sections
-                    .iter()
-                    .all(|&idx| outline.sections[idx].base_slug == seg || outline.sections[idx].base_slug == seg_slug)
-                    && exact_sec.is_some_and(|idx| outline.sections[idx].id == outline.sections[idx].base_slug)
+                if matching_sections.iter().all(|&idx| {
+                    outline.sections[idx].base_slug == seg
+                        || outline.sections[idx].base_slug == seg_slug
+                }) && exact_sec
+                    .is_some_and(|idx| outline.sections[idx].id == outline.sections[idx].base_slug)
                 {
                     let cands: Vec<String> = matching_sections
                         .iter()
-                        .map(|&idx| format!("{}/{}", canonical_tree_path(&note_path), outline.sections[idx].id))
+                        .map(|&idx| {
+                            format!(
+                                "{}/{}",
+                                canonical_tree_path(&note_path),
+                                outline.sections[idx].id
+                            )
+                        })
                         .collect();
                     return ResolvedTarget::Blocked {
                         path: raw_path.to_owned(),
@@ -418,13 +434,31 @@ impl WorkspaceOverlay {
                     section_index: sec_idx,
                 };
             }
-            return self.match_item_in_section(raw_path, note_path, &outline, sec_idx, &remaining[1..]);
+            return self.match_item_in_section(
+                raw_path,
+                note_path,
+                &outline,
+                sec_idx,
+                &remaining[1..],
+            );
         }
 
         // 2. If there is an untitled `root` section, allow addressing its items directly without `/root/`.
         if let Some(root_idx) = outline.sections.iter().position(|s| s.id == "root") {
-            let res = self.match_item_in_section(raw_path, note_path.clone(), &outline, root_idx, remaining);
-            if !matches!(res, ResolvedTarget::Blocked { status: "not_found", .. }) {
+            let res = self.match_item_in_section(
+                raw_path,
+                note_path.clone(),
+                &outline,
+                root_idx,
+                remaining,
+            );
+            if !matches!(
+                res,
+                ResolvedTarget::Blocked {
+                    status: "not_found",
+                    ..
+                }
+            ) {
                 return res;
             }
         }
@@ -497,7 +531,9 @@ impl WorkspaceOverlay {
         let matching: Vec<&ParsedItem> = sec
             .items
             .iter()
-            .filter(|it| it.id == seg || it.id == seg_slug || it.base_slug == seg || it.base_slug == seg_slug)
+            .filter(|it| {
+                it.id == seg || it.id == seg_slug || it.base_slug == seg || it.base_slug == seg_slug
+            })
             .collect();
 
         if matching.is_empty() {
@@ -516,9 +552,10 @@ impl WorkspaceOverlay {
 
         // Fail loudly if caller passed bare base slug when duplicate items exist in this section.
         let chosen = if matching.len() > 1 {
-            let exact_non_base = matching.iter().copied().find(|it| {
-                (it.id == seg || it.id == seg_slug) && it.id != it.base_slug
-            });
+            let exact_non_base = matching
+                .iter()
+                .copied()
+                .find(|it| (it.id == seg || it.id == seg_slug) && it.id != it.base_slug);
             if let Some(it) = exact_non_base {
                 it.clone()
             } else {
@@ -580,9 +617,7 @@ fn find_nested_child(children: &[ParsedItem], remaining: &[String]) -> Option<Pa
     }
     let seg = strip_md_suffix(&remaining[0]).to_ascii_lowercase();
     let seg_slug = slugify_label(&seg);
-    let matched = children
-        .iter()
-        .find(|c| c.id == seg || c.id == seg_slug)?;
+    let matched = children.iter().find(|c| c.id == seg || c.id == seg_slug)?;
     if remaining.len() == 1 {
         Some(matched.clone())
     } else {
@@ -1245,7 +1280,8 @@ fn commit_dirty_notes_atomic(
     let mut owned_checkpoints: Vec<(String, RoomCheckpoint)> = Vec::new();
     let mut projections: Vec<FileProjection> = Vec::new();
     let mut results: Vec<TreeEditResult> = Vec::new();
-    let mut disk_writes: Vec<(WorkspacePath, Uuid, Option<blake3::Hash>, Option<String>)> = Vec::new();
+    let mut disk_writes: Vec<(WorkspacePath, Uuid, Option<blake3::Hash>, Option<String>)> =
+        Vec::new();
 
     for note in dirty_notes {
         let existing_doc_id = claims
@@ -1298,7 +1334,12 @@ fn commit_dirty_notes_atomic(
                     pending: false,
                 });
                 owned_checkpoints.push((room, note_cp));
-                disk_writes.push((note.path.clone(), job_id, prev_expected, Some(new_text.clone())));
+                disk_writes.push((
+                    note.path.clone(),
+                    job_id,
+                    prev_expected,
+                    Some(new_text.clone()),
+                ));
                 results.push(TreeEditResult {
                     path: note.path.as_str().to_owned(),
                     status: if is_create { "created" } else { "applied" }.into(),
