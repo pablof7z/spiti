@@ -938,7 +938,6 @@ struct WorkspaceDocumentScreen: View {
     @State private var showsIconEditor = false
     @State private var showsPageSettings = false
     @State private var selectedAttachedViewID: String? = nil
-    @State private var showingAttachViewSheet = false
     @State private var confirmsDelete = false
     @State private var noteActionIssue: String?
     @State private var pageLockIssue: String?
@@ -1180,7 +1179,6 @@ struct WorkspaceDocumentScreen: View {
         showsProperties = false
         showsIconEditor = false
         selectedAttachedViewID = nil
-        showingAttachViewSheet = false
         showsPageSettings = false
         confirmsDelete = false
         reconciledUnlinkedPath = nil
@@ -1261,6 +1259,13 @@ struct WorkspaceDocumentScreen: View {
 
         let resolvedAppearance = store.resolvedAppearance(forNotePath: activePath).effective
         let hasCustomLargeTitleTypography = resolvedAppearance.effectiveHeadingFont != .default || resolvedAppearance.fontSize != .default
+        let viewSwitcher: HostNoteViewSwitcher? = attachedViews.isEmpty ? nil : HostNoteViewSwitcher(
+            views: attachedViews,
+            selectedID: selectedAttachedViewID,
+            onSelect: { nextID in
+                selectedAttachedViewID = nextID
+            }
+        )
         Group {
             if let activePath, let activeAttachedSpec {
                 SavedViewDetailView(
@@ -1281,7 +1286,8 @@ struct WorkspaceDocumentScreen: View {
                         onJumpToHierarchy(.note(path: WorkspacePath.rootReadme))
                     },
                     onOpenTagSearch: onOpenTagSearch,
-                    onOpenTreeSheet: onOpenTreeSheet
+                    onOpenTreeSheet: onOpenTreeSheet,
+                    hostViewSwitcher: viewSwitcher
                 )
             } else {
                 segmentedEditor(
@@ -1294,9 +1300,6 @@ struct WorkspaceDocumentScreen: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
-                if !attachedViews.isEmpty {
-                    attachedViewsSwitcher(attachedViews)
-                }
                 if saveFailed {
                     saveFailureBanner
                 } else if isRoot && (store.folderUnavailable || sync.status == .approvalRequired) {
@@ -1335,6 +1338,11 @@ struct WorkspaceDocumentScreen: View {
                             paneHeaderLeading
                         }
                         Spacer(minLength: 8)
+                        if let viewSwitcher {
+                            HostNoteViewSwitcherMenu(switcher: viewSwitcher)
+                                .menuStyle(.button)
+                                .controlSize(.small)
+                        }
                         if !isDraft && !isLocked && !sync.collaborators.isEmpty {
                             peopleMenu
                         }
@@ -1365,11 +1373,6 @@ struct WorkspaceDocumentScreen: View {
                                     }
                                 } label: {
                                     Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
-                                }
-                                if hasSavedDocument && !isLocked {
-                                    Button { showingAttachViewSheet = true } label: {
-                                        Label("Attach View…", systemImage: "rectangle.stack.badge.plus")
-                                    }
                                 }
                                 Button { showsPageSettings = true } label: {
                                     Label("Settings", systemImage: "gearshape")
@@ -1472,82 +1475,65 @@ struct WorkspaceDocumentScreen: View {
                 }
                 #endif
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !isDraft && !isLocked && !sync.collaborators.isEmpty {
-                        peopleMenu
+                    if activeAttachedSpec == nil, let viewSwitcher {
+                        HostNoteViewSwitcherMenu(switcher: viewSwitcher)
                     }
-                    if let onOpenSearch, !isEditing, !isDraft {
-                        Button(action: onOpenSearch) {
-                            Label("Search", systemImage: "magnifyingglass")
+                    if activeAttachedSpec == nil {
+                        if !isDraft && !isLocked && !sync.collaborators.isEmpty {
+                            peopleMenu
                         }
-                        .accessibilityIdentifier("open-search-button")
-                    }
-                    if !isLocked && !isDraft && isEditing {
-                        Button("Done") {
-                            editorFlushHandle.flush?()
-                            isEditing = false
-                        }
-                        .buttonStyle(.glassProminent)
-                        .accessibilityIdentifier("note-edit-toggle")
-                    }
-                    if let path = activePath {
-                        Menu {
-                            #if DEBUG && targetEnvironment(simulator)
-                            let _ = IdleRenderReview.record("note-actions")
-                            #endif
-                            if !isLocked && !isDraft && !isEditing {
-                                Button {
-                                    isEditing = true
-                                    focusEditorTrigger += 1
-                                } label: {
-                                    Label("Edit", systemImage: "pencil")
-                                }
-                                .accessibilityIdentifier("note-edit-toggle")
+                        if let onOpenSearch, !isEditing, !isDraft {
+                            Button(action: onOpenSearch) {
+                                Label("Search", systemImage: "magnifyingglass")
                             }
-                            let pinned = store.isPinned(path: path)
-                            Button {
-                                performNoteAction {
-                                    try sync.setPinned(!pinned, path: path)
+                            .accessibilityIdentifier("open-search-button")
+                        }
+                        if !isLocked && !isDraft && isEditing {
+                            Button("Done") {
+                                editorFlushHandle.flush?()
+                                isEditing = false
+                            }
+                            .buttonStyle(.glassProminent)
+                            .accessibilityIdentifier("note-edit-toggle")
+                        }
+                        if let path = activePath {
+                            Menu {
+                                #if DEBUG && targetEnvironment(simulator)
+                                let _ = IdleRenderReview.record("note-actions")
+                                #endif
+                                if !isLocked && !isDraft && !isEditing {
+                                    Button {
+                                        isEditing = true
+                                        focusEditorTrigger += 1
+                                    } label: {
+                                        Label("Edit", systemImage: "pencil")
+                                    }
+                                    .accessibilityIdentifier("note-edit-toggle")
+                                }
+                                let pinned = store.isPinned(path: path)
+                                Button {
+                                    performNoteAction {
+                                        try sync.setPinned(!pinned, path: path)
+                                    }
+                                } label: {
+                                    Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+                                }
+                                Button { showsPageSettings = true } label: {
+                                    Label("Settings", systemImage: "gearshape")
+                                }
+                                .accessibilityIdentifier("note-settings-action")
+                                if hasSavedDocument && !isLocked {
+                                    Divider()
+                                    Button(role: .destructive) { confirmsDelete = true } label: {
+                                        Label("Delete", systemImage: "trash")
+                                    }
                                 }
                             } label: {
-                                Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+                                Label("Note Actions", systemImage: "ellipsis")
                             }
-                            if hasSavedDocument && !isLocked {
-                                Button { showingAttachViewSheet = true } label: {
-                                    Label("Attach View…", systemImage: "rectangle.stack.badge.plus")
-                                }
-                            }
-                            Button { showsPageSettings = true } label: {
-                                Label("Settings", systemImage: "gearshape")
-                            }
-                            .accessibilityIdentifier("note-settings-action")
-                            if hasSavedDocument && !isLocked {
-                                Divider()
-                                Button(role: .destructive) { confirmsDelete = true } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                            }
-                        } label: {
-                            Label("Note Actions", systemImage: "ellipsis")
+                            .accessibilityValue(isLocked ? "Locked" : "")
+                            .accessibilityIdentifier("note-actions")
                         }
-                        .accessibilityValue(isLocked ? "Locked" : "")
-                        .accessibilityIdentifier("note-actions")
-                    }
-                }
-            }
-        }
-        .sheet(isPresented: $showingAttachViewSheet) {
-            if let path = activePath {
-                AttachViewSheet(
-                    store: store,
-                    hostPath: path,
-                    defaultScopeDirectory: currentDirectory
-                ) { newSpec in
-                    performNoteAction {
-                        var specs = store.attachedViews(for: path)
-                        specs.append(newSpec)
-                        let updated = try NoteDocument(currentSource).settingAttachedViews(specs)
-                        try saveMetadata(updated, at: path)
-                        selectedAttachedViewID = newSpec.id
                     }
                 }
             }
@@ -1835,41 +1821,27 @@ struct WorkspaceDocumentScreen: View {
     }
 
     private func pageSettings(for path: String, title: String) -> some View {
-        PathAppearanceSheet(
+        PageSettingsSheet(
             store: store,
             sync: sync,
-            target: LayeredSettingsResolver.target(forNotePath: path, title: title),
-            defaultScope: .everyoneInGroup
-        ) {
-            let document = NoteDocument(store.text(for: path))
-            if document.canBeUnlocked(by: store.roster, displayName: store.displayName) {
-                Button {
-                    togglePageLock(at: path)
-                } label: {
-                    HStack(spacing: 12) {
-                        SettingsIconBadge(systemImage: document.isLocked ? "lock.open" : "lock", color: .orange, size: 26)
-                        Text(document.isLocked ? "Unlock" : "Lock")
-                            .foregroundStyle(.primary)
-                    }
+            path: path,
+            title: title,
+            currentDirectory: currentDirectory,
+            onToggleLock: {
+                togglePageLock(at: path)
+            },
+            onSaveAttachedViews: { updatedSpecs in
+                let updated = try NoteDocument(store.text(for: path)).settingAttachedViews(updatedSpecs)
+                try saveMetadata(updated, at: path)
+                if let currentSelected = selectedAttachedViewID,
+                   !updatedSpecs.contains(where: { $0.id == currentSelected }) {
+                    selectedAttachedViewID = nil
                 }
-                .accessibilityIdentifier("note-lock-toggle")
+            },
+            onRestoredVersion: {
+                showsPageSettings = false
             }
-            if store.exists(path) && store.supportsChangeHistory {
-                NavigationLink {
-                    NoteChangesView(store: store, path: path, noteTitle: title) { restored in
-                        try store.restoreVersion(of: path, markdown: restored)
-                        showsPageSettings = false
-                    }
-                } label: {
-                    HStack(spacing: 12) {
-                        SettingsIconBadge(systemImage: "clock.arrow.circlepath", color: .blue, size: 26)
-                        Text("Changes")
-                            .foregroundStyle(.primary)
-                    }
-                }
-                .accessibilityIdentifier("note-changes")
-            }
-        }
+        )
         .alert("Couldn’t change note", isPresented: Binding(
             get: { pageLockIssue != nil },
             set: { if !$0 { pageLockIssue = nil } }
@@ -2105,28 +2077,6 @@ struct WorkspaceDocumentScreen: View {
         }
         .accessibilityLabel("People in this note")
     }
-
-    @ViewBuilder
-    private func attachedViewsSwitcher(_ views: [AttachedViewSpec]) -> some View {
-        let binding = Binding<String>(
-            get: { selectedAttachedViewID ?? "__note__" },
-            set: { selectedAttachedViewID = ($0 == "__note__") ? nil : $0 }
-        )
-        VStack(spacing: 0) {
-            Picker("View", selection: binding) {
-                Text("Note").tag("__note__")
-                ForEach(views) { spec in
-                    Text(spec.displayName).tag(spec.id)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .accessibilityIdentifier("host-note-attached-views-switcher")
-            Divider()
-        }
-        .background(Color(.systemBackground))
-    }
 }
 
 #if !targetEnvironment(macCatalyst)
@@ -2319,98 +2269,5 @@ private struct HierarchyTreePopover: View {
                 .frame(minWidth: iconWidth, alignment: .center)
                 .accessibilityHidden(true)
         }
-    }
-}
-
-private struct AttachViewSheet: View {
-    @ObservedObject var store: WorkspaceStore
-    let hostPath: String
-    let defaultScopeDirectory: String
-    let onAttach: (AttachedViewSpec) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var selectedBasePath: String?
-    @State private var scopeToFolder = true
-
-    private var candidateBaseViews: [SavedView] {
-        store.allSavedViews.filter { $0.extendsPath == nil }
-    }
-
-    private var trimmedName: String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Base View") {
-                    if candidateBaseViews.isEmpty {
-                        Text("No reusable views yet. Create a view from Search first.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Picker("View", selection: $selectedBasePath) {
-                            Text("Select a view…").tag(String?.none)
-                            ForEach(candidateBaseViews) { view in
-                                Text(view.title).tag(Optional(view.id))
-                            }
-                        }
-                    }
-                }
-
-                if let basePath = selectedBasePath {
-                    Section("Customization") {
-                        TextField(
-                            "Button Name",
-                            text: $name,
-                            prompt: Text(store.savedView(at: basePath)?.title ?? "Board")
-                        )
-                        Toggle("Scope to \(defaultScopeDirectory.isEmpty ? "this folder" : "/\(defaultScopeDirectory)")", isOn: $scopeToFolder)
-                            .toggleStyle(.switch)
-                    }
-                }
-            }
-            .navigationTitle("Attach View")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Attach") {
-                        guard let basePath = selectedBasePath else { return }
-                        let baseTitle = store.savedView(at: basePath)?.title ?? WorkspacePath.displayName(for: basePath)
-                        let finalName = trimmedName.isEmpty ? baseTitle : trimmedName
-                        if !scopeToFolder && trimmedName.isEmpty {
-                            onAttach(.viewNote(path: basePath))
-                        } else {
-                            var filter = FilterGroup(id: "where", match: .all, children: [])
-                            if scopeToFolder && !defaultScopeDirectory.isEmpty {
-                                filter.children.append(
-                                    .rule(FilterRule(
-                                        id: "scope-path",
-                                        field: .path,
-                                        op: .startsWith,
-                                        value: .string(defaultScopeDirectory)
-                                    ))
-                                )
-                            }
-                            let overlay = SavedViewOverlay(
-                                name: finalName,
-                                extendsPath: basePath,
-                                filter: filter
-                            )
-                            onAttach(.overlay(overlay))
-                        }
-                        dismiss()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.spitiAccent)
-                    .disabled(selectedBasePath == nil)
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
     }
 }
