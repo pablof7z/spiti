@@ -464,6 +464,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
     case quickOpenTogglePin
 
     // Navigation
+    case commandPalette
     case back
     case forward
     case toggleSidebar
@@ -505,6 +506,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
         case .searchWorkspace: return "Search Workspace"
         case .findInAllNotes: return "Find in All Notes"
         case .quickOpenTogglePin: return "Pin Result in Quick Open"
+        case .commandPalette: return "Command Palette"
         case .back: return "Back"
         case .forward: return "Forward"
         case .toggleSidebar: return "Toggle Sidebar"
@@ -547,7 +549,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
             return .general
         case .quickOpen, .searchWorkspace, .findInAllNotes, .quickOpenTogglePin:
             return .search
-        case .back, .forward, .toggleSidebar, .goHome, .goAgent, .goSearch, .calendarToday:
+        case .commandPalette, .back, .forward, .toggleSidebar, .goHome, .goAgent, .goSearch, .calendarToday:
             return .navigation
         case .newTab, .previousTab, .nextTab,
              .selectTab1, .selectTab2, .selectTab3, .selectTab4, .selectTab5,
@@ -634,6 +636,8 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
         case .findInAllNotes:
             return HotkeyBinding(key: .character("f"), modifiers: [.command, .shift])
         case .quickOpenTogglePin:
+            return HotkeyBinding(key: .character("p"), modifiers: .command)
+        case .commandPalette:
             return HotkeyBinding(key: .character("p"), modifiers: .command)
         case .back:
             return HotkeyBinding(key: .character("["), modifiers: .command)

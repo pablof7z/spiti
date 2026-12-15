@@ -39,3 +39,4 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Code-block typing](./code-block-typing.md) covers Spec 043 fenced code-block live syntax highlighting, typing inside 60-line blocks, `CodeSyntaxHighlighter` cache hits, and read-mode code cards.
 - [Tree and view switching](./tree-and-view-switching.md) covers sidebar tree note switching, Read-mode coalesced `UITextView`, and Saved Views (`Todos`, `Calendar`, `Contacts`) including large-workspace snapshot isolation.
 - [Split panes](./split-panes.md) covers Mac Catalyst recursive split panes and tabs, sibling `UINavigationBar` structural identity, and scoped `todosRevisionTick` / `linkMetadataTick` updates.
+- [Command palette](./command-palette.md) covers the `⌘P` native Command Palette sheet, contextual active-note/workspace/Mac-pane commands, fuzzy matching, MRU recency, and clipboard path/link formatting.

@@ -389,15 +389,17 @@ private struct QuickOpenRowView: View {
     }
 }
 
-private struct QuickOpenTextField: UIViewRepresentable {
+struct QuickOpenTextField: UIViewRepresentable {
     @Binding var text: String
     let placeholder: String
+    var accessibilityIdentifier: String = "quick-open-input"
+    var accessibilityLabel: String = "Search or enter a note path"
     let onMoveUp: () -> Void
     let onMoveDown: () -> Void
-    let onTab: () -> Void
+    var onTab: (() -> Void)? = nil
     let onSubmit: () -> Void
-    let onShiftSubmit: () -> Void
-    let onTogglePin: () -> Void
+    var onShiftSubmit: (() -> Void)? = nil
+    var onTogglePin: (() -> Void)? = nil
     let onCancel: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -417,8 +419,8 @@ private struct QuickOpenTextField: UIViewRepresentable {
         field.borderStyle = .none
         field.backgroundColor = .clear
         field.textColor = .label
-        field.accessibilityIdentifier = "quick-open-input"
-        field.accessibilityLabel = "Search or enter a note path"
+        field.accessibilityIdentifier = accessibilityIdentifier
+        field.accessibilityLabel = accessibilityLabel
         field.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
         field.handlers = context.coordinator
         return field
@@ -461,9 +463,9 @@ private struct QuickOpenTextField: UIViewRepresentable {
 
         func moveUp() { parent.onMoveUp() }
         func moveDown() { parent.onMoveDown() }
-        func tabComplete() { parent.onTab() }
-        func shiftSubmit() { parent.onShiftSubmit() }
-        func togglePin() { parent.onTogglePin() }
+        func tabComplete() { parent.onTab?() }
+        func shiftSubmit() { parent.onShiftSubmit?() }
+        func togglePin() { parent.onTogglePin?() }
         func cancel() { parent.onCancel() }
     }
 
@@ -488,9 +490,15 @@ private struct QuickOpenTextField: UIViewRepresentable {
             let shiftReturn = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(handleShiftReturn))
             let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleCancel))
 
-            var commands = [up, down, ctrlP, ctrlN, tab, shiftReturn, esc]
-            let pinBinding = MainActor.assumeIsolated { HotkeysStore.shared.binding(for: .quickOpenTogglePin) }
-            if let pinBinding {
+            var commands = [up, down, ctrlP, ctrlN, esc]
+            if handlers?.parent.onTab != nil {
+                commands.append(tab)
+            }
+            if handlers?.parent.onShiftSubmit != nil {
+                commands.append(shiftReturn)
+            }
+            if handlers?.parent.onTogglePin != nil,
+               let pinBinding = MainActor.assumeIsolated({ HotkeysStore.shared.binding(for: .quickOpenTogglePin) }) {
                 let pinCommand = UIKeyCommand(
                     input: pinBinding.key.uiKeyCommandInput,
                     modifierFlags: pinBinding.modifiers.uiKeyModifierFlags,

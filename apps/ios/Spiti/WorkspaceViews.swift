@@ -22,6 +22,7 @@ struct PendingSubNote: Hashable {
 extension Notification.Name {
     static let spitiCreateNewNote = Notification.Name("app.pfer.spiti.createNewNote")
     static let spitiToggleSidebar = Notification.Name("app.pfer.spiti.toggleSidebar")
+    static let spitiOpenCommandPalette = Notification.Name("app.pfer.spiti.openCommandPalette")
 }
 
 struct WorkspaceRootView: View {
@@ -77,6 +78,10 @@ struct WorkspaceRootView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.openWindow) private var openWindow
+    #endif
 
     #if targetEnvironment(macCatalyst)
     @StateObject private var webViewPool: WorkspaceWebViewPool
@@ -95,6 +100,13 @@ struct WorkspaceRootView: View {
     @State private var isNavigatingSidebarHistory = false
     @State private var pendingAutoFocusPath: String?
     @State private var showingQuickOpen = false
+    @State private var showingCommandPalette = false
+    @State private var pendingCommandPaletteAction: (@MainActor () -> Void)? = nil
+    @State private var commandPaletteToast: String? = nil
+    @State private var commandPaletteToastTask: Task<Void, Never>? = nil
+    @State private var commandPalettePageSettingsPath: String? = nil
+    @State private var commandPaletteDeletePath: String? = nil
+    @State private var commandPaletteAlertMessage: String? = nil
     @State private var searchQuery = ""
     @State private var searchSelectedTags: Set<String> = []
     @State private var pendingSearchFocus = false
@@ -162,6 +174,10 @@ struct WorkspaceRootView: View {
         let commandActions = WorkspaceCommandActions(
             openQuickSwitcher: {
                 showingQuickOpen = true
+            },
+            openCommandPalette: {
+                guard !showingQuickOpen else { return }
+                showingCommandPalette = true
             },
             showHome: {
                 splitDetailNavPath = []
@@ -411,6 +427,138 @@ struct WorkspaceRootView: View {
                 onDismiss: { showingQuickOpen = false }
             )
         }
+        .sheet(isPresented: $showingCommandPalette, onDismiss: {
+            let action = pendingCommandPaletteAction
+            pendingCommandPaletteAction = nil
+            action?()
+        }) {
+            CommandPaletteView(
+                items: buildCommandPaletteItems(),
+                historyStore: .shared,
+                onExecute: { item in
+                    CommandPaletteHistoryStore.shared.recordExecution(id: item.id)
+                    pendingCommandPaletteAction = item.perform
+                    showingCommandPalette = false
+                },
+                onDismiss: { showingCommandPalette = false }
+            )
+        }
+        .sheet(isPresented: Binding(
+            get: { commandPalettePageSettingsPath != nil },
+            set: { if !$0 { commandPalettePageSettingsPath = nil } }
+        )) {
+            if let path = commandPalettePageSettingsPath {
+                let title = NoteSummary.explicitTitle(from: store.text(for: path))
+                    ?? WorkspacePath.displayName(for: path)
+                let directory = WorkspacePath.parentDirectory(of: path)
+                PageSettingsSheet(
+                    store: store,
+                    sync: sync,
+                    path: path,
+                    title: title,
+                    currentDirectory: directory,
+                    onToggleLock: {
+                        toggleLockFromCommandPalette(at: path)
+                    },
+                    onSaveAttachedViews: { updatedSpecs in
+                        let updated = try NoteDocument(store.text(for: path)).settingAttachedViews(updatedSpecs)
+                        store.edit(path, text: updated)
+                        if store.didFailSave(path) { throw WorkspaceError.Save }
+                    },
+                    onRestoredVersion: {
+                        commandPalettePageSettingsPath = nil
+                    }
+                )
+            }
+        }
+        .confirmationDialog(
+            "Delete this note?",
+            isPresented: Binding(
+                get: { commandPaletteDeletePath != nil },
+                set: { if !$0 { commandPaletteDeletePath = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Note", role: .destructive) {
+                guard let path = commandPaletteDeletePath else { return }
+                commandPaletteDeletePath = nil
+                do {
+                    try store.softDelete(path)
+                    #if targetEnvironment(macCatalyst)
+                    layoutController.handleDeletedNotes([path])
+                    #endif
+                    if case .file(let detailPath, _, _) = splitDetailNavPath.last,
+                       detailPath.caseInsensitiveCompare(path) == .orderedSame {
+                        splitDetailNavPath.removeLast()
+                    }
+                    if case .note(let activePath) = sidebarSelection,
+                       activePath.caseInsensitiveCompare(path) == .orderedSame {
+                        sidebarSelection = .home
+                    }
+                    if !usesSidebarNavigation, !compactNavPath.isEmpty {
+                        compactNavPath.removeLast()
+                    }
+                } catch {
+                    commandPaletteAlertMessage = error.localizedDescription
+                }
+            }
+        } message: {
+            Text("Linked notes will stay in the workspace.")
+        }
+        .alert(
+            "Couldn’t run command",
+            isPresented: Binding(
+                get: { commandPaletteAlertMessage != nil },
+                set: { if !$0 { commandPaletteAlertMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(commandPaletteAlertMessage ?? "")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .spitiOpenCommandPalette)) { _ in
+            #if targetEnvironment(macCatalyst)
+            if let windowSceneID {
+                let keySceneID = UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .first(where: { $0.activationState == .foregroundActive && $0.windows.contains(where: \.isKeyWindow) })?
+                    .session.persistentIdentifier
+                if let keySceneID, keySceneID != windowSceneID {
+                    return
+                }
+            }
+            #endif
+            guard !showingQuickOpen else { return }
+            showingCommandPalette = true
+        }
+        .overlay(alignment: .bottom) {
+            if let toast = commandPaletteToast {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                    Text(toast)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color(uiColor: .secondarySystemBackground))
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(Color(uiColor: .separator).opacity(0.6), lineWidth: 0.5)
+                        )
+                        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                )
+                .padding(.bottom, 24)
+                .allowsHitTesting(false)
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                .accessibilityIdentifier("command-palette-toast")
+            }
+        }
     }
 
     @ViewBuilder
@@ -566,6 +714,7 @@ struct WorkspaceRootView: View {
         showingTreeSheet = false
         showingAgentSheet = false
         showingQuickOpen = false
+        showingCommandPalette = false
         openEntry(existing)
     }
 
@@ -805,6 +954,502 @@ struct WorkspaceRootView: View {
         sidebarSelection = sidebarHistory[sidebarHistoryIndex]
         isNavigatingSidebarHistory = false
         #endif
+    }
+
+    private var activeNotePathForCommands: String? {
+        if !usesSidebarNavigation {
+            if let last = compactNavPath.last {
+                switch last {
+                case .file(let path, _, _):
+                    return store.exists(path) ? path : nil
+                case .newDraft, .search:
+                    return nil
+                }
+            }
+            switch sidebarSelection ?? .home {
+            case .home:
+                return store.exists(WorkspacePath.rootReadme) ? WorkspacePath.rootReadme : nil
+            case .note(let path):
+                return store.exists(path) ? path : nil
+            case .newDraft, .search, .agent, .web:
+                return nil
+            }
+        }
+
+        if let last = splitDetailNavPath.last {
+            switch last {
+            case .file(let path, _, _):
+                return store.exists(path) ? path : nil
+            case .newDraft, .search:
+                return nil
+            }
+        }
+
+        let currentSelection: WorkspaceSidebarSelection
+        #if targetEnvironment(macCatalyst)
+        currentSelection = layoutController.activeSelection
+        #else
+        currentSelection = sidebarSelection ?? .home
+        #endif
+
+        switch currentSelection {
+        case .home:
+            return store.exists(WorkspacePath.rootReadme) ? WorkspacePath.rootReadme : nil
+        case .note(let path):
+            return store.exists(path) ? path : nil
+        case .newDraft, .search, .agent, .web:
+            return nil
+        }
+    }
+
+    private func showCommandPaletteToast(_ message: String) {
+        commandPaletteToastTask?.cancel()
+        UIAccessibility.post(notification: .announcement, argument: message)
+        if reduceMotion {
+            commandPaletteToast = message
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                commandPaletteToast = message
+            }
+        }
+        commandPaletteToastTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1800))
+            guard !Task.isCancelled else { return }
+            if reduceMotion {
+                commandPaletteToast = nil
+            } else {
+                withAnimation(.easeIn(duration: 0.2)) {
+                    commandPaletteToast = nil
+                }
+            }
+        }
+    }
+
+    private func toggleLockFromCommandPalette(at path: String) {
+        let document = NoteDocument(store.text(for: path))
+        guard document.canBeUnlocked(by: store.roster, displayName: store.displayName) else { return }
+        let nextLocked = !document.isLocked
+        let locker = nextLocked ? store.currentMemberReference : nil
+        do {
+            let updated = try document.settingLocked(nextLocked, by: locker)
+            store.edit(path, text: updated)
+            if store.didFailSave(path) {
+                commandPaletteAlertMessage = WorkspaceError.Save.localizedDescription
+            } else {
+                showCommandPaletteToast(nextLocked ? "Note locked" : "Note unlocked")
+            }
+        } catch {
+            commandPaletteAlertMessage = error.localizedDescription
+        }
+    }
+
+    private func buildCommandPaletteItems() -> [WorkspaceCommandItem] {
+        var items: [WorkspaceCommandItem] = []
+
+        // Contextual active-note commands
+        if let activePath = activeNotePathForCommands {
+            let relativePath = CommandPalettePathFormatter.relativePath(for: activePath)
+            let fullPath = CommandPalettePathFormatter.fullFilePath(
+                for: activePath,
+                mirrorFolderURL: store.markdownFolderURL
+            )
+            let wikilink = CommandPalettePathFormatter.wikilink(for: activePath)
+            let spitiLink = CommandPalettePathFormatter.spitiLink(for: activePath, groupID: store.groupID)
+            let pinned = store.isPinned(path: activePath)
+            let document = NoteDocument(store.text(for: activePath))
+            let isLocked = document.isLocked
+            let canUnlock = document.canBeUnlocked(by: store.roster, displayName: store.displayName)
+
+            items.append(WorkspaceCommandItem(
+                id: "copy-relative-path",
+                title: "Copy Relative File Path",
+                subtitle: relativePath,
+                category: .clipboard,
+                systemImage: "doc.on.doc",
+                keywords: ["copy", "path", "relative", "file", "markdown"],
+                perform: {
+                    UIPasteboard.general.string = relativePath
+                    showCommandPaletteToast("Copied relative path")
+                }
+            ))
+
+            items.append(WorkspaceCommandItem(
+                id: "copy-full-path",
+                title: "Copy Full File Path",
+                subtitle: fullPath,
+                category: .clipboard,
+                systemImage: "doc.on.clipboard",
+                keywords: ["copy", "full", "absolute", "path", "mirror", "disk", "file"],
+                perform: {
+                    UIPasteboard.general.string = fullPath
+                    showCommandPaletteToast("Copied full file path")
+                }
+            ))
+
+            items.append(WorkspaceCommandItem(
+                id: "copy-wikilink",
+                title: "Copy Wikilink",
+                subtitle: wikilink,
+                category: .clipboard,
+                systemImage: "link",
+                keywords: ["copy", "wiki", "wikilink", "link", "reference"],
+                perform: {
+                    UIPasteboard.general.string = wikilink
+                    showCommandPaletteToast("Copied wikilink")
+                }
+            ))
+
+            items.append(WorkspaceCommandItem(
+                id: "copy-spiti-link",
+                title: "Copy Spiti Link",
+                subtitle: "spiti://note?…",
+                category: .clipboard,
+                systemImage: "link.circle",
+                keywords: ["copy", "spiti", "deep link", "url", "uri", "link"],
+                perform: {
+                    UIPasteboard.general.string = spitiLink
+                    showCommandPaletteToast("Copied Spiti link")
+                }
+            ))
+
+            items.append(WorkspaceCommandItem(
+                id: "copy-markdown",
+                title: "Copy Markdown Content",
+                subtitle: relativePath,
+                category: .clipboard,
+                systemImage: "doc.plaintext",
+                keywords: ["copy", "markdown", "md", "content", "source", "text"],
+                perform: {
+                    UIPasteboard.general.string = store.text(for: activePath)
+                    showCommandPaletteToast("Copied Markdown content")
+                }
+            ))
+
+            items.append(WorkspaceCommandItem(
+                id: "toggle-pin-note",
+                title: pinned ? "Unpin Note" : "Pin Note",
+                subtitle: relativePath,
+                category: .note,
+                systemImage: pinned ? "pin.slash" : "pin",
+                keywords: ["pin", "unpin", "favorite", "sidebar"],
+                perform: {
+                    do {
+                        try sync.setPinned(!pinned, path: activePath)
+                    } catch {
+                        commandPaletteAlertMessage = error.localizedDescription
+                    }
+                }
+            ))
+
+            if !isLocked || canUnlock {
+                items.append(WorkspaceCommandItem(
+                    id: "toggle-lock-note",
+                    title: isLocked ? "Unlock Note" : "Lock Note",
+                    subtitle: relativePath,
+                    category: .note,
+                    systemImage: isLocked ? "lock.open" : "lock",
+                    keywords: ["lock", "unlock", "protect", "readonly"],
+                    perform: {
+                        toggleLockFromCommandPalette(at: activePath)
+                    }
+                ))
+            }
+
+            items.append(WorkspaceCommandItem(
+                id: "page-settings",
+                title: "Page Settings",
+                subtitle: relativePath,
+                category: .note,
+                systemImage: "slider.horizontal.3",
+                keywords: ["page", "settings", "properties", "views", "versions", "history"],
+                perform: {
+                    commandPalettePageSettingsPath = activePath
+                }
+            ))
+
+            if !isLocked && activePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame {
+                items.append(WorkspaceCommandItem(
+                    id: "delete-note",
+                    title: "Delete Note",
+                    subtitle: relativePath,
+                    category: .note,
+                    systemImage: "trash",
+                    keywords: ["delete", "remove", "trash"],
+                    isDestructive: true,
+                    perform: {
+                        commandPaletteDeletePath = activePath
+                    }
+                ))
+            }
+        }
+
+        // Global workspace commands
+        items.append(WorkspaceCommandItem(
+            id: "new-note",
+            title: "New Note",
+            subtitle: activeNewNoteDirectory.isEmpty ? "In workspace root" : "In \(activeNewNoteDirectory)",
+            category: .note,
+            systemImage: "square.and.pencil",
+            keywords: ["create", "draft", "document", "add"],
+            hotkeyAction: .newNote,
+            perform: {
+                createNewNote(inDirectory: activeNewNoteDirectory)
+            }
+        ))
+
+        items.append(WorkspaceCommandItem(
+            id: "new-note-root",
+            title: "New Note in Root",
+            subtitle: "Create at top level",
+            category: .note,
+            systemImage: "doc.badge.plus",
+            keywords: ["create", "root", "top level", "draft"],
+            perform: {
+                createNewNote(inDirectory: "")
+            }
+        ))
+
+        items.append(WorkspaceCommandItem(
+            id: "quick-open",
+            title: "Quick Open",
+            subtitle: "Jump to or create a note",
+            category: .navigation,
+            systemImage: "bolt.horizontal.circle",
+            keywords: ["open", "jump", "switcher", "file"],
+            hotkeyAction: .quickOpen,
+            perform: {
+                showingQuickOpen = true
+            }
+        ))
+
+        items.append(WorkspaceCommandItem(
+            id: "search-workspace",
+            title: "Search Workspace",
+            subtitle: "Find across all notes",
+            category: .navigation,
+            systemImage: "magnifyingglass",
+            keywords: ["search", "find", "grep", "query"],
+            hotkeyAction: .searchWorkspace,
+            perform: {
+                openSearch(tag: nil, focusField: true)
+            }
+        ))
+
+        items.append(WorkspaceCommandItem(
+            id: "go-home",
+            title: "Go to Home",
+            subtitle: WorkspacePath.rootReadme,
+            category: .navigation,
+            systemImage: "house",
+            keywords: ["home", "readme", "root", "start"],
+            hotkeyAction: .goHome,
+            perform: {
+                splitDetailNavPath = []
+                compactNavPath = []
+                navigateSidebar(to: .home)
+            }
+        ))
+
+        // Saved Views (Todos, Calendar, Contacts, custom views)
+        for view in store.allSavedViews {
+            let viewPath = view.id
+            items.append(WorkspaceCommandItem(
+                id: "saved-view-\(viewPath)",
+                title: "Open \(view.title)",
+                subtitle: viewPath,
+                category: .views,
+                systemImage: view.systemIcon,
+                keywords: ["view", "saved view", view.title, view.viewAs.rawValue],
+                perform: {
+                    openEntry(viewPath)
+                }
+            ))
+        }
+
+        if agentStore.isEnabled {
+            items.append(WorkspaceCommandItem(
+                id: "open-agent",
+                title: "Open Agent",
+                category: .navigation,
+                systemImage: "sparkles",
+                keywords: ["agent", "ai", "assistant", "chat"],
+                hotkeyAction: .goAgent,
+                perform: {
+                    if usesSidebarNavigation {
+                        splitDetailNavPath = []
+                        navigateSidebar(to: .agent)
+                    } else {
+                        showingAgentSheet = true
+                    }
+                }
+            ))
+        }
+
+        if canGoBack {
+            items.append(WorkspaceCommandItem(
+                id: "go-back",
+                title: "Go Back",
+                category: .navigation,
+                systemImage: "chevron.left",
+                keywords: ["back", "previous", "history"],
+                hotkeyAction: .back,
+                perform: {
+                    goBackInSidebar()
+                }
+            ))
+        }
+
+        if canGoForward {
+            items.append(WorkspaceCommandItem(
+                id: "go-forward",
+                title: "Go Forward",
+                category: .navigation,
+                systemImage: "chevron.right",
+                keywords: ["forward", "next", "history"],
+                hotkeyAction: .forward,
+                perform: {
+                    goForwardInSidebar()
+                }
+            ))
+        }
+
+        items.append(WorkspaceCommandItem(
+            id: "open-settings",
+            title: "Open Settings",
+            category: .settings,
+            systemImage: "gearshape",
+            keywords: ["settings", "preferences", "hotkeys", "sync", "account"],
+            hotkeyAction: .settings,
+            perform: openSettings
+        ))
+
+        // Group switching
+        for entry in joinedGroups where entry.location != activeGroupLocation {
+            items.append(WorkspaceCommandItem(
+                id: "switch-group-\(entry.id)",
+                title: "Switch Group: \(entry.name)",
+                subtitle: "Switch active workspace",
+                category: .groups,
+                systemImage: "person.2",
+                keywords: ["group", "switch", "workspace", "household", entry.name],
+                perform: {
+                    Task {
+                        #if targetEnvironment(macCatalyst)
+                        layoutController.flushAllPanes()
+                        layoutController.persistImmediately()
+                        webViewPool.evictAll()
+                        #endif
+                        do {
+                            try await switchGroup(entry)
+                        } catch {
+                            commandPaletteAlertMessage = error.localizedDescription
+                        }
+                    }
+                }
+            ))
+        }
+
+        // Mac Catalyst layout & window commands
+        #if targetEnvironment(macCatalyst)
+        if let toggleSidebar = macToggleSidebarAction {
+            items.append(WorkspaceCommandItem(
+                id: "toggle-sidebar",
+                title: "Toggle Sidebar",
+                category: .window,
+                systemImage: "sidebar.left",
+                keywords: ["sidebar", "hide", "show", "navigation"],
+                hotkeyAction: .toggleSidebar,
+                perform: toggleSidebar
+            ))
+        }
+
+        if let newTab = macNewTabAction {
+            items.append(WorkspaceCommandItem(
+                id: "new-tab",
+                title: "New Tab",
+                category: .window,
+                systemImage: "plus.square.on.square",
+                keywords: ["tab", "open", "new"],
+                hotkeyAction: .newTab,
+                perform: newTab
+            ))
+        }
+
+        if let splitRight = macSplitVerticallyAction {
+            items.append(WorkspaceCommandItem(
+                id: "split-right",
+                title: "Split Right",
+                subtitle: "Split vertically",
+                category: .window,
+                systemImage: "rectangle.split.2x1",
+                keywords: ["split", "right", "vertical", "pane"],
+                hotkeyAction: .splitVertically,
+                perform: splitRight
+            ))
+        }
+
+        if let splitDown = macSplitHorizontallyAction {
+            items.append(WorkspaceCommandItem(
+                id: "split-down",
+                title: "Split Down",
+                subtitle: "Split horizontally",
+                category: .window,
+                systemImage: "rectangle.split.1x2",
+                keywords: ["split", "down", "horizontal", "pane"],
+                hotkeyAction: .splitHorizontally,
+                perform: splitDown
+            ))
+        }
+
+        if let closePaneOrTab = macClosePaneOrTabAction {
+            items.append(WorkspaceCommandItem(
+                id: "close-pane-or-tab",
+                title: "Close Pane or Tab",
+                category: .window,
+                systemImage: "xmark.square",
+                keywords: ["close", "pane", "tab"],
+                hotkeyAction: .close,
+                perform: closePaneOrTab
+            ))
+        }
+
+        if let nextTab = macNextTabAction {
+            items.append(WorkspaceCommandItem(
+                id: "next-tab",
+                title: "Next Tab",
+                category: .window,
+                systemImage: "arrow.right.square",
+                keywords: ["tab", "next", "switch"],
+                hotkeyAction: .nextTab,
+                perform: nextTab
+            ))
+        }
+
+        if let previousTab = macPreviousTabAction {
+            items.append(WorkspaceCommandItem(
+                id: "previous-tab",
+                title: "Previous Tab",
+                category: .window,
+                systemImage: "arrow.left.square",
+                keywords: ["tab", "previous", "switch"],
+                hotkeyAction: .previousTab,
+                perform: previousTab
+            ))
+        }
+
+        items.append(WorkspaceCommandItem(
+            id: "new-window",
+            title: "New Window",
+            category: .window,
+            systemImage: "macwindow.badge.plus",
+            keywords: ["window", "new", "open"],
+            perform: {
+                openWindow(id: "workspace")
+            }
+        ))
+        #endif
+
+        return items
     }
 }
 
@@ -1417,6 +2062,12 @@ struct WorkspaceDocumentScreen: View {
                                     Label("Settings", systemImage: "gearshape")
                                 }
                                 .accessibilityIdentifier("note-settings-action")
+                                Button {
+                                    NotificationCenter.default.post(name: .spitiOpenCommandPalette, object: nil)
+                                } label: {
+                                    Label("Command Palette…", systemImage: "command")
+                                }
+                                .accessibilityIdentifier("note-command-palette-action")
                                 if hasSavedDocument && !isLocked {
                                     Divider()
                                     Button(role: .destructive) { confirmsDelete = true } label: {
@@ -1561,6 +2212,12 @@ struct WorkspaceDocumentScreen: View {
                                     Label("Settings", systemImage: "gearshape")
                                 }
                                 .accessibilityIdentifier("note-settings-action")
+                                Button {
+                                    NotificationCenter.default.post(name: .spitiOpenCommandPalette, object: nil)
+                                } label: {
+                                    Label("Command Palette…", systemImage: "command")
+                                }
+                                .accessibilityIdentifier("note-command-palette-action")
                                 if hasSavedDocument && !isLocked {
                                     Divider()
                                     Button(role: .destructive) { confirmsDelete = true } label: {
