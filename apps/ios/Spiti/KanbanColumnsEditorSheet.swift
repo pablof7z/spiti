@@ -109,9 +109,6 @@ struct KanbanColumnsEditorSheet: View {
                         dismiss()
                     }
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    EditButton()
-                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         onSave(draft)
