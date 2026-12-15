@@ -34,15 +34,85 @@ struct SegmentedChecklistItem: Identifiable, Equatable, Hashable {
     }
 }
 
+struct SegmentedLinkListItem: Identifiable, Equatable, Hashable {
+    var id: UUID = UUID()
+    var bulletMarker: String = "-"
+    var target: String
+    var label: String
+    var alias: String? = nil
+    var usesWikilink: Bool = true
+
+    func toMarkdownLine() -> String {
+        let marker = bulletMarker.isEmpty ? "-" : bulletMarker
+        if usesWikilink {
+            if let alias = alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
+                return "\(marker) [[\(target)|\(alias)]]"
+            }
+            return "\(marker) [[\(target)]]"
+        }
+        let safeLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? WorkspacePath.displayName(for: target)
+            : label
+        return "\(marker) [\(safeLabel)](\(target))"
+    }
+}
+
+struct SegmentedTable: Equatable {
+    var alignments: [MarkdownTableAlignment]
+    var header: [String]
+    var rows: [[String]]
+
+    var columnCount: Int {
+        max(header.count, alignments.count, rows.map(\.count).max() ?? 0)
+    }
+
+    func toMarkdown() -> String {
+        let cols = max(1, columnCount)
+        func escapeCell(_ text: String) -> String {
+            text
+                .replacingOccurrences(of: "\r\n", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "|", with: "\\|")
+                .trimmingCharacters(in: .whitespaces)
+        }
+        func formatRow(_ cells: [String]) -> String {
+            let padded = (0..<cols).map { idx in
+                idx < cells.count ? escapeCell(cells[idx]) : ""
+            }
+            return "| " + padded.joined(separator: " | ") + " |"
+        }
+        let sep = "| " + (0..<cols).map { idx -> String in
+            let align = idx < alignments.count ? alignments[idx] : .left
+            switch align {
+            case .left: return "---"
+            case .center: return ":---:"
+            case .right: return "---:"
+            }
+        }.joined(separator: " | ") + " |"
+
+        var lines: [String] = [formatRow(header), sep]
+        for row in rows {
+            lines.append(formatRow(row))
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
 enum SegmentedBlock: Identifiable, Equatable {
     case prose(id: UUID = UUID(), text: String)
     case checklist(id: UUID = UUID(), items: [SegmentedChecklistItem])
+    case linkList(id: UUID = UUID(), items: [SegmentedLinkListItem])
+    case table(id: UUID = UUID(), table: SegmentedTable)
+    case cards(id: UUID = UUID(), rawCode: String, fence: String = "```")
     case image(id: UUID = UUID(), alt: String, target: String)
 
     var id: UUID {
         switch self {
         case .prose(let id, _): return id
         case .checklist(let id, _): return id
+        case .linkList(let id, _): return id
+        case .table(let id, _): return id
+        case .cards(let id, _, _): return id
         case .image(let id, _, _): return id
         }
     }
@@ -112,10 +182,20 @@ enum SegmentedDocumentCodec {
         for segment in segments {
 
             let lines = segment.text.components(separatedBy: "\n")
-            var lineOffset = segment.offset
+            var lineOffsets: [Int] = []
+            lineOffsets.reserveCapacity(lines.count)
+            do {
+                var offset = segment.offset
+                for line in lines {
+                    lineOffsets.append(offset)
+                    offset += line.utf16.count + 1
+                }
+            }
             var proseBuffer: [(text: String, range: NSRange)] = []
             var checklistRanges: [NSRange] = []
             var checklistBuffer: [SegmentedChecklistItem] = []
+            var linkListBuffer: [(item: SegmentedLinkListItem, rawLine: String, range: NSRange)] = []
+            var linkListPrecededByNonLinkBullet = false
 
             func flushProse() {
                 while proseBuffer.first?.text.trimmingCharacters(in: .whitespaces).isEmpty == true {
@@ -140,50 +220,137 @@ enum SegmentedDocumentCodec {
                 }
             }
 
+            func flushLinkList(followedByNonLinkBullet: Bool = false) {
+                guard let first = linkListBuffer.first, let last = linkListBuffer.last else { return }
+                let isStandaloneSingle = linkListBuffer.count == 1 && !linkListPrecededByNonLinkBullet && !followedByNonLinkBullet
+                if linkListBuffer.count >= 2 || isStandaloneSingle {
+                    flushProse()
+                    blocks.append(.linkList(items: linkListBuffer.map(\.item)))
+                    blockRanges.append(NSUnionRange(first.range, last.range))
+                } else {
+                    for entry in linkListBuffer {
+                        proseBuffer.append((entry.rawLine, entry.range))
+                    }
+                }
+                linkListBuffer.removeAll()
+                linkListPrecededByNonLinkBullet = false
+            }
+
             var activeFence: (marker: Character, count: Int)? = nil
             var previousLineWasBlank = true
+            var previousLineWasNonLinkBullet = false
+            var lineIndex = 0
 
-            for (lineIndex, line) in lines.enumerated() {
-                let range = NSRange(location: lineOffset, length: line.utf16.count)
-                lineOffset += range.length + 1
+            while lineIndex < lines.count {
+                let line = lines[lineIndex]
+                let range = NSRange(location: lineOffsets[lineIndex], length: line.utf16.count)
                 let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+
                 if let fence = activeFence {
                     proseBuffer.append((line, range))
                     if isClosingFence(line, marker: fence.marker, minCount: fence.count) {
                         activeFence = nil
                     }
                     previousLineWasBlank = false
+                    previousLineWasNonLinkBullet = false
+                    lineIndex += 1
                     continue
                 }
                 if let opened = openingFence(line),
-                   hasMatchingClosingFence(in: lines, after: lineIndex, marker: opened.marker, minCount: opened.count) {
+                   let closingIdx = matchingClosingFenceIndex(in: lines, after: lineIndex, marker: opened.marker, minCount: opened.count) {
                     flushChecklist()
+                    flushLinkList()
+                    if opened.language?.lowercased() == "cards" {
+                        let bodyLines = Array(lines[(lineIndex + 1)..<closingIdx])
+                        let rawCode = bodyLines.joined(separator: "\n")
+                        if CardsBlockParser.parse(rawCode) != nil {
+                            flushProse()
+                            let closeRange = NSRange(location: lineOffsets[closingIdx], length: lines[closingIdx].utf16.count)
+                            let fenceStr = String(repeating: String(opened.marker), count: opened.count)
+                            blocks.append(.cards(rawCode: rawCode, fence: fenceStr))
+                            blockRanges.append(NSUnionRange(range, closeRange))
+                            previousLineWasBlank = false
+                            previousLineWasNonLinkBullet = false
+                            lineIndex = closingIdx + 1
+                            continue
+                        }
+                    }
                     activeFence = (opened.marker, opened.count)
                     proseBuffer.append((line, range))
                     previousLineWasBlank = false
+                    previousLineWasNonLinkBullet = false
+                    lineIndex += 1
                     continue
                 }
+
                 let leadingSpaces = line.prefix(while: { $0 == " " }).count
-                let isIndentedCodeCandidate = checklistBuffer.isEmpty && (line.hasPrefix("\t") || leadingSpaces >= 4) && (previousLineWasBlank || !proseBuffer.isEmpty)
+                let isIndentedCodeCandidate = checklistBuffer.isEmpty && linkListBuffer.isEmpty
+                    && (line.hasPrefix("\t") || leadingSpaces >= 4)
+                    && (previousLineWasBlank || !proseBuffer.isEmpty)
+
                 if !isIndentedCodeCandidate, let item = parseChecklistLine(line) {
+                    flushLinkList()
                     flushProse()
                     checklistBuffer.append(item)
                     checklistRanges.append(range)
                     previousLineWasBlank = false
-                } else if !isIndentedCodeCandidate, let img = parseStandaloneImageLine(line) {
+                    previousLineWasNonLinkBullet = false
+                    lineIndex += 1
+                    continue
+                }
+
+                if !isIndentedCodeCandidate, let img = parseStandaloneImageLine(line) {
                     flushChecklist()
+                    flushLinkList()
                     flushProse()
                     blocks.append(.image(alt: img.alt, target: img.target))
                     blockRanges.append(range)
                     previousLineWasBlank = false
-                } else {
-                    flushChecklist()
-                    proseBuffer.append((line, range))
-                    previousLineWasBlank = trimmed.isEmpty
+                    previousLineWasNonLinkBullet = false
+                    lineIndex += 1
+                    continue
                 }
+
+                if !isIndentedCodeCandidate,
+                   let parsedTable = parseTableBlock(in: lines, startingAt: lineIndex) {
+                    flushChecklist()
+                    flushLinkList()
+                    flushProse()
+                    let lastRowIdx = parsedTable.endIndex - 1
+                    let endRange = NSRange(location: lineOffsets[lastRowIdx], length: lines[lastRowIdx].utf16.count)
+                    blocks.append(.table(table: parsedTable.table))
+                    blockRanges.append(NSUnionRange(range, endRange))
+                    previousLineWasBlank = false
+                    previousLineWasNonLinkBullet = false
+                    lineIndex = parsedTable.endIndex
+                    continue
+                }
+
+                if !isIndentedCodeCandidate,
+                   let linkItem = parseLinkListLine(line),
+                   !hasIndentedContinuation(in: lines, after: lineIndex) {
+                    flushChecklist()
+                    if linkListBuffer.isEmpty {
+                        linkListPrecededByNonLinkBullet = previousLineWasNonLinkBullet
+                    }
+                    linkListBuffer.append((linkItem, line, range))
+                    previousLineWasBlank = false
+                    previousLineWasNonLinkBullet = false
+                    lineIndex += 1
+                    continue
+                }
+
+                let isNonLinkBullet = !isIndentedCodeCandidate && isUnorderedBulletLine(line)
+                flushChecklist()
+                flushLinkList(followedByNonLinkBullet: isNonLinkBullet)
+                proseBuffer.append((line, range))
+                previousLineWasBlank = trimmed.isEmpty
+                previousLineWasNonLinkBullet = isNonLinkBullet
+                lineIndex += 1
             }
 
             flushChecklist()
+            flushLinkList()
             flushProse()
         }
 
@@ -239,6 +406,15 @@ enum SegmentedDocumentCodec {
                     return updatingChecklistLine(line, from: before, to: item)
                 }.joined(separator: "\n")
             }
+            if case .linkList(_, let oldItems) = old[index],
+               case .linkList(_, let items) = block {
+                let lines = raw.components(separatedBy: "\n")
+                let oldLines = Dictionary(uniqueKeysWithValues: zip(oldItems.map(\.id), zip(oldItems, lines)))
+                return items.map { item in
+                    guard let (before, line) = oldLines[item.id] else { return item.toMarkdownLine() }
+                    return before == item ? line : item.toMarkdownLine()
+                }.joined(separator: "\n")
+            }
             return markdown(for: block)
         }
 
@@ -283,6 +459,11 @@ enum SegmentedDocumentCodec {
         switch block {
         case .prose(_, let text): return text
         case .checklist(_, let items): return items.map { $0.toMarkdownLine() }.joined(separator: "\n")
+        case .linkList(_, let items): return items.map { $0.toMarkdownLine() }.joined(separator: "\n")
+        case .table(_, let table): return table.toMarkdown()
+        case .cards(_, let rawCode, let fence):
+            let trimmed = rawCode.trimmingCharacters(in: .newlines)
+            return "\(fence)cards\n\(trimmed)\n\(fence)"
         case .image(_, let alt, let target): return "![\(alt)](\(target))"
         }
     }
@@ -339,27 +520,39 @@ enum SegmentedDocumentCodec {
         return rest.dropFirst(count).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private static func matchingClosingFenceIndex(
+        in lines: [String],
+        after index: Int,
+        marker: Character,
+        minCount: Int
+    ) -> Int? {
+        guard index + 1 < lines.count else { return nil }
+        for nextIndex in (index + 1)..<lines.count {
+            if isClosingFence(lines[nextIndex], marker: marker, minCount: minCount) {
+                return nextIndex
+            }
+        }
+        return nil
+    }
+
     private static func hasMatchingClosingFence(
         in lines: [String],
         after index: Int,
         marker: Character,
         minCount: Int
     ) -> Bool {
-        guard index + 1 < lines.count else { return false }
-        for nextIndex in (index + 1)..<lines.count {
-            if isClosingFence(lines[nextIndex], marker: marker, minCount: minCount) {
-                return true
-            }
-        }
-        return false
+        matchingClosingFenceIndex(in: lines, after: index, marker: marker, minCount: minCount) != nil
     }
 
     static func reconcileIDs(from oldBlocks: [SegmentedBlock], into newBlocks: [SegmentedBlock]) -> [SegmentedBlock] {
-        enum Kind { case prose, checklist, image }
+        enum Kind { case prose, checklist, linkList, table, cards, image }
         func kind(of block: SegmentedBlock) -> Kind {
             switch block {
             case .prose: return .prose
             case .checklist: return .checklist
+            case .linkList: return .linkList
+            case .table: return .table
+            case .cards: return .cards
             case .image: return .image
             }
         }
@@ -369,8 +562,34 @@ enum SegmentedDocumentCodec {
             case (.image(_, let a1, let t1), .image(_, let a2, let t2)): return a1 == a2 && t1 == t2
             case (.checklist(_, let i1), .checklist(_, let i2)):
                 return i1.map(\.title) == i2.map(\.title) && i1.map(\.linkTarget) == i2.map(\.linkTarget)
+            case (.linkList(_, let i1), .linkList(_, let i2)):
+                return i1.map(\.target) == i2.map(\.target) && i1.map(\.alias) == i2.map(\.alias)
+            case (.table(_, let t1), .table(_, let t2)):
+                return t1 == t2
+            case (.cards(_, let c1, _), .cards(_, let c2, _)):
+                return c1 == c2
             default: return false
             }
+        }
+        func reconcileLinkListItems(from oldItems: [SegmentedLinkListItem], into newItems: [SegmentedLinkListItem]) -> [SegmentedLinkListItem] {
+            var usedOld = Set<Int>()
+            var result = newItems
+            for (newIdx, item) in newItems.enumerated() {
+                if let matchIdx = oldItems.indices.first(where: { idx in
+                    !usedOld.contains(idx) && oldItems[idx].target == item.target
+                }) {
+                    usedOld.insert(matchIdx)
+                    result[newIdx].id = oldItems[matchIdx].id
+                }
+            }
+            for newIdx in result.indices {
+                if oldItems.contains(where: { $0.id == result[newIdx].id }) { continue }
+                if let matchIdx = oldItems.indices.first(where: { !usedOld.contains($0) }) {
+                    usedOld.insert(matchIdx)
+                    result[newIdx].id = oldItems[matchIdx].id
+                }
+            }
+            return result
         }
         func reconcileChecklistItems(from oldItems: [SegmentedChecklistItem], into newItems: [SegmentedChecklistItem]) -> [SegmentedChecklistItem] {
             var usedOld = Set<Int>()
@@ -403,6 +622,12 @@ enum SegmentedDocumentCodec {
                 return .prose(id: id, text: text)
             case (.checklist(let id, let oldItems), .checklist(_, let newItems)):
                 return .checklist(id: id, items: reconcileChecklistItems(from: oldItems, into: newItems))
+            case (.linkList(let id, let oldItems), .linkList(_, let newItems)):
+                return .linkList(id: id, items: reconcileLinkListItems(from: oldItems, into: newItems))
+            case (.table(let id, _), .table(_, let table)):
+                return .table(id: id, table: table)
+            case (.cards(let id, _, _), .cards(_, let rawCode, let fence)):
+                return .cards(id: id, rawCode: rawCode, fence: fence)
             case (.image(let id, _, _), .image(_, let alt, let target)):
                 return .image(id: id, alt: alt, target: target)
             default:
@@ -455,6 +680,15 @@ enum SegmentedDocumentCodec {
                 if !items.isEmpty {
                     sections.append(items.map { $0.toMarkdownLine() }.joined(separator: "\n"))
                 }
+            case .linkList(_, let items):
+                if !items.isEmpty {
+                    sections.append(items.map { $0.toMarkdownLine() }.joined(separator: "\n"))
+                }
+            case .table(_, let table):
+                sections.append(table.toMarkdown())
+            case .cards(_, let rawCode, let fence):
+                let trimmed = rawCode.trimmingCharacters(in: .newlines)
+                sections.append("\(fence)cards\n\(trimmed)\n\(fence)")
             case .image(_, let alt, let target):
                 sections.append("![\(alt)](\(target))")
             }
@@ -566,6 +800,145 @@ enum SegmentedDocumentCodec {
         let href = String(trimmed[mid.upperBound..<trimmed.index(before: trimmed.endIndex)])
         guard !title.isEmpty, !href.isEmpty, !title.contains("]") else { return nil }
         return (title, href)
+    }
+
+    private static func isUnorderedBulletLine(_ line: String) -> Bool {
+        let leadingSpaces = line.prefix(while: { $0 == " " }).count
+        guard leadingSpaces <= 3, !line.hasPrefix("\t") else { return false }
+        let rest = line.dropFirst(leadingSpaces)
+        return rest.hasPrefix("- ") || rest.hasPrefix("* ") || rest.hasPrefix("+ ")
+    }
+
+    private static func hasIndentedContinuation(in lines: [String], after index: Int) -> Bool {
+        guard index + 1 < lines.count else { return false }
+        let next = lines[index + 1]
+        guard !next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return next.hasPrefix("\t") || next.prefix(while: { $0 == " " }).count >= 2
+    }
+
+    static func parseLinkListLine(_ line: String) -> SegmentedLinkListItem? {
+        let leadingSpaces = line.prefix(while: { $0 == " " }).count
+        guard leadingSpaces <= 3, !line.hasPrefix("\t") else { return nil }
+        let rest = String(line.dropFirst(leadingSpaces))
+        guard let marker = ["-", "*", "+"].first(where: { rest.hasPrefix("\($0) ") }) else {
+            return nil
+        }
+        let remainder = String(rest.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+        guard !remainder.isEmpty,
+              !remainder.hasPrefix("[ ]"), !remainder.hasPrefix("[x]"), !remainder.hasPrefix("[X]") else {
+            return nil
+        }
+        if let wiki = parseExactWikilink(remainder) {
+            return SegmentedLinkListItem(
+                bulletMarker: marker,
+                target: wiki.target,
+                label: wiki.label ?? WorkspacePath.displayName(for: wiki.target),
+                alias: wiki.label,
+                usesWikilink: true
+            )
+        }
+        if let mdLink = parseExactMarkdownLink(remainder) {
+            return SegmentedLinkListItem(
+                bulletMarker: marker,
+                target: mdLink.href,
+                label: mdLink.title,
+                alias: nil,
+                usesWikilink: false
+            )
+        }
+        return nil
+    }
+
+    private static func splitTableCells(_ line: String) -> [String] {
+        var trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("|") {
+            trimmed = String(trimmed.dropFirst())
+        }
+        if trimmed.hasSuffix("|") && !trimmed.hasSuffix("\\|") {
+            trimmed = String(trimmed.dropLast())
+        }
+        var cells: [String] = []
+        var current = ""
+        var escaped = false
+        for ch in trimmed {
+            if escaped {
+                current.append(ch)
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == "|" {
+                cells.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        if escaped {
+            current.append("\\")
+        }
+        cells.append(current.trimmingCharacters(in: .whitespaces))
+        return cells
+    }
+
+    private static func parseTableSeparatorLine(_ line: String) -> [MarkdownTableAlignment]? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed.contains("-") else { return nil }
+        guard trimmed.contains("|") || trimmed.hasPrefix(":") || trimmed.hasPrefix("-") else { return nil }
+        let rawCells = splitTableCells(trimmed)
+        guard !rawCells.isEmpty else { return nil }
+        var alignments: [MarkdownTableAlignment] = []
+        alignments.reserveCapacity(rawCells.count)
+        for cell in rawCells {
+            guard !cell.isEmpty else { return nil }
+            let startsColon = cell.hasPrefix(":")
+            let endsColon = cell.hasSuffix(":")
+            var inner = Substring(cell)
+            if startsColon { inner = inner.dropFirst() }
+            if endsColon && !inner.isEmpty { inner = inner.dropLast() }
+            guard !inner.isEmpty, inner.allSatisfy({ $0 == "-" }) else { return nil }
+            if startsColon && endsColon {
+                alignments.append(.center)
+            } else if endsColon {
+                alignments.append(.right)
+            } else {
+                alignments.append(.left)
+            }
+        }
+        return alignments
+    }
+
+    private static func parseTableBlock(
+        in lines: [String],
+        startingAt startIndex: Int
+    ) -> (table: SegmentedTable, endIndex: Int)? {
+        guard startIndex + 1 < lines.count else { return nil }
+        let headerLine = lines[startIndex]
+        guard headerLine.contains("|") else { return nil }
+        guard let alignments = parseTableSeparatorLine(lines[startIndex + 1]) else { return nil }
+        let headerCells = splitTableCells(headerLine)
+        guard headerCells.count == alignments.count, !headerCells.isEmpty else { return nil }
+
+        var rows: [[String]] = []
+        var idx = startIndex + 2
+        while idx < lines.count {
+            let rowLine = lines[idx]
+            let trimmed = rowLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || !trimmed.contains("|") || openingFence(rowLine) != nil {
+                break
+            }
+            var cells = splitTableCells(rowLine)
+            if cells.count < alignments.count {
+                cells.append(contentsOf: Array(repeating: "", count: alignments.count - cells.count))
+            } else if cells.count > alignments.count {
+                cells = Array(cells.prefix(alignments.count))
+            }
+            rows.append(cells)
+            idx += 1
+        }
+        return (
+            SegmentedTable(alignments: alignments, header: headerCells, rows: rows),
+            idx
+        )
     }
 
     private static func parseStandaloneImageLine(_ line: String) -> (alt: String, target: String)? {

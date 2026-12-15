@@ -32,6 +32,8 @@ private final class SegmentedPillLayoutManager: NSLayoutManager {
 
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
         drawCodeBlockSurfaces(forGlyphRange: glyphsToShow, at: origin)
+        drawBlockquoteBars(forGlyphRange: glyphsToShow, at: origin)
+        drawThematicBreaks(forGlyphRange: glyphsToShow, at: origin)
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
 
         guard let storage = textStorage, storage.length > 0 else { return }
@@ -184,6 +186,67 @@ private final class SegmentedPillLayoutManager: NSLayoutManager {
             }
         }
     }
+
+    private func drawBlockquoteBars(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        guard let storage = textStorage, storage.length > 0 else { return }
+        let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        guard visibleCharRange.location != NSNotFound, visibleCharRange.length > 0 else { return }
+
+        let traits = ownerTextView?.traitCollection
+        let barColor: UIColor = {
+            let base = UIColor.separator
+            return traits.map { base.resolvedColor(with: $0) } ?? base
+        }()
+
+        storage.enumerateAttribute(.blockquoteBar, in: visibleCharRange) { value, range, _ in
+            guard (value as? Bool) == true else { return }
+            let barGlyphRange = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard barGlyphRange.location != NSNotFound, barGlyphRange.length > 0 else { return }
+
+            var minY = CGFloat.greatestFiniteMagnitude
+            var maxY = CGFloat.leastNormalMagnitude
+            enumerateLineFragments(forGlyphRange: barGlyphRange) { _, usedRect, _, _, _ in
+                minY = min(minY, usedRect.minY)
+                maxY = max(maxY, usedRect.maxY)
+            }
+            guard minY < maxY else { return }
+
+            let barRect = CGRect(
+                x: origin.x + 2,
+                y: origin.y + minY + 1,
+                width: 3,
+                height: max(4, (maxY - minY) - 2)
+            )
+            barColor.setFill()
+            UIBezierPath(roundedRect: barRect, cornerRadius: 1.5).fill()
+        }
+    }
+
+    private func drawThematicBreaks(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        guard let storage = textStorage, storage.length > 0 else { return }
+        let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        guard visibleCharRange.location != NSNotFound, visibleCharRange.length > 0 else { return }
+
+        let traits = ownerTextView?.traitCollection
+        let lineColor: UIColor = {
+            let base = UIColor.separator
+            return traits.map { base.resolvedColor(with: $0) } ?? base
+        }()
+
+        storage.enumerateAttribute(.thematicBreakRule, in: visibleCharRange) { value, range, _ in
+            guard (value as? Bool) == true else { return }
+            let ruleGlyphRange = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard ruleGlyphRange.location != NSNotFound, ruleGlyphRange.length > 0 else { return }
+
+            enumerateLineFragments(forGlyphRange: ruleGlyphRange) { lineRect, _, textContainer, _, _ in
+                let midY = origin.y + lineRect.midY
+                let width = max(0, textContainer.size.width)
+                let rect = CGRect(x: origin.x, y: midY, width: width, height: 0.5)
+                lineColor.setFill()
+                UIBezierPath(rect: rect).fill()
+            }
+        }
+    }
 }
 
 final class MarkdownInputTextView: UITextView {
@@ -202,6 +265,7 @@ final class MarkdownInputTextView: UITextView {
     var onAutocompleteDismiss: (() -> Void)?
     var onAppearanceChanged: (() -> Void)?
     var onCompositionEnded: (() -> Void)?
+    var lastTouchPoint: CGPoint?
     private let sourceUndoManager = UndoManager()
     private var settingMarkedText = false
     private var hasOpenComposition = false
@@ -347,6 +411,20 @@ final class MarkdownInputTextView: UITextView {
         super.deleteBackward()
     }
 
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if event == nil || event?.type == .touches {
+            lastTouchPoint = point
+        }
+        return super.hitTest(point, with: event)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let touch = touches.first {
+            lastTouchPoint = touch.location(in: self)
+        }
+        super.touchesBegan(touches, with: event)
+    }
+
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(UIResponderStandardEditActions.paste(_:)),
            isEditable,
@@ -427,7 +505,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.isScrollEnabled = false
         tv.isEditable = isEditable
         tv.backgroundColor = .clear
-        tv.textContainerInset = UIEdgeInsets(top: 10, left: 4, bottom: 10, right: 4)
+        tv.textContainer.lineFragmentPadding = 0
+        tv.textContainerInset = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
         tv.font = AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize)
         tv.textColor = .label
         tv.adjustsFontForContentSizeCategory = true
@@ -1287,36 +1366,64 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         // MARK: - Tap on Link or Tag
 
+        enum InteractiveHit {
+            case link(String)
+            case hashtag(String)
+        }
+
+        func interactiveHit(at point: CGPoint, in tv: UITextView) -> InteractiveHit? {
+            var location = point
+            location.x -= tv.textContainerInset.left
+            location.y -= tv.textContainerInset.top
+            guard location.x >= 0, location.y >= 0 else { return nil }
+            let charIndex = tv.layoutManager.characterIndex(
+                for: location,
+                in: tv.textContainer,
+                fractionOfDistanceBetweenInsertionPoints: nil
+            )
+            guard charIndex < tv.textStorage.length else { return nil }
+            let glyph = tv.layoutManager.glyphRange(
+                forCharacterRange: NSRange(location: charIndex, length: 1), actualCharacterRange: nil
+            )
+            guard tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer).contains(location) else {
+                return nil
+            }
+            for link in styledLinks where NSLocationInRange(charIndex, link.range) {
+                return .link(link.target)
+            }
+            for tag in styledHashtags where NSLocationInRange(charIndex, tag.range) {
+                return .hashtag(tag.tag)
+            }
+            return nil
+        }
+
+        func textViewShouldBeginEditing(_ textView: UITextView) -> Bool {
+            if let inputView = textView as? MarkdownInputTextView,
+               let pt = inputView.lastTouchPoint,
+               interactiveHit(at: pt, in: textView) != nil {
+                inputView.lastTouchPoint = nil
+                return false
+            }
+            return parent.isEditable
+        }
+
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
             true
         }
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let tv = textView else { return }
-            var location = gesture.location(in: tv)
-            location.x -= tv.textContainerInset.left
-            location.y -= tv.textContainerInset.top
-            let charIndex = tv.layoutManager.characterIndex(
-                for: location,
-                in: tv.textContainer,
-                fractionOfDistanceBetweenInsertionPoints: nil
-            )
-            guard charIndex < tv.textStorage.length else { return }
-            let glyph = tv.layoutManager.glyphRange(
-                forCharacterRange: NSRange(location: charIndex, length: 1), actualCharacterRange: nil
-            )
-            guard tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer).contains(location) else { return }
-            for link in styledLinks where NSLocationInRange(charIndex, link.range) {
-                UISelectionFeedbackGenerator().selectionChanged()
+            let location = gesture.location(in: tv)
+            guard let hit = interactiveHit(at: location, in: tv) else { return }
+            UISelectionFeedbackGenerator().selectionChanged()
+            if tv.isFirstResponder {
                 tv.resignFirstResponder()
-                parent.onOpenLink(link.target)
-                return
             }
-            for tag in styledHashtags where NSLocationInRange(charIndex, tag.range) {
-                UISelectionFeedbackGenerator().selectionChanged()
-                tv.resignFirstResponder()
-                parent.onOpenTag(tag.tag)
-                return
+            switch hit {
+            case .link(let target):
+                parent.onOpenLink(target)
+            case .hashtag(let tag):
+                parent.onOpenTag(tag)
             }
         }
 

@@ -34,6 +34,7 @@ struct MarkdownReadView: View {
     var onRemoveBullet: ((Range<Int>) -> Void)? = nil
     var onArchiveLink: ((String) -> Void)? = nil
     var canArchiveLink: ((String) -> Bool)? = nil
+    var onSingleTap: (() -> Void)? = nil
     var onDoubleTap: (() -> Void)? = nil
 
     private final class BlockCache {
@@ -79,6 +80,7 @@ struct MarkdownReadView: View {
 
     @State private var confirmsBulletRemoval: Range<Int>?
     @State private var blockCache = BlockCache()
+    @State private var didHandleLinkTap = false
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     #endif
@@ -131,12 +133,28 @@ struct MarkdownReadView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .simultaneousGesture(
+            TapGesture(count: 1).onEnded {
+                DispatchQueue.main.async {
+                    if didHandleLinkTap {
+                        didHandleLinkTap = false
+                        return
+                    }
+                    onSingleTap?()
+                }
+            },
+            isEnabled: onSingleTap != nil
+        )
+        .simultaneousGesture(
             TapGesture(count: 2).onEnded {
                 onDoubleTap?()
             },
             isEnabled: onDoubleTap != nil
         )
         .environment(\.openURL, OpenURLAction { url in
+            didHandleLinkTap = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                didHandleLinkTap = false
+            }
             if url.scheme == Self.linkScheme,
                let target = Self.decodePayload(from: url) {
                 onOpenLink(target)

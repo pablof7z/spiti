@@ -592,7 +592,7 @@ final class SegmentedEditorSession {
             } else {
                 focusEndOfBlock(at: index - 1)
             }
-        case .image:
+        case .image, .linkList, .table, .cards:
             focusEndOfBlock(at: index - 1)
         }
     }
@@ -1081,7 +1081,7 @@ final class SegmentedEditorSession {
                         activateChecklistFocus(itemID: first.id, proxy: proxy)
                         focusChecklistItem(first.id)
                     }
-                case .image:
+                case .image, .linkList, .table, .cards:
                     break
                 }
             }
@@ -1113,5 +1113,125 @@ final class SegmentedEditorSession {
             itemFocusTokens[newItem.id, default: 0] += 1
         }
         onRequestActiveField?(.checklistItem(newItem.id))
+    }
+
+    // MARK: - Link List Widget Mutations
+
+    func addLinkListItem(blockID: UUID, item: SegmentedLinkListItem) {
+        guard interactionMode.allowsDocumentEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              case .linkList(let id, var items) = parsed.blocks[blockIndex] else { return }
+        items.append(item)
+        parsed.blocks[blockIndex] = .linkList(id: id, items: items)
+        persist(scope: .document)
+    }
+
+    func updateLinkListItem(blockID: UUID, item: SegmentedLinkListItem) {
+        guard interactionMode.allowsDocumentEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              case .linkList(let id, var items) = parsed.blocks[blockIndex],
+              let itemIndex = items.firstIndex(where: { $0.id == item.id }) else { return }
+        items[itemIndex] = item
+        parsed.blocks[blockIndex] = .linkList(id: id, items: items)
+        persist(scope: .document)
+    }
+
+    func removeLinkListItem(blockID: UUID, itemID: UUID) {
+        guard interactionMode.allowsDocumentEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              case .linkList(let id, var items) = parsed.blocks[blockIndex],
+              let itemIndex = items.firstIndex(where: { $0.id == itemID }) else { return }
+        items.remove(at: itemIndex)
+        if items.isEmpty {
+            parsed.blocks.remove(at: blockIndex)
+            mergeAdjacentProseBlocks()
+        } else {
+            parsed.blocks[blockIndex] = .linkList(id: id, items: items)
+        }
+        persist(scope: .document)
+    }
+
+    func reorderLinkListItem(blockID: UUID, draggedID: UUID, targetID: UUID) {
+        guard interactionMode.allowsDocumentEditing,
+              draggedID != targetID,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              case .linkList(let id, var items) = parsed.blocks[blockIndex],
+              let fromIndex = items.firstIndex(where: { $0.id == draggedID }),
+              let toIndex = items.firstIndex(where: { $0.id == targetID }) else { return }
+        let moved = items.remove(at: fromIndex)
+        items.insert(moved, at: toIndex)
+        parsed.blocks[blockIndex] = .linkList(id: id, items: items)
+        persist(scope: .document)
+    }
+
+    func moveLinkListItem(blockID: UUID, itemID: UUID, delta: Int) {
+        guard interactionMode.allowsDocumentEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              case .linkList(let id, var items) = parsed.blocks[blockIndex],
+              let fromIndex = items.firstIndex(where: { $0.id == itemID }) else { return }
+        let toIndex = fromIndex + delta
+        guard items.indices.contains(toIndex) else { return }
+        let moved = items.remove(at: fromIndex)
+        items.insert(moved, at: toIndex)
+        parsed.blocks[blockIndex] = .linkList(id: id, items: items)
+        persist(scope: .document)
+    }
+
+    // MARK: - Table Widget Mutations
+
+    func updateTable(blockID: UUID, table: SegmentedTable, debounced: Bool = true) {
+        guard interactionMode.allowsDocumentEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              case .table(let id, _) = parsed.blocks[blockIndex] else { return }
+        parsed.blocks[blockIndex] = .table(id: id, table: table)
+        if debounced {
+            schedulePersist(scope: .document)
+        } else {
+            persist(scope: .document)
+        }
+    }
+
+    func deleteTable(blockID: UUID) {
+        guard interactionMode.allowsDocumentEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              case .table = parsed.blocks[blockIndex] else { return }
+        parsed.blocks.remove(at: blockIndex)
+        mergeAdjacentProseBlocks()
+        persist(scope: .document)
+    }
+
+    func convertBlockToRawProse(blockID: UUID) {
+        guard interactionMode.allowsDocumentEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return }
+        let rawMarkdown: String
+        switch parsed.blocks[blockIndex] {
+        case .table(_, let table):
+            rawMarkdown = table.toMarkdown()
+        case .cards(_, let rawCode, let fence):
+            rawMarkdown = "\(fence)cards\n\(rawCode.trimmingCharacters(in: .newlines))\n\(fence)"
+        case .linkList(_, let items):
+            rawMarkdown = items.map { $0.toMarkdownLine() }.joined(separator: "\n")
+        default:
+            return
+        }
+        let proseID = UUID()
+        parsed.blocks[blockIndex] = .prose(id: proseID, text: rawMarkdown)
+        focusProseBlock(proseID, at: 0)
+    }
+
+    // MARK: - Cards Widget Mutations
+
+    func updateCardsBlock(blockID: UUID, rawCode: String) {
+        guard interactionMode.allowsDocumentEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              case .cards(let id, _, let fence) = parsed.blocks[blockIndex] else { return }
+        let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            parsed.blocks.remove(at: blockIndex)
+            mergeAdjacentProseBlocks()
+        } else {
+            parsed.blocks[blockIndex] = .cards(id: id, rawCode: rawCode, fence: fence)
+        }
+        persist(scope: .document)
     }
 }

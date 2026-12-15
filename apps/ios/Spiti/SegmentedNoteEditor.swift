@@ -13,6 +13,7 @@ enum EditorInteractionMode: Equatable {
 
 final class EditorFlushHandle {
     var flush: (() -> Void)?
+    var dismissEditing: (() -> Void)?
 }
 
 struct SegmentedNoteEditor: View {
@@ -41,6 +42,8 @@ struct SegmentedNoteEditor: View {
     var pageIconImage: UIImage? = nil
     var showsDocumentTitle: Bool = true
     var isArchived: Bool = false
+    var alwaysMountProseEditors: Bool = true
+    var pinnedProseBlockIndex: Int? = nil
 
     let onTapIcon: () -> Void
     let onShowProperties: () -> Void
@@ -73,6 +76,8 @@ struct SegmentedNoteEditor: View {
     @State private var pendingDoubleTapProseBlockID: UUID?
     @State private var pendingDoubleTapBottomCanvas = false
     @State private var pendingTapTitle = false
+    @State private var isTableFocused = false
+    @State private var isLinkListFocused = false
     @FocusState private var activeField: ActiveField?
 
     enum ActiveField: Hashable {
@@ -115,6 +120,14 @@ struct SegmentedNoteEditor: View {
         flushHandle?.flush = { [weak session] in
             session?.flushPendingPersist()
         }
+        flushHandle?.dismissEditing = { [weak session] in
+            session?.flushPendingPersist()
+            session?.dismissEditing()
+            activeField = nil
+            isTableFocused = false
+            isLinkListFocused = false
+            onFocusChange(false)
+        }
     }
 
     var body: some View {
@@ -122,7 +135,7 @@ struct SegmentedNoteEditor: View {
         GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
+                    LazyVStack(alignment: .leading, spacing: 10) {
                         Color.clear
                             .frame(height: 0)
                             .id("segmented-editor-top")
@@ -222,7 +235,7 @@ struct SegmentedNoteEditor: View {
                         ForEach(Array(session.parsed.blocks.enumerated()), id: \.element.id) { blockIndex, block in
                             switch block {
                             case .prose(let blockID, let text):
-                                if allowsDocumentEditing {
+                                if allowsDocumentEditing && (alwaysMountProseEditors || session.focusedProseID == blockID || pinnedProseBlockIndex == blockIndex) {
                                     SegmentedProseTextView(
                                     markdown: Binding(
                                         get: {
@@ -270,7 +283,7 @@ struct SegmentedNoteEditor: View {
                                         } else if session.focusedProseID == blockID {
                                             session.flushPendingPersist()
                                             session.focusedProseID = nil
-                                            if activeField == nil && session.focusedItemID == nil {
+                                            if activeField == nil && session.focusedItemID == nil && !isTableFocused {
                                                 onFocusChange(false)
                                             }
                                         }
@@ -318,7 +331,7 @@ struct SegmentedNoteEditor: View {
                                         SegmentedAutocompleteItem.items(for: trigger, store: store, currentPath: path)
                                     }
                                     )
-                                    .padding(.horizontal, 16)
+                                    .padding(.horizontal, 20)
                                     .id(blockID)
                                 } else {
                                     MarkdownReadView(
@@ -345,6 +358,16 @@ struct SegmentedNoteEditor: View {
                                         } : nil,
                                         onArchiveLink: interactionMode.allowsChecklistEditing ? onArchiveLink : nil,
                                         canArchiveLink: { store.canArchive(path: $0) },
+                                        onSingleTap: allowsDocumentEditing ? {
+                                            revealedSwipeRow = nil
+                                            session.flushPendingPersist()
+                                            session.commitQuickNoteIfNeeded()
+                                            session.pruneEmptyChecklistItems(keeping: nil)
+                                            activeField = nil
+                                            isTableFocused = false
+                                            session.focusProseBlock(blockID)
+                                            onFocusChange(true)
+                                        } : nil,
                                         onDoubleTap: interactionMode == .reading ? {
                                             pendingDoubleTapProseBlockID = blockID
                                             pendingDoubleTapBottomCanvas = false
@@ -354,6 +377,117 @@ struct SegmentedNoteEditor: View {
                                     .padding(.horizontal, 20)
                                     .id(blockID)
                                 }
+
+                            case .linkList(let blockID, let items):
+                                SegmentedLinkListSection(
+                                    items: items,
+                                    store: store,
+                                    parentPath: path,
+                                    appearance: appearance,
+                                    allowsEditing: allowsDocumentEditing,
+                                    revealedSwipeRow: $revealedSwipeRow,
+                                    onOpenLink: { target in
+                                        onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
+                                    },
+                                    onAddItem: { newItem in
+                                        session.addLinkListItem(blockID: blockID, item: newItem)
+                                    },
+                                    onCreateNoteForTitle: { title in
+                                        session.createCompanionPage(title: title, initialNote: nil, dueISODate: nil)
+                                    },
+                                    onUpdateItem: { updatedItem in
+                                        session.updateLinkListItem(blockID: blockID, item: updatedItem)
+                                    },
+                                    onRemoveItem: { itemID in
+                                        session.removeLinkListItem(blockID: blockID, itemID: itemID)
+                                    },
+                                    onReorder: { draggedID, targetID in
+                                        session.reorderLinkListItem(blockID: blockID, draggedID: draggedID, targetID: targetID)
+                                    },
+                                    onMoveItem: { itemID, delta in
+                                        session.moveLinkListItem(blockID: blockID, itemID: itemID, delta: delta)
+                                    },
+                                    onEditRawMarkdown: {
+                                        session.convertBlockToRawProse(blockID: blockID)
+                                        onFocusChange(true)
+                                    },
+                                    onFocusChange: { focused in
+                                        isLinkListFocused = focused
+                                        if focused {
+                                            session.flushPendingPersist()
+                                            session.focusedProseID = nil
+                                            session.focusedItemID = nil
+                                            activeField = nil
+                                            onFocusChange(true)
+                                        } else if activeField == nil && session.focusedItemID == nil && session.focusedProseID == nil && !isTableFocused {
+                                            session.flushPendingPersist()
+                                            onFocusChange(false)
+                                        }
+                                    },
+                                    onRequestScrollTo: { targetID in
+                                        withAnimation(.easeOut(duration: 0.25)) {
+                                            proxy.scrollTo(targetID, anchor: UnitPoint(x: 0.5, y: 0.35))
+                                        }
+                                    },
+                                    blockID: blockID
+                                )
+                                .id(blockID)
+
+                            case .table(let blockID, let table):
+                                SegmentedTableSection(
+                                    table: table,
+                                    appearance: appearance,
+                                    allowsEditing: allowsDocumentEditing,
+                                    onUpdate: { updatedTable, debounced in
+                                        session.updateTable(blockID: blockID, table: updatedTable, debounced: debounced)
+                                    },
+                                    onEditRawMarkdown: {
+                                        session.convertBlockToRawProse(blockID: blockID)
+                                        onFocusChange(true)
+                                    },
+                                    onDelete: {
+                                        session.deleteTable(blockID: blockID)
+                                    },
+                                    onFocusChange: { focused in
+                                        isTableFocused = focused
+                                        if focused {
+                                            session.flushPendingPersist()
+                                            session.focusedProseID = nil
+                                            session.focusedItemID = nil
+                                            onFocusChange(true)
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                                                withAnimation(.easeOut(duration: 0.25)) {
+                                                    proxy.scrollTo(blockID, anchor: UnitPoint(x: 0.5, y: 0.35))
+                                                }
+                                            }
+                                        } else if activeField == nil && session.focusedItemID == nil && session.focusedProseID == nil {
+                                            session.flushPendingPersist()
+                                            onFocusChange(false)
+                                        }
+                                    }
+                                )
+                                .id(blockID)
+
+                            case .cards(let blockID, let rawCode, _):
+                                SegmentedCardsSection(
+                                    rawCode: rawCode,
+                                    store: store,
+                                    parentPath: path,
+                                    appearance: appearance,
+                                    accentColor: accent,
+                                    allowsEditing: allowsDocumentEditing,
+                                    onOpenLink: { target in
+                                        onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
+                                    },
+                                    onUpdateRawCode: { updatedRaw in
+                                        session.updateCardsBlock(blockID: blockID, rawCode: updatedRaw)
+                                    },
+                                    onEditRawMarkdown: {
+                                        session.convertBlockToRawProse(blockID: blockID)
+                                        onFocusChange(true)
+                                    }
+                                )
+                                .id(blockID)
 
                             case .checklist(let blockID, let items):
                                 SegmentedChecklistSection(

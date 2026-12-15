@@ -1323,6 +1323,8 @@ enum MarkdownProseParser {
 
 extension NSAttributedString.Key {
     static let codeBlockSurface = NSAttributedString.Key("SpitiCodeBlockSurface")
+    static let blockquoteBar = NSAttributedString.Key("SpitiBlockquoteBar")
+    static let thematicBreakRule = NSAttributedString.Key("SpitiThematicBreakRule")
 }
 
 /// `NSObject`-backed metadata attached to visible fenced code block ranges so
@@ -1495,8 +1497,17 @@ enum MarkdownProseStyler {
         let p = NSMutableParagraphStyle()
         p.lineSpacing = 4
         p.paragraphSpacing = 5
-        p.firstLineHeadIndent = 12
-        p.headIndent = 12
+        p.firstLineHeadIndent = 14
+        p.headIndent = 14
+        return p.copy() as! NSParagraphStyle
+    }()
+
+    private static let listItemParagraphStyle: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = 4
+        p.paragraphSpacing = 5
+        p.firstLineHeadIndent = 0
+        p.headIndent = 16
         return p.copy() as! NSParagraphStyle
     }()
 
@@ -1866,11 +1877,16 @@ enum MarkdownProseStyler {
                 }
             case is BlockQuote:
                 if let range, range.length > 0 {
-                    output.addAttributes([.paragraphStyle: blockQuoteParagraphStyle, .foregroundColor: UIColor.secondaryLabel], range: range)
+                    output.addAttributes([
+                        .paragraphStyle: blockQuoteParagraphStyle,
+                        .foregroundColor: UIColor.secondaryLabel,
+                        .blockquoteBar: true
+                    ], range: range)
                     applySymbolicTrait(.traitItalic, to: range)
                 }
             case is ListItem:
                 if let range, range.length > 0 {
+                    output.addAttribute(.paragraphStyle, value: listItemParagraphStyle, range: range)
                     let marker = NSRange(location: range.location, length: 1)
                     if ["-", "*", "+"].contains(source.substring(with: marker)) {
                         replacements.append(.init(range: marker, text: "•"))
@@ -1942,7 +1958,17 @@ enum MarkdownProseStyler {
                 return
             case is ThematicBreak:
                 if let range, range.length > 0 {
-                    output.addAttribute(.foregroundColor, value: UIColor.tertiaryLabel, range: range)
+                    let isCaretOnRule = activeSourceSelection.map { sel in
+                        sel.location >= range.location && sel.location <= NSMaxRange(range)
+                    } ?? false
+                    if isCaretOnRule {
+                        output.addAttribute(.foregroundColor, value: UIColor.tertiaryLabel, range: range)
+                    } else {
+                        output.addAttributes([
+                            .foregroundColor: UIColor.clear,
+                            .thematicBreakRule: true
+                        ], range: range)
+                    }
                 }
             case is Strong:
                 if let range, range.length > 0 {

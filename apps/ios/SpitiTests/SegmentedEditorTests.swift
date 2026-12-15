@@ -1287,4 +1287,125 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(session.itemFocusTokens[lastItem.id], 1)
         XCTAssertEqual(requestedFields.last, .checklistItem(lastItem.id))
     }
+
+    @MainActor
+    func testLinkListWidgetParsesMutatesAndRoundTripsLosslessly() throws {
+        let session = SegmentedEditorSession()
+        session.interactionMode = .editing
+        session.persistDebounceNanoseconds = 0
+        var saved = ""
+        session.onEdit = { _, updated in
+            saved = updated
+            return true
+        }
+
+        let body = """
+        # Projects
+
+        Intro paragraph.
+
+        - [[alpha|Project Alpha]]
+        * [Apple](https://apple.com)
+
+        Footer text.
+        """
+        session.loadFromBody(body)
+
+        XCTAssertEqual(session.parsed.blocks.count, 3)
+        guard case .linkList(let listID, let items) = session.parsed.blocks[1] else {
+            return XCTFail("Expected .linkList as second block, got \(session.parsed.blocks)")
+        }
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items[0].target, "alpha")
+        XCTAssertEqual(items[0].alias, "Project Alpha")
+        XCTAssertTrue(items[0].usesWikilink)
+        XCTAssertEqual(items[1].target, "https://apple.com")
+        XCTAssertEqual(items[1].label, "Apple")
+        XCTAssertFalse(items[1].usesWikilink)
+
+        // Adding an item preserves untouched lines verbatim (including `*` marker on item 1)
+        session.addLinkListItem(
+            blockID: listID,
+            item: SegmentedLinkListItem(target: "beta", label: "beta", alias: nil, usesWikilink: true)
+        )
+        XCTAssertTrue(saved.contains("- [[alpha|Project Alpha]]\n* [Apple](https://apple.com)\n- [[beta]]"))
+        XCTAssertTrue(saved.contains("Intro paragraph."))
+        XCTAssertTrue(saved.contains("Footer text."))
+
+        // Reordering swaps items cleanly
+        guard case .linkList(_, let afterAdd) = session.parsed.blocks[1] else {
+            return XCTFail("Expected .linkList")
+        }
+        session.moveLinkListItem(blockID: listID, itemID: afterAdd[2].id, delta: -1)
+        XCTAssertTrue(saved.contains("- [[alpha|Project Alpha]]\n- [[beta]]\n* [Apple](https://apple.com)"))
+    }
+
+    @MainActor
+    func testTableWidgetParsesEditsAndRoundTrips() throws {
+        let session = SegmentedEditorSession()
+        session.interactionMode = .editing
+        session.persistDebounceNanoseconds = 0
+        var saved = ""
+        session.onEdit = { _, updated in
+            saved = updated
+            return true
+        }
+
+        let body = """
+        # Budget
+
+        | Item | Cost | Notes |
+        | --- | ---: | :---: |
+        | Milk | $4 | Organic |
+        | Bread | $5 | Sourdough |
+        """
+        session.loadFromBody(body)
+
+        XCTAssertEqual(session.parsed.blocks.count, 1)
+        guard case .table(let tableID, var table) = session.parsed.blocks[0] else {
+            return XCTFail("Expected .table block, got \(session.parsed.blocks)")
+        }
+        XCTAssertEqual(table.header, ["Item", "Cost", "Notes"])
+        XCTAssertEqual(table.alignments, [.left, .right, .center])
+        XCTAssertEqual(table.rows.count, 2)
+
+        table.rows[0][1] = "$4.50"
+        session.updateTable(blockID: tableID, table: table, debounced: false)
+        XCTAssertTrue(saved.contains("| Milk | $4.50 | Organic |"))
+        XCTAssertTrue(saved.contains("| --- | ---: | :---: |"))
+    }
+
+    @MainActor
+    func testCardsWidgetParsesAndUpdatesRawCode() throws {
+        let session = SegmentedEditorSession()
+        session.interactionMode = .editing
+        session.persistDebounceNanoseconds = 0
+        var saved = ""
+        session.onEdit = { _, updated in
+            saved = updated
+            return true
+        }
+
+        let body = """
+        # Home
+
+        ```cards
+        colors:
+          - blue
+          - green
+        - [[notes/alpha|Alpha]]
+        - [[notes/beta|Beta]]
+        ```
+        """
+        session.loadFromBody(body)
+
+        XCTAssertEqual(session.parsed.blocks.count, 1)
+        guard case .cards(let cardsID, let rawCode, _) = session.parsed.blocks[0] else {
+            return XCTFail("Expected .cards block, got \(session.parsed.blocks)")
+        }
+        XCTAssertNotNil(CardsBlockParser.parse(rawCode))
+
+        session.updateCardsBlock(blockID: cardsID, rawCode: "colors:\n  - purple\n- [[notes/alpha|Alpha]]")
+        XCTAssertTrue(saved.contains("```cards\ncolors:\n  - purple\n- [[notes/alpha|Alpha]]\n```"))
+    }
 }

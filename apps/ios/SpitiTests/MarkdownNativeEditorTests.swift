@@ -1220,6 +1220,229 @@ final class MarkdownNativeEditorTests: XCTestCase {
     }
     #endif
 
+    func testPreFocusTapOnLinkOrHashtagPreventsKeyboardFocus() throws {
+        let md = "Visit [Apple](https://apple.com) or check #groceries and normal prose."
+        try withEditor(markdown: md) { editor, _ in
+            let inputView = try XCTUnwrap(editor as? MarkdownInputTextView)
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            editor.resignFirstResponder()
+            editor.layoutManager.ensureLayout(for: editor.textContainer)
+
+            func centerPoint(of substring: String) -> CGPoint {
+                let range = (editor.text as NSString).range(of: substring)
+                XCTAssertNotEqual(range.location, NSNotFound, "Missing \(substring)")
+                let glyphRange = editor.layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+                let rect = editor.layoutManager.boundingRect(forGlyphRange: glyphRange, in: editor.textContainer)
+                return CGPoint(
+                    x: rect.midX + editor.textContainerInset.left,
+                    y: rect.midY + editor.textContainerInset.top
+                )
+            }
+
+            // Tap on link -> should NOT begin editing (zero keyboard flash)
+            inputView.lastTouchPoint = centerPoint(of: "Apple")
+            XCTAssertFalse(coordinator.textViewShouldBeginEditing(inputView))
+
+            // Tap on hashtag -> should NOT begin editing
+            inputView.lastTouchPoint = centerPoint(of: "#groceries")
+            XCTAssertFalse(coordinator.textViewShouldBeginEditing(inputView))
+
+            // Tap on normal prose -> SHOULD begin editing immediately
+            inputView.lastTouchPoint = centerPoint(of: "normal")
+            XCTAssertTrue(coordinator.textViewShouldBeginEditing(inputView))
+        }
+    }
+
+    func testHugeNoteAlwaysMountedVsPerBlockSwapReleaseBenchmark() throws {
+        // 30 interleaved blocks (~22,000+ chars): 15 rich prose blocks + 15 widgets (link lists, checklists, tables)
+        var sections: [String] = ["# Huge Architecture & Household Reference"]
+        for i in 0..<18 {
+            let prose = (0..<5).map { p in
+                "## Section \(i).\(p)\n\nDetailed notes for **milestone \(i)-\(p)** with [Doc \(i)](docs/doc-\(i).md), [[notes/ref-\(i)|Ref \(i)]], and #topic\(i % 5) covering normal household prose and planning details for testing typing latency."
+            }.joined(separator: "\n\n")
+            sections.append(prose)
+            switch i % 3 {
+            case 0:
+                sections.append("- [[notes/item-\(i)-a|Item \(i)A]]\n- [[notes/item-\(i)-b|Item \(i)B]]\n- [External \(i)](https://example.com/\(i))")
+            case 1:
+                sections.append("- [ ] Task \(i) alpha\n- [x] Task \(i) beta\n- [ ] Task \(i) gamma")
+            default:
+                sections.append("| Col A | Col B | Col C |\n| --- | ---: | :---: |\n| Row \(i)1 | 100 | ok |\n| Row \(i)2 | 200 | done |")
+            }
+        }
+        let hugeBody = sections.joined(separator: "\n\n")
+        let parsedDoc = SegmentedDocumentCodec.parse(hugeBody)
+        XCTAssertGreaterThanOrEqual(hugeBody.utf16.count, 19_000)
+        XCTAssertGreaterThanOrEqual(parsedDoc.blocks.count, 36)
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-huge-bench-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = try WorkspaceStore(rootDirectory: tmpDir)
+        store.edit("huge.md", text: hugeBody)
+
+        let runsPerSide = 5
+        var openPerBlockMs: [Double] = []
+        var openAlwaysMountedMs: [Double] = []
+        var keyPerBlockMs: [Double] = []
+        var keyAlwaysMountedMs: [Double] = []
+
+        final class BenchState: ObservableObject {
+            @Published var focusEditorTrigger = 0
+            var latestSaved: String
+            init(body: String) { self.latestSaved = body }
+        }
+
+        struct BenchHost: View {
+            @ObservedObject var state: BenchState
+            let store: WorkspaceStore
+            let bodyText: String
+            let alwaysMount: Bool
+
+            var body: some View {
+                SegmentedNoteEditor(
+                    store: store,
+                    path: "huge.md",
+                    bodyText: bodyText,
+                    interactionMode: .editing,
+                    autoFocus: false,
+                    focusTitleTrigger: 0,
+                    focusEditorTrigger: state.focusEditorTrigger,
+                    liveMarkers: [],
+                    liveHighlights: [],
+                    pendingInsertToken: 0,
+                    pendingInsertText: nil,
+                    showsProperties: false,
+                    canShowProperties: false,
+                    propertiesSource: bodyText,
+                    workspacePropertyKeys: [],
+                    roster: nil,
+                    isContact: false,
+                    pageIcon: nil,
+                    showsDocumentTitle: true,
+                    alwaysMountProseEditors: alwaysMount,
+                    pinnedProseBlockIndex: alwaysMount ? nil : 0,
+                    onTapIcon: {},
+                    onShowProperties: {},
+                    onHideProperties: {},
+                    onPropertyChange: { _ in },
+                    imageProvider: { _ in nil },
+                    onEdit: { _, updated in
+                        state.latestSaved = updated
+                        return true
+                    },
+                    onOpenLinkedTarget: { _, _ in },
+                    onOpenCreatedPage: { _ in },
+                    onOpenPendingSubNote: { _ in },
+                    onOpenTag: { _ in },
+                    onTapImage: { _, _ in },
+                    onInsertPhoto: {},
+                    onDismissKeyboard: {},
+                    onFocusChange: { _ in },
+                    onSelectionChange: { _ in }
+                )
+            }
+        }
+
+        func runOnce(alwaysMount: Bool) throws -> (openMs: Double, keySamplesMs: [Double]) {
+            let state = BenchState(body: hugeBody)
+            let tOpen0 = CFAbsoluteTimeGetCurrent()
+            let host = UIHostingController(rootView: BenchHost(
+                state: state,
+                store: store,
+                bodyText: hugeBody,
+                alwaysMount: alwaysMount
+            ))
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let previousWindow = scene.keyWindow
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+                previousWindow?.makeKey()
+            }
+            host.view.frame = window.bounds
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            let openMs = (CFAbsoluteTimeGetCurrent() - tOpen0) * 1000.0
+
+            func findMarkdownInput(in view: UIView) -> MarkdownInputTextView? {
+                if let editor = view as? MarkdownInputTextView { return editor }
+                for child in view.subviews {
+                    if let editor = findMarkdownInput(in: child) { return editor }
+                }
+                return nil
+            }
+
+            let editor = try XCTUnwrap(findMarkdownInput(in: host.view), "Expected MarkdownInputTextView (alwaysMount=\(alwaysMount))")
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            editor.becomeFirstResponder()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            let marker = (editor.text as NSString).range(of: "testing typing latency")
+            XCTAssertNotEqual(marker.location, NSNotFound)
+            editor.selectedRange = NSRange(location: marker.location, length: 0)
+
+            for ch in "warm " {
+                editor.insertText(String(ch))
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            let fastCountBefore = coordinator.nativeFastPathEditCount
+
+            let sample = "quick brown fox jumps over the lazy dog "
+            var samples: [Double] = []
+            samples.reserveCapacity(sample.count)
+            for ch in sample {
+                let t0 = CFAbsoluteTimeGetCurrent()
+                editor.insertText(String(ch))
+                samples.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+            }
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, fastCountBefore + sample.count)
+            XCTAssertTrue(editor.text.contains("warm quick brown fox"))
+
+            editor.resignFirstResponder()
+            window.isHidden = true
+            window.rootViewController = nil
+            return (openMs, samples)
+        }
+
+        // Interleave A and B so both sides experience identical background load
+        for _ in 0..<runsPerSide {
+            let a = try runOnce(alwaysMount: false)
+            openPerBlockMs.append(a.openMs)
+            keyPerBlockMs.append(contentsOf: a.keySamplesMs)
+
+            let b = try runOnce(alwaysMount: true)
+            openAlwaysMountedMs.append(b.openMs)
+            keyAlwaysMountedMs.append(contentsOf: b.keySamplesMs)
+        }
+
+        func stats(_ values: [Double]) -> (median: Double, p95: Double, min: Double, max: Double) {
+            let s = values.sorted()
+            let med = s[s.count / 2]
+            let p95 = s[Int(Double(s.count - 1) * 0.95)]
+            return (med, p95, s.first ?? 0, s.last ?? 0)
+        }
+
+        let oa = stats(openPerBlockMs)
+        let ob = stats(openAlwaysMountedMs)
+        let ka = stats(keyPerBlockMs)
+        let kb = stats(keyAlwaysMountedMs)
+
+        print(String(
+            format: "PERF_BENCHMARK_HUGE_NOTE_PER_BLOCK_SWAP: chars=%d blocks=%d runs=%d open_med=%.2fms open_range=%.2f..%.2fms key_med=%.4fms key_p95=%.4fms key_max=%.4fms",
+            hugeBody.utf16.count, parsedDoc.blocks.count, runsPerSide, oa.median, oa.min, oa.max, ka.median, ka.p95, ka.max
+        ))
+        print(String(
+            format: "PERF_BENCHMARK_HUGE_NOTE_ALWAYS_MOUNTED: chars=%d blocks=%d runs=%d open_med=%.2fms open_range=%.2f..%.2fms key_med=%.4fms key_p95=%.4fms key_max=%.4fms",
+            hugeBody.utf16.count, parsedDoc.blocks.count, runsPerSide, ob.median, ob.min, ob.max, kb.median, kb.p95, kb.max
+        ))
+        XCTAssertLessThan(kb.p95, 16.0, "Always-mounted p95 keystroke latency exceeded 16ms frame budget: \(kb.p95)ms")
+    }
+
     private func findEditor(in view: UIView) -> UITextView? {
         if let editor = view as? UITextView { return editor }
         for child in view.subviews {

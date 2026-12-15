@@ -2076,15 +2076,12 @@ struct WorkspaceDocumentScreen: View {
             }
             return document.body
         }()
+        let showsContactRenderer = documentIsContact && !isEditing && !isDraft && activeAttachedSpec == nil
         let interactionMode: EditorInteractionMode = {
             if isLocked { return .locked }
-            if isEditing || isDraft {
-                return .editing
-            }
-            return .reading
+            return .editing
         }()
-        let showsContactRenderer = documentIsContact && !interactionMode.allowsDocumentEditing && !isDraft && activeAttachedSpec == nil
-        let usesNativeLargeTitle = onOpenTreeSheet != nil && !interactionMode.allowsDocumentEditing && !showsContactRenderer
+        let usesNativeLargeTitle = false
         let scopeHeader = documentScopeHeader(for: summary)
         let pageIconImage = store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon)
         let inlinePageIconText: String? = {
@@ -2233,9 +2230,10 @@ struct WorkspaceDocumentScreen: View {
                         if !isDraft && !isLocked && !sync.collaborators.isEmpty {
                             peopleMenu
                         }
-                        if !isLocked && !isDraft && isEditing {
+                        if !isLocked && !isDraft && (isEditorFocused || (documentIsContact && isEditing)) {
                             Button("Done") {
                                 editorFlushHandle.flush?()
+                                editorFlushHandle.dismissEditing?()
                                 isEditing = false
                             }
                             .buttonStyle(.borderedProminent)
@@ -2244,7 +2242,7 @@ struct WorkspaceDocumentScreen: View {
                         }
                         if let path = activePath {
                             Menu {
-                                if !isLocked && !isDraft && !isEditing {
+                                if documentIsContact && !isLocked && !isDraft && !isEditing {
                                     Button {
                                         isEditing = true
                                         focusEditorTrigger += 1
@@ -2379,15 +2377,16 @@ struct WorkspaceDocumentScreen: View {
                         if !isDraft && !isLocked && !sync.collaborators.isEmpty {
                             peopleMenu
                         }
-                        if let onOpenSearch, !isEditing, !isDraft {
+                        if let onOpenSearch, !isEditorFocused, !isDraft {
                             Button(action: onOpenSearch) {
                                 Label("Search", systemImage: "magnifyingglass")
                             }
                             .accessibilityIdentifier("open-search-button")
                         }
-                        if !isLocked && !isDraft && isEditing {
+                        if !isLocked && !isDraft && (isEditorFocused || (documentIsContact && isEditing)) {
                             Button("Done") {
                                 editorFlushHandle.flush?()
+                                editorFlushHandle.dismissEditing?()
                                 isEditing = false
                             }
                             .buttonStyle(.glassProminent)
@@ -2398,7 +2397,7 @@ struct WorkspaceDocumentScreen: View {
                                 #if DEBUG && targetEnvironment(simulator)
                                 let _ = IdleRenderReview.record("note-actions")
                                 #endif
-                                if !isLocked && !isDraft && !isEditing {
+                                if documentIsContact && !isLocked && !isDraft && !isEditing {
                                     Button {
                                         isEditing = true
                                         focusEditorTrigger += 1
