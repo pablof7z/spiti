@@ -314,6 +314,12 @@ struct SegmentedNoteEditor: View {
                                     onBackspaceAtStart: {
                                         session.handleProseBackspaceAtStart(blockID: blockID)
                                     },
+                                    onArrowUpAtStart: {
+                                        session.moveFocusAcrossBlocks(fromProseID: blockID, delta: -1)
+                                    },
+                                    onArrowDownAtEnd: {
+                                        session.moveFocusAcrossBlocks(fromProseID: blockID, delta: 1)
+                                    },
                                     liveMarkers: session.markers(for: blockID),
                                     liveHighlights: session.highlights(for: blockID),
                                     requestedSourceOffset: session.focusedProseID == blockID ? session.proseFocusOffset : nil,

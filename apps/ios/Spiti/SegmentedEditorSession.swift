@@ -603,7 +603,7 @@ final class SegmentedEditorSession {
         while i + 1 < parsed.blocks.count {
             if case .prose(let idA, let textA) = parsed.blocks[i],
                case .prose(_, let textB) = parsed.blocks[i + 1] {
-                let merged = textA.isEmpty ? textB : (textB.isEmpty ? textA : "\(textA)\n\(textB)")
+                let merged = textA.isEmpty ? textB : (textB.isEmpty ? textA : "\(textA)\n\n\(textB)")
                 parsed.blocks[i] = .prose(id: idA, text: merged)
                 parsed.blocks.remove(at: i + 1)
             } else {
@@ -616,6 +616,10 @@ final class SegmentedEditorSession {
         flushPendingPersist()
         guard let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
               case .prose(_, let text) = parsed.blocks[blockIndex] else { return }
+        let expectedBody = SegmentedDocumentCodec.applyingChanges(from: persistedDocument, to: parsed, in: persistedBody)
+        // Only reload from persistedBody when persistence actually succeeded (don't wipe unsaved edits on failure).
+        guard expectedBody == persistedBody else { return }
+
         let reparsed = SegmentedDocumentCodec.parse(text).blocks
         let promotedWidget = reparsed.contains { block in
             switch block {
@@ -623,9 +627,53 @@ final class SegmentedEditorSession {
             default: return true
             }
         }
-        guard promotedWidget else { return }
-        parsed = SegmentedDocumentCodec.parse(persistedBody, preservingIDsFrom: parsed.blocks)
-        persistedDocument = parsed
+        if promotedWidget {
+            parsed = SegmentedDocumentCodec.parse(persistedBody, preservingIDsFrom: parsed.blocks)
+            persistedDocument = parsed
+        } else {
+            mergeAdjacentProseBlocks()
+        }
+    }
+
+    func moveFocusAcrossBlocks(fromProseID blockID: UUID, delta: Int) -> Bool {
+        guard interactionMode.allowsDocumentEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return false }
+        if delta < 0 {
+            if blockIndex == 0 {
+                focusedProseID = nil
+                onRequestActiveField?(.title)
+                return true
+            }
+            focusEndOfBlock(at: blockIndex - 1)
+            return true
+        } else if delta > 0 {
+            var nextIdx = blockIndex + 1
+            while nextIdx < parsed.blocks.count {
+                switch parsed.blocks[nextIdx] {
+                case .prose(let id, _):
+                    focusProseBlock(id, at: 0)
+                    return true
+                case .checklist(_, let items):
+                    if let first = items.first {
+                        focusChecklistItem(first.id)
+                        return true
+                    }
+                    nextIdx += 1
+                case .image, .linkList, .table, .cards:
+                    nextIdx += 1
+                }
+            }
+            // If we stepped over a trailing widget (so there's no prose below), create a trailing prose block.
+            if blockIndex < parsed.blocks.count - 1 {
+                let newID = UUID()
+                parsed.blocks.append(.prose(id: newID, text: ""))
+                persist(scope: .document)
+                focusProseBlock(newID, at: 0)
+                return true
+            }
+            return false
+        }
+        return false
     }
 
     func handleProseBackspaceAtStart(blockID: UUID) -> Bool {
@@ -1100,24 +1148,36 @@ final class SegmentedEditorSession {
             pruneEmptyChecklistItems(keeping: nil)
             focusEndOfBlock(at: blockIndex - 1)
         } else if delta > 0 {
-            let nextBlockIdx = blockIndex + 1
-            if nextBlockIdx < parsed.blocks.count {
+            var nextBlockIdx = blockIndex + 1
+            while nextBlockIdx < parsed.blocks.count {
                 switch parsed.blocks[nextBlockIdx] {
                 case .prose(let id, _):
                     guard interactionMode.allowsDocumentEditing else { return }
                     commitQuickNoteIfNeeded()
                     pruneEmptyChecklistItems(keeping: nil)
                     focusProseBlock(id, at: 0)
+                    return
                 case .checklist(_, let nextItems):
                     if let first = nextItems.first {
                         commitQuickNoteIfNeeded()
                         pruneEmptyChecklistItems(keeping: nil)
                         activateChecklistFocus(itemID: first.id, proxy: proxy)
                         focusChecklistItem(first.id)
+                        return
                     }
+                    nextBlockIdx += 1
                 case .image, .linkList, .table, .cards:
-                    break
+                    nextBlockIdx += 1
                 }
+            }
+            // Always allow pressing Down past a trailing checklist into a new prose block.
+            if interactionMode.allowsDocumentEditing {
+                commitQuickNoteIfNeeded()
+                pruneEmptyChecklistItems(keeping: nil)
+                let newID = UUID()
+                parsed.blocks.append(.prose(id: newID, text: ""))
+                persist(scope: .document)
+                focusProseBlock(newID, at: 0)
             }
         }
     }
@@ -1260,7 +1320,7 @@ final class SegmentedEditorSession {
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
               case .cards(let id, _, let fence) = parsed.blocks[blockIndex] else { return }
         let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
+        if trimmed.isEmpty || CardsBlockParser.parse(rawCode) == nil {
             parsed.blocks.remove(at: blockIndex)
             mergeAdjacentProseBlocks()
         } else {

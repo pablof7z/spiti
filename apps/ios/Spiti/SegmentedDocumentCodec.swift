@@ -73,7 +73,7 @@ struct SegmentedTable: Equatable {
                 .replacingOccurrences(of: "\r\n", with: " ")
                 .replacingOccurrences(of: "\n", with: " ")
                 .replacingOccurrences(of: "|", with: "\\|")
-                .trimmingCharacters(in: .whitespaces)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         func formatRow(_ cells: [String]) -> String {
             let padded = (0..<cols).map { idx in
@@ -198,10 +198,10 @@ enum SegmentedDocumentCodec {
             var linkListPrecededByNonLinkBullet = false
 
             func flushProse() {
-                while proseBuffer.first?.text.trimmingCharacters(in: .whitespaces).isEmpty == true {
+                while proseBuffer.first?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
                     proseBuffer.removeFirst()
                 }
-                while proseBuffer.last?.text.trimmingCharacters(in: .whitespaces).isEmpty == true {
+                while proseBuffer.last?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
                     proseBuffer.removeLast()
                 }
                 if let first = proseBuffer.first, let last = proseBuffer.last {
@@ -462,8 +462,7 @@ enum SegmentedDocumentCodec {
         case .linkList(_, let items): return items.map { $0.toMarkdownLine() }.joined(separator: "\n")
         case .table(_, let table): return table.toMarkdown()
         case .cards(_, let rawCode, let fence):
-            let trimmed = rawCode.trimmingCharacters(in: .newlines)
-            return "\(fence)cards\n\(trimmed)\n\(fence)"
+            return Self.formatCardsFence(rawCode: rawCode, preferredFence: fence)
         case .image(_, let alt, let target): return "![\(alt)](\(target))"
         }
     }
@@ -687,8 +686,7 @@ enum SegmentedDocumentCodec {
             case .table(_, let table):
                 sections.append(table.toMarkdown())
             case .cards(_, let rawCode, let fence):
-                let trimmed = rawCode.trimmingCharacters(in: .newlines)
-                sections.append("\(fence)cards\n\(trimmed)\n\(fence)")
+                sections.append(Self.formatCardsFence(rawCode: rawCode, preferredFence: fence))
             case .image(_, let alt, let target):
                 sections.append("![\(alt)](\(target))")
             }
@@ -776,21 +774,21 @@ enum SegmentedDocumentCodec {
     }
 
     static func parseExactWikilink(_ text: String) -> (target: String, label: String?)? {
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("[["), trimmed.hasSuffix("]]") else { return nil }
         let inner = String(trimmed.dropFirst(2).dropLast(2))
-        guard !inner.isEmpty, !inner.contains("[[") else { return nil }
+        guard !inner.isEmpty, !inner.contains("[["), !inner.contains("]]") else { return nil }
         if let bar = inner.firstIndex(of: "|") {
-            let target = String(inner[..<bar]).trimmingCharacters(in: .whitespaces)
-            let label = String(inner[inner.index(after: bar)...]).trimmingCharacters(in: .whitespaces)
+            let target = String(inner[..<bar]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = String(inner[inner.index(after: bar)...]).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !target.isEmpty else { return nil }
             return (target, label.isEmpty ? nil : label)
         }
-        return (inner.trimmingCharacters(in: .whitespaces), nil)
+        return (inner.trimmingCharacters(in: .whitespacesAndNewlines), nil)
     }
 
     static func parseExactMarkdownLink(_ text: String) -> (title: String, href: String)? {
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("["),
               trimmed.hasSuffix(")"),
               let mid = trimmed.range(of: "](") else {
@@ -798,14 +796,42 @@ enum SegmentedDocumentCodec {
         }
         let title = String(trimmed[trimmed.index(after: trimmed.startIndex)..<mid.lowerBound])
         let href = String(trimmed[mid.upperBound..<trimmed.index(before: trimmed.endIndex)])
-        guard !title.isEmpty, !href.isEmpty, !title.contains("]") else { return nil }
+        guard !title.isEmpty, !href.isEmpty, !title.contains("]"), !title.contains("[") else { return nil }
+        // Verify balanced parentheses inside href so `[A](a) and [B](b)` or `[A](a) (note)` are rejected.
+        var depth = 0
+        for ch in href {
+            if ch == "(" {
+                depth += 1
+            } else if ch == ")" {
+                depth -= 1
+                if depth < 0 { return nil }
+            }
+        }
+        guard depth == 0 else { return nil }
         return (title, href)
     }
 
+    private static func formatCardsFence(rawCode: String, preferredFence: String) -> String {
+        let marker: Character = preferredFence.first == "~" ? "~" : "`"
+        let trimmed = rawCode.trimmingCharacters(in: .newlines)
+        var maxRun = 0
+        for line in trimmed.components(separatedBy: .newlines) {
+            let stripped = line.drop(while: { $0 == " " })
+            if stripped.first == marker {
+                let run = stripped.prefix(while: { $0 == marker }).count
+                maxRun = max(maxRun, run)
+            }
+        }
+        let fenceLen = max(max(3, preferredFence.count), maxRun + 1)
+        let fence = String(repeating: String(marker), count: fenceLen)
+        return "\(fence)cards\n\(trimmed)\n\(fence)"
+    }
+
     private static func isUnorderedBulletLine(_ line: String) -> Bool {
-        let leadingSpaces = line.prefix(while: { $0 == " " }).count
-        guard leadingSpaces <= 3, !line.hasPrefix("\t") else { return false }
-        let rest = line.dropFirst(leadingSpaces)
+        let cleaned = line.hasSuffix("\r") ? String(line.dropLast()) : line
+        let leadingSpaces = cleaned.prefix(while: { $0 == " " }).count
+        guard leadingSpaces <= 3, !cleaned.hasPrefix("\t") else { return false }
+        let rest = cleaned.dropFirst(leadingSpaces)
         return rest.hasPrefix("- ") || rest.hasPrefix("* ") || rest.hasPrefix("+ ")
     }
 
@@ -817,13 +843,13 @@ enum SegmentedDocumentCodec {
     }
 
     static func parseLinkListLine(_ line: String) -> SegmentedLinkListItem? {
-        let leadingSpaces = line.prefix(while: { $0 == " " }).count
-        guard leadingSpaces <= 3, !line.hasPrefix("\t") else { return nil }
-        let rest = String(line.dropFirst(leadingSpaces))
-        guard let marker = ["-", "*", "+"].first(where: { rest.hasPrefix("\($0) ") }) else {
+        let cleaned = line.hasSuffix("\r") ? String(line.dropLast()) : line
+        // Only top-level unindented bullets form link-list widgets; nested indented bullets stay inside their parent list.
+        guard !cleaned.hasPrefix(" "), !cleaned.hasPrefix("\t") else { return nil }
+        guard let marker = ["-", "*", "+"].first(where: { cleaned.hasPrefix("\($0) ") }) else {
             return nil
         }
-        let remainder = String(rest.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+        let remainder = String(cleaned.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !remainder.isEmpty,
               !remainder.hasPrefix("[ ]"), !remainder.hasPrefix("[x]"), !remainder.hasPrefix("[X]") else {
             return nil
@@ -850,7 +876,7 @@ enum SegmentedDocumentCodec {
     }
 
     private static func splitTableCells(_ line: String) -> [String] {
-        var trimmed = line.trimmingCharacters(in: .whitespaces)
+        var trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("|") {
             trimmed = String(trimmed.dropFirst())
         }
@@ -859,33 +885,35 @@ enum SegmentedDocumentCodec {
         }
         var cells: [String] = []
         var current = ""
-        var escaped = false
-        for ch in trimmed {
-            if escaped {
-                current.append(ch)
-                escaped = false
-            } else if ch == "\\" {
-                escaped = true
-            } else if ch == "|" {
+        let chars = Array(trimmed)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "\\", i + 1 < chars.count, chars[i + 1] == "|" {
+                current.append("|")
+                i += 2
+            } else if chars[i] == "|" {
                 cells.append(current.trimmingCharacters(in: .whitespaces))
                 current = ""
+                i += 1
             } else {
-                current.append(ch)
+                current.append(chars[i])
+                i += 1
             }
-        }
-        if escaped {
-            current.append("\\")
         }
         cells.append(current.trimmingCharacters(in: .whitespaces))
         return cells
     }
 
     private static func parseTableSeparatorLine(_ line: String) -> [MarkdownTableAlignment]? {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.contains("-") else { return nil }
         guard trimmed.contains("|") || trimmed.hasPrefix(":") || trimmed.hasPrefix("-") else { return nil }
         let rawCells = splitTableCells(trimmed)
         guard !rawCells.isEmpty else { return nil }
+        // A 1-column separator without any pipe (`---`) is a Setext H2 underline, not a GFM table.
+        if rawCells.count == 1 && !trimmed.contains("|") {
+            return nil
+        }
         var alignments: [MarkdownTableAlignment] = []
         alignments.reserveCapacity(rawCells.count)
         for cell in rawCells {
@@ -907,13 +935,35 @@ enum SegmentedDocumentCodec {
         return alignments
     }
 
+    private static func isTableTerminatingBlockLine(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || !trimmed.contains("|") || openingFence(line) != nil {
+            return true
+        }
+        if trimmed.hasPrefix("#") || trimmed.hasPrefix(">") {
+            return true
+        }
+        if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") {
+            return true
+        }
+        // Ordered list starter (`1. `, `2) `)
+        let digits = trimmed.prefix(while: { $0.isNumber })
+        if !digits.isEmpty {
+            let afterDigits = trimmed.dropFirst(digits.count)
+            if afterDigits.hasPrefix(". ") || afterDigits.hasPrefix(") ") {
+                return true
+            }
+        }
+        return false
+    }
+
     private static func parseTableBlock(
         in lines: [String],
         startingAt startIndex: Int
     ) -> (table: SegmentedTable, endIndex: Int)? {
         guard startIndex + 1 < lines.count else { return nil }
         let headerLine = lines[startIndex]
-        guard headerLine.contains("|") else { return nil }
+        guard !isTableTerminatingBlockLine(headerLine) else { return nil }
         guard let alignments = parseTableSeparatorLine(lines[startIndex + 1]) else { return nil }
         let headerCells = splitTableCells(headerLine)
         guard headerCells.count == alignments.count, !headerCells.isEmpty else { return nil }
@@ -922,8 +972,7 @@ enum SegmentedDocumentCodec {
         var idx = startIndex + 2
         while idx < lines.count {
             let rowLine = lines[idx]
-            let trimmed = rowLine.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty || !trimmed.contains("|") || openingFence(rowLine) != nil {
+            if isTableTerminatingBlockLine(rowLine) {
                 break
             }
             var cells = splitTableCells(rowLine)

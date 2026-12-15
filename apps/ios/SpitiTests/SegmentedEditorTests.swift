@@ -1408,4 +1408,92 @@ final class SegmentedEditorTests: XCTestCase {
         session.updateCardsBlock(blockID: cardsID, rawCode: "colors:\n  - purple\n- [[notes/alpha|Alpha]]")
         XCTAssertTrue(saved.contains("```cards\ncolors:\n  - purple\n- [[notes/alpha|Alpha]]\n```"))
     }
+
+    @MainActor
+    func testInterrogateCodecAndSessionRegressions() throws {
+        // 1. Multi-link & trailing parenthetical lines must stay .prose (not corrupt .linkList)
+        let multiLink = "# Links\n\n- [Alpha](alpha.md) and [Beta](beta.md)\n- [Gamma](gamma.md) (draft)"
+        let multiDoc = SegmentedDocumentCodec.parse(multiLink)
+        XCTAssertEqual(multiDoc.blocks.count, 1)
+        if case .prose = multiDoc.blocks[0] {} else { XCTFail("Expected .prose for multi-link lines") }
+
+        // 2. Table backslashes & escaped pipes round-trip losslessly
+        let pathDoc = SegmentedDocumentCodec.parse("# Paths\n\n| Path | Value |\n| --- | --- |\n| C:\\Users\\Pablo | 100 |")
+        guard case .table(_, let pathTable) = pathDoc.blocks.first else { return XCTFail("Expected .table") }
+        XCTAssertEqual(pathTable.rows[0][0], "C:\\Users\\Pablo")
+
+        let pipeTable = SegmentedTable(alignments: [.left, .left], header: ["A", "B"], rows: [["foo\\|", "bar"]])
+        let reparsedPipe = SegmentedDocumentCodec.parse("# T\n\n\(pipeTable.toMarkdown())")
+        guard case .table(_, let rtPipe) = reparsedPipe.blocks.first else { return XCTFail("Expected .table") }
+        XCTAssertEqual(rtPipe.rows[0], ["foo\\|", "bar"])
+
+        // 3. Windows CRLF line endings parse .table and .linkList cleanly
+        let crlf = "# Win\r\n\r\n| A | B |\r\n| --- | --- |\r\n| 1 | 2 |\r\n\r\n- [[alpha|Alpha]]\r\n- [Beta](beta.md)\r\n"
+        let crlfDoc = SegmentedDocumentCodec.parse(crlf)
+        XCTAssertEqual(crlfDoc.blocks.count, 2)
+        if case .table = crlfDoc.blocks[0] {} else { XCTFail("Expected .table on CRLF") }
+        if case .linkList = crlfDoc.blocks[1] {} else { XCTFail("Expected .linkList on CRLF") }
+
+        // 4. Setext H2 (`Option A |\n---`) stays .prose and tables don't swallow following blocks
+        let setextDoc = SegmentedDocumentCodec.parse("# Notes\n\nOption A |\n---")
+        if case .prose = setextDoc.blocks.first {} else { XCTFail("Setext heading misparsed as table") }
+
+        let following = "# Notes\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n- [[notes/alpha|Alpha]]\n- [ ] [[notes/beta|Beta]]\n## Section A | B"
+        let followingDoc = SegmentedDocumentCodec.parse(following)
+        guard case .table(_, let fTable) = followingDoc.blocks.first else { return XCTFail("Expected .table") }
+        XCTAssertEqual(fTable.rows.count, 1)
+
+        // 5. Nested indented link bullets stay inside parent prose list
+        let nestedDoc = SegmentedDocumentCodec.parse("# Outline\n\n- Parent bullet\n  - [[child|Child]]\n- [[sibling|Sibling]]")
+        XCTAssertEqual(nestedDoc.blocks.count, 1)
+        if case .prose = nestedDoc.blocks[0] {} else { XCTFail("Nested link bullet ripped out of parent list") }
+
+        // 6. Deleting a widget between prose blocks preserves blank-line separator (`\n\n`)
+        let session = SegmentedEditorSession()
+        session.interactionMode = .editing
+        session.persistDebounceNanoseconds = 0
+        var saved = ""
+        session.onEdit = { _, updated in saved = updated; return true }
+        session.loadFromBody("# Notes\n\nFirst paragraph.\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n---")
+        guard case .table(let tableID, _) = session.parsed.blocks[1] else { return XCTFail("Expected .table") }
+        session.deleteTable(blockID: tableID)
+        XCTAssertTrue(saved.contains("First paragraph.\n\n---"), "Got: \(saved)")
+
+        // 7. convertBlockToRawProse + blur merges adjacent prose when no longer a widget
+        session.loadFromBody("# Notes\n\nIntro.\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nFooter.")
+        guard case .table(let t2, _) = session.parsed.blocks[1] else { return XCTFail("Expected .table") }
+        session.convertBlockToRawProse(blockID: t2)
+        let rawProseID = session.parsed.blocks[1].id
+        session.updateProse(blockID: rawProseID, text: "plain text now")
+        session.resegmentAfterProseBlur(blockID: rawProseID)
+        XCTAssertEqual(session.parsed.blocks.count, 1)
+
+        // 8. Failed persist does not wipe unsaved edits on blur
+        session.onEdit = { _, _ in false }
+        session.loadFromBody("# Notes\n\nHello\n")
+        let pID = session.parsed.blocks[0].id
+        session.updateProse(blockID: pID, text: "| A | B |\n| --- | --- |\n| 1 | 2 |")
+        session.resegmentAfterProseBlur(blockID: pID)
+        if case .prose(_, let kept) = session.parsed.blocks[0] {
+            XCTAssertEqual(kept, "| A | B |\n| --- | --- |\n| 1 | 2 |")
+        } else {
+            XCTFail("Unsaved edit was overwritten on failed persist")
+        }
+
+        // 9. Cards fence widens when rawCode contains backtick runs, and removing all items deletes ghost block
+        session.onEdit = { _, updated in saved = updated; return true }
+        session.loadFromBody("# Home\n\n```cards\ncolors:\n  - blue\n- [[notes/alpha|Alpha]]\n```")
+        guard case .cards(let cID, _, _) = session.parsed.blocks[0] else { return XCTFail("Expected .cards") }
+        session.updateCardsBlock(blockID: cID, rawCode: "colors:\n  - blue\n```\n- [[notes/alpha|Alpha]]")
+        XCTAssertTrue(saved.contains("````cards"), "Expected widened 4-backtick fence, got: \(saved)")
+        session.updateCardsBlock(blockID: cID, rawCode: "colors:\n  - blue")
+        XCTAssertTrue(session.parsed.blocks.isEmpty, "Unparseable ghost .cards block should be removed")
+
+        // 10. Cross-block arrow navigation creates trailing prose below trailing widget
+        session.loadFromBody("# Nav\n\nIntro\n\n- [[notes/a|A]]\n- [[notes/b|B]]")
+        guard case .prose(let introID, _) = session.parsed.blocks[0] else { return XCTFail("Expected .prose") }
+        XCTAssertTrue(session.moveFocusAcrossBlocks(fromProseID: introID, delta: 1))
+        XCTAssertEqual(session.parsed.blocks.count, 3)
+        if case .prose = session.parsed.blocks[2] {} else { XCTFail("Expected trailing prose block") }
+    }
 }

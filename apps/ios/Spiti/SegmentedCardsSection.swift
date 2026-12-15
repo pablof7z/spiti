@@ -257,6 +257,8 @@ struct CardsBlockEditorSheet: View {
     }
 
     private func serializeRawCode() -> String {
+        let validItems = items.filter { !$0.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !validItems.isEmpty else { return "" }
         var lines: [String] = []
         if !colors.isEmpty {
             lines.append("colors:")
@@ -264,10 +266,38 @@ struct CardsBlockEditorSheet: View {
                 lines.append("  - \(c)")
             }
         }
-        for item in items where !item.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        for item in validItems {
             lines.append(item.toMarkdownLine())
         }
         return lines.joined(separator: "\n")
+    }
+
+    private static func splitInlineColorTokens(_ raw: String) -> [String] {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+            trimmed = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var tokens: [String] = []
+        var current = ""
+        var depth = 0
+        for ch in trimmed {
+            if ch == "(" {
+                depth += 1
+                current.append(ch)
+            } else if ch == ")" {
+                depth = max(0, depth - 1)
+                current.append(ch)
+            } else if ch == "," && depth == 0 {
+                let piece = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !piece.isEmpty { tokens.append(piece) }
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty { tokens.append(tail) }
+        return tokens
     }
 
     private static func extractRawColors(from code: String) -> [String] {
@@ -285,7 +315,7 @@ struct CardsBlockEditorSheet: View {
             if withoutBullet.lowercased().hasPrefix("colors:") {
                 let inline = String(withoutBullet.dropFirst("colors:".count)).trimmingCharacters(in: .whitespaces)
                 if !inline.isEmpty {
-                    result.append(contentsOf: inline.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+                    result.append(contentsOf: splitInlineColorTokens(inline))
                 } else {
                     inColors = true
                 }

@@ -19,6 +19,7 @@ struct SegmentedTableSection: View {
     }
 
     @FocusState private var focusedCell: CellID?
+    @State private var editingCell: CellID?
     @State private var confirmsDelete = false
 
     private var columnCount: Int {
@@ -107,6 +108,9 @@ struct SegmentedTableSection: View {
         .padding(.vertical, 2)
         .accessibilityIdentifier("segmented-table")
         .onChange(of: focusedCell) { _, newValue in
+            if newValue == nil {
+                editingCell = nil
+            }
             onFocusChange(newValue != nil)
         }
         .confirmationDialog("Delete table?", isPresented: $confirmsDelete, titleVisibility: .visible) {
@@ -128,27 +132,48 @@ struct SegmentedTableSection: View {
             fontSize: appearance.fontSize
         )
 
+        let isCellEditing = allowsEditing && editingCell == cellID
+
         Group {
-            if allowsEditing {
+            if isCellEditing {
                 TextField(
                     isHeader ? "Header" : "",
                     text: Binding(
                         get: { cellText(row: row, col: col) },
                         set: { updateCell(row: row, col: col, value: $0) }
-                    ),
-                    axis: .vertical
+                    )
                 )
                 .font(font)
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(textAlignment(for: align))
                 .focused($focusedCell, equals: cellID)
-                .frame(minWidth: 72, maxWidth: .infinity, alignment: frameAlignment(for: align))
+                .submitLabel(.done)
+                .onSubmit {
+                    if row < table.rows.count - 1 {
+                        let next = CellID(row: row + 1, col: col)
+                        editingCell = next
+                        DispatchQueue.main.async { focusedCell = next }
+                    } else {
+                        editingCell = nil
+                        focusedCell = nil
+                    }
+                }
+                .frame(minWidth: 80, maxWidth: .infinity, alignment: frameAlignment(for: align))
             } else {
-                Text(text.isEmpty ? " " : text)
+                formattedCellText(text)
                     .font(font)
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(textAlignment(for: align))
-                    .frame(minWidth: 72, maxWidth: .infinity, alignment: frameAlignment(for: align))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: 80, maxWidth: .infinity, alignment: frameAlignment(for: align))
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard allowsEditing else { return }
+                        editingCell = cellID
+                        DispatchQueue.main.async {
+                            focusedCell = cellID
+                        }
+                    }
             }
         }
         .padding(.horizontal, 12)
@@ -222,6 +247,20 @@ struct SegmentedTableSection: View {
                 }
             }
         }
+    }
+
+    private func formattedCellText(_ raw: String) -> Text {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return Text(" ")
+        }
+        if let attributed = try? AttributedString(
+            markdown: raw,
+            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            return Text(attributed)
+        }
+        return Text(raw)
     }
 
     private func cellText(row: Int, col: Int) -> String {

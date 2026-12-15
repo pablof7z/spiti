@@ -251,6 +251,8 @@ private final class SegmentedPillLayoutManager: NSLayoutManager {
 
 final class MarkdownInputTextView: UITextView {
     var onDeleteAtStart: (() -> Bool)?
+    var onArrowUpAtStart: (() -> Bool)?
+    var onArrowDownAtEnd: (() -> Bool)?
     var onCodeBackspace: (() -> Bool)?
     var isInsideCodeBlock: (() -> Bool)?
     var onCodeTab: (() -> Void)?
@@ -377,16 +379,52 @@ final class MarkdownInputTextView: UITextView {
     @objc private func handleCodeShiftTab() { onCodeShiftTab?() }
     @objc private func handleCodeExitDown() { onCodeExitDown?() }
 
+    private func isCaretOnFirstVisualLine() -> Bool {
+        guard textStorage.length > 0 else { return true }
+        let loc = min(selectedRange.location, max(0, textStorage.length - 1))
+        let glyphIdx = layoutManager.glyphIndexForCharacter(at: loc)
+        var firstRange = NSRange(location: 0, length: 0)
+        _ = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: &firstRange)
+        return glyphIdx < NSMaxRange(firstRange)
+    }
+
+    private func isCaretOnLastVisualLine() -> Bool {
+        guard textStorage.length > 0 else { return true }
+        if selectedRange.location >= textStorage.length {
+            return true
+        }
+        let totalGlyphs = layoutManager.numberOfGlyphs
+        guard totalGlyphs > 0 else { return true }
+        let lastGlyph = totalGlyphs - 1
+        var lastRange = NSRange(location: 0, length: 0)
+        _ = layoutManager.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: &lastRange)
+        let caretGlyph = min(layoutManager.glyphIndexForCharacter(at: selectedRange.location), lastGlyph)
+        return caretGlyph >= lastRange.location
+    }
+
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if presses.count == 1,
            !isComposing,
            selectedRange.length == 0,
-           selectedRange.location == 0,
            let key = presses.first?.key,
-           key.keyCode == .keyboardDeleteOrBackspace,
-           key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty,
-           onDeleteAtStart?() == true {
-            return
+           key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty {
+            if selectedRange.location == 0,
+               key.keyCode == .keyboardDeleteOrBackspace,
+               onDeleteAtStart?() == true {
+                return
+            }
+            if key.keyCode == .keyboardUpArrow,
+               isAutocompleteVisible?() != true,
+               isCaretOnFirstVisualLine(),
+               onArrowUpAtStart?() == true {
+                return
+            }
+            if key.keyCode == .keyboardDownArrow,
+               isAutocompleteVisible?() != true,
+               isCaretOnLastVisualLine(),
+               onArrowDownAtEnd?() == true {
+                return
+            }
         }
         super.pressesBegan(presses, with: event)
     }
@@ -464,6 +502,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
     let onInsertPhoto: () -> Void
     let onPasteImage: (UIImage) -> Void
     let onBackspaceAtStart: () -> Bool
+    var onArrowUpAtStart: () -> Bool = { false }
+    var onArrowDownAtEnd: () -> Bool = { false }
     var liveMarkers: [LiveCollaboratorMarker] = []
     var liveHighlights: [AuthoredRange] = []
     var requestedSourceOffset: Int? = nil
@@ -506,7 +546,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.isEditable = isEditable
         tv.backgroundColor = .clear
         tv.textContainer.lineFragmentPadding = 0
-        tv.textContainerInset = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+        tv.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
         tv.font = AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize)
         tv.textColor = .label
         tv.adjustsFontForContentSizeCategory = true
@@ -517,6 +557,12 @@ struct SegmentedProseTextView: UIViewRepresentable {
         #endif
         tv.onDeleteAtStart = { [weak coord = context.coordinator] in
             coord?.handleDeleteAtStart() ?? false
+        }
+        tv.onArrowUpAtStart = { [weak coord = context.coordinator] in
+            coord?.parent.onArrowUpAtStart() ?? false
+        }
+        tv.onArrowDownAtEnd = { [weak coord = context.coordinator] in
+            coord?.parent.onArrowDownAtEnd() ?? false
         }
         tv.onCodeBackspace = { [weak coord = context.coordinator] in
             coord?.handleCodeBackspace() ?? false
