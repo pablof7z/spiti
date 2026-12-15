@@ -89,7 +89,9 @@ struct WorkspaceSplitView: View {
         } detail: {
             #if targetEnvironment(macCatalyst)
             if let layoutController {
-                macDetailContainer(controller: layoutController)
+                MacWorkspaceDetailObserver(controller: layoutController) { observedController in
+                    macDetailContainer(controller: observedController)
+                }
             } else {
                 detailPane
                     .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: rootBreadcrumbDestination))
@@ -1190,10 +1192,7 @@ struct WorkspaceSplitView: View {
                         controller.navigatePane(id: pane.id, to: target)
                     },
                     onShowSettings: nil,
-                    onOpenSession: { route in
-                        controller.focusPane(id: pane.id)
-                        controller.updatePane(id: pane.id) { $0.agentNavPath.append(route) }
-                    }
+                    onOpenSession: nil
                 )
             } else {
                 macSplitLeafRootContent(pane: pane, isActive: true, controller: controller)
@@ -1731,6 +1730,15 @@ struct WorkspaceSplitView: View {
 }
 
 #if targetEnvironment(macCatalyst)
+private struct MacWorkspaceDetailObserver<Content: View>: View {
+    @ObservedObject var controller: WorkspaceLayoutController
+    let content: (WorkspaceLayoutController) -> Content
+
+    var body: some View {
+        content(controller)
+    }
+}
+
 extension EnvironmentValues {
     @Entry var workspaceBreadcrumbTitle: AnyView? = nil
 }

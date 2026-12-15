@@ -358,6 +358,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var roster: HouseholdRoster? = nil
     var onSourceSelection: (Range<Int>?) -> Void = { _ in }
     var autocompleteItems: (SegmentedAutocompleteTrigger) -> [SegmentedAutocompleteItem] = { _ in [] }
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
+    #endif
 
     static func bulletLinkDescriptions(for entry: WorkspaceEntrySummary?) -> (short: String?, long: String?) {
         guard let entry else { return (nil, nil) }
@@ -1286,10 +1289,30 @@ struct SegmentedProseTextView: UIViewRepresentable {
                           : NSIntersectionRange(range, link.range) == range
                   }) else { return nil }
             let source = projection.source
-            let action = UIAction(title: "Edit Link") { [weak self] _ in
+            let editAction = UIAction(title: "Edit Link") { [weak self] _ in
                 self?.showLinkEditor(for: link, in: source)
             }
-            return UIMenu(children: suggestedActions + [action])
+            #if targetEnvironment(macCatalyst)
+            if let openLinkInSplit = parent.openLinkInSplit,
+               let webURL = WorkspacePath.webURL(from: link.target) {
+                let webActions = [
+                    UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
+                        openLinkInSplit(webURL.absoluteString, .splitVertical)
+                    },
+                    UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
+                        openLinkInSplit(webURL.absoluteString, .splitHorizontal)
+                    },
+                    UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
+                        openLinkInSplit(webURL.absoluteString, .newTab)
+                    },
+                    UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
+                        openLinkInSplit(webURL.absoluteString, .externalBrowser)
+                    },
+                ]
+                return UIMenu(children: [UIMenu(options: .displayInline, children: webActions)] + suggestedActions + [editAction])
+            }
+            #endif
+            return UIMenu(children: suggestedActions + [editAction])
         }
 
         private func showLinkEditor(for link: MarkdownProseStyler.StyledLinkRange, in source: String) {

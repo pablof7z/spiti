@@ -311,6 +311,72 @@ final class WorkspaceWebLinkTests: XCTestCase {
         XCTAssertTrue(invoked.isEmpty)
     }
 
+    func testContactMessagingURLRejectsNonWebSchemes() {
+        XCTAssertEqual(ContactMessagingURL.web("example.com")?.absoluteString, "https://example.com")
+        XCTAssertEqual(ContactMessagingURL.web("https://example.com/a")?.absoluteString, "https://example.com/a")
+        XCTAssertNil(ContactMessagingURL.web("file:///etc/hosts.txt"))
+        XCTAssertNil(ContactMessagingURL.web("spiti://open/README.md"))
+        XCTAssertNil(ContactMessagingURL.web("mailto:alice@example.com"))
+        XCTAssertNil(ContactMessagingURL.web("tel:+15551234567"))
+        XCTAssertNil(ContactMessagingURL.web("javascript:alert(1)"))
+    }
+
+    func testWebPaneRetryAndEffectiveURLUseFailedURL() {
+        let startURL = URL(string: "https://example.com/start")!
+        let failedURL = URL(string: "https://broken.invalid/article")!
+        let session = WebPaneSession(paneID: UUID(), initialURL: startURL)
+        session.loadError = WebPaneLoadError(url: failedURL, message: "Offline")
+
+        XCTAssertEqual(session.effectiveURL, failedURL)
+        session.retry()
+        XCTAssertEqual(session.currentURL, failedURL)
+        XCTAssertNil(session.loadError)
+    }
+
+    func testWebPaneUIDelegateSupportsLinkContextMenu() {
+        let session = WebPaneSession(paneID: UUID(), initialURL: URL(string: "https://example.com")!)
+        XCTAssertTrue(
+            session.responds(to: #selector(WKUIDelegate.webView(_:contextMenuConfigurationForElement:completionHandler:))),
+            "WebPaneSession must implement WKUIDelegate link context menu"
+        )
+    }
+
+    func testRuntimeHierarchyReadModeLinkListHasContextMenuDelegate() {
+        let view = MarkdownReadView(
+            markdown: "- [Example](https://example.com)\n- [Mail](mailto:test@example.com)",
+            accentColor: .blue,
+            workspaceRevisionTick: 0,
+            liveMarkers: [],
+            liveHighlights: [],
+            resolveLinkedEntry: { _ in nil },
+            onOpenLink: { _ in },
+            onOpenTag: { _ in }
+        )
+        .environment(\.workspaceOpenLinkInSplit) { _, _ in }
+
+        let host = mountInLiveWindow(view.frame(width: 400, height: 180))
+        guard let collectionView = descendants(of: host.view, matching: UICollectionView.self).first,
+              let delegate = collectionView.delegate else {
+            return XCTFail("Expected live UICollectionView in MarkdownReadView link list")
+        }
+        XCTAssertTrue(
+            delegate.responds(to: #selector(UICollectionViewDelegate.collectionView(_:contextMenuConfigurationForItemsAt:point:))),
+            "Read-mode link list must implement contextMenuConfigurationForItemsAt"
+        )
+        let webMenuConfig = delegate.collectionView?(
+            collectionView,
+            contextMenuConfigurationForItemsAt: [IndexPath(item: 0, section: 0)],
+            point: .zero
+        )
+        XCTAssertNotNil(webMenuConfig, "HTTPS link list item must return a context menu configuration")
+        let mailMenuConfig = delegate.collectionView?(
+            collectionView,
+            contextMenuConfigurationForItemsAt: [IndexPath(item: 1, section: 0)],
+            point: .zero
+        )
+        XCTAssertNil(mailMenuConfig, "mailto: link list item must not return split/tab context menu")
+    }
+
     // MARK: - Live Window Helpers
 
     private func mountInLiveWindow<V: View>(_ view: V) -> UIHostingController<V> {

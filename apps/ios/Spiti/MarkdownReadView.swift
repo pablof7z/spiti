@@ -1375,9 +1375,16 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
     let isAccessibilitySize: Bool
     let onOpenLink: (String) -> Void
     let onRemove: ((Range<Int>) -> Void)?
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
+    #endif
 
     func makeCoordinator() -> Coordinator {
+        #if targetEnvironment(macCatalyst)
+        Coordinator(onOpenLink: onOpenLink, onOpenLinkInSplit: openLinkInSplit, onRemove: onRemove)
+        #else
         Coordinator(onOpenLink: onOpenLink, onRemove: onRemove)
+        #endif
     }
 
     func makeUIView(context: Context) -> SelfSizingLinkListCollectionView {
@@ -1414,6 +1421,9 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
 
     func updateUIView(_ collectionView: SelfSizingLinkListCollectionView, context: Context) {
         context.coordinator.onOpenLink = onOpenLink
+        #if targetEnvironment(macCatalyst)
+        context.coordinator.onOpenLinkInSplit = openLinkInSplit
+        #endif
         context.coordinator.onRemove = onRemove
         context.coordinator.apply(
             items: items,
@@ -1448,16 +1458,31 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
         }
 
         var onOpenLink: (String) -> Void
+        #if targetEnvironment(macCatalyst)
+        var onOpenLinkInSplit: ((String, WorkspaceLinkOpenMode) -> Void)?
+        #endif
         var onRemove: ((Range<Int>) -> Void)?
         private var items: [MarkdownReadView.LinkListItem] = []
         private var appearance: AppearanceSettings = .default
         private var isAccessibilitySize: Bool = false
         private var dataSource: UICollectionViewDiffableDataSource<Section, Int>?
 
+        #if targetEnvironment(macCatalyst)
+        init(
+            onOpenLink: @escaping (String) -> Void,
+            onOpenLinkInSplit: ((String, WorkspaceLinkOpenMode) -> Void)?,
+            onRemove: ((Range<Int>) -> Void)?
+        ) {
+            self.onOpenLink = onOpenLink
+            self.onOpenLinkInSplit = onOpenLinkInSplit
+            self.onRemove = onRemove
+        }
+        #else
         init(onOpenLink: @escaping (String) -> Void, onRemove: ((Range<Int>) -> Void)?) {
             self.onOpenLink = onOpenLink
             self.onRemove = onRemove
         }
+        #endif
 
         func swipeActions(at indexPath: IndexPath, edge: HorizontalEdge) -> UISwipeActionsConfiguration? {
             guard items.indices.contains(indexPath.item) else { return nil }
@@ -1622,6 +1647,56 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
             guard indexPath.item < items.count else { return }
             onOpenLink(items[indexPath.item].target)
         }
+
+        #if targetEnvironment(macCatalyst)
+        func collectionView(
+            _ collectionView: UICollectionView,
+            contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
+            point: CGPoint
+        ) -> UIContextMenuConfiguration? {
+            guard let indexPath = indexPaths.first,
+                  indexPath.item < items.count,
+                  let onOpenLinkInSplit else {
+                return nil
+            }
+            let target = items[indexPath.item].target
+            if let webURL = WorkspacePath.webURL(from: target) {
+                return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+                    UIMenu(children: [
+                        UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
+                            onOpenLinkInSplit(webURL.absoluteString, .splitVertical)
+                        },
+                        UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
+                            onOpenLinkInSplit(webURL.absoluteString, .splitHorizontal)
+                        },
+                        UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
+                            onOpenLinkInSplit(webURL.absoluteString, .newTab)
+                        },
+                        UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
+                            onOpenLinkInSplit(webURL.absoluteString, .externalBrowser)
+                        },
+                    ])
+                }
+            }
+            guard !WorkspacePath.isExternalURL(target),
+                  !target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("file:") else {
+                return nil
+            }
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+                UIMenu(children: [
+                    UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
+                        onOpenLinkInSplit(target, .splitVertical)
+                    },
+                    UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
+                        onOpenLinkInSplit(target, .splitHorizontal)
+                    },
+                    UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
+                        onOpenLinkInSplit(target, .newTab)
+                    },
+                ])
+            }
+        }
+        #endif
 
         private static let verticalRowPadding: CGFloat = 10
 
@@ -1945,6 +2020,11 @@ private struct MacSelectableLinkTextView: UIViewRepresentable {
                 ]
                 let menu = UIMenu(children: [UIMenu(options: .displayInline, children: webActions)] + defaultMenu.children)
                 return UITextItem.MenuConfiguration(menu: menu)
+            }
+
+            guard !WorkspacePath.isExternalURL(target),
+                  !target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("file:") else {
+                return UITextItem.MenuConfiguration(menu: defaultMenu)
             }
 
             let splitActions = [

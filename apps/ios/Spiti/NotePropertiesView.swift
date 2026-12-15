@@ -51,11 +51,17 @@ enum ContactMessagingURL {
     static func web(_ raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
-            return URL(string: trimmed)
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            return WorkspacePath.webURL(from: trimmed)
+        }
+        // Reject explicit non-web schemes (e.g. file:, spiti:, mailto:, tel:, sms:, javascript:)
+        if let colon = trimmed.firstIndex(of: ":"),
+           trimmed[..<colon].allSatisfy({ $0.isLetter || $0.isNumber || $0 == "+" || $0 == "-" || $0 == "." }) {
+            return nil
         }
         if trimmed.contains(".") && !trimmed.contains(" ") {
-            return URL(string: "https://\(trimmed)")
+            return WorkspacePath.webURL(from: "https://\(trimmed)")
         }
         return nil
     }

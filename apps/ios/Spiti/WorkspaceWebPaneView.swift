@@ -193,10 +193,16 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         webView.load(URLRequest(url: url))
     }
 
+    var effectiveURL: URL {
+        loadError?.url ?? currentURL
+    }
+
     func retry() {
+        let targetURL = loadError?.url ?? currentURL
+        currentURL = targetURL
         loadError = nil
         hasStartedInitialLoad = true
-        webView.load(URLRequest(url: currentURL))
+        webView.load(URLRequest(url: targetURL))
     }
 
     func reloadOrStop() {
@@ -325,14 +331,64 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        guard let url = navigationAction.request.url,
-              let valid = WorkspacePath.webURL(from: url.absoluteString) else {
+        guard let url = navigationAction.request.url else {
             return nil
         }
-        let isBackground = navigationAction.modifierFlags.contains(.command) || MacKeyModifiers.isCommandPressed
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "file" {
+            return nil
+        }
+        if WebPaneNavigationPolicy.allowedExternalSchemes.contains(scheme) {
+            onOpenExternalURL?(url)
+            return nil
+        }
+        guard let valid = WorkspacePath.webURL(from: url.absoluteString) else {
+            return nil
+        }
+        let flags = navigationAction.modifierFlags
+        let mode: WorkspaceLinkOpenMode
+        if flags.contains(.alternate) {
+            mode = .externalBrowser
+        } else if flags.contains(.command) || MacKeyModifiers.isCommandPressed {
+            mode = .backgroundTab
+        } else if flags.contains(.shift) || MacKeyModifiers.isShiftPressed {
+            mode = .splitVertical
+        } else {
+            mode = .newTab
+        }
         MacKeyModifiers.clear()
-        onOpenWebLink?(valid, isBackground ? .backgroundTab : .newTab)
+        onOpenWebLink?(valid, mode)
         return nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
+        completionHandler: @escaping (UIContextMenuConfiguration?) -> Void
+    ) {
+        guard let linkURL = elementInfo.linkURL,
+              let valid = WorkspacePath.webURL(from: linkURL.absoluteString) else {
+            completionHandler(nil)
+            return
+        }
+        let config = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] suggestedActions in
+            let webActions = [
+                UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
+                    self?.onOpenWebLink?(valid, .splitVertical)
+                },
+                UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
+                    self?.onOpenWebLink?(valid, .splitHorizontal)
+                },
+                UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
+                    self?.onOpenWebLink?(valid, .newTab)
+                },
+                UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
+                    self?.onOpenWebLink?(valid, .externalBrowser)
+                },
+            ]
+            return UIMenu(children: [UIMenu(options: .displayInline, children: webActions)] + suggestedActions)
+        }
+        completionHandler(config)
     }
 }
 
@@ -802,13 +858,16 @@ struct WorkspaceWebPaneView: View {
     }
 
     private var headerTitle: String {
+        if let error = session.loadError {
+            return WorkspacePath.displayHost(for: error.url)
+        }
         if let title = session.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
             return title
         }
         if let initialTitle = initialTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !initialTitle.isEmpty {
             return initialTitle
         }
-        return WorkspacePath.displayHost(for: session.currentURL)
+        return WorkspacePath.displayHost(for: session.effectiveURL)
     }
 
     var body: some View {
@@ -816,7 +875,7 @@ struct WorkspaceWebPaneView: View {
             WorkspaceWebPaneToolbarRepresentable(
                 paneID: paneID,
                 title: headerTitle,
-                urlString: session.currentURL.absoluteString,
+                urlString: session.effectiveURL.absoluteString,
                 isActive: isActive,
                 isMultiPane: isMultiPane,
                 canGoBack: effectiveCanGoBack,
@@ -841,7 +900,7 @@ struct WorkspaceWebPaneView: View {
                     session.reloadOrStop()
                 },
                 onCopyLink: {
-                    UIPasteboard.general.string = session.currentURL.absoluteString
+                    UIPasteboard.general.string = session.effectiveURL.absoluteString
                     copiedLink = true
                     Task { @MainActor in
                         try? await Task.sleep(nanoseconds: 1_200_000_000)
@@ -849,10 +908,10 @@ struct WorkspaceWebPaneView: View {
                     }
                 },
                 onOpenExternalBrowser: {
-                    onOpenExternalBrowser(session.currentURL)
+                    onOpenExternalBrowser(session.effectiveURL)
                 },
                 onOpenWebLink: { mode in
-                    onOpenWebLink(session.currentURL, mode)
+                    onOpenWebLink(session.effectiveURL, mode)
                 },
                 onClosePane: onClosePane
             )
