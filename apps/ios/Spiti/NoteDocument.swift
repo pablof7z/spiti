@@ -1137,7 +1137,7 @@ struct NoteDocument {
         key.precomposedStringWithCanonicalMapping.trimmingCharacters(in: keyWhitespace).lowercased()
     }
 
-    private static func isValidKey(_ key: String) -> Bool {
+    static func isValidKey(_ key: String) -> Bool {
         !normalizedKey(key).isEmpty && key.rangeOfCharacter(from: invalidKeyCharacters) == nil
     }
 

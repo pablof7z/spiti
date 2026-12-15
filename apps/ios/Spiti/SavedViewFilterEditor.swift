@@ -500,6 +500,8 @@ struct ViewDisplayToolbarControls: View {
     var appleCalendarStatus: String? = nil
     var onToggleAppleCalendarMirror: (() -> Void)? = nil
     var icsExportItem: ICalendarExportItem? = nil
+    var kanbanShowMaybeColumn: Binding<Bool>? = nil
+    var onEditKanbanColumns: (() -> Void)? = nil
 
     init(
         sort: Binding<SavedViewSort>,
@@ -520,7 +522,9 @@ struct ViewDisplayToolbarControls: View {
         isAppleCalendarMirrored: Bool = false,
         appleCalendarStatus: String? = nil,
         onToggleAppleCalendarMirror: (() -> Void)? = nil,
-        icsExportItem: ICalendarExportItem? = nil
+        icsExportItem: ICalendarExportItem? = nil,
+        kanbanShowMaybeColumn: Binding<Bool>? = nil,
+        onEditKanbanColumns: (() -> Void)? = nil
     ) {
         self._sort = sort
         self._viewAs = viewAs
@@ -541,6 +545,8 @@ struct ViewDisplayToolbarControls: View {
         self.appleCalendarStatus = appleCalendarStatus
         self.onToggleAppleCalendarMirror = onToggleAppleCalendarMirror
         self.icsExportItem = icsExportItem
+        self.kanbanShowMaybeColumn = kanbanShowMaybeColumn
+        self.onEditKanbanColumns = onEditKanbanColumns
     }
 
     var body: some View {
@@ -680,6 +686,19 @@ struct ViewDisplayToolbarControls: View {
                 }
             case .contacts:
                 EmptyView()
+            case .kanban:
+                if let onEditKanbanColumns {
+                    Button(action: onEditKanbanColumns) {
+                        Label("Columns…", systemImage: "rectangle.split.3x1")
+                    }
+                    .accessibilityIdentifier("kanban-edit-columns-button")
+                }
+                if let kanbanShowMaybeColumn {
+                    Toggle(isOn: kanbanShowMaybeColumn) {
+                        Label("Show \"Maybe?\" Column", systemImage: "questionmark.square.dashed")
+                    }
+                    .accessibilityIdentifier("kanban-toggle-maybe-menu")
+                }
             }
 
             if showSidebarToggles {

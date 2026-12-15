@@ -22,6 +22,10 @@ struct WorkspaceSearchView: View {
     @State private var notesLayout = NotesViewLayout.list
     @State private var todoLayout = TodoViewLayout.nested
     @State private var calendarLayout = CalendarViewLayout.month
+    @State private var kanbanConfig = KanbanBoardConfig.fizzyDefaults
+    @State private var showingKanbanColumnsEditor = false
+    @State private var kanbanAlertTitle = ""
+    @State private var kanbanAlertMessage: String?
     @State private var stickyRetention = SavedViewStickyRetention()
     @State private var saveErrorMessage: String?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -93,7 +97,8 @@ struct WorkspaceSearchView: View {
             viewAs: viewAs,
             notesLayout: notesLayout,
             todoLayout: todoLayout,
-            calendarLayout: calendarLayout
+            calendarLayout: calendarLayout,
+            kanbanConfig: viewAs == .kanban ? kanbanConfig : nil
         )
         let evaluation = hasActiveSearch
             ? store.evaluateSavedView(previewView, extraSearchText: query)
@@ -102,7 +107,8 @@ struct WorkspaceSearchView: View {
             viewID: "__search_preview__",
             filter: previewView.filter,
             viewAs: viewAs,
-            searchQuery: query
+            searchQuery: query,
+            kanbanConfig: viewAs == .kanban ? kanbanConfig : nil
         )
         let resolved = stickyRetention.resolved(
             against: evaluation,
@@ -164,7 +170,16 @@ struct WorkspaceSearchView: View {
                     notesLayout: $notesLayout,
                     todoLayout: $todoLayout,
                     calendarLayout: $calendarLayout,
-                    showSidebarToggles: false
+                    showSidebarToggles: false,
+                    kanbanShowMaybeColumn: viewAs == .kanban
+                        ? Binding(
+                            get: { kanbanConfig.showMaybeColumn },
+                            set: { kanbanConfig.showMaybeColumn = $0 }
+                        )
+                        : nil,
+                    onEditKanbanColumns: viewAs == .kanban
+                        ? { showingKanbanColumnsEditor = true }
+                        : nil
                 )
             }
             if hasActiveSearch {
@@ -197,7 +212,8 @@ struct WorkspaceSearchView: View {
                     viewAs: viewAs,
                     notesLayout: notesLayout,
                     todoLayout: todoLayout,
-                    calendarLayout: calendarLayout
+                    calendarLayout: calendarLayout,
+                    kanbanConfig: viewAs == .kanban ? kanbanConfig : nil
                 )
                 do {
                     if shareWithGroup {
@@ -225,6 +241,22 @@ struct WorkspaceSearchView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(saveErrorMessage ?? "Please try again.")
+        }
+        .sheet(isPresented: $showingKanbanColumnsEditor) {
+            KanbanColumnsEditorSheet(config: kanbanConfig) { updatedConfig in
+                kanbanConfig = updatedConfig
+            }
+        }
+        .alert(
+            kanbanAlertTitle,
+            isPresented: Binding(
+                get: { kanbanAlertMessage != nil },
+                set: { if !$0 { kanbanAlertMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { kanbanAlertMessage = nil }
+        } message: {
+            Text(kanbanAlertMessage ?? "")
         }
         .onAppear {
             absorbIncomingSelectedTags()
@@ -361,7 +393,7 @@ struct WorkspaceSearchView: View {
         resolved: SavedViewStickyRetention.Resolved
     ) -> some View {
         VStack(spacing: 0) {
-            if !filterGroup.isEmpty && viewAs != .notes {
+            if !filterGroup.isEmpty && viewAs != .notes && viewAs != .kanban {
                 ActiveFilterPillsBar(
                     store: store,
                     filter: $filterGroup,
@@ -389,6 +421,41 @@ struct WorkspaceSearchView: View {
                 },
                 onOpenTagSearch: { tag in
                     selectedTags.insert(tag)
+                },
+                onMoveKanbanCard: { path, targetColumn in
+                    let outcome = store.applyKanbanMove(path: path, to: targetColumn, in: previewView)
+                    switch outcome {
+                    case .moved:
+                        break
+                    case .movedButMatchedEarlierColumn(let actualColumnTitle):
+                        kanbanAlertTitle = "Note Updated"
+                        kanbanAlertMessage = "The note's properties were updated for \"\(targetColumn.trimmedTitle)\", but it still matches the earlier column \"\(actualColumnTitle)\" first."
+                    case .blockedLocked(let lockedBy):
+                        kanbanAlertTitle = "Note Is Locked"
+                        if let lockedBy, !lockedBy.isEmpty {
+                            kanbanAlertMessage = "This note is locked by \(lockedBy) and can't be moved until it is unlocked."
+                        } else {
+                            kanbanAlertMessage = "This note is locked and can't be moved until it is unlocked."
+                        }
+                    case .missingCurrentUser:
+                        kanbanAlertTitle = "Can't Assign to Current User"
+                        kanbanAlertMessage = "Set your profile name or join a household group to use \"Current user\" column rules."
+                    case .invalidColumn:
+                        kanbanAlertTitle = "Can't Move Card"
+                        kanbanAlertMessage = "This column has no property rules configured."
+                    case .failed(let message):
+                        kanbanAlertTitle = "Couldn't Move Card"
+                        kanbanAlertMessage = message
+                    }
+                },
+                onEditKanbanColumns: { showingKanbanColumnsEditor = true },
+                onEnableKanbanMaybeColumn: { kanbanConfig.showMaybeColumn = true },
+                onEditKanbanFilters: {
+                    if horizontalSizeClass == .compact {
+                        compactFilterEditor = .builder
+                    } else {
+                        showingFilterPopover = true
+                    }
                 },
                 showsFilterBar: !filterGroup.isEmpty
             ) {

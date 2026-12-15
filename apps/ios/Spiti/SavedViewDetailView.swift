@@ -20,12 +20,16 @@ struct SavedViewDetailView: View {
     @State private var draftNotesLayout: NotesViewLayout
     @State private var draftTodoLayout: TodoViewLayout
     @State private var draftCalendarLayout: CalendarViewLayout
+    @State private var draftKanbanConfig: KanbanBoardConfig
     @State private var draftShowCount: Bool
     @State private var draftShowUnread: Bool
     @State private var loadedViewID: String?
     @State private var lastSyncedView: SavedView?
     @State private var evalCache = EvaluationCache()
     @State private var saveErrorMessage: String?
+    @State private var showingKanbanColumnsEditor = false
+    @State private var kanbanAlertTitle = ""
+    @State private var kanbanAlertMessage: String?
     @State private var inlineSearchQuery = ""
     @State private var isShowingFilterPills = false
     @State private var showingFilterPopover = false
@@ -48,6 +52,9 @@ struct SavedViewDetailView: View {
         let notesLayout: NotesViewLayout
         let todoLayout: TodoViewLayout
         let calendarLayout: CalendarViewLayout
+        let kanbanConfig: KanbanBoardConfig?
+        let currentMemberID: UUID?
+        let currentMemberNames: Set<String>
         let revisionTick: Int
         let searchQuery: String
     }
@@ -84,6 +91,7 @@ struct SavedViewDetailView: View {
         _draftNotesLayout = State(initialValue: initial?.notesLayout ?? .list)
         _draftTodoLayout = State(initialValue: initial?.todoLayout ?? .nested)
         _draftCalendarLayout = State(initialValue: initial?.calendarLayout ?? .month)
+        _draftKanbanConfig = State(initialValue: initial?.effectiveKanbanConfig ?? .fizzyDefaults)
         _draftShowCount = State(initialValue: initial?.showMatchingCount ?? true)
         _draftShowUnread = State(initialValue: initial?.showUnreadIndicator ?? false)
         _loadedViewID = State(initialValue: initial?.id)
@@ -99,6 +107,9 @@ struct SavedViewDetailView: View {
             notesLayout: view.notesLayout,
             todoLayout: view.todoLayout,
             calendarLayout: view.calendarLayout,
+            kanbanConfig: view.viewAs == .kanban ? view.effectiveKanbanConfig : nil,
+            currentMemberID: store.roster?.currentMember?.id,
+            currentMemberNames: store.currentMemberMatchNames,
             revisionTick: store.revisionTick,
             searchQuery: inlineSearchQuery
         )
@@ -123,6 +134,9 @@ struct SavedViewDetailView: View {
         copy.notesLayout = draftNotesLayout
         copy.todoLayout = draftTodoLayout
         copy.calendarLayout = draftCalendarLayout
+        if draftViewAs == .kanban {
+            copy.kanbanConfig = draftKanbanConfig
+        }
         copy.showMatchingCount = draftShowCount
         copy.showUnreadIndicator = draftShowUnread
         return copy
@@ -139,6 +153,7 @@ struct SavedViewDetailView: View {
             || draftNotesLayout != original.notesLayout
             || draftTodoLayout != original.todoLayout
             || draftCalendarLayout != original.calendarLayout
+            || (draftViewAs == .kanban && draftKanbanConfig != original.effectiveKanbanConfig)
             || draftShowCount != original.showMatchingCount
             || draftShowUnread != original.showUnreadIndicator
     }
@@ -159,7 +174,8 @@ struct SavedViewDetailView: View {
                 viewID: viewID,
                 filter: activeView.filter,
                 viewAs: activeView.viewAs,
-                searchQuery: inlineSearchQuery
+                searchQuery: inlineSearchQuery,
+                kanbanConfig: activeView.viewAs == .kanban ? activeView.effectiveKanbanConfig : nil
             )
             let resolved = stickyRetention.resolved(
                 against: evaluation,
@@ -170,7 +186,7 @@ struct SavedViewDetailView: View {
             let dirty = isDirty(comparedTo: original)
 
             VStack(spacing: 0) {
-                if isShowingFilterPills && !draftFilter.isEmpty && activeView.viewAs != .notes {
+                if isShowingFilterPills && !draftFilter.isEmpty && activeView.viewAs != .notes && activeView.viewAs != .kanban {
                     HStack(alignment: .top, spacing: 8) {
                         ActiveFilterPillsBar(
                             store: store,
@@ -303,7 +319,16 @@ struct SavedViewDetailView: View {
                                     enableAppleCalendarMirror(view: original, items: savedItems)
                                 }
                             } : nil,
-                            icsExportItem: exportItem
+                            icsExportItem: exportItem,
+                            kanbanShowMaybeColumn: activeView.viewAs == .kanban
+                                ? Binding(
+                                    get: { draftKanbanConfig.showMaybeColumn },
+                                    set: { draftKanbanConfig.showMaybeColumn = $0 }
+                                )
+                                : nil,
+                            onEditKanbanColumns: activeView.viewAs == .kanban
+                                ? { showingKanbanColumnsEditor = true }
+                                : nil
                         )
                     }
                     if dirty {
@@ -338,6 +363,19 @@ struct SavedViewDetailView: View {
                         try save(current)
                     }
                 }
+                .sheet(isPresented: $showingKanbanColumnsEditor) {
+                    KanbanColumnsEditorSheet(config: draftKanbanConfig) { updatedConfig in
+                        draftKanbanConfig = updatedConfig
+                    }
+                }
+                .alert(kanbanAlertTitle, isPresented: Binding(
+                    get: { kanbanAlertMessage != nil },
+                    set: { if !$0 { kanbanAlertMessage = nil } }
+                )) {
+                    Button("OK", role: .cancel) { kanbanAlertMessage = nil }
+                } message: {
+                    Text(kanbanAlertMessage ?? "")
+                }
                 .compactFilterSheet(
                     item: $compactFilterEditor,
                     store: store,
@@ -352,7 +390,8 @@ struct SavedViewDetailView: View {
                         viewID: seedView.id,
                         filter: seedView.filter,
                         viewAs: seedView.viewAs,
-                        searchQuery: inlineSearchQuery
+                        searchQuery: inlineSearchQuery,
+                        kanbanConfig: seedView.viewAs == .kanban ? seedView.effectiveKanbanConfig : nil
                     )
                     let seedEval = cachedEvaluation(for: seedView)
                     stickyRetention.sync(with: seedEval, key: seedKey, index: store.index)
@@ -364,7 +403,8 @@ struct SavedViewDetailView: View {
                             viewID: next.id,
                             filter: next.filter,
                             viewAs: next.viewAs,
-                            searchQuery: inlineSearchQuery
+                            searchQuery: inlineSearchQuery,
+                            kanbanConfig: next.viewAs == .kanban ? next.effectiveKanbanConfig : nil
                         )
                         let nextEval = cachedEvaluation(for: next)
                         stickyRetention.sync(with: nextEval, key: nextKey, index: store.index)
@@ -386,7 +426,8 @@ struct SavedViewDetailView: View {
                         viewID: viewID,
                         filter: current.filter,
                         viewAs: current.viewAs,
-                        searchQuery: inlineSearchQuery
+                        searchQuery: inlineSearchQuery,
+                        kanbanConfig: current.viewAs == .kanban ? current.effectiveKanbanConfig : nil
                     )
                     let nextEval = cachedEvaluation(for: current)
                     stickyRetention.sync(with: nextEval, key: currentKey, index: store.index)
@@ -485,6 +526,18 @@ struct SavedViewDetailView: View {
             onOpenSubNote: onOpenSubNote,
             onJumpToHome: onJumpToHome,
             onOpenTagSearch: onOpenTagSearch,
+            onMoveKanbanCard: { path, targetColumn in
+                handleKanbanMove(path: path, to: targetColumn, in: activeView)
+            },
+            onEditKanbanColumns: { showingKanbanColumnsEditor = true },
+            onEnableKanbanMaybeColumn: { draftKanbanConfig.showMaybeColumn = true },
+            onEditKanbanFilters: {
+                if horizontalSizeClass == .compact {
+                    compactFilterEditor = .builder
+                } else {
+                    showingFilterPopover = true
+                }
+            },
             showsFilterBar: isShowingFilterPills && !draftFilter.isEmpty
         ) {
             ActiveFilterPillsBar(
@@ -518,6 +571,7 @@ struct SavedViewDetailView: View {
         draftNotesLayout = view.notesLayout
         draftTodoLayout = view.todoLayout
         draftCalendarLayout = view.calendarLayout
+        draftKanbanConfig = view.effectiveKanbanConfig
         draftShowCount = view.showMatchingCount
         draftShowUnread = view.showUnreadIndicator
     }
@@ -563,6 +617,33 @@ struct SavedViewDetailView: View {
         return converted
     }
 
+    private func handleKanbanMove(path: String, to targetColumn: KanbanColumn, in view: SavedView) {
+        let outcome = store.applyKanbanMove(path: path, to: targetColumn, in: view)
+        switch outcome {
+        case .moved:
+            break
+        case .movedButMatchedEarlierColumn(let actualColumnTitle):
+            kanbanAlertTitle = "Note Updated"
+            kanbanAlertMessage = "The note's properties were updated for \"\(targetColumn.trimmedTitle)\", but it still matches the earlier column \"\(actualColumnTitle)\" first."
+        case .blockedLocked(let lockedBy):
+            kanbanAlertTitle = "Note Is Locked"
+            if let lockedBy, !lockedBy.isEmpty {
+                kanbanAlertMessage = "This note is locked by \(lockedBy) and can't be moved until it is unlocked."
+            } else {
+                kanbanAlertMessage = "This note is locked and can't be moved until it is unlocked."
+            }
+        case .missingCurrentUser:
+            kanbanAlertTitle = "Can't Assign to Current User"
+            kanbanAlertMessage = "Set your profile name or join a household group to use \"Current user\" column rules."
+        case .invalidColumn:
+            kanbanAlertTitle = "Can't Move Card"
+            kanbanAlertMessage = "This column has no property rules configured."
+        case .failed(let message):
+            kanbanAlertTitle = "Couldn't Move Card"
+            kanbanAlertMessage = message
+        }
+    }
+
     private func enableAppleCalendarMirror(view: SavedView, items: [WorkspaceCalendarItem]) {
         Task {
             do {
@@ -602,6 +683,10 @@ struct SavedViewResultsView<FilterBar: View>: View {
     var onOpenSubNote: ((PendingSubNote) -> Void)? = nil
     var onJumpToHome: () -> Void = {}
     var onOpenTagSearch: (String) -> Void = { _ in }
+    var onMoveKanbanCard: ((String, KanbanColumn) -> Void)? = nil
+    var onEditKanbanColumns: (() -> Void)? = nil
+    var onEnableKanbanMaybeColumn: (() -> Void)? = nil
+    var onEditKanbanFilters: (() -> Void)? = nil
     var showsFilterBar: Bool = false
     @ViewBuilder let filterBar: () -> FilterBar
 
@@ -676,7 +761,52 @@ struct SavedViewResultsView<FilterBar: View>: View {
             } else {
                 notesListBody
             }
+        case .kanban:
+            KanbanBoardView(
+                board: evaluation.kanbanBoard ?? .empty,
+                explicitColumns: activeView.effectiveKanbanConfig.columns,
+                editableTitle: editableTitle,
+                showsFilterBar: showsFilterBar,
+                hasActiveFilters: hasActiveFilters,
+                isNoteLocked: { path in
+                    NoteDocument(store.text(for: path)).isLocked
+                },
+                assigneeLabel: { entry in
+                    Self.kanbanAssigneeLabel(for: entry, roster: store.roster)
+                },
+                onOpenPage: onOpenPage,
+                onMoveCard: { path, target in
+                    if let onMoveKanbanCard {
+                        onMoveKanbanCard(path, target)
+                    } else {
+                        _ = store.applyKanbanMove(path: path, to: target, in: activeView)
+                    }
+                },
+                onEditColumns: onEditKanbanColumns,
+                onEnableMaybeColumn: onEnableKanbanMaybeColumn,
+                onEditFilters: onEditKanbanFilters,
+                filterBar: filterBar
+            )
+            .id(activeView.id)
         }
+    }
+
+    static func kanbanAssigneeLabel(
+        for entry: WorkspaceEntrySummary,
+        roster: HouseholdRoster?
+    ) -> String? {
+        for (key, value) in entry.frontmatterProperties where KanbanPropertyRule.isAssigneeKey(key) {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let memberID = HouseholdMember.id(for: trimmed),
+               let member = roster?.members.first(where: { $0.id == memberID }) {
+                return member.name
+            }
+            let fallback = HouseholdMember.fallbackName(for: trimmed)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return fallback.isEmpty ? trimmed : fallback
+        }
+        return nil
     }
 
     private var notesCardsBody: some View {

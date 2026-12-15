@@ -45,6 +45,7 @@ enum SavedViewPresentation: String, Codable, CaseIterable, Identifiable, Hashabl
     case todos
     case calendar
     case contacts
+    case kanban
 
     var id: String { rawValue }
 
@@ -54,6 +55,7 @@ enum SavedViewPresentation: String, Codable, CaseIterable, Identifiable, Hashabl
         case .todos: return "Todos"
         case .calendar: return "Calendar"
         case .contacts: return "Contacts"
+        case .kanban: return "Kanban"
         }
     }
 
@@ -63,7 +65,227 @@ enum SavedViewPresentation: String, Codable, CaseIterable, Identifiable, Hashabl
         case .todos: return "checklist"
         case .calendar: return "calendar"
         case .contacts: return "person.crop.circle"
+        case .kanban: return "rectangle.split.3x1"
         }
+    }
+}
+
+enum KanbanColumnColor: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case blue
+    case indigo
+    case purple
+    case pink
+    case red
+    case orange
+    case yellow
+    case green
+    case teal
+    case slate
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .blue: return "Blue"
+        case .indigo: return "Indigo"
+        case .purple: return "Purple"
+        case .pink: return "Pink"
+        case .red: return "Red"
+        case .orange: return "Orange"
+        case .yellow: return "Yellow"
+        case .green: return "Green"
+        case .teal: return "Teal"
+        case .slate: return "Slate"
+        }
+    }
+}
+
+enum KanbanRuleTarget: Codable, Equatable, Hashable, Sendable {
+    case value(String)
+    case empty
+    case currentUser
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case value
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "value":
+            self = .value(try c.decodeIfPresent(String.self, forKey: .value) ?? "")
+        case "empty":
+            self = .empty
+        case "currentUser":
+            self = .currentUser
+        default:
+            if decoder.requiresCanonicalSavedQuery {
+                throw SavedQueryError.invalid("Unknown Kanban rule target kind '\(kind)'. Use value, empty, or currentUser.")
+            }
+            self = .value(try c.decodeIfPresent(String.self, forKey: .value) ?? "")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .value(let raw):
+            try c.encode("value", forKey: .kind)
+            try c.encode(raw, forKey: .value)
+        case .empty:
+            try c.encode("empty", forKey: .kind)
+        case .currentUser:
+            try c.encode("currentUser", forKey: .kind)
+        }
+    }
+
+    var displayLabel: String {
+        switch self {
+        case .value(let raw): return raw
+        case .empty: return "Empty"
+        case .currentUser: return "Current user"
+        }
+    }
+}
+
+struct KanbanPropertyRule: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var key: String
+    var target: KanbanRuleTarget
+
+    init(
+        id: String = UUID().uuidString,
+        key: String,
+        target: KanbanRuleTarget
+    ) {
+        self.id = id
+        self.key = key
+        self.target = target
+    }
+
+    var trimmedKey: String {
+        key.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var isValid: Bool {
+        guard !trimmedKey.isEmpty,
+              NoteDocument.isValidKey(trimmedKey),
+              !trimmedKey.contains(":"),
+              !trimmedKey.contains("\n"),
+              !trimmedKey.contains("\r") else { return false }
+        guard !Self.isNonWritableReservedKey(trimmedKey) else { return false }
+        switch target {
+        case .value(let raw):
+            return !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .empty, .currentUser:
+            return true
+        }
+    }
+
+    static func isNonWritableReservedKey(_ key: String) -> Bool {
+        let normalized = key
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: "-", with: " ")
+        switch normalized {
+        case "lock", "locked by", "created at", "created by", "pinned", "icon":
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func isAssigneeKey(_ key: String) -> Bool {
+        let normalized = key
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: "-", with: " ")
+        return normalized == "assigned to"
+    }
+
+    var isAssigneeRule: Bool {
+        Self.isAssigneeKey(key)
+    }
+
+    var summaryLabel: String {
+        "\(trimmedKey): \(target.displayLabel)"
+    }
+}
+
+struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var color: KanbanColumnColor
+    var startsFolded: Bool
+    var rules: [KanbanPropertyRule]
+
+    init(
+        id: String = UUID().uuidString,
+        title: String,
+        color: KanbanColumnColor = .blue,
+        startsFolded: Bool = false,
+        rules: [KanbanPropertyRule]
+    ) {
+        self.id = id
+        self.title = title
+        self.color = color
+        self.startsFolded = startsFolded
+        self.rules = rules
+    }
+
+    var trimmedTitle: String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var isValid: Bool {
+        !trimmedTitle.isEmpty && !rules.isEmpty && rules.allSatisfy(\.isValid)
+    }
+}
+
+struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
+    static let maybeColumnID = "__maybe__"
+    static let defaultNotNowID = "not-now"
+    static let defaultDoneID = "done"
+
+    var columns: [KanbanColumn]
+    var showMaybeColumn: Bool
+
+    init(
+        columns: [KanbanColumn],
+        showMaybeColumn: Bool = true
+    ) {
+        self.columns = columns
+        self.showMaybeColumn = showMaybeColumn
+    }
+
+    static var fizzyDefaults: KanbanBoardConfig {
+        KanbanBoardConfig(
+            columns: [
+                KanbanColumn(
+                    id: defaultNotNowID,
+                    title: "Not Now",
+                    color: .slate,
+                    startsFolded: true,
+                    rules: [
+                        KanbanPropertyRule(id: "not-now-status", key: "status", target: .value("not-now"))
+                    ]
+                ),
+                KanbanColumn(
+                    id: defaultDoneID,
+                    title: "Done",
+                    color: .green,
+                    startsFolded: true,
+                    rules: [
+                        KanbanPropertyRule(id: "done-status", key: "status", target: .value("done"))
+                    ]
+                )
+            ],
+            showMaybeColumn: true
+        )
     }
 }
 
@@ -830,6 +1052,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
     var notesLayout: NotesViewLayout
     var todoLayout: TodoViewLayout
     var calendarLayout: CalendarViewLayout
+    var kanbanConfig: KanbanBoardConfig?
     var showMatchingCount: Bool
     var showUnreadIndicator: Bool
     var order: Int
@@ -846,6 +1069,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         notesLayout: NotesViewLayout = .list,
         todoLayout: TodoViewLayout = .nested,
         calendarLayout: CalendarViewLayout = .month,
+        kanbanConfig: KanbanBoardConfig? = nil,
         showMatchingCount: Bool = true,
         showUnreadIndicator: Bool = false,
         order: Int = 0
@@ -861,15 +1085,20 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.notesLayout = notesLayout
         self.todoLayout = todoLayout
         self.calendarLayout = calendarLayout
+        self.kanbanConfig = kanbanConfig
         self.showMatchingCount = showMatchingCount
         self.showUnreadIndicator = showUnreadIndicator
         self.order = order
     }
 
+    var effectiveKanbanConfig: KanbanBoardConfig {
+        kanbanConfig ?? .fizzyDefaults
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, title, icon, scope, isPinned, sort, viewAs
         case query = "where"
-        case notesLayout, todoLayout, calendarLayout
+        case notesLayout, todoLayout, calendarLayout, kanbanConfig
         case showMatchingCount, showUnreadIndicator, order
     }
 
@@ -911,6 +1140,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         notesLayout = try c.decodeIfPresent(NotesViewLayout.self, forKey: .notesLayout) ?? .list
         todoLayout = try c.decodeIfPresent(TodoViewLayout.self, forKey: .todoLayout) ?? .nested
         calendarLayout = try c.decodeIfPresent(CalendarViewLayout.self, forKey: .calendarLayout) ?? .month
+        kanbanConfig = try c.decodeIfPresent(KanbanBoardConfig.self, forKey: .kanbanConfig)
         showMatchingCount = try c.decodeIfPresent(Bool.self, forKey: .showMatchingCount) ?? true
         showUnreadIndicator = try c.decodeIfPresent(Bool.self, forKey: .showUnreadIndicator) ?? false
         order = try c.decodeIfPresent(Int.self, forKey: .order) ?? 0
@@ -929,6 +1159,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         try c.encode(notesLayout, forKey: .notesLayout)
         try c.encode(todoLayout, forKey: .todoLayout)
         try c.encode(calendarLayout, forKey: .calendarLayout)
+        try c.encodeIfPresent(kanbanConfig, forKey: .kanbanConfig)
         try c.encode(showMatchingCount, forKey: .showMatchingCount)
         try c.encode(showUnreadIndicator, forKey: .showUnreadIndicator)
         try c.encode(order, forKey: .order)

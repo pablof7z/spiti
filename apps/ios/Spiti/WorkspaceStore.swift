@@ -62,6 +62,7 @@ final class WorkspaceStore: ObservableObject {
         let pinnedViews: [SavedView]
         let currentMemberID: UUID?
         let rosterSignature: WorkspaceMentions.RosterSignature
+        let currentMemberNames: Set<String>
         let unseenPaths: Set<String>
         let todayStart: Date
     }
@@ -1605,6 +1606,22 @@ final class WorkspaceStore: ObservableObject {
         allSavedViews.first { $0.id == id }
     }
 
+    var currentMemberMatchNames: Set<String> {
+        var names: Set<String> = []
+        if let roster, let current = roster.currentMember {
+            names.insert(current.name)
+            names.insert(current.reference(in: roster))
+        }
+        if let ref = currentMemberReference {
+            names.insert(ref)
+        }
+        let trimmedDisplay = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedDisplay.isEmpty {
+            names.insert(trimmedDisplay)
+        }
+        return names
+    }
+
     func evaluateSavedView(
         _ view: SavedView,
         extraSearchText: String = "",
@@ -1615,10 +1632,154 @@ final class WorkspaceStore: ObservableObject {
             textForPath: { self.text(for: $0) },
             currentMemberID: roster?.currentMember?.id,
             roster: roster,
+            currentMemberNames: currentMemberMatchNames,
             unseenPaths: unseenPaths,
             now: now
         )
         return SavedViewEvaluator.evaluate(view: view, extraSearchText: extraSearchText, context: context)
+    }
+
+    enum KanbanMoveOutcome: Equatable {
+        case moved
+        case movedButMatchedEarlierColumn(actualColumnTitle: String)
+        case blockedLocked(lockedBy: String?)
+        case missingCurrentUser
+        case invalidColumn
+        case failed(String)
+    }
+
+    @discardableResult
+    func applyKanbanMove(
+        path rawPath: String,
+        to targetColumn: KanbanColumn,
+        in view: SavedView
+    ) -> KanbanMoveOutcome {
+        guard let path = notePath(rawPath), exists(path) else {
+            return .failed("This note could not be found.")
+        }
+        guard !targetColumn.rules.isEmpty else {
+            return .invalidColumn
+        }
+        let originalText = text(for: path)
+        let initialDoc = NoteDocument(originalText)
+        if initialDoc.isLocked {
+            return .blockedLocked(lockedBy: initialDoc.lockedBy)
+        }
+
+        var workingText = originalText
+        for rule in targetColumn.rules {
+            let key = rule.trimmedKey
+            guard !key.isEmpty else { continue }
+            var doc = NoteDocument(workingText)
+
+            do {
+                if rule.isAssigneeRule {
+                    switch rule.target {
+                    case .empty:
+                        if doc.assignedTo != nil {
+                            workingText = try doc.settingPerson(.assignedTo, reference: nil)
+                            doc = NoteDocument(workingText)
+                        }
+                        for custom in doc.customProperties where KanbanPropertyRule.isAssigneeKey(custom.key) {
+                            workingText = try doc.removingProperty(key: custom.key)
+                            doc = NoteDocument(workingText)
+                        }
+                    case .currentUser:
+                        guard let ref = currentMemberReference, !ref.isEmpty else {
+                            return .missingCurrentUser
+                        }
+                        workingText = try applyAssigneeValue(ref, preferredKey: key, to: doc)
+                    case .value(let raw):
+                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { continue }
+                        workingText = try applyAssigneeValue(trimmed, preferredKey: key, to: doc)
+                    }
+                } else {
+                    let existingKey = existingPropertyKey(matching: key, in: doc)
+                    let normalizedKey = key.lowercased()
+                    switch rule.target {
+                    case .empty:
+                        if normalizedKey == "due" {
+                            workingText = try doc.settingDueDate(nil)
+                        } else if normalizedKey == "date" {
+                            workingText = try doc.settingCalendarDate(nil)
+                        } else if normalizedKey == "date-range" {
+                            workingText = try doc.settingDateRange(nil)
+                        } else if let existingKey {
+                            workingText = try doc.removingProperty(key: existingKey)
+                        }
+                    case .value(let raw):
+                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { continue }
+                        if normalizedKey == "due", NoteDocument.isValidISODate(trimmed) {
+                            workingText = try doc.settingDueDate(trimmed)
+                        } else if normalizedKey == "date", let iso = NoteDocument.extractCalendarISODate(from: trimmed) {
+                            workingText = try doc.settingCalendarDate(iso)
+                        } else if normalizedKey == "date-range", let parsed = WorkspaceDateRange.parse(trimmed) {
+                            workingText = try doc.settingDateRange(parsed)
+                        } else {
+                            workingText = try doc.settingProperty(key: existingKey ?? key, value: trimmed, renaming: existingKey)
+                        }
+                    case .currentUser:
+                        guard let ref = currentMemberReference, !ref.isEmpty else {
+                            return .missingCurrentUser
+                        }
+                        workingText = try doc.settingProperty(key: existingKey ?? key, value: ref, renaming: existingKey)
+                    }
+                }
+            } catch {
+                return .failed(error.localizedDescription)
+            }
+        }
+
+        if workingText != originalText {
+            do {
+                try beforeSave?(workingText)
+                try notes.saveNote(path: path, markdown: workingText)
+                let savedText = resolvedSavedText(for: path, fallback: workingText)
+                didWrite([path: savedText])
+            } catch {
+                didFail(error, path: path, draft: workingText)
+                return .failed(error.localizedDescription)
+            }
+        }
+
+        let updatedResult = evaluateSavedView(view)
+        if let board = updatedResult.kanbanBoard,
+           let actualBucket = board.buckets.first(where: { bucket in
+               bucket.entries.contains { $0.path.caseInsensitiveCompare(path) == .orderedSame }
+           }),
+           !actualBucket.isCatchAll,
+           actualBucket.id != targetColumn.id {
+            return .movedButMatchedEarlierColumn(actualColumnTitle: actualBucket.title)
+        }
+
+        return .moved
+    }
+
+    private func applyAssigneeValue(_ value: String, preferredKey: String, to doc: NoteDocument) throws -> String {
+        // Write canonical built-in "Assigned to" and remove any redundant custom assignee alias keys
+        // (e.g. "assigned_to" / "assigned-to") so stale duplicate aliases never interfere with matching.
+        var workingText = try doc.settingPerson(.assignedTo, reference: value)
+        var updatedDoc = NoteDocument(workingText)
+        for custom in updatedDoc.customProperties where KanbanPropertyRule.isAssigneeKey(custom.key) {
+            workingText = try updatedDoc.removingProperty(key: custom.key)
+            updatedDoc = NoteDocument(workingText)
+        }
+        return workingText
+    }
+
+    private func existingPropertyKey(matching key: String, in doc: NoteDocument) -> String? {
+        let target = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let custom = doc.customProperties.first(where: { $0.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target }) {
+            return custom.key
+        }
+        for builtIn in doc.builtInSummaryPropertyKeys {
+            if builtIn.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target {
+                return builtIn
+            }
+        }
+        return nil
     }
 
     var savedViewSidebarSummaries: [SavedViewSidebarSummary] {
@@ -1628,6 +1789,7 @@ final class WorkspaceStore: ObservableObject {
             pinnedViews: pinned,
             currentMemberID: roster?.currentMember?.id,
             rosterSignature: WorkspaceMentions.RosterSignature(roster: roster),
+            currentMemberNames: currentMemberMatchNames,
             unseenPaths: unseenPaths,
             todayStart: Calendar.current.startOfDay(for: Date())
         )
@@ -1639,6 +1801,7 @@ final class WorkspaceStore: ObservableObject {
             textForPath: { self.text(for: $0) },
             currentMemberID: key.currentMemberID,
             roster: roster,
+            currentMemberNames: currentMemberMatchNames,
             unseenPaths: key.unseenPaths
         )
         let summaries = pinned.map { SavedViewEvaluator.sidebarSummary(for: $0, context: context) }

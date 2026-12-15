@@ -594,6 +594,9 @@ struct WorkspacePageFilterMetadata {
         if let icon = document.icon {
             frontmatterProperties["icon"] = icon
         }
+        if let assigned = document.assignedTo?.trimmingCharacters(in: .whitespacesAndNewlines), !assigned.isEmpty {
+            frontmatterProperties["assigned to"] = assigned
+        }
 
         return WorkspacePageFilterMetadata(
             blocks: blocks,

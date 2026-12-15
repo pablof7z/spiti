@@ -1,17 +1,54 @@
 import Foundation
 
+struct KanbanColumnBucket: Equatable, Identifiable {
+    let id: String
+    let column: KanbanColumn?
+    let title: String
+    let color: KanbanColumnColor
+    let isCatchAll: Bool
+    let startsFolded: Bool
+    let entries: [WorkspaceEntrySummary]
+}
+
+struct KanbanBoardResult: Equatable {
+    let buckets: [KanbanColumnBucket]
+    let totalVisibleCount: Int
+
+    static let empty = KanbanBoardResult(buckets: [], totalVisibleCount: 0)
+}
+
 struct SavedViewEvaluationResult: Equatable {
     let entries: [WorkspaceEntrySummary]
     let todoGroups: [WorkspaceTodoPageGroup]
     let calendarItems: [WorkspaceCalendarItem]
+    let kanbanBoard: KanbanBoardResult?
     let matchingNotePaths: Set<String>
     let matchingCount: Int
     let hasUnread: Bool
+
+    init(
+        entries: [WorkspaceEntrySummary],
+        todoGroups: [WorkspaceTodoPageGroup],
+        calendarItems: [WorkspaceCalendarItem],
+        kanbanBoard: KanbanBoardResult? = nil,
+        matchingNotePaths: Set<String>,
+        matchingCount: Int,
+        hasUnread: Bool
+    ) {
+        self.entries = entries
+        self.todoGroups = todoGroups
+        self.calendarItems = calendarItems
+        self.kanbanBoard = kanbanBoard
+        self.matchingNotePaths = matchingNotePaths
+        self.matchingCount = matchingCount
+        self.hasUnread = hasUnread
+    }
 
     static let empty = SavedViewEvaluationResult(
         entries: [],
         todoGroups: [],
         calendarItems: [],
+        kanbanBoard: nil,
         matchingNotePaths: [],
         matchingCount: 0,
         hasUnread: false
@@ -24,6 +61,7 @@ enum SavedViewEvaluator {
         let textForPath: (String) -> String
         let currentMemberID: UUID?
         let roster: HouseholdRoster?
+        let currentMemberNames: Set<String>
         let unseenPaths: Set<String>
         let now: Date
         let calendar: Calendar
@@ -33,6 +71,7 @@ enum SavedViewEvaluator {
             textForPath: @escaping (String) -> String,
             currentMemberID: UUID?,
             roster: HouseholdRoster? = nil,
+            currentMemberNames: Set<String> = [],
             unseenPaths: Set<String> = [],
             now: Date = Date(),
             calendar: Calendar = .current
@@ -41,6 +80,11 @@ enum SavedViewEvaluator {
             self.textForPath = textForPath
             self.currentMemberID = currentMemberID
             self.roster = roster
+            self.currentMemberNames = Set(
+                currentMemberNames
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                    .filter { !$0.isEmpty }
+            )
             self.unseenPaths = Set(unseenPaths.map { $0.lowercased() })
             self.now = now
             self.calendar = calendar
@@ -81,7 +125,220 @@ enum SavedViewEvaluator {
                 contactsOnlyDefault: view.viewAs == .contacts,
                 context: context
             )
+        case .kanban:
+            return evaluateKanban(
+                group: effectiveGroup,
+                sort: view.sort,
+                config: view.effectiveKanbanConfig,
+                context: context
+            )
         }
+    }
+
+    static func evaluateKanban(
+        group: FilterGroup,
+        sort: SavedViewSort,
+        config: KanbanBoardConfig,
+        context: Context
+    ) -> SavedViewEvaluationResult {
+        let base = evaluateEntries(
+            group: group,
+            sort: sort,
+            contactsOnlyDefault: false,
+            context: context
+        )
+        let board = bucketKanbanEntries(
+            base.entries,
+            config: config,
+            currentMemberID: context.currentMemberID,
+            currentMemberNames: context.currentMemberNames
+        )
+        let visibleEntries = board.buckets.flatMap(\.entries)
+        let visiblePaths = Set(visibleEntries.map { $0.path.lowercased() })
+        let hasUnread = visiblePaths.contains { context.unseenPaths.contains($0) }
+        return SavedViewEvaluationResult(
+            entries: visibleEntries,
+            todoGroups: [],
+            calendarItems: [],
+            kanbanBoard: board,
+            matchingNotePaths: visiblePaths,
+            matchingCount: board.totalVisibleCount,
+            hasUnread: hasUnread
+        )
+    }
+
+    static func bucketKanbanEntries(
+        _ entries: [WorkspaceEntrySummary],
+        config: KanbanBoardConfig,
+        currentMemberID: UUID?,
+        currentMemberNames: Set<String> = []
+    ) -> KanbanBoardResult {
+        var entriesByColumnID: [String: [WorkspaceEntrySummary]] = [:]
+        var unmatched: [WorkspaceEntrySummary] = []
+
+        for entry in entries {
+            if let matchedColumn = firstMatchingColumn(
+                for: entry,
+                in: config.columns,
+                currentMemberID: currentMemberID,
+                currentMemberNames: currentMemberNames
+            ) {
+                entriesByColumnID[matchedColumn.id, default: []].append(entry)
+            } else {
+                unmatched.append(entry)
+            }
+        }
+
+        var buckets: [KanbanColumnBucket] = config.columns.map { column in
+            KanbanColumnBucket(
+                id: column.id,
+                column: column,
+                title: column.trimmedTitle.isEmpty ? column.title : column.trimmedTitle,
+                color: column.color,
+                isCatchAll: false,
+                startsFolded: column.startsFolded,
+                entries: entriesByColumnID[column.id] ?? []
+            )
+        }
+
+        if config.showMaybeColumn {
+            let maybeBucket = KanbanColumnBucket(
+                id: KanbanBoardConfig.maybeColumnID,
+                column: nil,
+                title: "Maybe?",
+                color: .indigo,
+                isCatchAll: true,
+                startsFolded: false,
+                entries: unmatched
+            )
+            // Fizzy layout: place Maybe? right after a leading Not Now column if present, else at start.
+            if let first = buckets.first,
+               first.id == KanbanBoardConfig.defaultNotNowID || first.title.caseInsensitiveCompare("Not Now") == .orderedSame {
+                buckets.insert(maybeBucket, at: 1)
+            } else {
+                buckets.insert(maybeBucket, at: 0)
+            }
+        }
+
+        let total = buckets.reduce(0) { $0 + $1.entries.count }
+        return KanbanBoardResult(buckets: buckets, totalVisibleCount: total)
+    }
+
+    static func firstMatchingColumn(
+        for entry: WorkspaceEntrySummary,
+        in columns: [KanbanColumn],
+        currentMemberID: UUID?,
+        currentMemberNames: Set<String> = []
+    ) -> KanbanColumn? {
+        for column in columns {
+            guard !column.rules.isEmpty else { continue }
+            if column.rules.allSatisfy({
+                matchesKanbanRule(
+                    $0,
+                    entry: entry,
+                    currentMemberID: currentMemberID,
+                    currentMemberNames: currentMemberNames
+                )
+            }) {
+                return column
+            }
+        }
+        return nil
+    }
+
+    static func matchesKanbanRule(
+        _ rule: KanbanPropertyRule,
+        entry: WorkspaceEntrySummary,
+        currentMemberID: UUID?,
+        currentMemberNames: Set<String> = []
+    ) -> Bool {
+        let key = rule.trimmedKey
+        guard !key.isEmpty else { return false }
+
+        if rule.isAssigneeRule {
+            let assigneeRawValues = assigneePropertyValues(in: entry)
+            switch rule.target {
+            case .currentUser:
+                return assigneeRawValues.contains { raw in
+                    matchesCurrentUserValue(raw, currentMemberID: currentMemberID, currentMemberNames: currentMemberNames)
+                }
+            case .empty:
+                return assigneeRawValues.isEmpty
+            case .value(let target):
+                let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return false }
+                return assigneeRawValues.contains {
+                    $0.caseInsensitiveCompare(trimmed) == .orderedSame
+                }
+            }
+        }
+
+        let matchedValue = frontmatterPropertyValue(forKey: key, in: entry)
+        switch rule.target {
+        case .empty:
+            return matchedValue == nil || matchedValue!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .value(let target):
+            let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let matchedValue else { return false }
+            return matchedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                .caseInsensitiveCompare(trimmed) == .orderedSame
+        case .currentUser:
+            guard let matchedValue else { return false }
+            return matchesCurrentUserValue(matchedValue, currentMemberID: currentMemberID, currentMemberNames: currentMemberNames)
+        }
+    }
+
+    private static func matchesCurrentUserValue(
+        _ rawValue: String,
+        currentMemberID: UUID?,
+        currentMemberNames: Set<String>
+    ) -> Bool {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if let currentMemberID, let memberID = HouseholdMember.id(for: trimmed), memberID == currentMemberID {
+            return true
+        }
+        if currentMemberNames.contains(trimmed.lowercased()) {
+            return true
+        }
+        let fallback = HouseholdMember.fallbackName(for: trimmed)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if !fallback.isEmpty && currentMemberNames.contains(fallback) {
+            return true
+        }
+        return false
+    }
+
+    private static func frontmatterPropertyValue(
+        forKey key: String,
+        in entry: WorkspaceEntrySummary
+    ) -> String? {
+        let normalizedTarget = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for (existingKey, value) in entry.frontmatterProperties {
+            if existingKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedTarget {
+                return value
+            }
+        }
+        return nil
+    }
+
+    private static func assigneePropertyValues(in entry: WorkspaceEntrySummary) -> [String] {
+        var values: [String] = []
+        for (existingKey, value) in entry.frontmatterProperties {
+            if KanbanPropertyRule.isAssigneeKey(existingKey) {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    values.append(trimmed)
+                    let fallback = HouseholdMember.fallbackName(for: trimmed)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !fallback.isEmpty && fallback.caseInsensitiveCompare(trimmed) != .orderedSame {
+                        values.append(fallback)
+                    }
+                }
+            }
+        }
+        return values
     }
 
     static func sidebarSummary(
@@ -968,12 +1225,20 @@ struct SavedViewStickyRetention: Equatable {
         let filter: FilterGroup
         let viewAs: SavedViewPresentation
         let searchQuery: String
+        let kanbanConfig: KanbanBoardConfig?
 
-        init(viewID: String, filter: FilterGroup, viewAs: SavedViewPresentation, searchQuery: String = "") {
+        init(
+            viewID: String,
+            filter: FilterGroup,
+            viewAs: SavedViewPresentation,
+            searchQuery: String = "",
+            kanbanConfig: KanbanBoardConfig? = nil
+        ) {
             self.viewID = viewID
             self.filter = filter
             self.viewAs = viewAs
             self.searchQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.kanbanConfig = viewAs == .kanban ? kanbanConfig : nil
         }
     }
 
@@ -1010,7 +1275,7 @@ struct SavedViewStickyRetention: Equatable {
                 return allowedTodoItemIDs.isEmpty
             case .calendar:
                 return calendarItems.isEmpty
-            case .notes, .contacts:
+            case .notes, .contacts, .kanban:
                 return entries.isEmpty
             }
         }
