@@ -100,7 +100,8 @@ final class WorkspaceStore: ObservableObject {
         cacheNamespace: String? = nil,
         profileStore: UserProfileStore? = nil,
         beforeSave: ((String) throws -> Void)? = nil,
-        appleCalendarClient: EventKitCalendarClient = EKEventStoreCalendarClient()
+        appleCalendarClient: EventKitCalendarClient = EKEventStoreCalendarClient(),
+        preopenedNotes: LocalNotes? = nil
     ) throws {
         try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.complete])
@@ -132,10 +133,14 @@ final class WorkspaceStore: ObservableObject {
             ?? folder?.url.standardizedFileURL.path
             ?? directory.standardizedFileURL.path
         self.quickOpenHistory = QuickOpenHistoryStore(namespace: self.cacheNamespace)
-        self.notes = try LocalNotes.openWithFolder(
-            statePath: directory.appendingPathComponent("workspace.sqlite").path,
-            folderPath: markdownFolderURL.path
-        )
+        if let preopenedNotes {
+            self.notes = preopenedNotes
+        } else {
+            self.notes = try LocalNotes.openWithFolder(
+                statePath: directory.appendingPathComponent("workspace.sqlite").path,
+                folderPath: markdownFolderURL.path
+            )
+        }
         self.beforeSave = beforeSave
         self.appleCalendarMirrorCancellable = self.appleCalendarMirror.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -154,6 +159,55 @@ final class WorkspaceStore: ObservableObject {
     deinit {
         reconcileTask?.cancel()
         folderWatcher?.stop()
+    }
+
+    /// Opens SQLite and runs the initial folder reconciliation off the main actor, then
+    /// constructs the `WorkspaceStore` on `@MainActor`.
+    static func openAsync(
+        rootDirectory: URL,
+        folder: NotesFolder? = nil,
+        cacheNamespace: String? = nil,
+        profileStore: UserProfileStore? = nil,
+        beforeSave: ((String) throws -> Void)? = nil,
+        appleCalendarClient: EventKitCalendarClient = EKEventStoreCalendarClient(),
+        priority: TaskPriority = .userInitiated
+    ) async throws -> WorkspaceStore {
+        try FileManager.default.createDirectory(
+            at: rootDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.complete]
+        )
+        var directory = rootDirectory
+        var resources = URLResourceValues()
+        resources.isExcludedFromBackup = true
+        try directory.setResourceValues(resources)
+        if let folder {
+            try folder.validateAccessible()
+        }
+        let markdownFolderURL = folder?.url ?? directory.appendingPathComponent("notes", isDirectory: true)
+        let statePath = directory.appendingPathComponent("workspace.sqlite").path
+        let folderPath = markdownFolderURL.path
+
+        let preopened = try await Task.detached(priority: priority) {
+            try LocalNotes.openWithFolder(statePath: statePath, folderPath: folderPath)
+        }.value
+
+        return try WorkspaceStore(
+            rootDirectory: rootDirectory,
+            folder: folder,
+            cacheNamespace: cacheNamespace,
+            profileStore: profileStore,
+            beforeSave: beforeSave,
+            appleCalendarClient: appleCalendarClient,
+            preopenedNotes: preopened
+        )
+    }
+
+    /// Warms derived in-memory caches (`index`, `sidebarTree`) so switching to this
+    /// workspace renders its sidebar and quick-open state without first-frame stalls.
+    func prewarmDerivedCaches() {
+        _ = index
+        _ = sidebarTree
     }
 
     // MARK: - Layered Appearance Settings

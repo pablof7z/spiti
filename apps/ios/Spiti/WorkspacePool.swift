@@ -1,0 +1,944 @@
+import Combine
+import Foundation
+import NotesPeer
+import UIKit
+
+@MainActor
+final class WorkspaceSession: Identifiable {
+    let id = UUID()
+    let location: WorkspaceLocation
+    let coordinator: WorkspaceSyncCoordinator
+    let agentStore: AgentStore
+
+    var store: WorkspaceStore { coordinator.store }
+    var isLinked: Bool { coordinator.isLinked }
+
+    init(
+        location: WorkspaceLocation,
+        coordinator: WorkspaceSyncCoordinator,
+        agentStore: AgentStore? = nil
+    ) {
+        self.location = location
+        self.coordinator = coordinator
+        self.agentStore = agentStore ?? AgentStore()
+    }
+
+    func configureAgentStore(
+        storageDirectory: URL,
+        customBackendFactory: ((UUID) -> AgentBackend)? = nil
+    ) {
+        let groupID = (try? store.notes.groupId()).flatMap(UUID.init(uuidString:))
+        if let customBackendFactory, let gid = groupID {
+            agentStore.configureWithCustomBackend(
+                groupID: gid,
+                backend: customBackendFactory(gid),
+                localSettingsStore: store.localSettingsStore
+            )
+            return
+        }
+        let cacheDir = location.directory(in: storageDirectory)
+        let isLocalFolderOnly = !coordinator.isLinked && store.folder != nil
+        agentStore.configure(
+            groupID: groupID,
+            peer: store.notes,
+            isLocalFolderOnly: isLocalFolderOnly,
+            cacheDirectory: cacheDir,
+            localSettingsStore: store.localSettingsStore
+        )
+    }
+}
+
+/// Manages warm `WorkspaceSession` instances across all joined groups and open windows.
+///
+/// Keeping joined groups warm in memory makes group switching effectively instantaneous
+/// (no Iroh endpoint teardown, no SQLite reopen, no blocking folder reconcile) and lets
+/// multiple windows display different groups simultaneously while sharing a single
+/// `WorkspaceStore` + `WorkspaceSyncCoordinator` per group.
+@MainActor
+final class WorkspacePool: ObservableObject {
+    @Published private(set) var groupRegistry: GroupRegistry
+    @Published private(set) var lastActiveLocation: WorkspaceLocation
+    @Published private(set) var focusedWindowID: UUID?
+    @Published private(set) var focusedLocation: WorkspaceLocation?
+    @Published private(set) var sessionRevision: Int = 0
+
+    /// Maps a removed group's location to the fallback location that open windows should
+    /// transition to automatically.
+    @Published private(set) var redirectedLocations: [WorkspaceLocation: WorkspaceLocation] = [:]
+
+    /// Pending switch request originating from outside a specific window (e.g. the macOS
+    /// Settings window), consumed by the target window.
+    struct PendingWindowSwitch: Equatable {
+        let token = UUID()
+        let windowID: UUID
+        let location: WorkspaceLocation
+    }
+    @Published private(set) var pendingWindowSwitch: PendingWindowSwitch?
+
+    let storageDirectory: URL
+    let pairingCoordinator: DevicePairingCoordinator
+    let sharingEnabled: Bool
+    let maxWarmGroups: Int
+
+    private let preferences: UserDefaults
+    private let legacyBookmarkKey = "notes-folder-bookmark"
+    private var sessions: [WorkspaceLocation: WorkspaceSession] = [:]
+    private var inFlightLoads: [WorkspaceLocation: Task<WorkspaceSession, Error>] = [:]
+    private var windowLocations: [UUID: WorkspaceLocation] = [:]
+    private var windowActiveStates: [UUID: Bool] = [:]
+    private var prewarmTask: Task<Void, Never>?
+    private var memoryWarningObserver: NSObjectProtocol?
+    private var wasAnyWindowActive = false
+
+    /// Optional custom agent backend hook for DEBUG UI review scenarios.
+    var customAgentBackendFactory: ((UUID) -> AgentBackend)?
+
+    /// Optional custom review fixture hook invoked when a new session is activated.
+    var onSessionCreated: ((WorkspaceSession) -> Void)?
+
+    init(
+        storageDirectory: URL,
+        preferences: UserDefaults = .standard,
+        sharingEnabled: Bool = true,
+        maxWarmGroups: Int = 6
+    ) {
+        self.storageDirectory = storageDirectory
+        self.preferences = preferences
+        self.sharingEnabled = sharingEnabled
+        self.maxWarmGroups = max(1, maxWarmGroups)
+        self.pairingCoordinator = DevicePairingCoordinator(storageDirectory: storageDirectory)
+        self.groupRegistry = (try? GroupRegistryStore(storageDirectory: storageDirectory).load()) ?? GroupRegistry()
+        self.lastActiveLocation = Self.loadSelectedLocation(in: storageDirectory)
+
+        self.memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.evictUnusedSessions()
+            }
+        }
+    }
+
+    deinit {
+        prewarmTask?.cancel()
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
+    }
+
+    var registryStore: GroupRegistryStore {
+        GroupRegistryStore(storageDirectory: storageDirectory)
+    }
+
+    var profileStore: UserProfileStore {
+        UserProfileStore(storageDirectory: storageDirectory)
+    }
+
+    var selectionFile: URL {
+        storageDirectory.appendingPathComponent("active-workspace")
+    }
+
+    var hasActiveWindow: Bool {
+        windowActiveStates.values.contains(true)
+    }
+
+    var loadedLocations: Set<WorkspaceLocation> {
+        Set(sessions.keys)
+    }
+
+    /// Returns the currently open session for `location` synchronously if it is already warm.
+    func cachedSession(for location: WorkspaceLocation) -> WorkspaceSession? {
+        sessions[location]
+    }
+
+    /// Returns the currently focused window's session, falling back to `lastActiveLocation`.
+    var focusedSession: WorkspaceSession? {
+        if let focusedLocation, let session = sessions[focusedLocation] {
+            return session
+        }
+        return sessions[lastActiveLocation] ?? sessions.values.first
+    }
+
+    var resolvedFocusedLocation: WorkspaceLocation {
+        focusedLocation ?? lastActiveLocation
+    }
+
+    func reloadRegistryFromDisk() {
+        groupRegistry = (try? registryStore.load()) ?? GroupRegistry()
+        lastActiveLocation = Self.loadSelectedLocation(in: storageDirectory)
+    }
+
+    // MARK: - Folder Bookmarks
+
+    private func bookmarkKey(for location: WorkspaceLocation) -> String {
+        "notes-folder-bookmark.\(location.storageIdentifier)"
+    }
+
+    func bookmarkData(for location: WorkspaceLocation) -> Data? {
+        let scopedKey = bookmarkKey(for: location)
+        if let scoped = preferences.data(forKey: scopedKey) {
+            return scoped
+        }
+        if location == .legacyRoot, let legacy = preferences.data(forKey: legacyBookmarkKey) {
+            preferences.set(legacy, forKey: scopedKey)
+            preferences.removeObject(forKey: legacyBookmarkKey)
+            return legacy
+        }
+        return nil
+    }
+
+    func setBookmark(_ data: Data?, for location: WorkspaceLocation) {
+        let scopedKey = bookmarkKey(for: location)
+        if let data {
+            preferences.set(data, forKey: scopedKey)
+        } else {
+            preferences.removeObject(forKey: scopedKey)
+        }
+        if location == .legacyRoot {
+            preferences.removeObject(forKey: legacyBookmarkKey)
+        }
+    }
+
+    func resolveFolder(for location: WorkspaceLocation) throws -> NotesFolder? {
+        guard let data = bookmarkData(for: location) else { return nil }
+        do {
+            var stale = false
+            let url = try URL(
+                resolvingBookmarkData: data,
+                options: [.withoutUI],
+                relativeTo: nil,
+                bookmarkDataIsStale: &stale
+            )
+            let folder = try NotesFolder(url: url)
+            try folder.validateAccessible()
+            if stale, let updated = try? folder.bookmark() {
+                setBookmark(updated, for: location)
+            }
+            return folder
+        } catch {
+            throw NotesFolderError.unavailable
+        }
+    }
+
+    // MARK: - Selection & Registry Persistence
+
+    private static func loadSelectedLocation(in storageDirectory: URL) -> WorkspaceLocation {
+        let file = storageDirectory.appendingPathComponent("active-workspace")
+        guard let raw = try? String(contentsOf: file, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              let id = UUID(uuidString: raw) else {
+            return .legacyRoot
+        }
+        return .workspace(id)
+    }
+
+    func selectedLocation() throws -> WorkspaceLocation {
+        do {
+            let selection = try String(contentsOf: selectionFile, encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let id = UUID(uuidString: selection) else { throw CocoaError(.fileReadCorruptFile) }
+            return .workspace(id)
+        } catch CocoaError.fileReadNoSuchFile {
+            return .legacyRoot
+        }
+    }
+
+    func writeSelectedLocation(_ location: WorkspaceLocation) throws {
+        try FileManager.default.createDirectory(
+            at: storageDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.complete]
+        )
+        switch location {
+        case .workspace(let id):
+            try Data(id.uuidString.utf8).write(to: selectionFile, options: [.atomic, .completeFileProtection])
+        case .legacyRoot:
+            if FileManager.default.fileExists(atPath: selectionFile.path) {
+                try FileManager.default.removeItem(at: selectionFile)
+            }
+        }
+        lastActiveLocation = location
+    }
+
+    func persistRegistry(_ next: GroupRegistry) throws {
+        try registryStore.save(next)
+        groupRegistry = next
+    }
+
+    func syncRegistryMetadata(
+        location: WorkspaceLocation,
+        groupID: UUID,
+        name: String,
+        memberCount: Int,
+        activatedAt: Date? = nil
+    ) {
+        var next = groupRegistry
+        if next.upsert(
+            location: location,
+            groupID: groupID,
+            name: name,
+            memberCount: memberCount,
+            activatedAt: activatedAt
+        ) {
+            try? persistRegistry(next)
+        }
+    }
+
+    // MARK: - Window Registration & Sync Activity
+
+    func registerWindow(_ windowID: UUID, location: WorkspaceLocation, isActive: Bool) {
+        windowLocations[windowID] = location
+        windowActiveStates[windowID] = isActive
+        if isActive || focusedWindowID == nil {
+            focusedWindowID = windowID
+            focusedLocation = location
+        }
+        reconcileSyncActivity()
+    }
+
+    func setWindowActive(_ windowID: UUID, isActive: Bool) {
+        let previouslyActive = hasActiveWindow
+        windowActiveStates[windowID] = isActive
+        if isActive {
+            focusedWindowID = windowID
+            if let location = windowLocations[windowID] {
+                focusedLocation = location
+            }
+        }
+        reconcileSyncActivity()
+        if !previouslyActive && hasActiveWindow {
+            for session in sessions.values {
+                session.store.scheduleReconcileFolder()
+            }
+        }
+    }
+
+    func unregisterWindow(_ windowID: UUID) {
+        windowLocations.removeValue(forKey: windowID)
+        windowActiveStates.removeValue(forKey: windowID)
+        if focusedWindowID == windowID {
+            if let nextActive = windowActiveStates.first(where: { $0.value })?.key ?? windowLocations.keys.first {
+                focusedWindowID = nextActive
+                focusedLocation = windowLocations[nextActive]
+            } else {
+                focusedWindowID = nil
+                focusedLocation = nil
+            }
+        }
+        reconcileSyncActivity()
+    }
+
+    func reconcileSyncActivity() {
+        let shouldBeActive = hasActiveWindow
+        wasAnyWindowActive = shouldBeActive
+        for session in sessions.values {
+            session.coordinator.setActive(shouldBeActive)
+        }
+    }
+
+    func consumePendingSwitch(_ token: UUID) {
+        if pendingWindowSwitch?.token == token {
+            pendingWindowSwitch = nil
+        }
+    }
+
+    func requestSwitchInFocusedWindow(to entry: JoinedGroupEntry) async throws {
+        guard let targetWindowID = focusedWindowID ?? windowLocations.keys.first else {
+            _ = try await openSession(for: entry.location)
+            try writeSelectedLocation(entry.location)
+            return
+        }
+        _ = try await switchGroup(to: entry, in: targetWindowID)
+        pendingWindowSwitch = PendingWindowSwitch(windowID: targetWindowID, location: entry.location)
+    }
+
+    // MARK: - Session Loading & Prewarming
+
+    private func attachMetadataObserver(to store: WorkspaceStore, location: WorkspaceLocation) {
+        store.didUpdateGroupMetadata = { [weak self] groupID, name, memberCount in
+            self?.syncRegistryMetadata(
+                location: location,
+                groupID: groupID,
+                name: name,
+                memberCount: memberCount
+            )
+        }
+    }
+
+    private func makeCoordinator(store: WorkspaceStore, location: WorkspaceLocation) -> WorkspaceSyncCoordinator {
+        let coordinator = WorkspaceSyncCoordinator(store: store, sharingEnabled: sharingEnabled)
+        coordinator.didUpdateProfile = { [weak self] profile in
+            self?.propagateProfile(profile, excluding: location)
+        }
+        return coordinator
+    }
+
+    func makeSession(from store: WorkspaceStore, location: WorkspaceLocation) -> WorkspaceSession {
+        store.reconcileProfileWithGroupRoster()
+        attachMetadataObserver(to: store, location: location)
+        let coordinator = makeCoordinator(store: store, location: location)
+        coordinator.stampDeviceMetadata(pairingCoordinator.localIdentity)
+        let session = WorkspaceSession(location: location, coordinator: coordinator)
+        session.configureAgentStore(
+            storageDirectory: storageDirectory,
+            customBackendFactory: customAgentBackendFactory
+        )
+        onSessionCreated?(session)
+        return session
+    }
+
+    func installSession(_ session: WorkspaceSession, activateIfForeground: Bool = true) {
+        sessions[session.location] = session
+        if let groupID = session.store.groupID, let groupName = session.store.groupName {
+            let existingDate = groupRegistry.entry(forLocation: session.location)?.lastActiveAt ?? Date()
+            syncRegistryMetadata(
+                location: session.location,
+                groupID: groupID,
+                name: groupName,
+                memberCount: session.store.roster?.choices.count ?? 0,
+                activatedAt: existingDate
+            )
+        }
+        if activateIfForeground && hasActiveWindow {
+            session.coordinator.setActive(true)
+        }
+        sessionRevision += 1
+    }
+
+    /// Returns a warm `WorkspaceSession` for `location`, opening it off the main thread
+    /// if not already cached. Concurrent requests for the same location share one load.
+    func openSession(
+        for location: WorkspaceLocation,
+        priority: TaskPriority = .userInitiated,
+        storeFactory: ((WorkspaceLocation, NotesFolder?) async throws -> WorkspaceStore)? = nil
+    ) async throws -> WorkspaceSession {
+        if let existing = sessions[location] {
+            return existing
+        }
+        if let inFlight = inFlightLoads[location] {
+            return try await inFlight.value
+        }
+
+        let directory = location.directory(in: storageDirectory)
+        let folder = try resolveFolder(for: location)
+        let namespace = folder == nil ? location.storageIdentifier : nil
+        let profile = profileStore
+
+        let task = Task<WorkspaceSession, Error> { @MainActor in
+            let store: WorkspaceStore
+            if let storeFactory {
+                store = try await storeFactory(location, folder)
+            } else {
+                store = try await WorkspaceStore.openAsync(
+                    rootDirectory: directory,
+                    folder: folder,
+                    cacheNamespace: namespace,
+                    profileStore: profile,
+                    priority: priority
+                )
+            }
+            if let alreadyLoaded = self.sessions[location] {
+                return alreadyLoaded
+            }
+            let session = self.makeSession(from: store, location: location)
+            self.installSession(session)
+            return session
+        }
+
+        inFlightLoads[location] = task
+        defer { inFlightLoads.removeValue(forKey: location) }
+        return try await task.value
+    }
+
+    /// Lazily prewarms joined groups in the background after startup so switching groups
+    /// is immediate and background groups stay synced while the app is active.
+    func prewarmJoinedGroups(excluding primaryLocation: WorkspaceLocation) {
+        prewarmTask?.cancel()
+        let candidates = groupRegistry.groups
+            .filter { $0.location != primaryLocation }
+            .sorted { $0.lastActiveAt > $1.lastActiveAt }
+            .prefix(max(0, maxWarmGroups - 1))
+            .map(\.location)
+        guard !candidates.isEmpty else { return }
+
+        prewarmTask = Task(priority: .utility) { @MainActor [weak self] in
+            // Give the initial window's first render a brief head start.
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self else { return }
+
+            for location in candidates {
+                guard !Task.isCancelled else { return }
+                if self.sessions[location] != nil { continue }
+                let directory = location.directory(in: self.storageDirectory)
+                guard FileManager.default.fileExists(atPath: directory.path) else { continue }
+                if let session = try? await self.openSession(for: location, priority: .utility) {
+                    guard !Task.isCancelled else { return }
+                    session.store.prewarmDerivedCaches()
+                }
+                await Task.yield()
+            }
+        }
+    }
+
+    /// Evicts warm sessions that are not displayed in any open window (e.g. on memory warning).
+    func evictUnusedSessions() {
+        let visibleLocations = Set(windowLocations.values)
+        let toEvict = sessions.keys.filter { !visibleLocations.contains($0) }
+        for location in toEvict {
+            guard let removed = sessions.removeValue(forKey: location) else { continue }
+            Task { await removed.coordinator.stopSharing() }
+        }
+    }
+
+    // MARK: - Profile Propagation
+
+    func propagateProfile(_ profile: UserProfile, excluding activeLocation: WorkspaceLocation) {
+        var unloadedPaths: [String] = []
+        for entry in groupRegistry.groups where entry.location != activeLocation {
+            if let live = sessions[entry.location] {
+                if !profile.displayName.isEmpty {
+                    try? live.store.notes.setDisplayName(name: profile.displayName)
+                }
+                try? live.store.notes.setAvatar(bytes: profile.avatarData)
+                try? live.store.setProfile(displayName: profile.displayName, avatarData: profile.avatarData)
+                if live.isLinked {
+                    try? live.store.reload()
+                    live.store.notes.nudgeSync()
+                }
+            } else {
+                unloadedPaths.append(
+                    entry.location
+                        .directory(in: storageDirectory)
+                        .appendingPathComponent("workspace.sqlite")
+                        .path
+                )
+            }
+        }
+        guard !unloadedPaths.isEmpty else { return }
+        let displayName = profile.displayName
+        let avatarData = profile.avatarData
+        Task.detached(priority: .utility) {
+            for path in unloadedPaths {
+                guard FileManager.default.fileExists(atPath: path),
+                      let notes = try? LocalNotes.open(path: path) else {
+                    continue
+                }
+                if !displayName.isEmpty {
+                    try? notes.setDisplayName(name: displayName)
+                }
+                try? notes.setAvatar(bytes: avatarData)
+            }
+        }
+    }
+
+    // MARK: - Group Lifecycle Operations
+
+    /// Switches `windowID` to `entry` without tearing down the previous group's session.
+    /// When `entry.location` is already warm, this returns immediately without disk or network I/O.
+    func switchGroup(to entry: JoinedGroupEntry, in windowID: UUID) async throws -> WorkspaceSession {
+        let currentLocation = windowLocations[windowID]
+        if let currentLocation {
+            if let currentSession = sessions[currentLocation], currentSession.store.hasUnsavedDrafts {
+                throw GroupSwitchError.unsavedDraft
+            }
+            if entry.location == currentLocation, let existing = sessions[currentLocation] {
+                return existing
+            }
+        }
+
+        let directory = entry.location.directory(in: storageDirectory)
+        guard FileManager.default.fileExists(atPath: directory.path) else {
+            throw GroupSwitchError.workspaceUnavailable
+        }
+
+        let session: WorkspaceSession
+        if let warm = sessions[entry.location] {
+            session = warm
+        } else {
+            session = try await openSession(for: entry.location, priority: .userInitiated)
+            session.store.prewarmDerivedCaches()
+        }
+
+        var next = groupRegistry
+        next.upsert(
+            location: entry.location,
+            groupID: session.store.groupID ?? entry.groupID,
+            name: session.store.groupName ?? entry.name,
+            memberCount: session.store.roster?.choices.count ?? entry.memberCount,
+            activatedAt: Date()
+        )
+        try persistRegistry(next)
+        try writeSelectedLocation(entry.location)
+
+        windowLocations[windowID] = entry.location
+        if focusedWindowID == windowID || windowActiveStates[windowID] == true {
+            focusedLocation = entry.location
+        }
+        if hasActiveWindow {
+            session.coordinator.setActive(true)
+        }
+        return session
+    }
+
+    func createGroup(
+        name: String,
+        displayName: String,
+        in windowID: UUID
+    ) async throws -> WorkspaceSession {
+        if let currentLocation = windowLocations[windowID],
+           let currentSession = sessions[currentLocation],
+           currentSession.store.hasUnsavedDrafts {
+            throw GroupSwitchError.unsavedDraft
+        }
+
+        let id = UUID()
+        let location = WorkspaceLocation.workspace(id)
+        let directory = location.directory(in: storageDirectory)
+        let store: WorkspaceStore
+        let session: WorkspaceSession
+        do {
+            store = try await WorkspaceStore.openAsync(
+                rootDirectory: directory,
+                cacheNamespace: location.storageIdentifier,
+                profileStore: profileStore,
+                priority: .userInitiated
+            )
+            session = makeSession(from: store, location: location)
+            let resolvedDisplayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? profileStore.load().displayName
+                : displayName
+            try session.coordinator.createGroup(name: name, displayName: resolvedDisplayName)
+            store.seedStarterHomeIfEmpty(groupName: name)
+            session.configureAgentStore(
+                storageDirectory: storageDirectory,
+                customBackendFactory: customAgentBackendFactory
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+
+        do {
+            if let groupID = store.groupID, let groupName = store.groupName {
+                var next = groupRegistry
+                next.upsert(
+                    location: location,
+                    groupID: groupID,
+                    name: groupName,
+                    memberCount: store.roster?.choices.count ?? 1,
+                    activatedAt: Date()
+                )
+                try persistRegistry(next)
+            }
+            try writeSelectedLocation(location)
+            installSession(session)
+            windowLocations[windowID] = location
+            focusedLocation = location
+            return session
+        } catch {
+            sessions.removeValue(forKey: location)
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    func join(
+        _ invite: NotesInvite,
+        from current: WorkspaceSyncCoordinator,
+        in windowID: UUID
+    ) async throws -> WorkspaceSession {
+        if current.store.hasUnsavedDrafts {
+            throw GroupSwitchError.unsavedDraft
+        }
+        let currentLocation = windowLocations[windowID] ?? lastActiveLocation
+        if let info = inspectInvite(token: invite.token),
+           let groupID = UUID(uuidString: info.groupId),
+           let existing = groupRegistry.entry(forGroupID: groupID) {
+            if existing.location == currentLocation {
+                throw GroupSwitchError.alreadyInGroup(existing.name)
+            }
+            return try await switchGroup(to: existing, in: windowID)
+        }
+
+        let id = UUID()
+        let location = WorkspaceLocation.workspace(id)
+        let directory = location.directory(in: storageDirectory)
+        let store: WorkspaceStore
+        let session: WorkspaceSession
+        do {
+            store = try await WorkspaceStore.openAsync(
+                rootDirectory: directory,
+                cacheNamespace: location.storageIdentifier,
+                profileStore: profileStore,
+                priority: .userInitiated
+            )
+            session = makeSession(from: store, location: location)
+            try await session.coordinator.enroll(invite)
+            session.configureAgentStore(
+                storageDirectory: storageDirectory,
+                customBackendFactory: customAgentBackendFactory
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+
+        do {
+            if let groupID = store.groupID, let groupName = store.groupName {
+                var next = groupRegistry
+                next.upsert(
+                    location: location,
+                    groupID: groupID,
+                    name: groupName,
+                    memberCount: store.roster?.choices.count ?? 1,
+                    activatedAt: Date()
+                )
+                try persistRegistry(next)
+            }
+            try writeSelectedLocation(location)
+            installSession(session)
+            windowLocations[windowID] = location
+            focusedLocation = location
+            return session
+        } catch {
+            sessions.removeValue(forKey: location)
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    func acceptPairing(
+        _ link: DevicePairingLink,
+        from current: WorkspaceSyncCoordinator,
+        in windowID: UUID
+    ) async throws -> (count: Int, target: WorkspaceSession?) {
+        if current.store.hasUnsavedDrafts {
+            throw GroupSwitchError.unsavedDraft
+        }
+        let localFixture: Bool = {
+            #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+            return ProcessInfo.processInfo.environment["SPITI_PEER_REVIEW"] == "1"
+            #else
+            return false
+            #endif
+        }()
+        let existingIDs = groupRegistry.groups.map(\.groupID)
+        let transfer = try await pairingCoordinator.pairWithHost(
+            link: link,
+            existingGroupIDs: existingIDs,
+            localFixture: localFixture
+        )
+        guard !transfer.groups.isEmpty else {
+            return (0, nil)
+        }
+
+        var stagedDirectories: [URL] = []
+        struct StagedGroup {
+            let location: WorkspaceLocation
+            let session: WorkspaceSession
+            let groupID: UUID
+            let groupName: String
+            let isActive: Bool
+        }
+        var staged: [StagedGroup] = []
+
+        do {
+            let identity = pairingCoordinator.localIdentity
+            for bundle in transfer.groups {
+                guard let groupID = UUID(uuidString: bundle.groupId) else {
+                    throw WorkspaceError.InvalidInvite
+                }
+                let location = WorkspaceLocation.workspace(UUID())
+                let directory = location.directory(in: storageDirectory)
+                stagedDirectories.append(directory)
+                let store = try await WorkspaceStore.openAsync(
+                    rootDirectory: directory,
+                    cacheNamespace: location.storageIdentifier,
+                    profileStore: profileStore,
+                    priority: .userInitiated
+                )
+                try store.notes.enrollPaired(
+                    secretKey: bundle.secretKey,
+                    peopleSnapshot: bundle.peopleSnapshot,
+                    deviceId: identity.deviceID.uuidString.lowercased(),
+                    deviceName: identity.deviceName,
+                    deviceClass: identity.deviceClass,
+                    localFixture: localFixture
+                )
+                try store.reload()
+                let session = makeSession(from: store, location: location)
+                staged.append(StagedGroup(
+                    location: location,
+                    session: session,
+                    groupID: groupID,
+                    groupName: store.groupName ?? bundle.groupName,
+                    isActive: bundle.isActive
+                ))
+            }
+
+            let trimmedName = transfer.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedName.isEmpty {
+                try? profileStore.saveDisplayName(trimmedName)
+            }
+            if let avatar = transfer.avatar {
+                try? profileStore.saveAvatarData(avatar)
+            }
+
+            var nextRegistry = groupRegistry
+            for item in staged {
+                nextRegistry.upsert(
+                    location: item.location,
+                    groupID: item.groupID,
+                    name: item.groupName,
+                    memberCount: item.session.store.roster?.choices.count ?? 1,
+                    activatedAt: Date()
+                )
+                installSession(item.session)
+            }
+            try persistRegistry(nextRegistry)
+
+            let target = staged.first(where: \.isActive) ?? staged.first
+            if let target {
+                try writeSelectedLocation(target.location)
+                windowLocations[windowID] = target.location
+                focusedLocation = target.location
+            }
+            return (staged.count, target?.session)
+        } catch {
+            for item in staged {
+                sessions.removeValue(forKey: item.location)
+            }
+            for dir in stagedDirectories {
+                try? FileManager.default.removeItem(at: dir)
+            }
+            throw error
+        }
+    }
+
+    func changeFolderSync(_ url: URL?, for location: WorkspaceLocation) throws -> WorkspaceSession {
+        if let existing = sessions[location], existing.store.hasUnsavedDrafts {
+            throw NotesFolderError.unsavedDraft
+        }
+        let folder = try url.map { try NotesFolder(url: $0) }
+        let bookmark = try folder?.bookmark()
+        if let old = sessions.removeValue(forKey: location) {
+            Task { await old.coordinator.stopSharing() }
+        }
+        let directory = location.directory(in: storageDirectory)
+        let namespace = folder == nil ? location.storageIdentifier : nil
+        let store = try WorkspaceStore(
+            rootDirectory: directory,
+            folder: folder,
+            cacheNamespace: namespace,
+            profileStore: profileStore
+        )
+        setBookmark(bookmark, for: location)
+        WorkspaceMedia.clearAllCache()
+        let session = makeSession(from: store, location: location)
+        installSession(session)
+        return session
+    }
+
+    func changeFolder(_ url: URL?, for location: WorkspaceLocation) async throws -> WorkspaceSession {
+        if let existing = sessions[location], existing.store.hasUnsavedDrafts {
+            throw NotesFolderError.unsavedDraft
+        }
+        let folder = try url.map { try NotesFolder(url: $0) }
+        let bookmark = try folder?.bookmark()
+        if let old = sessions.removeValue(forKey: location) {
+            await old.coordinator.stopSharing()
+        }
+        let directory = location.directory(in: storageDirectory)
+        let namespace = folder == nil ? location.storageIdentifier : nil
+        let store = try await WorkspaceStore.openAsync(
+            rootDirectory: directory,
+            folder: folder,
+            cacheNamespace: namespace,
+            profileStore: profileStore,
+            priority: .userInitiated
+        )
+        setBookmark(bookmark, for: location)
+        WorkspaceMedia.clearAllCache()
+        let session = makeSession(from: store, location: location)
+        installSession(session)
+        return session
+    }
+
+    private func cleanupRemovedGroup(groupID: UUID, location: WorkspaceLocation, store: WorkspaceStore) {
+        store.prunePersonalSettings(forGroupID: groupID)
+        if case .workspace = location {
+            let dir = location.directory(in: storageDirectory)
+            let mirror = AppleCalendarMirrorCoordinator(rootDirectory: dir)
+            mirror.disableAll(removeCalendars: true)
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    /// Leaves `entry`, evicting its warm session if loaded. Returns the replacement session
+    /// (and whether a fallback group existed) if `entry.location` was currently shown.
+    func leaveGroup(
+        _ entry: JoinedGroupEntry,
+        current: WorkspaceSyncCoordinator,
+        activeLocation: WorkspaceLocation
+    ) async throws -> (replacement: WorkspaceSession?, hadFallback: Bool) {
+        if let loaded = sessions.removeValue(forKey: entry.location) {
+            loaded.store.appleCalendarMirror.disableAll(removeCalendars: true)
+            await loaded.coordinator.stopSharing()
+        }
+
+        if entry.location == activeLocation {
+            let hadFallback = groupRegistry.fallbackEntry(excluding: activeLocation) != nil
+            var nextRegistry = groupRegistry
+            nextRegistry.remove(location: activeLocation)
+            let unlinkingGroupID = current.store.groupID ?? entry.groupID
+            current.store.prunePersonalSettings(forGroupID: unlinkingGroupID)
+
+            let replacement: WorkspaceSession
+            if let fallback = nextRegistry.fallbackEntry(excluding: activeLocation) {
+                replacement = try await openSession(for: fallback.location, priority: .userInitiated)
+                nextRegistry.upsert(
+                    location: fallback.location,
+                    groupID: replacement.store.groupID ?? fallback.groupID,
+                    name: replacement.store.groupName ?? fallback.name,
+                    memberCount: replacement.store.roster?.choices.count ?? fallback.memberCount,
+                    activatedAt: Date()
+                )
+                try persistRegistry(nextRegistry)
+                try writeSelectedLocation(fallback.location)
+            } else {
+                let backupID = UUID()
+                let backupLocation = WorkspaceLocation.workspace(backupID)
+                let backupStore = try await WorkspaceStore.openAsync(
+                    rootDirectory: backupLocation.directory(in: storageDirectory),
+                    cacheNamespace: backupLocation.storageIdentifier,
+                    profileStore: profileStore,
+                    priority: .userInitiated
+                )
+                try current.store.copyNotesForOfflineUse(to: backupStore)
+                try persistRegistry(nextRegistry)
+                try writeSelectedLocation(backupLocation)
+                replacement = makeSession(from: backupStore, location: backupLocation)
+                installSession(replacement)
+            }
+
+            setBookmark(nil, for: entry.location)
+            cleanupRemovedGroup(groupID: entry.groupID, location: entry.location, store: current.store)
+            redirectedLocations[entry.location] = replacement.location
+            sessionRevision += 1
+            return (replacement, hadFallback)
+        } else {
+            var nextRegistry = groupRegistry
+            nextRegistry.remove(location: entry.location)
+            try persistRegistry(nextRegistry)
+            setBookmark(nil, for: entry.location)
+            cleanupRemovedGroup(groupID: entry.groupID, location: entry.location, store: current.store)
+            if let fallback = nextRegistry.fallbackEntry(excluding: entry.location) {
+                redirectedLocations[entry.location] = fallback.location
+            }
+            sessionRevision += 1
+            return (nil, true)
+        }
+    }
+}

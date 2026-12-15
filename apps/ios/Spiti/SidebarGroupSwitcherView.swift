@@ -15,6 +15,7 @@ struct SidebarGroupSwitcherView: View {
     let accessibilityID: String
     let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
     let onOpenSettings: () -> Void
+    var onOpenGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
     var onWillSwitchGroup: (() -> Void)? = nil
 
     @State private var isSwitching = false
@@ -56,6 +57,19 @@ struct SidebarGroupSwitcherView: View {
                 }
             } else {
                 Text(groupTitle)
+            }
+
+            if let onOpenGroupInNewWindow, !joinedGroups.isEmpty {
+                Divider()
+                Menu {
+                    ForEach(joinedGroups) { entry in
+                        Button(entry.name) {
+                            onOpenGroupInNewWindow(entry)
+                        }
+                    }
+                } label: {
+                    Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                }
             }
 
             Divider()

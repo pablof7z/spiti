@@ -121,6 +121,71 @@ final class MultiHouseholdTests: XCTestCase {
         XCTAssertNil(inspectInvite(token: "invalid-token"))
     }
 
+    func testWorkspacePoolKeepsGroupsWarmForInstantSwitchingAndMultiWindow() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pool = WorkspacePool(storageDirectory: dir, sharingEnabled: false)
+        let windowA = UUID()
+        let windowB = UUID()
+
+        let sessionA = try await pool.createGroup(name: "Personal", displayName: "Alex", in: windowA)
+        sessionA.store.edit("README.md", text: "# Personal\n- [ ] Task A\n")
+        pool.registerWindow(windowA, location: sessionA.location, isActive: true)
+
+        let sessionB = try await pool.createGroup(name: "Household", displayName: "Alex", in: windowB)
+        sessionB.store.edit("README.md", text: "# Household\n- [ ] Task B\n")
+        pool.registerWindow(windowB, location: sessionB.location, isActive: true)
+
+        XCTAssertEqual(pool.loadedLocations, Set([sessionA.location, sessionB.location]))
+        XCTAssertTrue(pool.cachedSession(for: sessionA.location) === sessionA)
+        XCTAssertTrue(pool.cachedSession(for: sessionB.location) === sessionB)
+
+        let entryA = try XCTUnwrap(pool.groupRegistry.entry(forLocation: sessionA.location))
+        let entryB = try XCTUnwrap(pool.groupRegistry.entry(forLocation: sessionB.location))
+
+        // Switch windowA from Personal -> Household and back to Personal: must reuse the exact
+        // warm sessions without tearing down or reopening SQLite.
+        let start = ContinuousClock().now
+        let switchedToB = try await pool.switchGroup(to: entryB, in: windowA)
+        let switchedBackToA = try await pool.switchGroup(to: entryA, in: windowA)
+        let elapsed = ContinuousClock().now - start
+
+        XCTAssertTrue(switchedToB === sessionB)
+        XCTAssertTrue(switchedBackToA === sessionA)
+        XCTAssertEqual(pool.loadedLocations, Set([sessionA.location, sessionB.location]))
+        XCTAssertLessThan(elapsed, .milliseconds(250))
+
+        // Window active tracking across multiple windows.
+        pool.setWindowActive(windowA, isActive: false)
+        XCTAssertTrue(pool.hasActiveWindow)
+        pool.setWindowActive(windowB, isActive: false)
+        XCTAssertFalse(pool.hasActiveWindow)
+        pool.setWindowActive(windowA, isActive: true)
+        XCTAssertTrue(pool.hasActiveWindow)
+
+        // Memory pressure evicts only sessions not currently displayed in any open window.
+        pool.unregisterWindow(windowB)
+        pool.evictUnusedSessions()
+        XCTAssertEqual(pool.loadedLocations, Set([sessionA.location]))
+    }
+
+    func testWorkspaceStoreOpenAsyncAndPrewarmDerivedCaches() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let initial = try await WorkspaceStore.openAsync(rootDirectory: dir, cacheNamespace: "async-test")
+        initial.edit("README.md", text: "# Home\nHello #world\n")
+        initial.edit("projects/plan.md", text: "# Plan\nDetails\n")
+
+        let reopened = try await WorkspaceStore.openAsync(rootDirectory: dir, cacheNamespace: "async-test")
+        reopened.prewarmDerivedCaches()
+
+        XCTAssertEqual(reopened.paths.count, 2)
+        XCTAssertTrue(reopened.index.allTags.contains(where: { $0.tag == "world" }))
+        XCTAssertFalse(reopened.sidebarTree.isEmpty)
+    }
+
     private func makeSolidJPEG(color: UIColor, size: CGSize) -> Data? {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

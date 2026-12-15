@@ -32,6 +32,8 @@ struct WorkspaceRootView: View {
     let activeGroupLocation: WorkspaceLocation
     let switchGroup: (JoinedGroupEntry) async throws -> Void
     let openSettings: () -> Void
+    var openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
+    var windowSceneID: String? = nil
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
     var onDeepLinkNoteMissing: (() -> Void)? = nil
 
@@ -43,6 +45,8 @@ struct WorkspaceRootView: View {
         activeGroupLocation: WorkspaceLocation,
         switchGroup: @escaping (JoinedGroupEntry) async throws -> Void,
         openSettings: @escaping () -> Void,
+        openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil,
+        windowSceneID: String? = nil,
         pendingDeepLink: Binding<SpitiNoteDeepLink?> = .constant(nil),
         onDeepLinkNoteMissing: (() -> Void)? = nil
     ) {
@@ -53,6 +57,8 @@ struct WorkspaceRootView: View {
         self.activeGroupLocation = activeGroupLocation
         self.switchGroup = switchGroup
         self.openSettings = openSettings
+        self.openGroupInNewWindow = openGroupInNewWindow
+        self.windowSceneID = windowSceneID
         self._pendingDeepLink = pendingDeepLink
         self.onDeepLinkNoteMissing = onDeepLinkNoteMissing
         #if targetEnvironment(macCatalyst)
@@ -190,7 +196,8 @@ struct WorkspaceRootView: View {
             toggleSidebar: macToggleSidebarAction
         )
         #if targetEnvironment(macCatalyst)
-        let _ = { MacWorkspaceCommandRouter.shared.actions = commandActions }()
+        let resolvedSceneID = windowSceneID ?? "default"
+        let _ = { MacWorkspaceCommandRouter.shared.register(actions: commandActions, forSceneID: resolvedSceneID) }()
         #endif
 
         return Group {
@@ -212,6 +219,7 @@ struct WorkspaceRootView: View {
                         #endif
                         try await switchGroup(entry)
                     },
+                    onOpenGroupInNewWindow: openGroupInNewWindow,
                     selection: macSyncedSelectionBinding,
                     detailNavPath: $splitDetailNavPath,
                     pendingAutoFocusPath: $pendingAutoFocusPath,
@@ -346,9 +354,21 @@ struct WorkspaceRootView: View {
                 )
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .spitiCreateNewNote)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .spitiCreateNewNote)) { notification in
+            if let targetSceneID = notification.object as? String,
+               let windowSceneID,
+               targetSceneID != windowSceneID {
+                return
+            }
             createNewNote(inDirectory: activeNewNoteDirectory)
         }
+        #if targetEnvironment(macCatalyst)
+        .onDisappear {
+            if let windowSceneID {
+                MacWorkspaceCommandRouter.shared.unregister(sceneID: windowSceneID)
+            }
+        }
+        #endif
         .onAppear {
             #if targetEnvironment(macCatalyst)
             let isLocalFolderOnly = !sync.isLinked && store.folder != nil

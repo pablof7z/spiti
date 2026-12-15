@@ -27,10 +27,56 @@ struct WorkspaceCommandActions {
 /// Keeps active workspace command actions reachable from the macOS menu bar even when
 /// first responder is inside a UIKit view (`UITextView` / `UICollectionView`) where
 /// SwiftUI's `@FocusedValue` can momentarily resolve to `nil`.
+///
+/// Tracks actions per `UIWindowScene` persistent identifier so multiple open windows
+/// (potentially showing different groups) each receive shortcuts when key.
 @MainActor
 final class MacWorkspaceCommandRouter: ObservableObject {
     static let shared = MacWorkspaceCommandRouter()
-    @Published var actions: WorkspaceCommandActions?
+    private var actionsBySceneID: [String: WorkspaceCommandActions] = [:]
+    private var lastActiveSceneID: String?
+    @Published private(set) var revision: Int = 0
+
+    var actions: WorkspaceCommandActions? {
+        if let keySceneID = Self.currentKeySceneID(), let resolved = actionsBySceneID[keySceneID] {
+            return resolved
+        }
+        if let lastActiveSceneID, let resolved = actionsBySceneID[lastActiveSceneID] {
+            return resolved
+        }
+        return actionsBySceneID.values.first
+    }
+
+    func register(actions: WorkspaceCommandActions, forSceneID sceneID: String) {
+        actionsBySceneID[sceneID] = actions
+        if Self.currentKeySceneID() == sceneID || lastActiveSceneID == nil {
+            lastActiveSceneID = sceneID
+        }
+    }
+
+    func markActive(sceneID: String) {
+        if actionsBySceneID[sceneID] != nil {
+            lastActiveSceneID = sceneID
+            revision &+= 1
+        }
+    }
+
+    func unregister(sceneID: String) {
+        actionsBySceneID.removeValue(forKey: sceneID)
+        if lastActiveSceneID == sceneID {
+            lastActiveSceneID = Self.currentKeySceneID() ?? actionsBySceneID.keys.first
+        }
+    }
+
+    private static func currentKeySceneID() -> String? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let key = scenes.first(where: { scene in
+            scene.activationState == .foregroundActive && scene.windows.contains(where: \.isKeyWindow)
+        }) {
+            return key.session.persistentIdentifier
+        }
+        return scenes.first(where: { $0.activationState == .foregroundActive })?.session.persistentIdentifier
+    }
 }
 
 @MainActor
@@ -122,6 +168,9 @@ extension FocusedValues {
 struct SpitiCommands: Commands {
     var openSettings: (() -> Void)? = nil
     var createNewNote: (() -> Void)? = nil
+    var openNewWindow: (() -> Void)? = nil
+    var joinedGroups: [JoinedGroupEntry] = []
+    var openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
     @FocusedValue(\.workspaceActions) private var focusedActions
     @ObservedObject private var hotkeys = HotkeysStore.shared
     #if targetEnvironment(macCatalyst)
@@ -161,6 +210,22 @@ struct SpitiCommands: Commands {
             .disabled(actions == nil && createNewNote == nil)
 
             #if targetEnvironment(macCatalyst)
+            Button("New Window") {
+                openNewWindow?()
+            }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+            .disabled(openNewWindow == nil)
+
+            if let openGroupInNewWindow, joinedGroups.count > 1 {
+                Menu("New Window for Group") {
+                    ForEach(joinedGroups) { entry in
+                        Button(entry.name) {
+                            openGroupInNewWindow(entry)
+                        }
+                    }
+                }
+            }
+
             Divider()
 
             Button("New Tab") {

@@ -37,6 +37,7 @@ struct WorkspaceSplitView: View {
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
+    var onOpenGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
     @Binding var selection: WorkspaceSidebarSelection?
     @Binding var detailNavPath: [WorkspaceDestination]
     @Binding var pendingAutoFocusPath: String?
@@ -339,7 +340,8 @@ struct WorkspaceSplitView: View {
                     style: .macHeader,
                     accessibilityID: "sidebar-group-switcher",
                     onSwitchGroup: onSwitchGroup,
-                    onOpenSettings: onShowSettings
+                    onOpenSettings: onShowSettings,
+                    onOpenGroupInNewWindow: onOpenGroupInNewWindow
                 )
                 .padding(.horizontal, 8)
                 .padding(.top, 2)
@@ -389,6 +391,18 @@ struct WorkspaceSplitView: View {
                     }
                 } else {
                     Text(resolvedGroupTitle)
+                }
+                if let onOpenGroupInNewWindow, !joinedGroups.isEmpty {
+                    Divider()
+                    Menu {
+                        ForEach(joinedGroups) { entry in
+                            Button(entry.name) {
+                                onOpenGroupInNewWindow(entry)
+                            }
+                        }
+                    } label: {
+                        Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                    }
                 }
                 Divider()
                 Button(action: onShowSettings) {
