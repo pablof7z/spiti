@@ -1355,17 +1355,16 @@ private final class LinkListStatusPillView: UIView {
 }
 
 private final class MarkdownLinkListCell: UICollectionViewListCell {
-    private var minHeightConstraint: NSLayoutConstraint?
+    var minimumRowHeight: CGFloat = 0
 
-    func setMinimumContentHeight(_ height: CGFloat) {
-        if let minHeightConstraint {
-            minHeightConstraint.constant = height
-        } else {
-            let constraint = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: height)
-            constraint.priority = UILayoutPriority(999)
-            constraint.isActive = true
-            minHeightConstraint = constraint
+    override func preferredLayoutAttributesFitting(
+        _ layoutAttributes: UICollectionViewLayoutAttributes
+    ) -> UICollectionViewLayoutAttributes {
+        let attributes = super.preferredLayoutAttributesFitting(layoutAttributes)
+        if minimumRowHeight > 0, attributes.frame.size.height < minimumRowHeight {
+            attributes.frame.size.height = minimumRowHeight
         }
+        return attributes
     }
 }
 
@@ -1566,7 +1565,7 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
                     trailing: 20
                 )
                 cell.contentConfiguration = content
-                cell.setMinimumContentHeight(Self.minimumRowHeight(isAccessibilitySize: isAccessibilitySize))
+                cell.minimumRowHeight = Self.minimumRowHeight(isAccessibilitySize: isAccessibilitySize)
 
                 var trailingAccessories: [UICellAccessory] = []
                 if let statusBadge = item.statusBadge, !statusBadge.isEmpty {

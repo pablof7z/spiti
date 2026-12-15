@@ -587,6 +587,14 @@ final class MarkdownReadParserTests: XCTestCase {
                 "Iconless row \(index) should still match the 48pt icon-row minimum height"
             )
             XCTAssertEqual(cell.frame.height, cells[0].frame.height, accuracy: 0.5)
+            let titleFrame = titleLabelFrame(in: cell, matching: items[index].title, relativeTo: cell)
+            XCTAssertNotNil(titleFrame)
+            if let titleFrame {
+                XCTAssertEqual(
+                    titleFrame.midY, cell.bounds.midY, accuracy: 1.5,
+                    "Iconless row \(index) title should remain vertically centered inside the \(cell.frame.height)pt row"
+                )
+            }
             let titleX = titleLabelMinX(in: cell, matching: items[index].title, relativeTo: collectionView)
             XCTAssertNotNil(titleX)
             XCTAssertLessThan(
@@ -1030,12 +1038,20 @@ final class MarkdownReadParserTests: XCTestCase {
         matching text: String,
         relativeTo coordinateSpace: UIView
     ) -> CGFloat? {
+        titleLabelFrame(in: root, matching: text, relativeTo: coordinateSpace)?.minX
+    }
+
+    private func titleLabelFrame(
+        in root: UIView,
+        matching text: String,
+        relativeTo coordinateSpace: UIView
+    ) -> CGRect? {
         if let label = root as? UILabel, label.text == text {
-            return label.convert(label.bounds, to: coordinateSpace).minX
+            return label.convert(label.bounds, to: coordinateSpace)
         }
         for subview in root.subviews {
-            if let x = titleLabelMinX(in: subview, matching: text, relativeTo: coordinateSpace) {
-                return x
+            if let frame = titleLabelFrame(in: subview, matching: text, relativeTo: coordinateSpace) {
+                return frame
             }
         }
         return nil
