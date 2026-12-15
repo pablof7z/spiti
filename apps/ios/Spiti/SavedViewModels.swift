@@ -215,6 +215,7 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
     case type
     case status
     case assigned
+    case mentions
     case path
     case tags
     case due
@@ -230,6 +231,7 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
         case .type: return "Type"
         case .status: return "Status"
         case .assigned: return "Assigned"
+        case .mentions: return "Mentions"
         case .path: return "Path"
         case .tags: return "Tags"
         case .due: return "Due Date"
@@ -243,7 +245,7 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
     }
 
     static var standardFields: [FilterField] {
-        [.type, .status, .assigned, .path, .tags, .due, .date, .createdAt, .updatedAt, .text]
+        [.type, .status, .assigned, .mentions, .path, .tags, .due, .date, .createdAt, .updatedAt, .text]
     }
 
     var isDateField: Bool {
@@ -258,7 +260,7 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
     var defaultOperator: FilterOperator {
         switch self {
         case .type, .status: return .equals
-        case .assigned, .tags, .path: return .inList
+        case .assigned, .mentions, .tags, .path: return .inList
         case .text: return .contains
         case .due, .date, .dateRange, .createdAt, .updatedAt: return .lessThanOrEqual
         case .property: return .equals
@@ -271,6 +273,8 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
             return [.equals, .notEquals]
         case .assigned, .tags:
             return [.inList, .notInList, .isEmpty, .exists]
+        case .mentions:
+            return [.inList, .notInList, .equals, .notEquals, .isEmpty, .exists]
         case .path:
             return [.inList, .notInList, .startsWith, .notEquals]
         case .text:
@@ -320,6 +324,7 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
         case .type: return "type"
         case .status: return "status"
         case .assigned: return "assigned"
+        case .mentions: return "mentions"
         case .path: return "path"
         case .tags: return "tags"
         case .due: return "due"
@@ -337,6 +342,7 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
         case "type": return .type
         case "status": return .status
         case "assigned": return .assigned
+        case "mentions": return .mentions
         case "path": return .path
         case "tags": return .tags
         case "due": return .due
@@ -1065,6 +1071,14 @@ enum SavedViewRuleFormatter {
                 return "Unassigned or assigned to \(joinWithOr(people))"
             }
             return "Anyone"
+
+        case .mentions:
+            if rule.op == .isEmpty { return "No mentions" }
+            if rule.op == .exists { return "Any mention" }
+            let people = rule.value.listValue.map { displayAssigneeName($0, roster: roster) }
+            guard !people.isEmpty else { return isNegated ? "No mentions" : "Any mention" }
+            let joined = joinWithOr(people)
+            return isNegated ? "Doesn't mention \(joined)" : "Mentions \(joined)"
 
         case .type:
             let labels = rule.value.listValue.map { displayTypeName($0) }

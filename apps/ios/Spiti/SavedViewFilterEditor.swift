@@ -107,6 +107,8 @@ struct FilterCriterionEditorState: Equatable {
             return FilterRule(field: .tags, op: .inList, value: .stringList([]))
         case .assigned:
             return FilterRule(field: .assigned, op: .inList, value: .stringList([]))
+        case .mentions:
+            return FilterRule(field: .mentions, op: .inList, value: .stringList([]))
         case .type:
             return FilterRule(field: .type, op: .inList, value: .stringList([]))
         case .status:
@@ -157,7 +159,7 @@ struct FilterCriterionEditorState: Equatable {
             return FilterRule(id: ruleID, field: field, op: presenceOp, value: .none)
         }
         switch field {
-        case .tags, .assigned, .type, .status, .path:
+        case .tags, .assigned, .mentions, .type, .status, .path:
             guard !selectedValues.isEmpty else { return nil }
             return FilterRule(
                 id: ruleID,
@@ -223,6 +225,7 @@ struct FilterCriterionEditorState: Equatable {
 enum FilterBuilderCategory: String, CaseIterable, Identifiable {
     case tags
     case assigned
+    case mentions
     case status
     case type
     case path
@@ -237,6 +240,7 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
         switch self {
         case .tags: return .tags
         case .assigned: return .assigned
+        case .mentions: return .mentions
         case .status: return .status
         case .type: return .type
         case .path: return .path
@@ -251,6 +255,7 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
         switch self {
         case .tags: return "Tags"
         case .assigned: return "Assigned to"
+        case .mentions: return "Mentions"
         case .status: return "Todo status"
         case .type: return "Type"
         case .path: return "Folder / Path"
@@ -265,6 +270,7 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
         switch self {
         case .tags: return "number"
         case .assigned: return "person"
+        case .mentions: return "at"
         case .status: return "checkmark.circle"
         case .type: return "doc.on.doc"
         case .path: return "folder"
@@ -1269,6 +1275,8 @@ struct FilterCriterionEditorView: View {
             tagsPickerSection
         case .assigned:
             assignedPickerSection
+        case .mentions:
+            mentionsPickerSection
         case .type:
             typePickerSection
         case .status:
@@ -1372,6 +1380,50 @@ struct FilterCriterionEditorView: View {
                 .toggleStyle(.switch)
                 .tint(Color.spitiAccent)
                 .accessibilityIdentifier("criterion-member-\(member.name)")
+            }
+        }
+    }
+
+    // MARK: - Mentions
+
+    private var mentionsPickerSection: some View {
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let members = (store.roster?.choices ?? []).filter { member in
+            trimmed.isEmpty || member.name.lowercased().contains(trimmed)
+        }
+        return Section {
+            if trimmed.isEmpty || "current user".contains(trimmed) || "me".contains(trimmed) {
+                optionSwitch(
+                    title: "Current user",
+                    token: SavedViewAssigneeToken.currentUser,
+                    leadingIcon: "person.fill"
+                )
+            }
+            if trimmed.isEmpty || "any mention".contains(trimmed) {
+                presenceSwitch(
+                    title: "Any mention",
+                    op: .exists,
+                    leadingIcon: "at"
+                )
+            }
+            if trimmed.isEmpty || "no mentions".contains(trimmed) {
+                presenceSwitch(
+                    title: "No mentions",
+                    op: .isEmpty,
+                    leadingIcon: "at.badge.minus"
+                )
+            }
+            ForEach(members) { member in
+                Toggle(isOn: selection(for: member.id.uuidString)) {
+                    HStack(spacing: 12) {
+                        ContactAvatarBadge(name: member.name, size: 26)
+                            .accessibilityHidden(true)
+                        Text(member.name)
+                    }
+                }
+                .toggleStyle(.switch)
+                .tint(Color.spitiAccent)
+                .accessibilityIdentifier("criterion-mention-member-\(member.name)")
             }
         }
     }
@@ -1580,6 +1632,37 @@ struct FilterCriterionEditorView: View {
         .toggleStyle(.switch)
         .tint(Color.spitiAccent)
         .accessibilityIdentifier("criterion-option-\(token)")
+    }
+
+    private func presenceSwitch(title: String, op: FilterOperator, leadingIcon: String) -> some View {
+        Toggle(
+            isOn: Binding(
+                get: { state.presenceOp == op },
+                set: { isOn in
+                    if isOn {
+                        state.selectedValues.removeAll()
+                        state.isNegated = false
+                        state.presenceOp = op
+                    } else if state.presenceOp == op {
+                        state.presenceOp = nil
+                    }
+                }
+            )
+        ) {
+            if typeSize.isAccessibilitySize {
+                Text(title)
+            } else {
+                Label {
+                    Text(title)
+                } icon: {
+                    Image(systemName: leadingIcon)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .toggleStyle(.switch)
+        .tint(Color.spitiAccent)
+        .accessibilityIdentifier("criterion-presence-\(op.rawValue)")
     }
 }
 

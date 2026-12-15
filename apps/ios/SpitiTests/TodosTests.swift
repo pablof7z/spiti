@@ -85,7 +85,8 @@ final class TodosTests: XCTestCase {
         XCTAssertEqual(homeGroup.items[1].displayText, "Nested @Alex check ferry")
         XCTAssertEqual(homeGroup.items[1].indentLevel, 1)
         XCTAssertEqual(homeGroup.items[1].mentionedMemberIDs, [alexID])
-        XCTAssertEqual(homeGroup.items[1].effectiveMemberIDs, Set([alexID]))
+        XCTAssertEqual(homeGroup.items[1].effectiveMentionedMemberIDs, Set([alexID]))
+        XCTAssertTrue(homeGroup.items[1].assignedMemberIDs.isEmpty)
 
         XCTAssertEqual(homeGroup.items[2].displayText, "Plus marker task")
         XCTAssertEqual(homeGroup.items[2].occurrenceIndex, 2)

@@ -1047,4 +1047,242 @@ final class SavedViewsTests: XCTestCase {
             .mostRecent
         )
     }
+
+    func testMentionsFilterAndStrictDecouplingFromAssigned() {
+        let pabloID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let eleniID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+        let roster = HouseholdRoster(
+            currentMemberID: pabloID,
+            members: [
+                HouseholdMember(id: pabloID, name: "Pablo", detail: nil, active: true),
+                HouseholdMember(id: eleniID, name: "Eleni", detail: nil, active: true),
+            ]
+        )
+        let now = Date()
+        let texts: [String: String] = [
+            "assigned-only.md": """
+            ---
+            Assigned to: "[@Pablo](household-member:\(pabloID.uuidString.lowercased()))"
+            ---
+            # Assigned Only
+            - [ ] Pay electricity bill
+            """,
+            "plain-mention.md": """
+            # Plain Mention
+            hello, @Pablo can you check this?
+            - [ ] Call plumber
+            - [ ] Ask @Eleni about keys
+            """,
+            "structured-mention.md": """
+            # Structured Mention
+            Ping [@Pablo](household-member:\(pabloID.uuidString.lowercased())) tomorrow.
+            """,
+            "email-and-code.md": """
+            # False Positives
+            Email pablo@example.com or `@Pablo` or https://example.com/@Pablo
+            ```
+            @Pablo inside fence
+            ```
+            """,
+        ]
+
+        let index = WorkspaceIndex.build(
+            paths: Array(texts.keys).sorted(),
+            textForPath: { texts[$0] ?? "" },
+            modifiedAtForPath: { _ in now },
+            roster: roster
+        )
+        let context = SavedViewEvaluator.Context(
+            index: index,
+            textForPath: { texts[$0] ?? "" },
+            currentMemberID: pabloID,
+            roster: roster,
+            now: now
+        )
+
+        // 1. Mentions: Me matches plain + structured mentions, excludes assigned-only and email/code.
+        let mentionsMeView = SavedView(
+            id: "mentions-me",
+            title: "Mentions Me",
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .mentions, op: .inList, value: .stringList([SavedViewAssigneeToken.currentUser])))
+            ]),
+            viewAs: .notes
+        )
+        let mentionsMeResult = SavedViewEvaluator.evaluate(view: mentionsMeView, context: context)
+        XCTAssertEqual(mentionsMeResult.matchingNotePaths, Set(["plain-mention.md", "structured-mention.md"]))
+
+        // 2. Assigned: Me matches assigned-only, NEVER mention-only notes.
+        let assignedMeView = SavedView(
+            id: "assigned-me",
+            title: "Assigned Me",
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([SavedViewAssigneeToken.currentUser])))
+            ]),
+            viewAs: .notes
+        )
+        let assignedMeResult = SavedViewEvaluator.evaluate(view: assignedMeView, context: context)
+        XCTAssertEqual(assignedMeResult.matchingNotePaths, Set(["assigned-only.md"]))
+
+        // 3. Mentions: isEmpty matches assigned-only and email-and-code.
+        let noMentionsView = SavedView(
+            id: "no-mentions",
+            title: "No Mentions",
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .mentions, op: .isEmpty, value: .none))
+            ]),
+            viewAs: .notes
+        )
+        let noMentionsResult = SavedViewEvaluator.evaluate(view: noMentionsView, context: context)
+        XCTAssertEqual(noMentionsResult.matchingNotePaths, Set(["assigned-only.md", "email-and-code.md"]))
+
+        // 4. Nested Any(Assigned: Me OR Mentions: Me) combines both cleanly.
+        let eitherView = SavedView(
+            id: "either",
+            title: "Assigned or Mentioned",
+            filter: FilterGroup(match: .any, children: [
+                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([SavedViewAssigneeToken.currentUser]))),
+                .rule(FilterRule(field: .mentions, op: .inList, value: .stringList([SavedViewAssigneeToken.currentUser]))),
+            ]),
+            viewAs: .notes
+        )
+        let eitherResult = SavedViewEvaluator.evaluate(view: eitherView, context: context)
+        XCTAssertEqual(eitherResult.matchingNotePaths, Set(["assigned-only.md", "plain-mention.md", "structured-mention.md"]))
+
+        // 5. Todos inheritance: page-level @Pablo inherited by both items; item-level @Eleni only on second item.
+        let eleniTodosView = SavedView(
+            id: "eleni-todos",
+            title: "Eleni Mentioned Todos",
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .mentions, op: .inList, value: .stringList([eleniID.uuidString])))
+            ]),
+            viewAs: .todos
+        )
+        let eleniTodos = SavedViewEvaluator.evaluate(view: eleniTodosView, context: context)
+        XCTAssertEqual(eleniTodos.matchingCount, 1)
+        XCTAssertEqual(eleniTodos.todoGroups.first?.items.map { $0.displayText }, ["Ask @Eleni about keys"])
+
+        let pabloTodosView = SavedView(
+            id: "pablo-todos",
+            title: "Pablo Mentioned Todos",
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .mentions, op: .inList, value: .stringList([pabloID.uuidString])))
+            ]),
+            viewAs: .todos
+        )
+        let pabloTodos = SavedViewEvaluator.evaluate(view: pabloTodosView, context: context)
+        XCTAssertEqual(pabloTodos.matchingCount, 2)
+
+        // 6. Tier 1 Search `@Pablo` matches notes mentioning Pablo.
+        let quickSearch = SavedViewEvaluator.evaluate(
+            view: SavedView(id: "search", title: "Search", viewAs: .notes),
+            extraSearchText: "@Pablo",
+            context: context
+        )
+        XCTAssertEqual(quickSearch.matchingNotePaths, Set(["plain-mention.md", "structured-mention.md"]))
+    }
+
+    @MainActor
+    func testMentionsFilterCriterionEditorMountsNativeUIKitListAndSwitches() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let pabloID = UUID()
+        let eleniID = UUID()
+        store.setReviewRoster(HouseholdRoster(
+            currentMemberID: pabloID,
+            members: [
+                HouseholdMember(id: pabloID, name: "Pablo", detail: nil, active: true),
+                HouseholdMember(id: eleniID, name: "Eleni", detail: nil, active: true),
+            ]
+        ))
+
+        var filter = FilterGroup()
+        let view = NavigationStack {
+            FilterCriterionEditorView(
+                store: store,
+                filter: Binding(get: { filter }, set: { filter = $0 }),
+                existingRuleID: nil,
+                field: .mentions,
+                initialRule: nil,
+                isStandalone: true
+            )
+        }
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func allDescendants(of root: UIView) -> [UIView] {
+            var out: [UIView] = [root]
+            for sub in root.subviews {
+                out.append(contentsOf: allDescendants(of: sub))
+            }
+            return out
+        }
+
+        let views = allDescendants(of: host.view)
+        let hasNativeList = views.contains { $0 is UICollectionView || $0 is UITableView }
+        let switches = views.compactMap { $0 as? UISwitch }
+
+        XCTAssertTrue(hasNativeList, "Expected native UICollectionView/UITableView backing FilterCriterionEditorView")
+        XCTAssertGreaterThanOrEqual(switches.count, 5, "Expected native UISwitch controls for Current user, Any/No mentions, Exclude, and members")
+        window.isHidden = true
+    }
+
+    func testAdversarialAtMeDiacriticsAndLinkedChildTodoMentions() {
+        let pabloID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let jamesID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+        let josefID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
+        let roster = HouseholdRoster(
+            currentMemberID: pabloID,
+            members: [
+                HouseholdMember(id: pabloID, name: "Pablo", detail: nil, active: true),
+                HouseholdMember(id: jamesID, name: "James", detail: nil, active: true),
+                HouseholdMember(id: josefID, name: "Joséf", detail: nil, active: true),
+            ]
+        )
+        let now = Date()
+        let texts: [String: String] = [
+            "pablo.md": "# Pablo\nhello @Pablo",
+            "james.md": "# James\nhello @James",
+            "josef.md": "# Josef\nhello @Joséf",
+            "parent.md": "# Parent\n- [ ] [Fix sink](fix-sink.md)",
+            "fix-sink.md": "# Fix sink\nAsk @Pablo where the shutoff valve is.",
+        ]
+        let index = WorkspaceIndex.build(
+            paths: Array(texts.keys).sorted(),
+            textForPath: { texts[$0] ?? "" },
+            modifiedAtForPath: { _ in now },
+            roster: roster
+        )
+
+        // 1. `@me` matches only currentMemberID (Pablo), never `James` (contains "me").
+        let ctx = SavedViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: pabloID, roster: roster, now: now)
+        let atMe = SavedViewEvaluator.evaluate(view: SavedView(id: "s", title: "S", viewAs: .notes), extraSearchText: "@me", context: ctx)
+        XCTAssertEqual(atMe.matchingNotePaths, Set(["pablo.md", "fix-sink.md", "parent.md"]))
+        XCTAssertFalse(atMe.matchingNotePaths.contains("james.md"))
+
+        // 2. `@me` with nil currentMemberID must not match `James`.
+        let nilCtx = SavedViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: roster, now: now)
+        let atMeNil = SavedViewEvaluator.evaluate(view: SavedView(id: "s", title: "S", viewAs: .notes), extraSearchText: "@me", context: nilCtx)
+        XCTAssertTrue(atMeNil.matchingNotePaths.isEmpty)
+
+        // 3. `@jose` matches accented `Joséf` diacritic-insensitively.
+        let atJose = SavedViewEvaluator.evaluate(view: SavedView(id: "s", title: "S", viewAs: .notes), extraSearchText: "@jose", context: ctx)
+        XCTAssertEqual(atJose.matchingNotePaths, Set(["josef.md"]))
+
+        // 4. Linked child todo note mentioning @Pablo matches Mentions: Pablo in Todos view.
+        let todosView = SavedView(
+            id: "todos-pablo",
+            title: "Todos Pablo",
+            filter: FilterGroup(children: [.rule(FilterRule(field: .mentions, op: .inList, value: .stringList([pabloID.uuidString])))]),
+            viewAs: .todos
+        )
+        let todosResult = SavedViewEvaluator.evaluate(view: todosView, context: ctx)
+        XCTAssertEqual(todosResult.matchingCount, 1)
+        XCTAssertEqual(todosResult.matchingNotePaths, Set(["parent.md"]))
+    }
 }

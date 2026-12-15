@@ -11,7 +11,8 @@ struct WorkspaceTodoItem: Equatable, Identifiable, Hashable {
     let itemTags: [String]
     let effectiveTags: Set<String>
     let mentionedMemberIDs: [UUID]
-    let effectiveMemberIDs: Set<UUID>
+    let effectiveMentionedMemberIDs: Set<UUID>
+    let assignedMemberIDs: Set<UUID>
     let mentionedFallbackNames: [String]
     var isChecked = false
     var parentID: String?
@@ -168,9 +169,10 @@ enum WorkspaceTodoExtractor {
     static func extractPageGroup(
         summary: WorkspaceEntrySummary,
         document: NoteDocument,
-        pageMetadata: WorkspacePageFilterMetadata? = nil
+        pageMetadata: WorkspacePageFilterMetadata? = nil,
+        roster: HouseholdRoster? = nil
     ) -> (group: WorkspaceTodoPageGroup, fallbackNames: [UUID: String])? {
-        let metadata = pageMetadata ?? WorkspacePageFilterMetadata.extract(summary: summary, document: document)
+        let metadata = pageMetadata ?? WorkspacePageFilterMetadata.extract(summary: summary, document: document, roster: roster)
         var fallbackNames = metadata.fallbackNames
         var items: [WorkspaceTodoItem] = []
         var completedItems: [WorkspaceTodoItem] = []
@@ -196,7 +198,7 @@ enum WorkspaceTodoExtractor {
             let itemTags = WorkspaceHashtags.extract(from: rawContent)
             let effectiveTags = metadata.nonChecklistTagSet.union(itemTags)
 
-            let mentions = WorkspacePageFilterMetadata.extractMentions(from: rawContent)
+            let mentions = WorkspaceMentions.extract(from: rawContent, roster: roster)
             var mentionedIDs: [UUID] = []
             var mentionedNames: [String] = []
             for mention in mentions {
@@ -209,10 +211,8 @@ enum WorkspaceTodoExtractor {
                 }
             }
 
-            var effectiveMemberIDs = Set(mentionedIDs)
-            if let assignedID = metadata.assignedToMemberID {
-                effectiveMemberIDs.insert(assignedID)
-            }
+            let effectiveMentionedMemberIDs = metadata.nonChecklistMentionedMemberIDs.union(mentionedIDs)
+            let assignedMemberIDs: Set<UUID> = metadata.assignedToMemberID.map { [$0] } ?? []
 
             let id = "\(summary.path)#\(block.rawRange.location)"
             var parent = structure.parents[index]
@@ -231,7 +231,8 @@ enum WorkspaceTodoExtractor {
                 itemTags: itemTags,
                 effectiveTags: effectiveTags,
                 mentionedMemberIDs: mentionedIDs,
-                effectiveMemberIDs: effectiveMemberIDs,
+                effectiveMentionedMemberIDs: effectiveMentionedMemberIDs,
+                assignedMemberIDs: assignedMemberIDs,
                 mentionedFallbackNames: mentionedNames,
                 isChecked: checked,
                 parentID: parent.flatMap { knownChecklists[$0] },
@@ -514,18 +515,22 @@ struct WorkspacePageFilterMetadata {
     let allPageTagSet: Set<String>
     let assignedToMemberID: UUID?
     let assignedToFallbackName: String?
-    let bodyMentionedMemberIDs: Set<UUID>
+    let nonChecklistMentionedMemberIDs: Set<UUID>
+    let allMentionedMemberIDs: Set<UUID>
     let bodyMentionedFallbackNames: [String]
-    let effectiveMemberIDs: Set<UUID>
     let fallbackNames: [UUID: String]
     let topLevelFolder: String?
     let frontmatterProperties: [String: String]
 
-    private static let mentionRegex = try! NSRegularExpression(
-        pattern: #"\[@([^\[\]\r\n]+)\]\(household-member:([0-9a-fA-F-]{36})\)"#
-    )
+    var assignedMemberIDs: Set<UUID> {
+        assignedToMemberID.map { [$0] } ?? []
+    }
 
-    static func extract(summary: WorkspaceEntrySummary, document: NoteDocument) -> WorkspacePageFilterMetadata {
+    static func extract(
+        summary: WorkspaceEntrySummary,
+        document: NoteDocument,
+        roster: HouseholdRoster? = nil
+    ) -> WorkspacePageFilterMetadata {
         let blocks = MarkdownBlocks.parse(document.body)
         let assignedRef = document.assignedTo
         let assignedID = assignedRef.flatMap(HouseholdMember.id(for:))
@@ -541,7 +546,8 @@ struct WorkspacePageFilterMetadata {
             fallbackNames[assignedID] = assignedFallback
         }
 
-        var bodyMentionedIDs = Set<UUID>()
+        var nonChecklistMentionedIDs = Set<UUID>()
+        var allMentionedIDs = Set<UUID>()
         var bodyMentionedNames: [String] = []
 
         for block in blocks where block.kind != .codeBlock {
@@ -553,18 +559,16 @@ struct WorkspacePageFilterMetadata {
                     nonChecklistOrdered.append(tag)
                 }
             }
-            for mention in extractMentions(from: block.rawText) {
-                bodyMentionedIDs.insert(mention.id)
+            for mention in WorkspaceMentions.extract(from: block.rawText, roster: roster) {
+                allMentionedIDs.insert(mention.id)
+                if !block.isChecklist {
+                    nonChecklistMentionedIDs.insert(mention.id)
+                }
                 bodyMentionedNames.append(mention.name)
                 if fallbackNames[mention.id] == nil {
                     fallbackNames[mention.id] = mention.name
                 }
             }
-        }
-
-        var effectiveMemberIDs = bodyMentionedIDs
-        if let assignedID {
-            effectiveMemberIDs.insert(assignedID)
         }
 
         var frontmatterProperties: [String: String] = [:]
@@ -599,24 +603,17 @@ struct WorkspacePageFilterMetadata {
             allPageTagSet: allTagsSet,
             assignedToMemberID: assignedID,
             assignedToFallbackName: assignedFallback,
-            bodyMentionedMemberIDs: bodyMentionedIDs,
+            nonChecklistMentionedMemberIDs: nonChecklistMentionedIDs,
+            allMentionedMemberIDs: allMentionedIDs,
             bodyMentionedFallbackNames: bodyMentionedNames,
-            effectiveMemberIDs: effectiveMemberIDs,
             fallbackNames: fallbackNames,
             topLevelFolder: topLevelFolder(for: summary.path),
             frontmatterProperties: frontmatterProperties
         )
     }
 
-    static func extractMentions(from text: String) -> [(id: UUID, name: String)] {
-        let ns = text as NSString
-        let matches = mentionRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
-        return matches.compactMap { match in
-            let name = ns.substring(with: match.range(at: 1))
-            let uuidString = ns.substring(with: match.range(at: 2))
-            guard let id = UUID(uuidString: uuidString) else { return nil }
-            return (id, name)
-        }
+    static func extractMentions(from text: String, roster: HouseholdRoster? = nil) -> [(id: UUID, name: String)] {
+        WorkspaceMentions.extract(from: text, roster: roster)
     }
 
     static func topLevelFolder(for path: String) -> String? {

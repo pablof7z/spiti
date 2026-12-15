@@ -23,6 +23,7 @@ enum SavedViewEvaluator {
         let index: WorkspaceIndex
         let textForPath: (String) -> String
         let currentMemberID: UUID?
+        let roster: HouseholdRoster?
         let unseenPaths: Set<String>
         let now: Date
         let calendar: Calendar
@@ -31,6 +32,7 @@ enum SavedViewEvaluator {
             index: WorkspaceIndex,
             textForPath: @escaping (String) -> String,
             currentMemberID: UUID?,
+            roster: HouseholdRoster? = nil,
             unseenPaths: Set<String> = [],
             now: Date = Date(),
             calendar: Calendar = .current
@@ -38,6 +40,7 @@ enum SavedViewEvaluator {
             self.index = index
             self.textForPath = textForPath
             self.currentMemberID = currentMemberID
+            self.roster = roster
             self.unseenPaths = Set(unseenPaths.map { $0.lowercased() })
             self.now = now
             self.calendar = calendar
@@ -143,6 +146,14 @@ enum SavedViewEvaluator {
             var matchedCompleted: [WorkspaceTodoItem] = []
 
             for item in pageGroup.allItems {
+                var assignedMemberIDs = item.assignedMemberIDs
+                var mentionedMemberIDs = item.effectiveMentionedMemberIDs
+                if let linkTarget = item.linkTarget,
+                   let resolvedChild = WorkspacePath.resolveLink(linkTarget, from: pageGroup.pagePath),
+                   let childEntry = context.index.entry(forPath: resolvedChild) {
+                    assignedMemberIDs.formUnion(childEntry.assignedMemberIDs)
+                    mentionedMemberIDs.formUnion(childEntry.mentionedMemberIDs)
+                }
                 let target = EvalTarget(
                     itemKind: "todo",
                     isContact: pageGroup.isContact,
@@ -153,7 +164,8 @@ enum SavedViewEvaluator {
                     title: pageGroup.title,
                     searchableText: "\(pageGroup.title)\n\(item.displayText)\n\(pageGroup.pagePath)",
                     tags: item.effectiveTags,
-                    memberIDs: item.effectiveMemberIDs,
+                    assignedMemberIDs: assignedMemberIDs,
+                    mentionedMemberIDs: mentionedMemberIDs,
                     dueDate: pageGroup.dueDate,
                     calendarDate: calendarDate,
                     dateRange: dateRange,
@@ -253,7 +265,8 @@ enum SavedViewEvaluator {
                 title: item.title,
                 searchableText: "\(item.title)\n\(item.pagePath)",
                 tags: item.effectiveTags,
-                memberIDs: item.effectiveMemberIDs,
+                assignedMemberIDs: item.assignedMemberIDs,
+                mentionedMemberIDs: item.mentionedMemberIDs,
                 dueDate: item.dueDate,
                 calendarDate: item.kind == .date ? item.startDate : entry?.calendarDate,
                 dateRange: item.kind == .dateRange ? WorkspaceDateRange(start: item.startDate, end: item.endDate, hasTime: !item.isAllDay) : entry?.dateRange,
@@ -326,7 +339,8 @@ enum SavedViewEvaluator {
                 title: entry.title,
                 searchableText: searchable,
                 tags: Set(entry.tags.map { $0.lowercased() }),
-                memberIDs: entry.effectiveMemberIDs,
+                assignedMemberIDs: entry.assignedMemberIDs,
+                mentionedMemberIDs: entry.mentionedMemberIDs,
                 dueDate: entry.dueDate,
                 calendarDate: entry.calendarDate,
                 dateRange: entry.dateRange,
@@ -388,7 +402,8 @@ enum SavedViewEvaluator {
         let title: String
         let searchableText: String
         let tags: Set<String>
-        let memberIDs: Set<UUID>
+        let assignedMemberIDs: Set<UUID>
+        let mentionedMemberIDs: Set<UUID>
         let dueDate: Date?
         let calendarDate: Date?
         let dateRange: WorkspaceDateRange?
@@ -441,6 +456,8 @@ enum SavedViewEvaluator {
             return evaluateStatusRule(op: rule.op, value: rule.value, target: target)
         case .assigned:
             return evaluateAssignedRule(op: rule.op, value: rule.value, target: target, currentMemberID: context.currentMemberID)
+        case .mentions:
+            return evaluateMentionsRule(op: rule.op, value: rule.value, target: target, currentMemberID: context.currentMemberID)
         case .path:
             return evaluatePathRule(op: rule.op, value: rule.value, path: target.path)
         case .tags:
@@ -512,9 +529,9 @@ enum SavedViewEvaluator {
     ) -> Bool {
         switch op {
         case .isEmpty:
-            return target.memberIDs.isEmpty
+            return target.assignedMemberIDs.isEmpty
         case .exists:
-            return !target.memberIDs.isEmpty
+            return !target.assignedMemberIDs.isEmpty
         default:
             break
         }
@@ -527,14 +544,56 @@ enum SavedViewEvaluator {
         func matchesToken(_ token: String) -> Bool {
             let lower = token.lowercased()
             if lower == SavedViewAssigneeToken.unassigned {
-                return target.memberIDs.isEmpty
+                return target.assignedMemberIDs.isEmpty
             }
             if lower == SavedViewAssigneeToken.currentUser || lower == "me" {
                 guard let currentMemberID else { return false }
-                return target.memberIDs.contains(currentMemberID)
+                return target.assignedMemberIDs.contains(currentMemberID)
             }
             if let uuid = UUID(uuidString: token) {
-                return target.memberIDs.contains(uuid)
+                return target.assignedMemberIDs.contains(uuid)
+            }
+            return false
+        }
+
+        switch op {
+        case .equals, .inList:
+            return tokens.contains(where: matchesToken)
+        case .notEquals, .notInList:
+            return !tokens.contains(where: matchesToken)
+        default:
+            return tokens.contains(where: matchesToken)
+        }
+    }
+
+    private static func evaluateMentionsRule(
+        op: FilterOperator,
+        value: FilterValue,
+        target: EvalTarget,
+        currentMemberID: UUID?
+    ) -> Bool {
+        switch op {
+        case .isEmpty:
+            return target.mentionedMemberIDs.isEmpty
+        case .exists:
+            return !target.mentionedMemberIDs.isEmpty
+        default:
+            break
+        }
+
+        let tokens = value.listValue
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return true }
+
+        func matchesToken(_ token: String) -> Bool {
+            let lower = token.lowercased()
+            if lower == SavedViewAssigneeToken.currentUser || lower == "me" {
+                guard let currentMemberID else { return false }
+                return target.mentionedMemberIDs.contains(currentMemberID)
+            }
+            if let uuid = UUID(uuidString: token) {
+                return target.mentionedMemberIDs.contains(uuid)
             }
             return false
         }
@@ -686,6 +745,44 @@ enum SavedViewEvaluator {
         if query.hasPrefix("#") {
             let tagQuery = String(query.dropFirst()).lowercased()
             matches = target.tags.contains { $0.contains(tagQuery) }
+        } else if query.hasPrefix("@") {
+            let mentionQuery = String(query.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !mentionQuery.isEmpty, let roster = context.roster {
+                let foldedQuery = mentionQuery
+                    .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                    .lowercased()
+                var matchingIDs = Set<UUID>()
+                if foldedQuery == "me" {
+                    if let currentMemberID = context.currentMemberID {
+                        matchingIDs.insert(currentMemberID)
+                    } else if let literalMe = WorkspaceMentions.HandleLookup(roster: roster).match(handle: mentionQuery) {
+                        matchingIDs.insert(literalMe.id)
+                    }
+                } else {
+                    if let exactMember = WorkspaceMentions.HandleLookup(roster: roster).match(handle: mentionQuery) {
+                        matchingIDs.insert(exactMember.id)
+                    }
+                    for member in roster.choices {
+                        let foldedName = member.name
+                            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                            .lowercased()
+                        if foldedName.contains(foldedQuery) {
+                            matchingIDs.insert(member.id)
+                        }
+                    }
+                }
+                if !matchingIDs.isEmpty {
+                    matches = !target.mentionedMemberIDs.isDisjoint(with: matchingIDs)
+                } else {
+                    let fullText = target.fallbackPageText ?? context.textForPath(target.path)
+                    matches = target.searchableText.localizedCaseInsensitiveContains(query)
+                        || fullText.localizedCaseInsensitiveContains(query)
+                }
+            } else {
+                let fullText = target.fallbackPageText ?? context.textForPath(target.path)
+                matches = target.searchableText.localizedCaseInsensitiveContains(query)
+                    || fullText.localizedCaseInsensitiveContains(query)
+            }
         } else if target.searchableText.localizedCaseInsensitiveContains(query) {
             matches = true
         } else {

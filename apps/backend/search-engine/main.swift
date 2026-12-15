@@ -6,11 +6,20 @@ private struct Note: Decodable {
     let updatedAtMs: Int64
 }
 
+private struct MemberInput: Decodable {
+    let id: UUID
+    let name: String
+    let detail: String?
+    let active: Bool?
+    let hidden: Bool?
+}
+
 private struct Request: Decodable {
     let view: SavedView?
     let extraText: String?
     let notes: [Note]
     let memberId: UUID?
+    let members: [MemberInput]?
     let timeZone: String?
     let nowMs: Int64?
 }
@@ -133,15 +142,31 @@ private func evaluate(_ request: Request) throws -> Response {
         }
     }
     let textForPath: (String) -> String = { byPath[$0]?.text ?? "" }
+    let roster: HouseholdRoster? = request.members.map { inputs in
+        HouseholdRoster(
+            currentMemberID: request.memberId,
+            members: inputs.map {
+                HouseholdMember(
+                    id: $0.id,
+                    name: $0.name,
+                    detail: $0.detail,
+                    active: $0.active ?? true,
+                    hidden: $0.hidden ?? false
+                )
+            }
+        )
+    }
     let index = WorkspaceIndex.build(
         paths: request.notes.map(\.path),
         textForPath: textForPath,
-        modifiedAtForPath: { byPath[$0].map { date(milliseconds: $0.updatedAtMs) } ?? .distantPast }
+        modifiedAtForPath: { byPath[$0].map { date(milliseconds: $0.updatedAtMs) } ?? .distantPast },
+        roster: roster
     )
     let context = SavedViewEvaluator.Context(
         index: index,
         textForPath: textForPath,
         currentMemberID: request.memberId,
+        roster: roster,
         now: request.nowMs.map(date(milliseconds:)) ?? Date()
     )
     return Response(SavedViewEvaluator.evaluate(

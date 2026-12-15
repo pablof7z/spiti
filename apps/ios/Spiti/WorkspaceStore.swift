@@ -55,11 +55,13 @@ final class WorkspaceStore: ObservableObject {
     private var failedLinkSaves: [String: (String) -> Void] = [:]
     private var indexPages = WorkspaceIndex.PageCache()
     private var cachedIndexTick = -1
+    private var cachedIndexRosterSignature: WorkspaceMentions.RosterSignature?
     private var cachedIndex = WorkspaceIndex(entries: [], allTags: [], contactTags: [])
     private struct SavedViewSidebarSummariesCacheKey: Equatable {
         let revisionTick: Int
         let pinnedViews: [SavedView]
         let currentMemberID: UUID?
+        let rosterSignature: WorkspaceMentions.RosterSignature
         let unseenPaths: Set<String>
         let todayStart: Date
     }
@@ -626,13 +628,16 @@ final class WorkspaceStore: ObservableObject {
     }
 
     var index: WorkspaceIndex {
-        if cachedIndexTick != revisionTick {
+        let currentRosterSignature = WorkspaceMentions.RosterSignature(roster: roster)
+        if cachedIndexTick != revisionTick || cachedIndexRosterSignature != currentRosterSignature {
             cachedIndex = indexPages.build(
                 paths: paths,
                 textForPath: { self.failedDrafts[$0] ?? self.markdown[$0] ?? "" },
-                modifiedAtForPath: { self.modifiedAtByPath[$0] ?? .distantPast }
+                modifiedAtForPath: { self.modifiedAtByPath[$0] ?? .distantPast },
+                roster: roster
             )
             cachedIndexTick = revisionTick
+            cachedIndexRosterSignature = currentRosterSignature
         }
         return cachedIndex
     }
@@ -1609,6 +1614,7 @@ final class WorkspaceStore: ObservableObject {
             index: index,
             textForPath: { self.text(for: $0) },
             currentMemberID: roster?.currentMember?.id,
+            roster: roster,
             unseenPaths: unseenPaths,
             now: now
         )
@@ -1621,6 +1627,7 @@ final class WorkspaceStore: ObservableObject {
             revisionTick: revisionTick,
             pinnedViews: pinned,
             currentMemberID: roster?.currentMember?.id,
+            rosterSignature: WorkspaceMentions.RosterSignature(roster: roster),
             unseenPaths: unseenPaths,
             todayStart: Calendar.current.startOfDay(for: Date())
         )
@@ -1631,6 +1638,7 @@ final class WorkspaceStore: ObservableObject {
             index: index,
             textForPath: { self.text(for: $0) },
             currentMemberID: key.currentMemberID,
+            roster: roster,
             unseenPaths: key.unseenPaths
         )
         let summaries = pinned.map { SavedViewEvaluator.sidebarSummary(for: $0, context: context) }

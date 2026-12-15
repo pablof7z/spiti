@@ -29,7 +29,8 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     var createdAt: Date? = nil
     var calendarDate: Date? = nil
     var dateRange: WorkspaceDateRange? = nil
-    var effectiveMemberIDs: Set<UUID> = []
+    var assignedMemberIDs: Set<UUID> = []
+    var mentionedMemberIDs: Set<UUID> = []
     var frontmatterProperties: [String: String] = [:]
 
     var id: String { path }
@@ -154,25 +155,30 @@ struct WorkspaceIndex {
     static func build(
         paths: [String],
         textForPath: (String) -> String,
-        modifiedAtForPath: (String) -> Date
+        modifiedAtForPath: (String) -> Date,
+        roster: HouseholdRoster? = nil
     ) -> WorkspaceIndex {
         var cache = PageCache()
-        return cache.build(paths: paths, textForPath: textForPath, modifiedAtForPath: modifiedAtForPath)
+        return cache.build(paths: paths, textForPath: textForPath, modifiedAtForPath: modifiedAtForPath, roster: roster)
     }
 
     struct PageCache {
         private var pages: [String: Page] = [:]
         private var calendar: Calendar?
+        private var rosterSignature: WorkspaceMentions.RosterSignature?
 
         mutating func build(
             paths: [String],
             textForPath: (String) -> String,
-            modifiedAtForPath: (String) -> Date
+            modifiedAtForPath: (String) -> Date,
+            roster: HouseholdRoster? = nil
         ) -> WorkspaceIndex {
             let currentCalendar = Calendar.current
-            if calendar != currentCalendar {
+            let currentRosterSignature = WorkspaceMentions.RosterSignature(roster: roster)
+            if calendar != currentCalendar || rosterSignature != currentRosterSignature {
                 pages.removeAll()
                 calendar = currentCalendar
+                rosterSignature = currentRosterSignature
             }
             var livePages: [String: Page] = [:]
             livePages.reserveCapacity(paths.count)
@@ -183,7 +189,7 @@ struct WorkspaceIndex {
                 if let cached = pages[path], cached.source == source, cached.summary.updatedAt == date {
                     page = cached
                 } else {
-                    page = Page(path: path, source: source, updatedAt: date, calendar: currentCalendar)
+                    page = Page(path: path, source: source, updatedAt: date, calendar: currentCalendar, roster: roster)
                 }
                 livePages[path] = page
                 return page
@@ -201,7 +207,7 @@ struct WorkspaceIndex {
         let todo: (group: WorkspaceTodoPageGroup, fallbackNames: [UUID: String])?
         let calendar: (items: [WorkspaceCalendarItem], fallbackNames: [UUID: String])
 
-        init(path: String, source: String, updatedAt: Date, calendar: Calendar) {
+        init(path: String, source: String, updatedAt: Date, calendar: Calendar, roster: HouseholdRoster?) {
             self.source = source
             let document = NoteDocument(source)
             self.customPropertyKeys = document.customProperties.map { (id: $0.id, key: $0.key) }
@@ -237,8 +243,9 @@ struct WorkspaceIndex {
             summary.createdAt = document.createdAt
             summary.calendarDate = document.calendarDate
             summary.dateRange = document.dateRange
-            let pageMetadata = WorkspacePageFilterMetadata.extract(summary: summary, document: document)
-            summary.effectiveMemberIDs = pageMetadata.effectiveMemberIDs
+            let pageMetadata = WorkspacePageFilterMetadata.extract(summary: summary, document: document, roster: roster)
+            summary.assignedMemberIDs = pageMetadata.assignedMemberIDs
+            summary.mentionedMemberIDs = pageMetadata.allMentionedMemberIDs
             summary.frontmatterProperties = pageMetadata.frontmatterProperties
             let previewBody = pageMetadata.blocks.filter { !$0.isChecklist }.map(\.rawText).joined(separator: "\n")
             let explicitTitle: String?
@@ -251,10 +258,10 @@ struct WorkspaceIndex {
             summary.checklistPreview = WorkspaceIndex.twoLinePreview(from: previewBody, omittingTitle: explicitTitle)
             self.summary = summary
             todo = WorkspaceTodoExtractor.extractPageGroup(
-                summary: summary, document: document, pageMetadata: pageMetadata
+                summary: summary, document: document, pageMetadata: pageMetadata, roster: roster
             )
             self.calendar = WorkspaceCalendarExtractor.extractItems(
-                summary: summary, document: document, pageMetadata: pageMetadata, calendar: calendar
+                summary: summary, document: document, pageMetadata: pageMetadata, roster: roster, calendar: calendar
             )
         }
     }

@@ -269,6 +269,7 @@ struct SegmentedNoteEditor: View {
                                     liveMarkers: session.markers(for: blockID),
                                     liveHighlights: session.highlights(for: blockID),
                                     requestedSourceOffset: session.focusedProseID == blockID ? session.proseFocusOffset : nil,
+                                    roster: store.roster,
                                     onSourceSelection: { selection in
                                         guard session.focusedProseID == blockID, let span = session.sourceRange(for: blockID) else { return }
                                         onSelectionChange(selection.map { ($0.lowerBound + span.location)..<($0.upperBound + span.location) })
@@ -284,6 +285,7 @@ struct SegmentedNoteEditor: View {
                                         markdown: text,
                                         accentColor: accent,
                                         appearance: appearance,
+                                        roster: store.roster,
                                         workspaceRevisionTick: store.revisionTick,
                                         liveMarkers: session.markers(for: blockID),
                                         liveHighlights: session.highlights(for: blockID),

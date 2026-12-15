@@ -321,18 +321,38 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 }
             };
             match (entry.peer.notes(), entry.peer.roster()) {
-                (Ok(notes), Ok(roster)) => ControlResponse::Ok {
-                    ok: true,
-                    body: serde_json::json!({
-                        "group_id": group_id_str,
-                        "memberId": roster.and_then(|roster| roster.current_member_id),
-                        "notes": notes.into_iter().map(|note| serde_json::json!({
-                            "path": note.path,
-                            "text": note.markdown,
-                            "updatedAtMs": note.updated_at_ms,
-                        })).collect::<Vec<_>>(),
-                    }),
-                },
+                (Ok(notes), Ok(roster)) => {
+                    let current_member_id = roster.as_ref().and_then(|r| r.current_member_id.clone());
+                    let members: Vec<serde_json::Value> = roster
+                        .map(|r| {
+                            r.members
+                                .into_iter()
+                                .map(|member| {
+                                    serde_json::json!({
+                                        "id": member.id,
+                                        "name": member.name,
+                                        "detail": member.detail,
+                                        "active": member.active,
+                                        "hidden": member.hidden,
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    ControlResponse::Ok {
+                        ok: true,
+                        body: serde_json::json!({
+                            "group_id": group_id_str,
+                            "memberId": current_member_id,
+                            "members": members,
+                            "notes": notes.into_iter().map(|note| serde_json::json!({
+                                "path": note.path,
+                                "text": note.markdown,
+                                "updatedAtMs": note.updated_at_ms,
+                            })).collect::<Vec<_>>(),
+                        }),
+                    }
+                }
                 _ => ControlResponse::Error {
                     ok: false,
                     error: "read_failed".into(),

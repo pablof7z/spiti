@@ -37,7 +37,7 @@ MAP
 
 for file in CalendarModel HouseholdRoster MarkdownBlocks MarkdownEditingProjection NoteDocument NoteMarkdown \
     NoteSummary SavedViewEvaluator SavedViewModels SegmentedDocumentCodec TodosModel WorkspaceFilterModel \
-    WorkspaceIndex WorkspacePath WorkspaceScope; do
+    WorkspaceIndex WorkspaceMentions WorkspacePath WorkspaceScope; do
     ln -sf "$root/apps/ios/Spiti/$file.swift" "$sources/spiti-search-engine/$file.swift"
 done
 

@@ -153,7 +153,8 @@ final class CalendarTests: XCTestCase {
             endDate: range!.end,
             isAllDay: false,
             effectiveTags: [],
-            effectiveMemberIDs: [],
+            assignedMemberIDs: [],
+            mentionedMemberIDs: [],
             mentionedFallbackNames: [],
             frontmatterProperties: [:]
         )
@@ -190,7 +191,8 @@ final class CalendarTests: XCTestCase {
             endDate: range.end,
             isAllDay: true,
             effectiveTags: [],
-            effectiveMemberIDs: [],
+            assignedMemberIDs: [],
+            mentionedMemberIDs: [],
             mentionedFallbackNames: [],
             frontmatterProperties: [:]
         )
@@ -219,7 +221,8 @@ final class CalendarTests: XCTestCase {
                 endDate: date(2026, 12, 15, endH, 0),
                 isAllDay: false,
                 effectiveTags: [],
-                effectiveMemberIDs: [],
+                assignedMemberIDs: [],
+                mentionedMemberIDs: [],
                 mentionedFallbackNames: [],
                 frontmatterProperties: [:]
             )

@@ -37,7 +37,8 @@ struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable, Sendable {
     let endDate: Date
     let isAllDay: Bool
     let effectiveTags: Set<String>
-    let effectiveMemberIDs: Set<UUID>
+    let assignedMemberIDs: Set<UUID>
+    let mentionedMemberIDs: Set<UUID>
     let mentionedFallbackNames: [String]
     let frontmatterProperties: [String: String]
 
@@ -343,6 +344,7 @@ enum WorkspaceCalendarExtractor {
         summary: WorkspaceEntrySummary,
         document: NoteDocument,
         pageMetadata: WorkspacePageFilterMetadata? = nil,
+        roster: HouseholdRoster? = nil,
         calendar: Calendar = .current
     ) -> (items: [WorkspaceCalendarItem], fallbackNames: [UUID: String]) {
         let calDate = document.calendarDate
@@ -352,11 +354,8 @@ enum WorkspaceCalendarExtractor {
             return ([], [:])
         }
 
-        let metadata = pageMetadata ?? WorkspacePageFilterMetadata.extract(summary: summary, document: document)
-        var mentionedFallbackNames = metadata.bodyMentionedFallbackNames
-        if let assignedName = metadata.assignedToFallbackName, !assignedName.isEmpty {
-            mentionedFallbackNames.append(assignedName)
-        }
+        let metadata = pageMetadata ?? WorkspacePageFilterMetadata.extract(summary: summary, document: document, roster: roster)
+        let mentionedFallbackNames = metadata.bodyMentionedFallbackNames
 
         func makeItem(
             kind: WorkspaceCalendarItemKind,
@@ -379,7 +378,8 @@ enum WorkspaceCalendarExtractor {
                 endDate: endDate,
                 isAllDay: isAllDay,
                 effectiveTags: metadata.allPageTagSet,
-                effectiveMemberIDs: metadata.effectiveMemberIDs,
+                assignedMemberIDs: metadata.assignedMemberIDs,
+                mentionedMemberIDs: metadata.allMentionedMemberIDs,
                 mentionedFallbackNames: mentionedFallbackNames,
                 frontmatterProperties: metadata.frontmatterProperties
             )

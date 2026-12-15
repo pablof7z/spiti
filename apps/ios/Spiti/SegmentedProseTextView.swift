@@ -323,6 +323,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var liveMarkers: [LiveCollaboratorMarker] = []
     var liveHighlights: [AuthoredRange] = []
     var requestedSourceOffset: Int? = nil
+    var roster: HouseholdRoster? = nil
     var onSourceSelection: (Range<Int>?) -> Void = { _ in }
     var autocompleteItems: (SegmentedAutocompleteTrigger) -> [SegmentedAutocompleteItem] = { _ in [] }
 
@@ -428,6 +429,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         context.coordinator.lastRevisionTick = workspaceRevisionTick
         context.coordinator.lastIsEditable = isEditable
         context.coordinator.lastAppearance = appearance
+        context.coordinator.lastRosterSignature = WorkspaceMentions.RosterSignature(roster: roster)
         context.coordinator.loadMarkdown(markdown)
         if requestFocusToken > 0 && isEditable {
             DispatchQueue.main.async {
@@ -453,9 +455,12 @@ struct SegmentedProseTextView: UIViewRepresentable {
         let revisionChangedWhileIdle = !isActivelyEditing && context.coordinator.lastRevisionTick != workspaceRevisionTick
         let editabilityChanged = context.coordinator.lastIsEditable != isEditable
         let appearanceChanged = context.coordinator.lastAppearance != appearance
+        let currentRosterSig = WorkspaceMentions.RosterSignature(roster: roster)
+        let rosterChanged = context.coordinator.lastRosterSignature != currentRosterSig
         context.coordinator.lastIsEditable = isEditable
         context.coordinator.lastAppearance = appearance
-        if !context.coordinator.isApplyingInternalEdit && (markdownChangedExternally || revisionChangedWhileIdle || appearanceChanged) {
+        context.coordinator.lastRosterSignature = currentRosterSig
+        if !context.coordinator.isApplyingInternalEdit && (markdownChangedExternally || revisionChangedWhileIdle || appearanceChanged || rosterChanged) {
             context.coordinator.lastRevisionTick = workspaceRevisionTick
             context.coordinator.loadMarkdown(markdown, preservingCursor: isActivelyEditing)
         } else {
@@ -508,6 +513,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private var typingBold = false
         var lastIsEditable: Bool = false
         var lastAppearance: AppearanceSettings = .default
+        var lastRosterSignature: WorkspaceMentions.RosterSignature = WorkspaceMentions.RosterSignature(roster: nil)
         var lastRevisionTick: Int = 0
         var isApplyingInternalEdit = false
         var lastFocusToken: Int = 0
@@ -515,6 +521,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private var headings: [(range: NSRange, level: Int, delimiters: [NSRange])] = []
         private var strongDelimiters: [MarkdownEditingProjection.Delimiters] = []
         private var styledHashtags: [(range: NSRange, tag: String)] = []
+        private var styledMentions: [NSRange] = []
         private var fencedCodeBlocks: [SegmentedDocumentCodec.FencedCodeBlockDescriptor] = []
         private var activeCodeBlockIndex: Int?
         private var appliedCodeInputTraits = false
@@ -675,7 +682,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 markdown: source,
                 accentColor: parent.accentUIColor,
                 appearance: parent.appearance,
-                activeSourceSelection: activeSelection
+                activeSourceSelection: activeSelection,
+                roster: parent.roster
             )
         }
 
@@ -719,6 +727,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             projection = result.projection
             styledLinks = result.links
             styledHashtags = result.hashtags
+            styledMentions = result.mentions
             headings = result.headingSourceRanges
             strongDelimiters = result.strongDelimiters
             fencedCodeBlocks = result.fencedCodeBlocks
@@ -1461,6 +1470,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
             for tag in styledHashtags where editEnd >= tag.range.location && editStart <= NSMaxRange(tag.range) {
                 return nil
             }
+            for mention in styledMentions where editEnd >= mention.location && editStart <= NSMaxRange(mention) {
+                return nil
+            }
 
             let sourceRange = projection.sourceRange(forDisplayRange: range)
             let sourceNS = projection.source as NSString
@@ -1492,12 +1504,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
             while tokenStart > 0 {
                 let ch = sourceNS.character(at: tokenStart - 1)
                 if ch == 32 || ch == 9 || ch == 10 || ch == 13 { break }
-                if ch == 58 { return nil } // ':' could be part of a URL scheme
+                if ch == 58 || ch == 35 || ch == 64 { return nil } // ':', '#', or '@' inside token (e.g. `(@Pablo`)
                 tokenStart -= 1
-            }
-            if tokenStart < sourceRange.location {
-                let firstChar = sourceNS.character(at: tokenStart)
-                if firstChar == 35 || firstChar == 64 { return nil } // '#' or '@'
             }
 
             // Guard against turning a line prefix into an indented code block ("    ") or ordered list ("1. ").
@@ -1633,6 +1641,13 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 for i in styledHashtags.indices {
                     if styledHashtags[i].range.location > displayThreshold {
                         styledHashtags[i].range.location += delta
+                    }
+                }
+            }
+            if !styledMentions.isEmpty {
+                for i in styledMentions.indices {
+                    if styledMentions[i].location > displayThreshold {
+                        styledMentions[i].location += delta
                     }
                 }
             }

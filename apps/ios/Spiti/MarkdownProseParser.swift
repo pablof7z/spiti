@@ -38,6 +38,7 @@ enum MarkdownReadInline: Equatable {
     case text(String, traits: MarkdownInlineTraits)
     case code(String)
     case link(target: String, label: String, explicitAlias: String?, usesWikilink: Bool, traits: MarkdownInlineTraits)
+    case mention(displayText: String, traits: MarkdownInlineTraits)
     case hashtag(tag: String, displayText: String, traits: MarkdownInlineTraits)
     case softBreak
     case lineBreak
@@ -357,7 +358,7 @@ enum MarkdownProseParser {
         pattern: #"SPITIWIKILINK(\d+)END"#
     )
 
-    static func parseReadBlocks(_ markdown: String) -> [MarkdownReadBlock] {
+    static func parseReadBlocks(_ markdown: String, roster: HouseholdRoster? = nil) -> [MarkdownReadBlock] {
         guard !markdown.isEmpty else { return [] }
 
         let prepared = prepare(markdown)
@@ -541,13 +542,17 @@ enum MarkdownProseParser {
                     let dest = link.destination ?? ""
                     let label = restoreWikilinksPlain(in: link.plainText, linksByToken: prepared.linksByToken)
                     let display = label.isEmpty ? dest : label
-                    result.append(.link(
-                        target: dest,
-                        label: display,
-                        explicitAlias: nil,
-                        usesWikilink: false,
-                        traits: traits
-                    ))
+                    if dest.lowercased().hasPrefix("household-member:") {
+                        result.append(.mention(displayText: display, traits: traits))
+                    } else {
+                        result.append(.link(
+                            target: dest,
+                            label: display,
+                            explicitAlias: nil,
+                            usesWikilink: false,
+                            traits: traits
+                        ))
+                    }
 
                 case let image as Markdown.Image:
                     let alt = image.plainText
@@ -654,6 +659,18 @@ enum MarkdownProseParser {
                             let display = ns.substring(with: localRange)
                             tokens.append(SpanToken(range: localRange, inline: .hashtag(tag: tag, displayText: display, traits: traits)))
                         }
+                    }
+                }
+            }
+
+            // 1b. Plain-text member @mentions directly on the decoded leaf text slice
+            // (immune to backslash-escape UTF-16 offset drift).
+            if let roster, !roster.choices.isEmpty {
+                for span in WorkspaceMentions.spans(in: text, roster: roster) where !span.isStructured {
+                    if NSMaxRange(span.range) <= ns.length,
+                       !tokens.contains(where: { NSIntersectionRange($0.range, span.range).length > 0 }) {
+                        let display = ns.substring(with: span.range)
+                        tokens.append(SpanToken(range: span.range, inline: .mention(displayText: display, traits: traits)))
                     }
                 }
             }
@@ -1520,6 +1537,7 @@ enum MarkdownProseStyler {
         let projection: MarkdownEditingProjection
         let links: [StyledLinkRange]
         let hashtags: [(range: NSRange, tag: String)]
+        let mentions: [NSRange]
         let headingSourceRanges: [(range: NSRange, level: Int, delimiters: [NSRange])]
         let strongDelimiters: [MarkdownEditingProjection.Delimiters]
         let fencedCodeBlocks: [SegmentedDocumentCodec.FencedCodeBlockDescriptor]
@@ -1564,7 +1582,8 @@ enum MarkdownProseStyler {
         markdown: String,
         accentColor: UIColor,
         appearance: AppearanceSettings = .default,
-        activeSourceSelection: NSRange? = nil
+        activeSourceSelection: NSRange? = nil,
+        roster: HouseholdRoster? = nil
     ) -> StyledResult {
         let palette = fontPalette(for: appearance)
         let bodyFont = palette.body
@@ -1583,6 +1602,7 @@ enum MarkdownProseStyler {
         var strongDelimiters: [MarkdownEditingProjection.Delimiters] = []
         var headings: [(range: NSRange, level: Int, delimiters: [NSRange])] = []
         var links: [(range: NSRange, label: String, target: String, usesWikilink: Bool)] = []
+        var mentionSourceRanges: [NSRange] = []
         var excludedForHashtags: [NSRange] = []
         var styledFencedBlockIndices = Set<Int>()
         var htmlBlockRanges: [NSRange] = []
@@ -1759,7 +1779,11 @@ enum MarkdownProseStyler {
         func registerLink(_ range: NSRange, label: String, target: String, usesWikilink: Bool = false) {
             guard !label.isEmpty, !target.isEmpty else { return }
             replacements.append(.init(range: range, text: label))
-            links.append((range, label, target, usesWikilink))
+            if target.lowercased().hasPrefix("household-member:") {
+                mentionSourceRanges.append(range)
+            } else {
+                links.append((range, label, target, usesWikilink))
+            }
             excludedForHashtags.append(range)
             output.addAttributes([
                 .foregroundColor: accentColor,
@@ -2014,6 +2038,15 @@ enum MarkdownProseStyler {
             output.addAttributes([.foregroundColor: color, .segmentedPillColor: color], range: span.range)
             hashtags.append((span.range, span.tag))
         }
+        if let roster, !roster.choices.isEmpty {
+            for span in WorkspaceMentions.spans(in: markdown, roster: roster) where !span.isStructured {
+                if intersectsAnySortedRange(mergedExcludedForHashtags, range: span.range) {
+                    continue
+                }
+                output.addAttributes([.foregroundColor: accentColor, .segmentedPillColor: accentColor], range: span.range)
+                mentionSourceRanges.append(span.range)
+            }
+        }
 
         let projection = MarkdownEditingProjection(source: markdown, replacements: replacements, delimiters: delimiters)
         for replacement in projection.replacements.reversed() {
@@ -2032,6 +2065,7 @@ enum MarkdownProseStyler {
                 )
             }.sorted { $0.range.location < $1.range.location },
             hashtags: hashtags.map { (projection.displayRange(forSourceRange: $0.range), $0.tag) },
+            mentions: mentionSourceRanges.map { projection.displayRange(forSourceRange: $0) }.sorted { $0.location < $1.location },
             headingSourceRanges: headings,
             strongDelimiters: strongDelimiters,
             fencedCodeBlocks: topLevelFencedBlocks

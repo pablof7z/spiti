@@ -140,4 +140,52 @@ final class SavedQueryTests: XCTestCase {
         XCTAssertThrowsError(try cli.decode(SavedView.self, from: stored))
         XCTAssertNoThrow(try cli.decode(SavedView.self, from: rewritten))
     }
+
+    func testCanonicalMentionsQueryAndAssignedSeparation() throws {
+        let pabloID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let roster = HouseholdRoster(
+            currentMemberID: pabloID,
+            members: [HouseholdMember(id: pabloID, name: "Pablo", detail: nil, active: true)]
+        )
+        let now = Date()
+        let texts = [
+            "plain.md": "# Plain\nhello, @Pablo",
+            "assigned.md": "---\nAssigned to: \"[@Pablo](household-member:\(pabloID.uuidString.lowercased()))\"\n---\n# Assigned only",
+            "email.md": "# Email\npablo@example.com",
+        ]
+        let read: (String) -> String = { texts[$0] ?? "" }
+        let index = WorkspaceIndex.build(
+            paths: texts.keys.sorted(),
+            textForPath: read,
+            modifiedAtForPath: { _ in now },
+            roster: roster
+        )
+        let context = SavedViewEvaluator.Context(
+            index: index,
+            textForPath: read,
+            currentMemberID: pabloID,
+            roster: roster,
+            now: now
+        )
+
+        let cli = JSONDecoder()
+        cli.userInfo[.requireCanonicalSavedQuery] = true
+
+        let mentionsJSON = Data(#"{"viewAs":"notes","where":{"all":[["mentions","in",["current_user"]]]}}"#.utf8)
+        let mentionsView = try cli.decode(SavedView.self, from: mentionsJSON)
+        XCTAssertEqual(SavedViewEvaluator.evaluate(view: mentionsView, context: context).matchingNotePaths, Set(["plain.md"]))
+
+        let assignedJSON = Data(#"{"viewAs":"notes","where":{"all":[["assigned","in",["current_user"]]]}}"#.utf8)
+        let assignedView = try cli.decode(SavedView.self, from: assignedJSON)
+        XCTAssertEqual(SavedViewEvaluator.evaluate(view: assignedView, context: context).matchingNotePaths, Set(["assigned.md"]))
+
+        // Canonical `=` and `!=` operators on `mentions` must decode and evaluate cleanly.
+        let eqJSON = Data(#"{"viewAs":"notes","where":["mentions","=","current_user"]}"#.utf8)
+        let eqView = try cli.decode(SavedView.self, from: eqJSON)
+        XCTAssertEqual(SavedViewEvaluator.evaluate(view: eqView, context: context).matchingNotePaths, Set(["plain.md"]))
+
+        let neqJSON = Data(#"{"viewAs":"notes","where":["mentions","!=","current_user"]}"#.utf8)
+        let neqView = try cli.decode(SavedView.self, from: neqJSON)
+        XCTAssertEqual(SavedViewEvaluator.evaluate(view: neqView, context: context).matchingNotePaths, Set(["assigned.md", "email.md"]))
+    }
 }

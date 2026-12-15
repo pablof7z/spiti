@@ -191,7 +191,8 @@ final class AppleCalendarMirrorTests: XCTestCase {
             endDate: end ?? start,
             isAllDay: isAllDay,
             effectiveTags: [],
-            effectiveMemberIDs: [],
+            assignedMemberIDs: [],
+            mentionedMemberIDs: [],
             mentionedFallbackNames: [],
             frontmatterProperties: [:]
         )

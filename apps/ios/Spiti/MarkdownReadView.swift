@@ -19,6 +19,7 @@ struct MarkdownReadView: View {
     let markdown: String
     let accentColor: Color
     var appearance: AppearanceSettings = .default
+    var roster: HouseholdRoster? = nil
     let workspaceRevisionTick: Int
     let liveMarkers: [LiveCollaboratorMarker]
     let liveHighlights: [AuthoredRange]
@@ -32,6 +33,7 @@ struct MarkdownReadView: View {
 
     private final class BlockCache {
         var markdown: String?
+        var rosterSignature: WorkspaceMentions.RosterSignature?
         var blocks: [MarkdownReadBlock] = []
         var macSegmentsKey: MacSegmentsCacheKey?
         var macSegments: [MacReadSegment] = []
@@ -40,6 +42,7 @@ struct MarkdownReadView: View {
     private struct MacSegmentsCacheKey: Equatable {
         let markdown: String
         let appearance: AppearanceSettings
+        let rosterSignature: WorkspaceMentions.RosterSignature
         let workspaceRevisionTick: Int
         let spacing: CGFloat
     }
@@ -79,11 +82,13 @@ struct MarkdownReadView: View {
     private static let tagScheme = "spiti-md-tag"
 
     private var blocks: [MarkdownReadBlock] {
-        if blockCache.markdown == markdown {
+        let sig = WorkspaceMentions.RosterSignature(roster: roster)
+        if blockCache.markdown == markdown, blockCache.rosterSignature == sig {
             return blockCache.blocks
         }
-        let parsed = MarkdownProseParser.parseReadBlocks(markdown)
+        let parsed = MarkdownProseParser.parseReadBlocks(markdown, roster: roster)
         blockCache.markdown = markdown
+        blockCache.rosterSignature = sig
         blockCache.blocks = parsed
         return parsed
     }
@@ -215,6 +220,7 @@ struct MarkdownReadView: View {
             let key = MacSegmentsCacheKey(
                 markdown: markdown,
                 appearance: appearance,
+                rosterSignature: WorkspaceMentions.RosterSignature(roster: roster),
                 workspaceRevisionTick: workspaceRevisionTick,
                 spacing: spacing
             )
@@ -1093,7 +1099,7 @@ struct MarkdownReadView: View {
         return (try? AttributedString(combined, including: \.uiKit)) ?? AttributedString(combined.string)
     }
 
-    private func buildNSAttributedString(
+    func buildNSAttributedString(
         _ inlines: [MarkdownReadInline],
         baseFont: UIFont,
         baseColor: UIColor,
@@ -1149,6 +1155,14 @@ struct MarkdownReadView: View {
                     attrs[.link] = url
                 }
                 combined.append(NSAttributedString(string: displayTitle, attributes: attrs))
+
+            case .mention(let displayText, let traits):
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: fontWithTraits(baseFont, traits: traits),
+                    .foregroundColor: accentUI,
+                    .backgroundColor: accentUI.withAlphaComponent(0.12)
+                ]
+                combined.append(NSAttributedString(string: displayText, attributes: attrs))
 
             case .hashtag(let tag, let displayText, let traits):
                 let tagColor = HashtagColor.foreground(for: tag)

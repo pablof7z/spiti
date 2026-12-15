@@ -1178,4 +1178,80 @@ final class SegmentedEditorTests: XCTestCase {
         let crlfStyled = MarkdownProseStyler.style(markdown: crlf, accentColor: .systemBlue)
         XCTAssertEqual(crlfStyled.projection.displayText, "let x = 1")
     }
+
+    func testMemberMentionsStyledAndNonTappableInEditAndReadModes() {
+        let pabloID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let roster = HouseholdRoster(
+            currentMemberID: pabloID,
+            members: [HouseholdMember(id: pabloID, name: "Pablo", detail: nil, active: true)]
+        )
+        let md = "hello, @Pablo and [@Pablo](household-member:\(pabloID.uuidString.lowercased())) see [Questions Import](questions.md)"
+
+        // 1. Edit mode: both plain and structured @Pablo have pill color and zero entries in `links`; page link remains tappable.
+        let styled = MarkdownProseStyler.style(markdown: md, accentColor: .systemBlue, roster: roster)
+        XCTAssertEqual(styled.links.count, 1)
+        XCTAssertEqual(styled.links.first?.target, "questions.md")
+
+        let displayNS = styled.attributedText.string as NSString
+        let firstRange = displayNS.range(of: "@Pablo")
+        XCTAssertNotEqual(firstRange.location, NSNotFound)
+        XCTAssertNotNil(styled.attributedText.attribute(.segmentedPillColor, at: firstRange.location, effectiveRange: nil))
+
+        let secondSearch = NSRange(location: NSMaxRange(firstRange), length: displayNS.length - NSMaxRange(firstRange))
+        let secondRange = displayNS.range(of: "@Pablo", options: [], range: secondSearch)
+        XCTAssertNotEqual(secondRange.location, NSNotFound)
+        XCTAssertNotNil(styled.attributedText.attribute(.segmentedPillColor, at: secondRange.location, effectiveRange: nil))
+
+        // 2. Read mode: both @Pablo mentions parse as `.mention` and render with zero `.link` attributes, while page link retains `.link`.
+        let blocks = MarkdownProseParser.parseReadBlocks(md, roster: roster)
+        guard case .paragraph(_, let inlines)? = blocks.first else {
+            return XCTFail("Expected paragraph block")
+        }
+        let mentionInlines = inlines.filter {
+            if case .mention = $0 { return true }
+            return false
+        }
+        XCTAssertEqual(mentionInlines.count, 2)
+
+        let readView = MarkdownReadView(
+            markdown: md,
+            accentColor: .blue,
+            roster: roster,
+            workspaceRevisionTick: 0,
+            liveMarkers: [],
+            liveHighlights: [],
+            resolveLinkedEntry: { _ in nil },
+            onOpenLink: { _ in },
+            onOpenTag: { _ in }
+        )
+        let attr = readView.buildNSAttributedString(inlines, baseFont: .preferredFont(forTextStyle: .body), baseColor: .label, lineSpacing: 4)
+        let attrNS = attr.string as NSString
+        let readFirst = attrNS.range(of: "@Pablo")
+        XCTAssertNil(attr.attribute(.link, at: readFirst.location, effectiveRange: nil))
+        XCTAssertNil(attr.attribute(.underlineStyle, at: readFirst.location, effectiveRange: nil))
+        XCTAssertNotNil(attr.attribute(.backgroundColor, at: readFirst.location, effectiveRange: nil))
+
+        let readPageLink = attrNS.range(of: "Questions Import")
+        XCTAssertNotNil(attr.attribute(.link, at: readPageLink.location, effectiveRange: nil))
+    }
+
+    func testReadModeBackslashEscapePreservesPlainMentionSlicing() {
+        let pabloID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let roster = HouseholdRoster(
+            currentMemberID: pabloID,
+            members: [HouseholdMember(id: pabloID, name: "Pablo", detail: nil, active: true)]
+        )
+
+        for md in [#"hello \*world\* @Pablo and friends"#, #"hello \*world\* @Pablo"#] {
+            let blocks = MarkdownProseParser.parseReadBlocks(md, roster: roster)
+            guard case .paragraph(_, let inlines)? = blocks.first else {
+                return XCTFail("Expected paragraph block for \(md)")
+            }
+            let mentions = inlines.compactMap { inline -> String? in
+                if case .mention(let display, _) = inline { return display }
+                return nil
+            }
+            XCTAssertEqual(mentions, ["@Pablo"], "Failed for: \(md)")
+        }
+    }
 }
