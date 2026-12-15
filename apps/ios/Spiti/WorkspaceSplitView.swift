@@ -487,6 +487,21 @@ struct WorkspaceSplitView: View {
         return AnyView(macBreadcrumbTitle(crumbs))
     }
 
+    private func measuredBreadcrumbWidth(_ breadcrumbs: [Breadcrumb], maxWidth: CGFloat) -> CGFloat {
+        var total: CGFloat = 12 // horizontal padding + breathing room
+        for (index, crumb) in breadcrumbs.enumerated() {
+            if index > 0 {
+                total += 6 + 8 + 6 // spacing + chevron + spacing
+            }
+            let isCurrent = (index == breadcrumbs.count - 1)
+            let font = UIFont.systemFont(ofSize: 13, weight: isCurrent ? .semibold : .regular)
+            let textWidth = ceil((crumb.title as NSString).size(withAttributes: [.font: font]).width)
+            let hasIcon = crumb.iconImage != nil || (crumb.icon.map { !$0.isEmpty && !WorkspacePath.isSupportedImagePath($0) } ?? false)
+            total += textWidth + (hasIcon ? 19 : 0) + 2
+        }
+        return min(max(total, 64), maxWidth)
+    }
+
     @ViewBuilder
     private func breadcrumbLabel(_ crumb: Breadcrumb, isCurrent: Bool) -> some View {
         HStack(spacing: 5) {
@@ -502,15 +517,16 @@ struct WorkspaceSplitView: View {
                     .fixedSize()
             }
             Text(crumb.title)
-                .fontWeight(isCurrent ? .semibold : .regular)
+                .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))
                 .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
     }
 
-    private func macBreadcrumbTitle(_ breadcrumbs: [Breadcrumb]) -> some View {
-        HStack(spacing: 6) {
+    private func macBreadcrumbTitle(_ breadcrumbs: [Breadcrumb], maxWidth: CGFloat = 520) -> some View {
+        let width = measuredBreadcrumbWidth(breadcrumbs, maxWidth: maxWidth)
+        return HStack(spacing: 6) {
             ForEach(breadcrumbs.indices, id: \.self) { index in
                 if index > 0 {
                     Image(systemName: "chevron.forward")
@@ -521,21 +537,23 @@ struct WorkspaceSplitView: View {
                 }
                 let crumb = breadcrumbs[index]
                 let isCurrent = (index == breadcrumbs.count - 1)
-                if let open = crumb.open {
-                    Button(action: open) {
-                        breadcrumbLabel(crumb, isCurrent: isCurrent)
-                    }
-                    .buttonStyle(.plain)
-                    .help(crumb.title)
-                    .layoutPriority(isCurrent ? 1 : 0)
+                if !isCurrent, let open = crumb.open {
+                    breadcrumbLabel(crumb, isCurrent: false)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: open)
+                        .help(crumb.title)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { open() }
+                        .layoutPriority(0)
                 } else {
-                    breadcrumbLabel(crumb, isCurrent: true)
+                    breadcrumbLabel(crumb, isCurrent: isCurrent)
                         .layoutPriority(1)
                 }
             }
         }
         .padding(.horizontal, 4)
         .lineLimit(1)
+        .frame(width: width, height: 32, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Current path")
         .accessibilityValue(breadcrumbs.map(\.title).joined(separator: ", "))
@@ -915,8 +933,6 @@ struct WorkspaceSplitView: View {
 
     @ViewBuilder
     private func macDetailContainer(controller: WorkspaceLayoutController) -> some View {
-        let maxStripWidth = max(220, (macSplitContainerSize.width > 0 ? macSplitContainerSize.width : 1000) - 420)
-        let stripWidth: CGFloat = min(max(CGFloat(controller.tabs.count) * 180, 180), maxStripWidth)
         let tabs = controller.tabs
         let tabItems = tabs.enumerated().map { index, tab in
             let isActive = tab.id == controller.activeTabID
@@ -938,6 +954,21 @@ struct WorkspaceSplitView: View {
         let activeCrumbs = macBreadcrumbDestination(for: activePane.selection).flatMap {
             macBreadcrumbs(for: $0, inPane: activePane.id, controller: controller)
         }
+        let containerWidth = macSplitContainerSize.width > 0 ? macSplitContainerSize.width : 900
+        let maxBreadcrumbWidth: CGFloat = controller.hasMultipleTabs
+            ? min(340, max(160, containerWidth * 0.35))
+            : min(520, max(200, containerWidth - 220))
+        let breadcrumbWidth: CGFloat = activeCrumbs.map {
+            measuredBreadcrumbWidth($0, maxWidth: maxBreadcrumbWidth)
+        } ?? 0
+        let leadingButtonsWidth: CGFloat = (columnVisibility == .detailOnly ? 44 : 0)
+            + ((controller.canGoBackInActivePane || controller.canGoForwardInActivePane) ? 76 : 0)
+        let trailingReserveWidth: CGFloat = controller.hasMultipleTabs ? 180 : 120
+        let breadcrumbTabGap: CGFloat = (activeCrumbs != nil && controller.hasMultipleTabs) ? 17 : 0
+        let availableForTabs = max(188, containerWidth - breadcrumbWidth - leadingButtonsWidth - trailingReserveWidth - breadcrumbTabGap)
+        let desiredTabsWidth = CGFloat(tabs.count) * 180 + 12
+        let stripWidth = controller.hasMultipleTabs ? min(desiredTabsWidth, availableForTabs) : 0
+        let totalLeadingWidth = breadcrumbWidth + breadcrumbTabGap + stripWidth
 
         Group {
             if controller.isSingleTabSinglePane {
@@ -961,7 +992,7 @@ struct WorkspaceSplitView: View {
                     }
             } else {
                 // Enclosing NavigationStack owns the macOS window chrome (NSToolbar):
-                // [Sidebar Toggle] [Back/Forward] [Active Breadcrumbs] [Tabs...] ... [+] [View Actions]
+                // [Sidebar Toggle] [Back/Forward] [Active Breadcrumbs + Tabs...] ... [+] [View Actions]
                 NavigationStack {
                     Group {
                         if controller.hasMultiplePanesInActiveTab {
@@ -1031,29 +1062,36 @@ struct WorkspaceSplitView: View {
                             }
                         }
 
-                        if let activeCrumbs {
+                        if activeCrumbs != nil || controller.hasMultipleTabs {
                             if columnVisibility == .detailOnly || controller.canGoBackInActivePane || controller.canGoForwardInActivePane {
                                 ToolbarSpacer(.fixed, placement: .topBarLeading)
                             }
                             ToolbarItem(placement: .topBarLeading) {
-                                macBreadcrumbTitle(activeCrumbs)
+                                HStack(spacing: 8) {
+                                    if let activeCrumbs {
+                                        macBreadcrumbTitle(activeCrumbs, maxWidth: maxBreadcrumbWidth)
+                                    }
+                                    if activeCrumbs != nil && controller.hasMultipleTabs {
+                                        Rectangle()
+                                            .fill(Color(.separator).opacity(0.6))
+                                            .frame(width: 1, height: 16)
+                                    }
+                                    if controller.hasMultipleTabs {
+                                        WorkspaceTabStripView(
+                                            items: tabItems,
+                                            onSelectTab: { controller.selectTab(id: $0) },
+                                            onCloseTab: { _ = controller.closeTab(id: $0) },
+                                            onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) }
+                                        )
+                                        .frame(width: stripWidth, height: 32)
+                                    }
+                                }
+                                .frame(width: totalLeadingWidth, height: 32, alignment: .leading)
                             }
                             .sharedBackgroundVisibility(.hidden)
                         }
 
                         if controller.hasMultipleTabs {
-                            ToolbarSpacer(.fixed, placement: .topBarLeading)
-                            ToolbarItem(placement: .topBarLeading) {
-                                WorkspaceTabStripView(
-                                    items: tabItems,
-                                    onSelectTab: { controller.selectTab(id: $0) },
-                                    onCloseTab: { _ = controller.closeTab(id: $0) },
-                                    onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) }
-                                )
-                                .frame(width: stripWidth, height: 32)
-                            }
-                            .sharedBackgroundVisibility(.hidden)
-
                             ToolbarItem(placement: .topBarTrailing) {
                                 Button {
                                     controller.createTab(opening: .home)
