@@ -798,6 +798,72 @@ final class MarkdownReadParserTests: XCTestCase {
         XCTAssertNotEqual(keyedA, keyedOther)
     }
 
+    func testLinkListPullsFrontmatterStatusBadgeAndRendersTrailingAccessory() {
+        let md = """
+        - [Shared Color Recipe](shared-color-recipe.md)
+        - [Plain Note](plain.md)
+        """
+        let blocks = MarkdownProseParser.parseReadBlocks(md)
+        guard case .unorderedList(_, let items) = blocks.first else {
+            return XCTFail("Expected unorderedList")
+        }
+
+        var withStatus = WorkspaceEntrySummary(
+            path: "shared-color-recipe.md",
+            title: "Shared Color Recipe",
+            preview: nil,
+            updatedAt: Date(),
+            dueDateString: nil,
+            dueDate: nil,
+            tags: [],
+            isContact: false,
+            phone: nil,
+            email: nil,
+            role: nil,
+            directoryLabel: nil,
+            icon: nil,
+            isPinned: false
+        )
+        withStatus.frontmatterProperties = ["status": "in-progress"]
+
+        let plain = WorkspaceEntrySummary(
+            path: "plain.md",
+            title: "Plain Note",
+            preview: nil,
+            updatedAt: Date(),
+            dueDateString: nil,
+            dueDate: nil,
+            tags: [],
+            isContact: false,
+            phone: nil,
+            email: nil,
+            role: nil,
+            directoryLabel: nil,
+            icon: nil,
+            isPinned: false
+        )
+
+        let linkItems = MarkdownReadView.extractLinkListItems(
+            from: items,
+            resolveLinkedEntry: { target in
+                target == "shared-color-recipe.md" ? withStatus : plain
+            }
+        )
+        XCTAssertEqual(linkItems?.count, 2)
+        XCTAssertEqual(linkItems?[0].statusBadge, "in-progress")
+        XCTAssertNil(linkItems?[1].statusBadge)
+
+        if let linkItems {
+            let collectionView = renderLinkListCollectionView(items: linkItems)
+            let statusCell = collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? UICollectionViewListCell
+            let plainCell = collectionView.cellForItem(at: IndexPath(item: 1, section: 0)) as? UICollectionViewListCell
+            XCTAssertEqual(statusCell?.accessories.count, 2)
+            XCTAssertEqual(statusCell?.accessibilityValue, "in-progress")
+            XCTAssertEqual(plainCell?.accessories.count, 1)
+            XCTAssertNil(plainCell?.accessibilityValue)
+        }
+    }
+
     func testPrepareHandlesWikilinksAndSpacedLinksOutsideAndInsideCode() {
         let md = "See [[notes/home|Home]] and `[[literal]] [raw](a b.md)` then [This week](this week.md)."
         let blocks = MarkdownProseParser.parseReadBlocks(md)

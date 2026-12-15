@@ -35,6 +35,14 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
 
     var id: String { path }
 
+    var statusProperty: String? {
+        guard let raw = frontmatterProperties["status"]
+            ?? frontmatterProperties.first(where: { $0.key.caseInsensitiveCompare("status") == .orderedSame })?.value
+        else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     func dueLabel(relativeTo now: Date = Date(), calendar: Calendar = .current) -> (text: String, isOverdue: Bool, isToday: Bool)? {
         guard let dueDate else { return nil }
         let today = calendar.startOfDay(for: now)

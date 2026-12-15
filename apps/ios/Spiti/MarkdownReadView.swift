@@ -868,6 +868,7 @@ struct MarkdownReadView: View {
         let emojiIcon: String?
         let iconImage: UIImage?
         let isExternal: Bool
+        var statusBadge: String? = nil
         var sourceLines: Range<Int>? = nil
         var iconImageKey: String? = nil
 
@@ -883,6 +884,7 @@ struct MarkdownReadView: View {
                 && lhs.emojiIcon == rhs.emojiIcon
                 && Self.iconImagesEqual(lhs, rhs)
                 && lhs.isExternal == rhs.isExternal
+                && lhs.statusBadge == rhs.statusBadge
                 && lhs.sourceLines == rhs.sourceLines
         }
 
@@ -1072,6 +1074,7 @@ struct MarkdownReadView: View {
             emojiIcon: emojiIcon,
             iconImage: iconImage,
             isExternal: WorkspacePath.isExternalURL(target),
+            statusBadge: resolved?.statusProperty,
             sourceLines: item.sourceLines,
             iconImageKey: iconImage != nil ? resolved?.icon : nil
         )
@@ -1308,6 +1311,49 @@ private final class SelfSizingLinkListCollectionView: UICollectionView {
     }
 }
 
+private final class LinkListStatusPillView: UIView {
+    private let label = UILabel()
+
+    init(status: String) {
+        super.init(frame: .zero)
+        isAccessibilityElement = false
+        backgroundColor = HashtagColor.solidUIColor(forSlot: HashtagColor.slot(for: status)).withAlphaComponent(0.13)
+        clipsToBounds = true
+
+        let baseFont = UIFont.preferredFont(forTextStyle: .caption2)
+        let descriptor = baseFont.fontDescriptor.addingAttributes([
+            .traits: [UIFontDescriptor.TraitKey.weight: UIFont.Weight.medium]
+        ])
+        label.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: UIFont(descriptor: descriptor, size: baseFont.pointSize))
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = HashtagColor.foreground(for: status)
+        label.text = status
+        label.numberOfLines = 1
+        label.lineBreakMode = .byTruncatingTail
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+            widthAnchor.constraint(lessThanOrEqualToConstant: 140)
+        ])
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
+    }
+}
+
 private final class MarkdownLinkListCell: UICollectionViewListCell {
     private var minHeightConstraint: NSLayoutConstraint?
 
@@ -1497,21 +1543,30 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
                 cell.contentConfiguration = content
                 cell.setMinimumContentHeight(Self.minimumRowHeight(isAccessibilitySize: isAccessibilitySize))
 
+                var trailingAccessories: [UICellAccessory] = []
+                if let statusBadge = item.statusBadge, !statusBadge.isEmpty {
+                    let pillView = LinkListStatusPillView(status: statusBadge)
+                    trailingAccessories.append(.customView(configuration: .init(
+                        customView: pillView,
+                        placement: .trailing(displayed: .always),
+                        reservedLayoutWidth: .actual
+                    )))
+                }
+
                 if item.isExternal {
                     let symbolConfig = UIImage.SymbolConfiguration(textStyle: .footnote, scale: .medium)
                     let imageView = UIImageView(image: UIImage(systemName: "arrow.up.right", withConfiguration: symbolConfig))
                     imageView.tintColor = .tertiaryLabel
                     imageView.isAccessibilityElement = false
-                    cell.accessories = [
-                        .customView(configuration: .init(
-                            customView: imageView,
-                            placement: .trailing(displayed: .always),
-                            reservedLayoutWidth: .actual
-                        ))
-                    ]
+                    trailingAccessories.append(.customView(configuration: .init(
+                        customView: imageView,
+                        placement: .trailing(displayed: .always),
+                        reservedLayoutWidth: .actual
+                    )))
                 } else {
-                    cell.accessories = [.disclosureIndicator()]
+                    trailingAccessories.append(.disclosureIndicator())
                 }
+                cell.accessories = trailingAccessories
 
                 cell.configurationUpdateHandler = { listCell, state in
                     var bg = UIBackgroundConfiguration.listCell().updated(for: state)
@@ -1522,6 +1577,7 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
                 }
 
                 cell.accessibilityIdentifier = "markdown-link-list-row-\(indexPath.item)"
+                cell.accessibilityValue = item.statusBadge
                 cell.accessibilityHint = item.isExternal ? "Opens external link" : "Opens page"
                 cell.accessibilityTraits = .button
             }

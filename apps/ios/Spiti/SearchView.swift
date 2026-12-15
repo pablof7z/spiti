@@ -656,6 +656,15 @@ struct WorkspaceEntryRow: View {
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
+                    if let status = entry.statusProperty {
+                        Text(status)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(HashtagColor.color(for: status))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(HashtagColor.solidColor(for: status).opacity(0.13), in: Capsule())
+                            .lineLimit(1)
+                    }
                     if showRelativeDate && entry.updatedAt > .distantPast {
                         Text(Self.relativeTimestamp(for: entry.updatedAt))
                             .font(.caption)
