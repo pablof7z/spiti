@@ -12,6 +12,7 @@ final class WorkspaceLayoutController: ObservableObject {
     private var debouncedSaveTask: Task<Void, Never>?
     private var lastPersistedSnapshot: WorkspaceLayoutSnapshot?
     var ratioSaveDebounceNanoseconds: UInt64 = 250_000_000
+    var onPanesClosed: (([UUID]) -> Void)?
 
     init(
         layoutStore: WorkspaceLayoutStore? = nil,
@@ -83,7 +84,7 @@ final class WorkspaceLayoutController: ObservableObject {
     }
 
     var canClosePaneOrTab: Bool {
-        !isSingleTabSinglePane
+        !isSingleTabSinglePane || activeSelection.isWeb
     }
 
     // MARK: - Flush Registration
@@ -269,11 +270,19 @@ final class WorkspaceLayoutController: ObservableObject {
             if tabs[tabIdx].activePaneID == id {
                 tabs[tabIdx].activePaneID = result.fallbackFocusID ?? remaining.firstLeafID
             }
+            onPanesClosed?([id])
             persistImmediately()
             return true
         }
         // Removing the only pane in this tab: close the tab if another tab exists.
-        return closeTab(id: tabs[tabIdx].id)
+        if closeTab(id: tabs[tabIdx].id) {
+            return true
+        }
+        if activeSelection.isWeb {
+            resetSingleWebPaneToHome(id: id)
+            return true
+        }
+        return false
     }
 
     @discardableResult
@@ -284,7 +293,26 @@ final class WorkspaceLayoutController: ObservableObject {
         if tabs.count > 1 {
             return closeTab(id: activeTabID)
         }
+        if activeSelection.isWeb {
+            resetSingleWebPaneToHome(id: activePaneID)
+            return true
+        }
         return false
+    }
+
+    private func resetSingleWebPaneToHome(id paneID: UUID) {
+        let tabIdx = activeTabIndex
+        tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: paneID) { pane in
+            pane.selection = .home
+            pane.webTitle = nil
+            pane.detailNavPath = []
+            pane.agentNavPath = []
+            pane.history = [.home]
+            pane.historyIndex = 0
+            pane.pendingAutoFocusPath = nil
+        }
+        onPanesClosed?([paneID])
+        persistImmediately()
     }
 
     // MARK: - Tab Operations
@@ -342,20 +370,26 @@ final class WorkspaceLayoutController: ObservableObject {
             let nextIdx = min(idx, tabs.count - 1)
             activeTabID = tabs[nextIdx].id
         }
+        onPanesClosed?(closingLeaves.map(\.id))
         persistImmediately()
         return true
     }
 
     func closeOtherTabs(keeping id: UUID) {
         guard let keep = tabs.first(where: { $0.id == id }) else { return }
+        var closedIDs: [UUID] = []
         for tab in tabs where tab.id != id {
             for leaf in tab.root.allLeaves {
                 flushPane(id: leaf.id)
                 unregisterFlushHandler(for: leaf.id)
+                closedIDs.append(leaf.id)
             }
         }
         tabs = [keep]
         activeTabID = keep.id
+        if !closedIDs.isEmpty {
+            onPanesClosed?(closedIDs)
+        }
         persistImmediately()
     }
 
@@ -384,6 +418,34 @@ final class WorkspaceLayoutController: ObservableObject {
         let tabIdx = activeTabIndex
         guard tabs[tabIdx].root.containsPane(id: paneID) else { return }
         tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: paneID, transform)
+    }
+
+    func updateWebPane(id paneID: UUID, url: URL, title: String?) {
+        guard let validURL = WorkspacePath.webURL(from: url.absoluteString) else { return }
+        let normalizedURL = validURL.absoluteString
+        let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedTitle = (trimmedTitle?.isEmpty == false) ? trimmedTitle : nil
+        var changed = false
+        for idx in tabs.indices where tabs[idx].root.containsPane(id: paneID) {
+            tabs[idx].root = tabs[idx].root.updatingPane(id: paneID) { pane in
+                guard pane.selection.isWeb else { return }
+                let nextSelection = WorkspaceSidebarSelection.web(url: normalizedURL)
+                if pane.selection != nextSelection {
+                    pane.selection = nextSelection
+                    pane.webTitle = normalizedTitle
+                    if pane.historyIndex < pane.history.count, pane.history[pane.historyIndex].isWeb {
+                        pane.history[pane.historyIndex] = nextSelection
+                    }
+                    changed = true
+                } else if pane.webTitle != normalizedTitle {
+                    pane.webTitle = normalizedTitle
+                    changed = true
+                }
+            }
+        }
+        if changed {
+            scheduleDebouncedPersist()
+        }
     }
 
     @discardableResult
@@ -584,6 +646,11 @@ final class WorkspaceLayoutController: ObservableObject {
                 case .newDraft:
                     updated.navigate(to: .home, recordHistory: false)
                     changed = true
+                case .web(let url):
+                    if WorkspacePath.webURL(from: url) == nil {
+                        updated.navigate(to: .home, recordHistory: false)
+                        changed = true
+                    }
                 case .home, .search:
                     break
                 }

@@ -379,4 +379,49 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertEqual(controller.tabs.map(\.id), [tab1ID, bgTabID, tab3ID])
         XCTAssertEqual(controller.tabs[1].activePane.selection, .note(path: "bg.md"))
     }
+
+    func testWebPanePersistenceRoundTripAndInvalidURLFallback() throws {
+        let dir = try makeTempDirectory()
+        let layoutStore = WorkspaceLayoutStore(rootDirectory: dir)
+
+        let controller = WorkspaceLayoutController(layoutStore: layoutStore, initialSelection: .home)
+        controller.ratioSaveDebounceNanoseconds = 0
+        let firstTabID = controller.activeTabID
+
+        // Split with a web pane and update its live URL + title
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .web(url: "https://example.com/start")))
+        let webPaneID = controller.activePaneID
+        controller.updateWebPane(
+            id: webPaneID,
+            url: URL(string: "https://example.com/final")!,
+            title: "Final Article"
+        )
+
+        // Add a background web tab
+        let bgTabID = controller.createBackgroundTab(opening: .web(url: "https://www.apple.com/macos"))
+        XCTAssertEqual(controller.activeTabID, firstTabID)
+
+        // Reload into a fresh controller
+        let restored = WorkspaceLayoutController(layoutStore: layoutStore, initialSelection: .home)
+        XCTAssertEqual(restored.tabs.count, 2)
+        XCTAssertEqual(restored.activeTabID, firstTabID)
+        XCTAssertEqual(restored.tabs[1].id, bgTabID)
+
+        let restoredWebPane = restored.tabs[0].root.pane(id: webPaneID)
+        XCTAssertEqual(restoredWebPane?.selection, WorkspaceSidebarSelection.web(url: "https://example.com/final"))
+        XCTAssertEqual(restoredWebPane?.webTitle, "Final Article")
+        XCTAssertEqual(restored.tabs[1].activePane.selection, WorkspaceSidebarSelection.web(url: "https://www.apple.com/macos"))
+        XCTAssertNil(restored.tabs[1].activePane.webTitle)
+
+        // Verify corrupted non-HTTP persisted web selection falls back cleanly to .home
+        let invalidJSON = """
+        {
+          "kind": "web",
+          "url": "file:///etc/passwd",
+          "title": "Secret"
+        }
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(PersistedPaneSelection.self, from: invalidJSON)
+        XCTAssertEqual(decoded, .home)
+    }
 }

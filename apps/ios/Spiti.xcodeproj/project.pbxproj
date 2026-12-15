@@ -49,6 +49,7 @@
 		374FDCF0D3146BAAFEA48022 /* NoteDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28AF4B8BA98B0B5D07EF3768 /* NoteDocument.swift */; };
 		3A05FB744F10522E447E5232 /* WorkspaceMentions.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA84526DBBFB771BE672A870 /* WorkspaceMentions.swift */; };
 		3C4E44FD40272ADFAB0CD22B /* InviteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27B0DBCC66A6E6FBF1951E46 /* InviteTests.swift */; };
+		3C62A42CF3B8861CBE824CD5 /* WorkspaceWebLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E368138B23743DB98769546F /* WorkspaceWebLinkTests.swift */; };
 		3CB27DCC98F5D88B11D43866 /* CalendarTimedColumnView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 552D17F93CBCD8F282305B73 /* CalendarTimedColumnView.swift */; };
 		3CD454A4234EEC96E5D41868 /* NoteSummaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44D78E76538B92FAE2466198 /* NoteSummaryTests.swift */; };
 		4040849B50CC6C314C6CB9F5 /* SegmentedNoteEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCE0B057ACF86999A44E5412 /* SegmentedNoteEditor.swift */; };
@@ -72,6 +73,7 @@
 		5FD539A9CED4879EC119AAB1 /* NoteDocumentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E69D20F2138994A9B2CEC1E6 /* NoteDocumentTests.swift */; };
 		60EEFB20E01EA6C252EA8D1F /* ContactImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B540680965B606699F8DA913 /* ContactImportTests.swift */; };
 		6761DB556D2BC2C57257087F /* CalendarEventCreationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B75D1C223F7E1509849DCFA1 /* CalendarEventCreationTests.swift */; };
+		678F024C6AB342BA735875AD /* WorkspaceWebPaneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14B88E77569467485DC4912E /* WorkspaceWebPaneView.swift */; };
 		67E15DE92578E66E9A96647A /* AgentWorkflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 615912B1E01E843A7E7DDF02 /* AgentWorkflowTests.swift */; };
 		68F43C70EF2E00D104431C4A /* MarkdownBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0728F5F579CBFDCD8B55F5D1 /* MarkdownBlocks.swift */; };
 		6F00388BB3A306AC77F9E40B /* WorkspaceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1409930AE889F3887684000 /* WorkspaceStore.swift */; };
@@ -185,6 +187,7 @@
 		10769BDDAFDFA14402FFC261 /* WorkspaceLayoutStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceLayoutStore.swift; sourceTree = "<group>"; };
 		140A8C899A6D1C1D29568299 /* SidebarGroupSwitcherView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarGroupSwitcherView.swift; sourceTree = "<group>"; };
 		14A44EBBA1FF6E73340D4C1B /* NotesFolder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesFolder.swift; sourceTree = "<group>"; };
+		14B88E77569467485DC4912E /* WorkspaceWebPaneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceWebPaneView.swift; sourceTree = "<group>"; };
 		157F4F0459A6C51D8C43C53C /* KanbanColumnsEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KanbanColumnsEditorSheet.swift; sourceTree = "<group>"; };
 		1883C918C7864CFE26CBF6DD /* SettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsTests.swift; sourceTree = "<group>"; };
 		19F196349BCCAD983F384CA1 /* UnseenIndicatorsIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnseenIndicatorsIntegrationTests.swift; sourceTree = "<group>"; };
@@ -304,6 +307,7 @@
 		DE547B54ACA2CB788B870306 /* PersonalViewsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonalViewsStore.swift; sourceTree = "<group>"; };
 		E0B9DD09527A602192D07AAF /* WorkspaceScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceScopeTests.swift; sourceTree = "<group>"; };
 		E0E54516852077BF78351FFB /* NoteSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteSummary.swift; sourceTree = "<group>"; };
+		E368138B23743DB98769546F /* WorkspaceWebLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceWebLinkTests.swift; sourceTree = "<group>"; };
 		E69D20F2138994A9B2CEC1E6 /* NoteDocumentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteDocumentTests.swift; sourceTree = "<group>"; };
 		ED91714E6D34989984CBC46D /* SpitiTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiTheme.swift; sourceTree = "<group>"; };
 		EEB064282B427E1666C119F1 /* SegmentedAutocompletePopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedAutocompletePopover.swift; sourceTree = "<group>"; };
@@ -440,6 +444,7 @@
 				A1409930AE889F3887684000 /* WorkspaceStore.swift */,
 				8FCB68AA68F79ED243728A58 /* WorkspaceSyncCoordinator.swift */,
 				90B186B59C756EBAE185E9D5 /* WorkspaceViews.swift */,
+				14B88E77569467485DC4912E /* WorkspaceWebPaneView.swift */,
 			);
 			path = Spiti;
 			sourceTree = "<group>";
@@ -485,6 +490,7 @@
 				AC9A3EE6041A70658A777829 /* WorkspaceSidebarTreeTests.swift */,
 				31932E979ED65904A4E71C4B /* WorkspaceSplitHierarchyTests.swift */,
 				5BF3429E1DAEE3DFD2CC1B52 /* WorkspaceStoreTests.swift */,
+				E368138B23743DB98769546F /* WorkspaceWebLinkTests.swift */,
 			);
 			path = SpitiTests;
 			sourceTree = "<group>";
@@ -694,6 +700,7 @@
 				22433899835E7DB021D38D8C /* WorkspaceSidebarTreeTests.swift in Sources */,
 				4B4A7E0D6CCCEA347E7C35C4 /* WorkspaceSplitHierarchyTests.swift in Sources */,
 				02F976453CF66DAD8C0FA9A7 /* WorkspaceStoreTests.swift in Sources */,
+				3C62A42CF3B8861CBE824CD5 /* WorkspaceWebLinkTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -807,6 +814,7 @@
 				6F00388BB3A306AC77F9E40B /* WorkspaceStore.swift in Sources */,
 				8E3263F885AC7A19CE6A7939 /* WorkspaceSyncCoordinator.swift in Sources */,
 				FD59D277F490956851C69C73 /* WorkspaceViews.swift in Sources */,
+				678F024C6AB342BA735875AD /* WorkspaceWebPaneView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

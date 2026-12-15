@@ -269,6 +269,9 @@ struct InlinePropertiesPanel: View {
     let onHide: () -> Void
 
     @Environment(\.openURL) private var openURL
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceOpenWebLink) private var openWebLink
+    #endif
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .subheadline) private var keyColumnWidth: CGFloat = 112
 
@@ -1131,6 +1134,9 @@ private struct InlineCustomPropertyRow: View {
     let onDelete: () -> Void
 
     @Environment(\.openURL) private var openURL
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceOpenWebLink) private var openWebLink
+    #endif
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var draftKey: String
     @State private var draftValue: String
@@ -1345,6 +1351,20 @@ private struct InlineCustomPropertyRow: View {
         case .url:
             if let webURL = ContactMessagingURL.web(trimmed) {
                 Button {
+                    #if targetEnvironment(macCatalyst)
+                    if let validWeb = WorkspacePath.webURL(from: webURL.absoluteString), let openWebLink {
+                        if MacKeyModifiers.isCommandPressed {
+                            MacKeyModifiers.clear()
+                            openWebLink(validWeb, .backgroundTab)
+                            return
+                        }
+                        if MacKeyModifiers.isShiftPressed {
+                            MacKeyModifiers.clear()
+                            openWebLink(validWeb, .splitVertical)
+                            return
+                        }
+                    }
+                    #endif
                     openURL(webURL)
                 } label: {
                     Image(systemName: "arrow.up.right.square")
@@ -1354,6 +1374,33 @@ private struct InlineCustomPropertyRow: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                #if targetEnvironment(macCatalyst)
+                .contextMenu {
+                    if let validWeb = WorkspacePath.webURL(from: webURL.absoluteString), let openWebLink {
+                        Button {
+                            openWebLink(validWeb, .splitVertical)
+                        } label: {
+                            Label("Open in Split Right", systemImage: "rectangle.split.2x1")
+                        }
+                        Button {
+                            openWebLink(validWeb, .splitHorizontal)
+                        } label: {
+                            Label("Open in Split Below", systemImage: "rectangle.split.1x2")
+                        }
+                        Button {
+                            openWebLink(validWeb, .newTab)
+                        } label: {
+                            Label("Open in New Tab", systemImage: "plus.rectangle.on.rectangle")
+                        }
+                        Divider()
+                        Button {
+                            openWebLink(validWeb, .externalBrowser)
+                        } label: {
+                            Label("Open in Default Browser", systemImage: "safari")
+                        }
+                    }
+                }
+                #endif
                 .accessibilityLabel("Open \(trimmed)")
                 .accessibilityIdentifier("property-open-\(property.id)")
             }

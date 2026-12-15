@@ -88,6 +88,31 @@ enum WorkspacePath {
         return ["http", "https", "mailto", "tel", "sms", "household-member", "spiti"].contains(scheme)
     }
 
+    /// Returns a validated `http` or `https` URL with a non-empty host.
+    /// Rejects non-web schemes (`file:`, `mailto:`, `tel:`, `sms:`, `spiti:`, `javascript:`, `data:`) and malformed strings.
+    static func webURL(from target: String) -> URL? {
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host,
+              !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+
+    static func displayHost(for url: URL) -> String {
+        guard let host = url.host, !host.isEmpty else {
+            return url.absoluteString
+        }
+        if host.lowercased().hasPrefix("www."), host.count > 4 {
+            return String(host.dropFirst(4))
+        }
+        return host
+    }
+
     static func resolveLink(_ rawTarget: String, from sourcePath: String) -> String? {
         var target = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty, !isExternalURL(target) else { return nil }

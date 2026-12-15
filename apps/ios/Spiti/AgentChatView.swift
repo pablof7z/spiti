@@ -540,6 +540,9 @@ enum AgentMarkdownBlock: Equatable {
 private struct AgentMarkdownView: View {
     let markdown: String
     let onOpenNote: (String) -> Void
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceOpenWebLink) private var openWebLink
+    #endif
 
     private var blocks: [AgentMarkdownBlock] {
         AgentMarkdownBlock.parse(markdown)
@@ -557,6 +560,20 @@ private struct AgentMarkdownView: View {
                 onOpenNote(notePath)
                 return .handled
             }
+            #if targetEnvironment(macCatalyst)
+            if let webURL = WorkspacePath.webURL(from: url.absoluteString), let openWebLink {
+                if MacKeyModifiers.isCommandPressed {
+                    MacKeyModifiers.clear()
+                    openWebLink(webURL, .backgroundTab)
+                    return .handled
+                }
+                if MacKeyModifiers.isShiftPressed {
+                    MacKeyModifiers.clear()
+                    openWebLink(webURL, .splitVertical)
+                    return .handled
+                }
+            }
+            #endif
             return .systemAction
         })
     }

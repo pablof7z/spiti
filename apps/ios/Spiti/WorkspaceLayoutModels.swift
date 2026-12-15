@@ -21,11 +21,14 @@ enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
     case savedView(id: String)
     case search
     case note(path: String)
+    case web(url: String, title: String?)
 
     private enum CodingKeys: String, CodingKey {
         case kind
         case id
         case path
+        case url
+        case title
     }
 
     private enum Kind: String, Codable {
@@ -34,9 +37,10 @@ enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
         case savedView
         case search
         case note
+        case web
     }
 
-    init(from selection: WorkspaceSidebarSelection) {
+    init(from selection: WorkspaceSidebarSelection, webTitle: String? = nil) {
         switch selection {
         case .home, .newDraft:
             self = .home
@@ -48,6 +52,13 @@ enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
             self = .search
         case .note(let path):
             self = .note(path: path)
+        case .web(let url):
+            if let valid = WorkspacePath.webURL(from: url) {
+                let cleanedTitle = webTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+                self = .web(url: valid.absoluteString, title: (cleanedTitle?.isEmpty == false) ? cleanedTitle : nil)
+            } else {
+                self = .home
+            }
         }
     }
 
@@ -63,7 +74,19 @@ enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
             return .search
         case .note(let path):
             return .note(path: path)
+        case .web(let url, _):
+            if let valid = WorkspacePath.webURL(from: url) {
+                return .web(url: valid.absoluteString)
+            }
+            return .home
         }
+    }
+
+    var persistedWebTitle: String? {
+        if case .web(_, let title) = self {
+            return title
+        }
+        return nil
     }
 
     init(from decoder: Decoder) throws {
@@ -82,6 +105,15 @@ enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
         case .note:
             let path = try container.decode(String.self, forKey: .path)
             self = .note(path: path)
+        case .web:
+            let url = try container.decode(String.self, forKey: .url)
+            let title = try container.decodeIfPresent(String.self, forKey: .title)
+            if let valid = WorkspacePath.webURL(from: url) {
+                let cleanedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+                self = .web(url: valid.absoluteString, title: (cleanedTitle?.isEmpty == false) ? cleanedTitle : nil)
+            } else {
+                self = .home
+            }
         }
     }
 
@@ -100,6 +132,10 @@ enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
         case .note(let path):
             try container.encode(Kind.note, forKey: .kind)
             try container.encode(path, forKey: .path)
+        case .web(let url, let title):
+            try container.encode(Kind.web, forKey: .kind)
+            try container.encode(url, forKey: .url)
+            try container.encodeIfPresent(title, forKey: .title)
         }
     }
 }
@@ -107,6 +143,7 @@ enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
 struct WorkspacePaneState: Equatable, Identifiable {
     let id: UUID
     var selection: WorkspaceSidebarSelection
+    var webTitle: String? = nil
     var detailNavPath: [WorkspaceDestination] = []
     var agentNavPath: [AgentSessionsView.AgentSessionRoute] = []
     var history: [WorkspaceSidebarSelection]
@@ -116,6 +153,7 @@ struct WorkspacePaneState: Equatable, Identifiable {
     init(
         id: UUID = UUID(),
         selection: WorkspaceSidebarSelection = .home,
+        webTitle: String? = nil,
         detailNavPath: [WorkspaceDestination] = [],
         agentNavPath: [AgentSessionsView.AgentSessionRoute] = [],
         history: [WorkspaceSidebarSelection]? = nil,
@@ -124,6 +162,7 @@ struct WorkspacePaneState: Equatable, Identifiable {
     ) {
         self.id = id
         self.selection = selection
+        self.webTitle = selection.isWeb ? webTitle : nil
         self.detailNavPath = detailNavPath
         self.agentNavPath = agentNavPath
         let resolvedHistory: [WorkspaceSidebarSelection]
@@ -151,6 +190,11 @@ struct WorkspacePaneState: Equatable, Identifiable {
     mutating func navigate(to target: WorkspaceSidebarSelection, recordHistory: Bool = true) {
         if target.activeNotePath != pendingAutoFocusPath {
             pendingAutoFocusPath = nil
+        }
+        if !target.isWeb {
+            webTitle = nil
+        } else if selection != target {
+            webTitle = nil
         }
         selection = target
         detailNavPath = []
@@ -209,6 +253,14 @@ struct WorkspacePaneState: Equatable, Identifiable {
             return store.savedView(id: id)?.title ?? "View"
         case .note(let path):
             return store.index.entry(forPath: path)?.title ?? WorkspacePath.displayName(for: path)
+        case .web(let urlString):
+            if let title = webTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                return title
+            }
+            if let url = WorkspacePath.webURL(from: urlString) {
+                return WorkspacePath.displayHost(for: url)
+            }
+            return urlString
         }
     }
 }
@@ -564,7 +616,7 @@ indirect enum PersistedSplitNode: Codable, Equatable {
     init(from node: SplitNode) {
         switch node {
         case .leaf(let pane):
-            self = .leaf(id: pane.id, selection: PersistedPaneSelection(from: pane.selection))
+            self = .leaf(id: pane.id, selection: PersistedPaneSelection(from: pane.selection, webTitle: pane.webTitle))
         case .split(let id, let axis, let ratio, let first, let second):
             self = .split(
                 id: id,
@@ -579,7 +631,7 @@ indirect enum PersistedSplitNode: Codable, Equatable {
     func toSplitNode() -> SplitNode {
         switch self {
         case .leaf(let id, let selection):
-            return .leaf(WorkspacePaneState(id: id, selection: selection.sidebarSelection))
+            return .leaf(WorkspacePaneState(id: id, selection: selection.sidebarSelection, webTitle: selection.persistedWebTitle))
         case .split(let id, let axis, let ratio, let first, let second):
             return .split(
                 id: id,

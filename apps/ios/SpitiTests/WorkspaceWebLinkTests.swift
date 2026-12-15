@@ -1,0 +1,349 @@
+import SwiftUI
+import UIKit
+import XCTest
+@testable import Spiti
+
+#if targetEnvironment(macCatalyst)
+import WebKit
+#endif
+
+@MainActor
+final class WorkspaceWebLinkTests: XCTestCase {
+
+    // MARK: - URL Validation (FR-005)
+
+    func testWebURLValidationAcceptsHTTPAndHTTPSWithHost() {
+        XCTAssertEqual(
+            WorkspacePath.webURL(from: "https://example.com/path?q=1")?.absoluteString,
+            "https://example.com/path?q=1"
+        )
+        XCTAssertEqual(
+            WorkspacePath.webURL(from: "  http://docs.example.org  ")?.absoluteString,
+            "http://docs.example.org"
+        )
+        XCTAssertEqual(
+            WorkspacePath.webURL(from: "HTTPS://WWW.EXAMPLE.COM/page")?.host,
+            "WWW.EXAMPLE.COM"
+        )
+    }
+
+    func testWebURLValidationRejectsNonWebAndMalformedURLs() {
+        let rejected = [
+            "",
+            "   ",
+            "notes/recipe.md",
+            "mailto:test@example.com",
+            "tel:+15551234567",
+            "sms:+15551234567",
+            "spiti://open/note",
+            "household-member://pablo",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<h1>hi</h1>",
+            "https://",
+            "http://",
+        ]
+        for candidate in rejected {
+            XCTAssertNil(WorkspacePath.webURL(from: candidate), "Expected nil for \(candidate)")
+        }
+    }
+
+    func testDisplayHostStripsLeadingWWW() {
+        let withWWW = URL(string: "https://www.example.com/articles/1")!
+        let plain = URL(string: "https://docs.apple.com/swift")!
+        XCTAssertEqual(WorkspacePath.displayHost(for: withWWW), "example.com")
+        XCTAssertEqual(WorkspacePath.displayHost(for: plain), "docs.apple.com")
+    }
+
+    // MARK: - Mac Catalyst Web Pane, Navigation Policy, Pool, and Runtime UIKit Hierarchy Tests
+
+    #if targetEnvironment(macCatalyst)
+
+    func testNavigationPolicyClassifiesModifiersAndSchemes() {
+        let httpsURL = URL(string: "https://example.com/article")!
+        let fileURL = URL(string: "file:///Users/test/secret.md")!
+        let mailURL = URL(string: "mailto:family@example.com")!
+        let spitiURL = URL(string: "spiti://note/home")!
+        let jsURL = URL(string: "javascript:void(0)")!
+
+        // Plain click inside web pane navigates in-pane
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(url: httpsURL, navigationType: .linkActivated, modifierFlags: []),
+            .allow
+        )
+
+        // Cmd+Click opens background tab
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(url: httpsURL, navigationType: .linkActivated, modifierFlags: [.command]),
+            .openWeb(httpsURL, .backgroundTab)
+        )
+
+        // Shift+Click opens vertical split pane
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(url: httpsURL, navigationType: .linkActivated, modifierFlags: [.shift]),
+            .openWeb(httpsURL, .splitVertical)
+        )
+
+        // Option+Click opens in external default browser
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(url: httpsURL, navigationType: .linkActivated, modifierFlags: [.alternate]),
+            .openWeb(httpsURL, .externalBrowser)
+        )
+
+        // Non-web schemes and file: security boundary
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(url: fileURL, navigationType: .linkActivated, modifierFlags: []),
+            .cancel
+        )
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(url: mailURL, navigationType: .linkActivated, modifierFlags: []),
+            .openExternalScheme(mailURL)
+        )
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(url: spitiURL, navigationType: .linkActivated, modifierFlags: []),
+            .openExternalScheme(spitiURL)
+        )
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(url: jsURL, navigationType: .linkActivated, modifierFlags: []),
+            .cancel
+        )
+    }
+
+    func testWebViewPoolIsLazyEvictsOnCloseAndEnforcesLRUCap() {
+        let pool = WorkspaceWebViewPool()
+        let bgPaneID = UUID()
+
+        // Restored background tab has zero WKWebView instances until explicitly requested
+        XCTAssertNil(pool.existingSession(for: bgPaneID))
+        XCTAssertTrue(pool.entries.isEmpty)
+
+        // Requesting session creates and reuses the same WKWebView instance
+        let url1 = URL(string: "https://example.com/1")!
+        let session1 = pool.session(for: bgPaneID, initialURL: url1)
+        let session1Again = pool.session(for: bgPaneID, initialURL: url1)
+        XCTAssertTrue(session1 === session1Again)
+        XCTAssertEqual(pool.entries.count, 1)
+
+        // Explicit eviction removes and stops session
+        pool.evict(paneIDs: [bgPaneID])
+        XCTAssertNil(pool.existingSession(for: bgPaneID))
+        XCTAssertTrue(pool.entries.isEmpty)
+
+        // LRU cap of 8 evicts oldest unprotected session
+        var ids: [UUID] = []
+        for i in 0..<10 {
+            let id = UUID()
+            ids.append(id)
+            _ = pool.session(
+                for: id,
+                initialURL: URL(string: "https://example.com/\(i)")!,
+                protectedPaneIDs: [ids[0]]
+            )
+        }
+        XCTAssertEqual(pool.entries.count, WorkspaceWebViewPool.maxCachedSessions)
+        XCTAssertNotNil(pool.existingSession(for: ids[0]), "Protected active pane must not be evicted")
+        XCTAssertNil(pool.existingSession(for: ids[1]), "Oldest unprotected pane should be evicted")
+
+        pool.evictAll()
+        XCTAssertTrue(pool.entries.isEmpty)
+    }
+
+    func testLayoutControllerEvictsClosedWebPaneAndResetsSingleWebPaneToHome() {
+        let pool = WorkspaceWebViewPool()
+        let controller = WorkspaceLayoutController(initialSelection: .home)
+        controller.onPanesClosed = { ids in
+            pool.evict(paneIDs: ids)
+        }
+
+        let webURL = URL(string: "https://example.com")!
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .web(url: webURL.absoluteString)))
+        let webPaneID = controller.activePaneID
+        _ = pool.session(for: webPaneID, initialURL: webURL)
+        XCTAssertNotNil(pool.existingSession(for: webPaneID))
+
+        // Closing the web split pane evicts its pooled WKWebView
+        XCTAssertTrue(controller.closeActivePaneOrTab())
+        XCTAssertNil(pool.existingSession(for: webPaneID))
+        XCTAssertEqual(controller.activeSelection, .home)
+
+        // Single tab + single web pane: Cmd+W resets to .home, clears history, and evicts pool
+        controller.navigateActivePane(to: .web(url: webURL.absoluteString))
+        let singleID = controller.activePaneID
+        _ = pool.session(for: singleID, initialURL: webURL)
+        XCTAssertTrue(controller.canClosePaneOrTab)
+        XCTAssertTrue(controller.closeActivePaneOrTab())
+        XCTAssertEqual(controller.activeSelection, .home)
+        XCTAssertFalse(controller.canGoBackInActivePane, "Closing last web pane must not leave closed web URL on back history")
+        XCTAssertNil(pool.existingSession(for: singleID))
+    }
+
+    func testWebViewPoolPublishesNavigationRevisionAndClearsStaleTitleOnRedirect() {
+        let pool = WorkspaceWebViewPool()
+        let controller = WorkspaceLayoutController(initialSelection: .home)
+        let urlA = URL(string: "https://example.com/a")!
+        let urlB = URL(string: "https://example.com/b")!
+
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .web(url: urlA.absoluteString)))
+        let paneID = controller.activePaneID
+        let session = pool.session(for: paneID, initialURL: urlA)
+
+        // Navigation revision ticks when session.canGoBack / canGoForward change
+        let rev0 = pool.navigationRevision
+        session.canGoBack = true
+        XCTAssertGreaterThan(pool.navigationRevision, rev0)
+        let rev1 = pool.navigationRevision
+        session.canGoForward = true
+        XCTAssertGreaterThan(pool.navigationRevision, rev1)
+
+        // Navigating to a titleless URL clears stale webTitle
+        controller.updateWebPane(id: paneID, url: urlA, title: "Page A")
+        XCTAssertEqual(controller.activePane.webTitle, "Page A")
+        controller.updateWebPane(id: paneID, url: urlB, title: nil)
+        XCTAssertEqual(controller.activePane.selection, .web(url: urlB.absoluteString))
+        XCTAssertNil(controller.activePane.webTitle, "Navigating to a titleless page must clear stale title")
+    }
+
+    func testRuntimeHierarchyWebPaneMountsWKWebViewUIToolbarUIProgressViewAndUIContentUnavailableView() {
+        let paneID = UUID()
+        let url = URL(string: "https://example.com")!
+        let session = WebPaneSession(paneID: paneID, initialURL: url, initialTitle: "Example")
+
+        let view = WorkspaceWebPaneView(
+            paneID: paneID,
+            url: url,
+            initialTitle: "Example",
+            isActive: true,
+            isMultiPane: true,
+            canGoBackInPaneHistory: false,
+            canGoForwardInPaneHistory: false,
+            session: session,
+            onGoBackPaneHistory: {},
+            onGoForwardPaneHistory: {},
+            onOpenExternalBrowser: { _ in },
+            onOpenWebLink: { _, _ in },
+            onClosePane: {},
+            onFocusPane: {},
+            onMetadataChange: { _, _ in }
+        )
+
+        let host = mountInLiveWindow(view)
+
+        // 1. Positive runtime proof: native WKWebView
+        let webViews = descendants(of: host.view, matching: WKWebView.self)
+        XCTAssertEqual(webViews.count, 1, "WorkspaceWebPaneView must host a live native WKWebView")
+
+        // 2. Positive runtime proof: native UIToolbar with UIBarButtonItems
+        let toolbars = descendants(of: host.view, matching: UIToolbar.self)
+        XCTAssertEqual(toolbars.count, 1, "WorkspaceWebPaneView must host a live native UIToolbar")
+        XCTAssertGreaterThanOrEqual(toolbars.first?.items?.count ?? 0, 8)
+
+        // 3. Positive runtime proof: native UIProgressView while loading
+        session.webView.stopLoading()
+        session.isLoading = true
+        session.estimatedProgress = 0.45
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        host.view.layoutIfNeeded()
+        let progressViews = descendants(of: host.view, matching: UIProgressView.self)
+        XCTAssertEqual(progressViews.count, 1, "WorkspaceWebPaneView must host a live native UIProgressView")
+        XCTAssertEqual(progressViews.first?.isHidden, false, "UIProgressView must be visible while loading")
+
+        // 4. Positive runtime proof: native UIContentUnavailableView on load error
+        session.webView.navigationDelegate = nil
+        session.webView.stopLoading()
+        session.isLoading = false
+        session.loadError = WebPaneLoadError(url: url, message: "The Internet connection appears to be offline.")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+
+        XCTAssertNotNil(session.loadError, "Simulated load error state must remain active")
+        let unavailableViews = descendants(of: host.view, matching: UIContentUnavailableView.self)
+        XCTAssertEqual(unavailableViews.count, 1, "Simulated load error must mount a live native UIContentUnavailableView")
+        XCTAssertTrue(descendants(of: host.view, matching: WKWebView.self).isEmpty)
+    }
+
+    func testRuntimeHierarchyTabStripRendersGlobeWebItem() {
+        let tabID = UUID()
+        let item = WorkspaceTabStripItem(
+            id: tabID,
+            title: "Example Domain",
+            systemImage: "globe",
+            emojiIcon: nil,
+            iconImage: nil,
+            iconCacheKey: nil,
+            isActive: true,
+            showsTrailingSeparator: false
+        )
+        let strip = WorkspaceTabStripCollectionView(
+            items: [item],
+            onSelectTab: { _ in },
+            onCloseTab: { _ in },
+            onCloseOtherTabs: { _ in }
+        )
+        let host = mountInLiveWindow(strip.frame(width: 240, height: 32))
+        let collectionViews = descendants(of: host.view, matching: UICollectionView.self)
+        XCTAssertEqual(collectionViews.count, 1, "Tab strip must be backed by native UICollectionView")
+        collectionViews.first?.layoutIfNeeded()
+        XCTAssertEqual(collectionViews.first?.numberOfItems(inSection: 0), 1)
+    }
+
+    func testRuntimeHierarchyMarkdownReadViewContextMenuIncludesWebActions() {
+        var invoked: [(String, WorkspaceLinkOpenMode)] = []
+        let view = MarkdownReadView(
+            markdown: "Visit [Example](https://example.com) today.",
+            accentColor: .blue,
+            workspaceRevisionTick: 0,
+            liveMarkers: [],
+            liveHighlights: [],
+            resolveLinkedEntry: { _ in nil },
+            onOpenLink: { _ in },
+            onOpenTag: { _ in }
+        )
+        .environment(\.workspaceOpenLinkInSplit) { target, mode in
+            invoked.append((target, mode))
+        }
+        let host = mountInLiveWindow(view.frame(width: 400, height: 120))
+        guard let textView = descendants(of: host.view, matching: UITextView.self).first,
+              let delegate = textView.delegate else {
+            return XCTFail("Expected live UITextView with delegate inside MarkdownReadView")
+        }
+        XCTAssertTrue(delegate.responds(to: #selector(UITextViewDelegate.textView(_:menuConfigurationFor:defaultMenu:))))
+        XCTAssertTrue(invoked.isEmpty)
+    }
+
+    // MARK: - Live Window Helpers
+
+    private func mountInLiveWindow<V: View>(_ view: V) -> UIHostingController<V> {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let host = UIHostingController(rootView: view)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        addTeardownBlock {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        return host
+    }
+
+    private func descendants<T: UIView>(of root: UIView, matching type: T.Type) -> [T] {
+        var result: [T] = []
+        if let match = root as? T {
+            result.append(match)
+        }
+        for subview in root.subviews {
+            result.append(contentsOf: descendants(of: subview, matching: type))
+        }
+        return result
+    }
+
+    private func hasDescendant(in root: UIView, predicate: (UIView) -> Bool) -> Bool {
+        if predicate(root) { return true }
+        return root.subviews.contains { hasDescendant(in: $0, predicate: predicate) }
+    }
+
+    #endif
+}

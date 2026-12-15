@@ -7,6 +7,7 @@ enum WorkspaceSidebarSelection: Hashable {
     case search
     case note(path: String)
     case newDraft(directory: String)
+    case web(url: String)
 
     var activeNotePath: String? {
         switch self {
@@ -14,9 +15,19 @@ enum WorkspaceSidebarSelection: Hashable {
             return WorkspacePath.rootReadme
         case .note(let path):
             return path
-        case .agent, .savedView, .search, .newDraft:
+        case .agent, .savedView, .search, .newDraft, .web:
             return nil
         }
+    }
+
+    var isWeb: Bool {
+        if case .web = self { return true }
+        return false
+    }
+
+    var webURLString: String? {
+        if case .web(let url) = self { return url }
+        return nil
     }
 }
 
@@ -47,6 +58,10 @@ struct WorkspaceSplitView: View {
     var onSplitContainerSizeChange: ((CGSize) -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.openURL) private var openURL
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceWebViewPool) private var webViewPool
+    #endif
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var expandedNodeIDs: Set<String> = []
     @State private var pendingDeletePaths: [String] = []
@@ -728,6 +743,23 @@ struct WorkspaceSplitView: View {
 
         case .agent:
             EmptyView()
+
+        case .web(let urlString):
+            #if targetEnvironment(macCatalyst)
+            if let controller = layoutController,
+               let validURL = WorkspacePath.webURL(from: urlString) {
+                macWebPaneContent(
+                    pane: controller.activePane,
+                    url: validURL,
+                    isActive: true,
+                    controller: controller
+                )
+            } else {
+                EmptyView()
+            }
+            #else
+            EmptyView()
+            #endif
         }
     }
 
@@ -846,6 +878,72 @@ struct WorkspaceSplitView: View {
     }
 
     #if targetEnvironment(macCatalyst)
+    private func handleMacOpenWebLink(
+        url: URL,
+        mode: WorkspaceLinkOpenMode,
+        sourcePaneID: UUID?
+    ) {
+        guard let validURL = WorkspacePath.webURL(from: url.absoluteString) else { return }
+        if mode == .externalBrowser {
+            openURL(validURL)
+            return
+        }
+        guard let layoutController else {
+            openURL(validURL)
+            return
+        }
+        let targetSelection = WorkspaceSidebarSelection.web(url: validURL.absoluteString)
+        let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+        let paneID = sourcePaneID ?? layoutController.activePaneID
+        switch mode {
+        case .externalBrowser:
+            openURL(validURL)
+        case .backgroundTab:
+            layoutController.createBackgroundTab(opening: targetSelection)
+        case .newTab:
+            layoutController.createTab(opening: targetSelection)
+        case .splitVertical:
+            if !layoutController.splitPane(id: paneID, axis: .vertical, opening: targetSelection, availableSize: size) {
+                layoutController.createTab(opening: targetSelection)
+            }
+        case .splitHorizontal:
+            if !layoutController.splitPane(id: paneID, axis: .horizontal, opening: targetSelection, availableSize: size) {
+                layoutController.createTab(opening: targetSelection)
+            }
+        }
+    }
+
+    private func handleMacLinkOpen(
+        target: String,
+        mode: WorkspaceLinkOpenMode,
+        fromPath: String,
+        sourcePaneID: UUID?,
+        controller: WorkspaceLayoutController
+    ) {
+        if let webURL = WorkspacePath.webURL(from: target) {
+            handleMacOpenWebLink(url: webURL, mode: mode, sourcePaneID: sourcePaneID)
+            return
+        }
+        guard let resolved = WorkspacePath.resolveLink(target, from: fromPath) else { return }
+        let targetSelection: WorkspaceSidebarSelection = resolved.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+            ? .home
+            : .note(path: resolved)
+        let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+        let paneID = sourcePaneID ?? controller.activePaneID
+        switch mode {
+        case .splitVertical:
+            controller.splitPane(id: paneID, axis: .vertical, opening: targetSelection, availableSize: size)
+        case .splitHorizontal:
+            controller.splitPane(id: paneID, axis: .horizontal, opening: targetSelection, availableSize: size)
+        case .newTab:
+            controller.createTab(opening: targetSelection)
+        case .backgroundTab:
+            controller.createBackgroundTab(opening: targetSelection)
+        case .externalBrowser:
+            break
+        }
+    }
+
     private func handleMacModifiedOpen(
         target: WorkspaceSidebarSelection,
         sourcePaneID: UUID?
@@ -928,6 +1026,8 @@ struct WorkspaceSplitView: View {
             return ("doc.text", emoji, img, rawIcon)
         case .newDraft:
             return ("doc.text", nil, nil, nil)
+        case .web:
+            return ("globe", nil, nil, nil)
         }
     }
 
@@ -976,19 +1076,16 @@ struct WorkspaceSplitView: View {
                     .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: rootBreadcrumbDestination))
                     .environment(\.workspaceOpenLinkInSplit) { target, mode in
                         let fromPath = selection?.activeNotePath ?? WorkspacePath.rootReadme
-                        guard let resolved = WorkspacePath.resolveLink(target, from: fromPath) else { return }
-                        let targetSelection: WorkspaceSidebarSelection = resolved.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
-                            ? .home
-                            : .note(path: resolved)
-                        let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
-                        switch mode {
-                        case .splitVertical:
-                            controller.splitActivePane(axis: .vertical, opening: targetSelection, availableSize: size)
-                        case .splitHorizontal:
-                            controller.splitActivePane(axis: .horizontal, opening: targetSelection, availableSize: size)
-                        case .newTab:
-                            controller.createTab(opening: targetSelection)
-                        }
+                        handleMacLinkOpen(
+                            target: target,
+                            mode: mode,
+                            fromPath: fromPath,
+                            sourcePaneID: controller.activePaneID,
+                            controller: controller
+                        )
+                    }
+                    .environment(\.workspaceOpenWebLink) { url, mode in
+                        handleMacOpenWebLink(url: url, mode: mode, sourcePaneID: controller.activePaneID)
                     }
             } else {
                 // Enclosing NavigationStack owns the macOS window chrome (NSToolbar):
@@ -1041,19 +1138,19 @@ struct WorkspaceSplitView: View {
                             .sharedBackgroundVisibility(.hidden)
                         }
 
-                        if controller.canGoBackInActivePane || controller.canGoForwardInActivePane {
+                        if canGoBack || canGoForward {
                             ToolbarItemGroup(placement: .topBarLeading) {
-                                if controller.canGoBackInActivePane {
+                                if canGoBack {
                                     Button {
-                                        _ = controller.goBackInActivePane()
+                                        onGoBack()
                                     } label: {
                                         Label("Back", systemImage: "chevron.backward")
                                     }
                                     .accessibilityIdentifier("mac-history-back")
                                 }
-                                if controller.canGoForwardInActivePane {
+                                if canGoForward {
                                     Button {
-                                        _ = controller.goForwardInActivePane()
+                                        onGoForward()
                                     } label: {
                                         Label("Forward", systemImage: "chevron.forward")
                                     }
@@ -1119,19 +1216,16 @@ struct WorkspaceSplitView: View {
     ) -> some View {
         let perPaneLinkHandler: (String, WorkspaceLinkOpenMode) -> Void = { target, mode in
             let fromPath = pane.selection.activeNotePath ?? WorkspacePath.rootReadme
-            guard let resolved = WorkspacePath.resolveLink(target, from: fromPath) else { return }
-            let targetSelection: WorkspaceSidebarSelection = resolved.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
-                ? .home
-                : .note(path: resolved)
-            let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
-            switch mode {
-            case .splitVertical:
-                controller.splitPane(id: pane.id, axis: .vertical, opening: targetSelection, availableSize: size)
-            case .splitHorizontal:
-                controller.splitPane(id: pane.id, axis: .horizontal, opening: targetSelection, availableSize: size)
-            case .newTab:
-                controller.createTab(opening: targetSelection)
-            }
+            handleMacLinkOpen(
+                target: target,
+                mode: mode,
+                fromPath: fromPath,
+                sourcePaneID: pane.id,
+                controller: controller
+            )
+        }
+        let perPaneWebLinkHandler: (URL, WorkspaceLinkOpenMode) -> Void = { url, mode in
+            handleMacOpenWebLink(url: url, mode: mode, sourcePaneID: pane.id)
         }
 
         Group {
@@ -1157,6 +1251,7 @@ struct WorkspaceSplitView: View {
             }
         }
         .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
+        .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
         .navigationDestination(for: WorkspaceDestination.self) { destination in
             WorkspaceDestinationRouter(
                 destination: destination,
@@ -1386,19 +1481,16 @@ struct WorkspaceSplitView: View {
         let paneTitle = pane.displayTitle(using: store)
         let perPaneLinkHandler: (String, WorkspaceLinkOpenMode) -> Void = { target, mode in
             let fromPath = pane.selection.activeNotePath ?? WorkspacePath.rootReadme
-            guard let resolved = WorkspacePath.resolveLink(target, from: fromPath) else { return }
-            let targetSelection: WorkspaceSidebarSelection = resolved.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
-                ? .home
-                : .note(path: resolved)
-            let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
-            switch mode {
-            case .splitVertical:
-                controller.splitPane(id: pane.id, axis: .vertical, opening: targetSelection, availableSize: size)
-            case .splitHorizontal:
-                controller.splitPane(id: pane.id, axis: .horizontal, opening: targetSelection, availableSize: size)
-            case .newTab:
-                controller.createTab(opening: targetSelection)
-            }
+            handleMacLinkOpen(
+                target: target,
+                mode: mode,
+                fromPath: fromPath,
+                sourcePaneID: pane.id,
+                controller: controller
+            )
+        }
+        let perPaneWebLinkHandler: (URL, WorkspaceLinkOpenMode) -> Void = { url, mode in
+            handleMacOpenWebLink(url: url, mode: mode, sourcePaneID: pane.id)
         }
 
         if case .agent = pane.selection {
@@ -1444,11 +1536,12 @@ struct WorkspaceSplitView: View {
                 }
             }
             .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
+        .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
             .id(pane.id)
         } else {
             let isDocumentPane: Bool = {
                 switch pane.selection {
-                case .home, .note, .newDraft: return true
+                case .home, .note, .newDraft, .web: return true
                 case .savedView, .search, .agent: return false
                 }
             }()
@@ -1497,6 +1590,7 @@ struct WorkspaceSplitView: View {
                     }
             }
             .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
+        .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
             .id(pane.id)
         }
     }
@@ -1662,7 +1756,62 @@ struct WorkspaceSplitView: View {
 
         case .agent:
             EmptyView()
+
+        case .web(let urlString):
+            if let validURL = WorkspacePath.webURL(from: urlString) {
+                macWebPaneContent(
+                    pane: pane,
+                    url: validURL,
+                    isActive: isActive,
+                    controller: controller
+                )
+            } else {
+                EmptyView()
+            }
         }
+    }
+
+    @ViewBuilder
+    private func macWebPaneContent(
+        pane: WorkspacePaneState,
+        url: URL,
+        isActive: Bool,
+        controller: WorkspaceLayoutController
+    ) -> some View {
+        let protectedIDs = Set(controller.activeTab.root.allLeaves.map(\.id))
+        let session = (webViewPool ?? WorkspaceWebViewPool()).session(
+            for: pane.id,
+            initialURL: url,
+            initialTitle: pane.webTitle,
+            protectedPaneIDs: protectedIDs
+        )
+        WorkspaceWebPaneView(
+            paneID: pane.id,
+            url: url,
+            initialTitle: pane.webTitle,
+            isActive: isActive,
+            isMultiPane: controller.hasMultiplePanesInActiveTab,
+            canGoBackInPaneHistory: pane.canGoBack,
+            canGoForwardInPaneHistory: pane.canGoForward,
+            session: session,
+            onGoBackPaneHistory: { _ = controller.goBack(inPane: pane.id) },
+            onGoForwardPaneHistory: { _ = controller.goForward(inPane: pane.id) },
+            onOpenExternalBrowser: { externalURL in
+                openURL(externalURL)
+            },
+            onOpenWebLink: { targetURL, mode in
+                handleMacOpenWebLink(url: targetURL, mode: mode, sourcePaneID: pane.id)
+            },
+            onClosePane: controller.hasMultiplePanesInActiveTab
+                ? { controller.closePane(id: pane.id) }
+                : nil,
+            onFocusPane: {
+                controller.focusPane(id: pane.id)
+            },
+            onMetadataChange: { updatedURL, updatedTitle in
+                controller.updateWebPane(id: pane.id, url: updatedURL, title: updatedTitle)
+            }
+        )
     }
     #endif
 }

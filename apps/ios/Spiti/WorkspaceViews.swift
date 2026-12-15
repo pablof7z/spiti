@@ -56,7 +56,12 @@ struct WorkspaceRootView: View {
         self._pendingDeepLink = pendingDeepLink
         self.onDeepLinkNoteMissing = onDeepLinkNoteMissing
         #if targetEnvironment(macCatalyst)
+        let pool = WorkspaceWebViewPool()
         let controller = WorkspaceLayoutController(layoutStore: store.layoutStore)
+        controller.onPanesClosed = { [weak pool] ids in
+            pool?.evict(paneIDs: ids)
+        }
+        self._webViewPool = StateObject(wrappedValue: pool)
         self._layoutController = StateObject(wrappedValue: controller)
         self._sidebarSelection = State(initialValue: controller.activeSelection)
         #else
@@ -67,6 +72,9 @@ struct WorkspaceRootView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
 
+    #if targetEnvironment(macCatalyst)
+    @StateObject private var webViewPool: WorkspaceWebViewPool
+    #endif
     @StateObject private var layoutController: WorkspaceLayoutController
     @State private var macPaneFrames: [UUID: CGRect] = [:]
     @State private var macSplitContainerSize: CGSize = .zero
@@ -95,7 +103,12 @@ struct WorkspaceRootView: View {
 
     private var canGoBack: Bool {
         #if targetEnvironment(macCatalyst)
-        layoutController.canGoBackInActivePane
+        let _ = webViewPool.navigationRevision
+        if layoutController.activeSelection.isWeb,
+           webViewPool.existingSession(for: layoutController.activePaneID)?.canGoBack == true {
+            return true
+        }
+        return layoutController.canGoBackInActivePane
         #else
         usesSidebarNavigation && sidebarHistoryIndex > 0
         #endif
@@ -103,7 +116,12 @@ struct WorkspaceRootView: View {
 
     private var canGoForward: Bool {
         #if targetEnvironment(macCatalyst)
-        layoutController.canGoForwardInActivePane
+        let _ = webViewPool.navigationRevision
+        if layoutController.activeSelection.isWeb,
+           webViewPool.existingSession(for: layoutController.activePaneID)?.canGoForward == true {
+            return true
+        }
+        return layoutController.canGoForwardInActivePane
         #else
         usesSidebarNavigation && sidebarHistoryIndex < sidebarHistory.count - 1
         #endif
@@ -129,7 +147,7 @@ struct WorkspaceRootView: View {
             return WorkspacePath.companionDirectory(for: path)
         case .newDraft(let directory):
             return directory
-        case .home, .agent, .savedView, .search:
+        case .home, .agent, .savedView, .search, .web:
             return ""
         }
     }
@@ -190,6 +208,7 @@ struct WorkspaceRootView: View {
                         #if targetEnvironment(macCatalyst)
                         layoutController.flushAllPanes()
                         layoutController.persistImmediately()
+                        webViewPool.evictAll()
                         #endif
                         try await switchGroup(entry)
                     },
@@ -212,6 +231,9 @@ struct WorkspaceRootView: View {
                     onPaneFramesChange: { macPaneFrames = $0 },
                     onSplitContainerSizeChange: { macSplitContainerSize = $0 }
                 )
+                #if targetEnvironment(macCatalyst)
+                .environment(\.workspaceWebViewPool, webViewPool)
+                #endif
             } else {
                 ZStack {
                     compactUnifiedView
@@ -517,6 +539,8 @@ struct WorkspaceRootView: View {
                 onOpenSearch: { openSearch(tag: nil, focusField: true) }
             )
             .id("compact-draft-\(directory)")
+        case .web:
+            EmptyView()
         }
     }
 
@@ -757,6 +781,10 @@ struct WorkspaceRootView: View {
     private func goBackInSidebar() {
         pendingAutoFocusPath = nil
         #if targetEnvironment(macCatalyst)
+        if layoutController.activeSelection.isWeb,
+           webViewPool.existingSession(for: layoutController.activePaneID)?.goBack() == true {
+            return
+        }
         if layoutController.goBackInActivePane() {
             sidebarSelection = layoutController.activeSelection
         }
@@ -779,6 +807,10 @@ struct WorkspaceRootView: View {
     private func goForwardInSidebar() {
         #if targetEnvironment(macCatalyst)
         pendingAutoFocusPath = nil
+        if layoutController.activeSelection.isWeb,
+           webViewPool.existingSession(for: layoutController.activePaneID)?.goForward() == true {
+            return
+        }
         if layoutController.goForwardInActivePane() {
             sidebarSelection = layoutController.activeSelection
         }
@@ -963,6 +995,9 @@ struct WorkspaceDocumentScreen: View {
     #endif
 
     @Environment(\.openURL) private var openURL
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceOpenWebLink) private var openWebLink
+    #endif
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -1913,6 +1948,20 @@ struct WorkspaceDocumentScreen: View {
 
     private func handleOpenLinkedTarget(_ target: String, _ isExternal: Bool) {
         if isExternal, let url = URL(string: target) {
+            #if targetEnvironment(macCatalyst)
+            if let webURL = WorkspacePath.webURL(from: target), let openWebLink {
+                if MacKeyModifiers.isCommandPressed {
+                    MacKeyModifiers.clear()
+                    openWebLink(webURL, .backgroundTab)
+                    return
+                }
+                if MacKeyModifiers.isShiftPressed {
+                    MacKeyModifiers.clear()
+                    openWebLink(webURL, .splitVertical)
+                    return
+                }
+            }
+            #endif
             openURL(url)
             return
         }

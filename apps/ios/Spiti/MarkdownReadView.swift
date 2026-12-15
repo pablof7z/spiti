@@ -8,10 +8,13 @@ enum WorkspaceLinkOpenMode {
     case splitVertical
     case splitHorizontal
     case newTab
+    case backgroundTab
+    case externalBrowser
 }
 
 extension EnvironmentValues {
     @Entry var workspaceOpenLinkInSplit: ((_ target: String, _ mode: WorkspaceLinkOpenMode) -> Void)? = nil
+    @Entry var workspaceOpenWebLink: ((_ url: URL, _ mode: WorkspaceLinkOpenMode) -> Void)? = nil
 }
 #endif
 
@@ -1838,11 +1841,38 @@ private struct MacSelectableLinkTextView: UIViewRepresentable {
             defaultMenu: UIMenu
         ) -> UITextItem.MenuConfiguration? {
             guard case .link(let url) = textItem.content,
-                  url.scheme == MarkdownReadView.linkScheme,
-                  let target = MarkdownReadView.decodePayload(from: url),
                   let onOpenLinkInSplit else {
                 return UITextItem.MenuConfiguration(menu: defaultMenu)
             }
+            let target: String
+            if url.scheme == MarkdownReadView.linkScheme,
+               let decoded = MarkdownReadView.decodePayload(from: url) {
+                target = decoded
+            } else if WorkspacePath.webURL(from: url.absoluteString) != nil {
+                target = url.absoluteString
+            } else {
+                return UITextItem.MenuConfiguration(menu: defaultMenu)
+            }
+
+            if let webURL = WorkspacePath.webURL(from: target) {
+                let webActions = [
+                    UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
+                        onOpenLinkInSplit(webURL.absoluteString, .splitVertical)
+                    },
+                    UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
+                        onOpenLinkInSplit(webURL.absoluteString, .splitHorizontal)
+                    },
+                    UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
+                        onOpenLinkInSplit(webURL.absoluteString, .newTab)
+                    },
+                    UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
+                        onOpenLinkInSplit(webURL.absoluteString, .externalBrowser)
+                    },
+                ]
+                let menu = UIMenu(children: [UIMenu(options: .displayInline, children: webActions)] + defaultMenu.children)
+                return UITextItem.MenuConfiguration(menu: menu)
+            }
+
             let splitActions = [
                 UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
                     onOpenLinkInSplit(target, .splitVertical)

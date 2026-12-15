@@ -1172,7 +1172,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 stillMatchesSelection = pinnedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
             case .note(let path):
                 stillMatchesSelection = pinnedPath.caseInsensitiveCompare(path) == .orderedSame
-            case .agent, .savedView, .search, .newDraft, .none:
+            case .agent, .savedView, .search, .newDraft, .web, .none:
                 stillMatchesSelection = false
             }
             if !stillPinned || (selectionChanged && !stillMatchesSelection) {
@@ -2333,7 +2333,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 return .note(id)
             }
             return nil
-        case .newDraft, .none:
+        case .newDraft, .web, .none:
             return nil
         }
     }
