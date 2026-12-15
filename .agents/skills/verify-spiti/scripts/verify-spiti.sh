@@ -27,6 +27,7 @@ Commands:
         tree-and-view-switching
         split-panes
         command-palette
+        archive-items
   snapshot-db <source-sqlite> [dest-dir]
       Create an isolated read-only SQLite backup (never modifies the live Spiti container).
   cleanup
@@ -249,9 +250,15 @@ cmd_drive() {
         "-only-testing:SpitiTests/QuickOpenTests"
       )
       ;;
+    archive-items)
+      only_testing=(
+        "-only-testing:SpitiTests/ArchiveItemsTests"
+        "-only-testing:SpitiTests/MarkdownReadParserTests"
+      )
+      ;;
     *)
       echo "Unknown feature: $feature" >&2
-      echo "Valid features: prose-typing, code-block-typing, tree-and-view-switching, split-panes, command-palette" >&2
+      echo "Valid features: prose-typing, code-block-typing, tree-and-view-switching, split-panes, command-palette, archive-items" >&2
       return 2
       ;;
   esac

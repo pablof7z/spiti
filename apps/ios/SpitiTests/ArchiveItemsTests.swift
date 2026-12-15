@@ -335,33 +335,6 @@ final class ArchiveItemsTests: XCTestCase {
     }
 
     @MainActor
-    private func accessibilityElements(in root: Any) -> [NSObject] {
-        var result: [NSObject] = []
-        var stack: [Any] = [root]
-        while let current = stack.popLast() {
-            if let obj = current as? NSObject {
-                result.append(obj)
-                if let elements = obj.accessibilityElements {
-                    stack.append(contentsOf: elements)
-                } else {
-                    let count = obj.accessibilityElementCount()
-                    if count > 0 && count != NSNotFound {
-                        for idx in 0..<count {
-                            if let child = obj.accessibilityElement(at: idx) {
-                                stack.append(child)
-                            }
-                        }
-                    }
-                }
-            }
-            if let view = current as? UIView {
-                stack.append(contentsOf: view.subviews)
-            }
-        }
-        return result
-    }
-
-    @MainActor
     func testArchivedNoteStatusBarRuntimeUIKitHierarchy() {
         let directView = ArchivedNoteStatusBar(
             isDirectlyArchived: true,
