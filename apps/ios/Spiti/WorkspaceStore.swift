@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import NotesPeer
+import os
 import UIKit
 
 @MainActor
@@ -16,6 +17,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var avatarData: Data?
     @Published private(set) var roster: HouseholdRoster?
     static let defaultAutoHidePropertyKeys: [String] = ["short-description", "description"]
+    private static let logger = Logger(subsystem: "app.pfer.spiti", category: "WorkspaceStore")
 
     @Published private(set) var groupID: UUID?
     @Published private(set) var groupName: String?
@@ -1052,6 +1054,18 @@ final class WorkspaceStore: ObservableObject {
             didWrite([path: savedText])
         } catch {
             didFail(error, path: path, draft: newText)
+        }
+    }
+
+    @discardableResult
+    func markNoteSaved(_ rawPath: String) -> Bool {
+        guard let path = notePath(rawPath), markdown[path] != nil else { return false }
+        do {
+            try notes.markNoteSaved(path: path)
+            return true
+        } catch {
+            Self.logger.error("markNoteSaved failed for \(path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 

@@ -45,7 +45,7 @@ const USAGE: &str = "Usage:
   spiti [--config PATH] [--state-dir PATH] group create NAME --display-name CREATOR
   spiti [--config PATH] [--state-dir PATH] group invite GROUP [--name RECIPIENT]
   spiti [--config PATH] [--state-dir PATH] hooks list [--json]
-  spiti [--config PATH] [--state-dir PATH] hooks test HOOK_ID --group GROUP --path PATH [--event EVENT] [--dry-run] [--force] [--json]
+  spiti [--config PATH] [--state-dir PATH] hooks test HOOK_ID --group GROUP --path PATH [--event note.created|note.updated|note.saved|note.deleted] [--dry-run] [--force] [--json]
   spiti [--config PATH] [--state-dir PATH] hooks log [--limit N] [--json]
   spiti [--socket PATH] [--group GROUP] list [PREFIX] [--json]
   spiti [--socket PATH] [--group GROUP] read PATH [--json] [--depth N]

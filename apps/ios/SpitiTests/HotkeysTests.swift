@@ -148,6 +148,25 @@ final class HotkeysTests: XCTestCase {
         let iosStore = HotkeysStore(defaults: defaults, isMac: false)
         XCTAssertEqual(iosStore.availableCategories, [.general, .search, .navigation])
         XCTAssertFalse(iosStore.actions(in: .general).contains(.close))
+        XCTAssertTrue(iosStore.actions(in: .general).contains(.saveNote))
         XCTAssertFalse(iosStore.actions(in: .navigation).contains(.toggleSidebar))
+    }
+
+    func testSaveNoteHotkeyDefaultBindingAndScope() {
+        let expected = HotkeyBinding(key: .character("s"), modifiers: .command)
+        XCTAssertEqual(HotkeyAction.saveNote.rawValue, "saveNote")
+        XCTAssertEqual(HotkeyAction.saveNote.title, "Save Note")
+        XCTAssertEqual(HotkeyAction.saveNote.scope, .global)
+        XCTAssertEqual(HotkeyAction.saveNote.category, .general)
+        XCTAssertFalse(HotkeyAction.saveNote.isMacOnly)
+
+        for isMac in [true, false] {
+            let (defaults, suite) = makeDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            let store = HotkeysStore(defaults: defaults, isMac: isMac)
+            XCTAssertEqual(store.binding(for: .saveNote), expected)
+            XCTAssertNil(store.conflictingAction(for: expected, excluding: .saveNote))
+        }
     }
 }

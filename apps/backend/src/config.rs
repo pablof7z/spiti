@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 const DEFAULT_RECONCILE_INTERVAL_SECS: u64 = 2;
-const DEFAULT_HOOK_DEBOUNCE_SECS: u64 = 3;
+const DEFAULT_HOOK_DEBOUNCE_SECS: u64 = 180;
 const DEFAULT_HOOK_TIMEOUT_SECS: u64 = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -19,6 +19,8 @@ pub enum HookEvent {
     NoteCreated,
     #[serde(rename = "note.updated")]
     NoteUpdated,
+    #[serde(rename = "note.saved")]
+    NoteSaved,
     #[serde(rename = "note.deleted")]
     NoteDeleted,
 }
@@ -28,6 +30,7 @@ impl HookEvent {
         match self {
             Self::NoteCreated => "note.created",
             Self::NoteUpdated => "note.updated",
+            Self::NoteSaved => "note.saved",
             Self::NoteDeleted => "note.deleted",
         }
     }
@@ -36,9 +39,10 @@ impl HookEvent {
         match raw.trim() {
             "note.created" => Ok(Self::NoteCreated),
             "note.updated" => Ok(Self::NoteUpdated),
+            "note.saved" => Ok(Self::NoteSaved),
             "note.deleted" => Ok(Self::NoteDeleted),
             other => anyhow::bail!(
-                "unknown hook event '{other}' (expected note.created, note.updated, or note.deleted)"
+                "unknown hook event '{other}' (expected note.created, note.updated, note.saved, or note.deleted)"
             ),
         }
     }
@@ -524,9 +528,11 @@ mod tests {
         assert!(resolved.hooks[0].ignore_agent_edits);
         assert!(!resolved.hooks[0].include_body);
         assert!(!resolved.hooks[0].include_diff);
-        assert_eq!(resolved.hooks[0].debounce_secs, 3);
+        assert_eq!(resolved.hooks[0].debounce_secs, 180);
         assert_eq!(resolved.hooks[0].timeout_secs, 30);
         assert_eq!(resolved.hooks[0].events, vec![HookEvent::NoteUpdated]);
+        assert_eq!(HookEvent::parse("note.saved")?, HookEvent::NoteSaved);
+        assert_eq!(HookEvent::NoteSaved.as_str(), "note.saved");
         assert_eq!(resolved.hooks[1].id, "companion-hook");
         assert_eq!(resolved.hooks_log_path, dir.path().join("hooks.log.jsonl"));
 

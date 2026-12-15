@@ -14,7 +14,7 @@ use crate::{
     folder::FolderProjection,
     group::{self, GroupInvite, PEOPLE_ROOM, People, PeopleFile},
     group_mobile::{GroupMobile, PeerSyncSnapshot, read_initial_sync_complete},
-    history::{self, RESTORE_COMMIT_MESSAGE},
+    history::{self, RESTORE_COMMIT_MESSAGE, USER_SAVE_COMMIT_MESSAGE},
     markdown::{MAX_ASSET_BYTES, MarkdownRoot},
     presence::PeerPresence,
     workspace::{
@@ -716,6 +716,11 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)
     }
 
+    pub fn mark_note_saved(&self, path: String) -> Result<(), WorkspaceError> {
+        self.mark_note_saved_inner(&path)
+            .map_err(|_| WorkspaceError::Save)
+    }
+
     pub fn restore_note(&self, path: String, markdown: String) -> Result<(), WorkspaceError> {
         self.save_notes_with_message(&[(path, markdown)], &[], Some(RESTORE_COMMIT_MESSAGE))
             .map_err(|_| WorkspaceError::Save)
@@ -1089,6 +1094,35 @@ impl LocalNotes {
 
     fn save_notes(&self, notes: &[(String, String)]) -> Result<()> {
         self.save_and_delete_notes(notes, &[])
+    }
+
+    fn mark_note_saved_inner(&self, raw_path: &str) -> Result<()> {
+        let path = WorkspacePath::parse(raw_path)?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not mark note saved"))?;
+        ensure!(store.contains(CATALOG_ROOM)?, "note not found");
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        let entry = catalog
+            .entries()
+            .find(|entry| entry.path.comparison_key() == path.comparison_key())
+            .with_context(|| format!("note not found: {}", path.as_str()))?;
+        let room = format!("note/{}", entry.document);
+        ensure!(store.contains(&room)?, "note room not found: {room}");
+        let checkpoint = store.load(&room)?;
+        let prev_saved = history::note_last_saved_ms(&checkpoint.document).unwrap_or(0);
+        let now_ms = unix_timestamp_ms().max(prev_saved.saturating_add(1)).max(1);
+        checkpoint
+            .document
+            .get_map("note")
+            .insert("last_saved_ms", now_ms)?;
+        checkpoint
+            .document
+            .set_next_commit_message(USER_SAVE_COMMIT_MESSAGE);
+        checkpoint.document.commit();
+        store.save_all(&[(room.as_str(), &checkpoint)])?;
+        Ok(())
     }
 
     fn save_and_delete_notes(&self, notes: &[(String, String)], deletes: &[String]) -> Result<()> {

@@ -9,6 +9,7 @@ struct WorkspaceCommandActions {
     let showHome: () -> Void
     let showAgent: (() -> Void)?
     let newNote: () -> Void
+    let saveNote: () -> Void
     let showSearch: () -> Void
     let showSettings: () -> Void
     let goBack: (() -> Void)?
@@ -255,6 +256,14 @@ struct SpitiCommands: Commands {
             .hotkeyShortcut(hotkeys.activeShortcut(for: .splitHorizontally))
             .disabled(actions?.splitHorizontally == nil)
             #endif
+        }
+
+        CommandGroup(replacing: .saveItem) {
+            Button("Save Note") {
+                actions?.saveNote()
+            }
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .saveNote))
+            .disabled(actions == nil)
         }
 
         CommandGroup(after: .textEditing) {

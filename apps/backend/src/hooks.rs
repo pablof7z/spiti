@@ -16,7 +16,7 @@ use notes_peer::{
     LocalNotes,
     checkpoint::{CheckpointStore, RoomDelta},
     group::{PEOPLE_ROOM, People},
-    history::extract_note_changes_with_limit,
+    history::{extract_note_changes_with_limit, note_last_saved_ms},
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::WorkspacePath,
 };
@@ -1376,12 +1376,22 @@ struct KnownNoteState {
     content_sha256: String,
     frontmatter: BTreeMap<String, Value>,
     last_markdown: String,
+    last_saved_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
 struct PendingNote {
     deadline: tokio::time::Instant,
     saw_remote: bool,
+    is_explicit_save: bool,
+}
+
+fn last_saved_advanced(current: Option<i64>, previous: Option<i64>) -> bool {
+    match (current, previous) {
+        (Some(curr), Some(prev)) => curr > prev,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
 }
 
 fn snapshot_known_notes(store: &CheckpointStore) -> HashMap<Uuid, KnownNoteState> {
@@ -1397,13 +1407,17 @@ fn snapshot_known_notes(store: &CheckpointStore) -> HashMap<Uuid, KnownNoteState
     };
     for entry in catalog.entries() {
         let room = format!("note/{}", entry.document);
-        let text = if store.contains(&room).unwrap_or(false) {
+        let (text, last_saved_ms) = if store.contains(&room).unwrap_or(false) {
             store
                 .load(&room)
-                .map(|cp| cp.document.get_text("content").to_string())
+                .map(|cp| {
+                    let text = cp.document.get_text("content").to_string();
+                    let saved = note_last_saved_ms(&cp.document);
+                    (text, saved)
+                })
                 .unwrap_or_default()
         } else {
-            String::new()
+            (String::new(), None)
         };
         let sha = sha256_hex(&text);
         let frontmatter = Frontmatter::parse(&text)
@@ -1416,6 +1430,7 @@ fn snapshot_known_notes(store: &CheckpointStore) -> HashMap<Uuid, KnownNoteState
                 content_sha256: sha,
                 frontmatter,
                 last_markdown: text,
+                last_saved_ms,
             },
         );
     }
@@ -1525,18 +1540,46 @@ fn spawn_group_hook_watcher_with_engine(
                                     }
                                 } else if let Some(uuid) = parse_note_room_uuid(&room) {
                                     let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
+                                    let current_last_saved_ms = workspace
+                                        .with_checkpoint(|store, _| {
+                                            if !store.contains(&room)? {
+                                                return Ok(None);
+                                            }
+                                            Ok(note_last_saved_ms(&store.load(&room)?.document))
+                                        })
+                                        .ok()
+                                        .flatten();
                                     for (hook_idx, hook) in hooks.iter().enumerate() {
                                         if !hook.enabled {
                                             continue;
                                         }
-                                        let deadline = now + Duration::from_secs(hook.debounce_secs);
+                                        let prev_last_saved_ms = hook_known[hook_idx]
+                                            .get(&uuid)
+                                            .and_then(|k| k.last_saved_ms);
+                                        let fire_saved_immediately =
+                                            last_saved_advanced(current_last_saved_ms, prev_last_saved_ms)
+                                                && hook.events.contains(&HookEvent::NoteSaved);
+                                        let deadline = if fire_saved_immediately {
+                                            now
+                                        } else {
+                                            now + Duration::from_secs(hook.debounce_secs)
+                                        };
                                         pending
                                             .entry((uuid, hook_idx))
                                             .and_modify(|p| {
-                                                p.deadline = deadline;
+                                                if fire_saved_immediately {
+                                                    p.deadline = now;
+                                                    p.is_explicit_save = true;
+                                                } else if !p.is_explicit_save {
+                                                    p.deadline = deadline;
+                                                }
                                                 p.saw_remote |= saw_remote;
                                             })
-                                            .or_insert(PendingNote { deadline, saw_remote });
+                                            .or_insert(PendingNote {
+                                                deadline,
+                                                saw_remote,
+                                                is_explicit_save: fire_saved_immediately,
+                                            });
                                     }
                                 }
                             }
@@ -1583,6 +1626,8 @@ fn spawn_group_hook_watcher_with_engine(
                     let current_group_name = group_name.read().await.clone();
                     for ((note_uuid, hook_idx), pending_info) in ready {
                         let hook = &hooks[hook_idx];
+                        let emit_note_saved = pending_info.is_explicit_save
+                            && hook.events.contains(&HookEvent::NoteSaved);
                         let maybe_ctx = process_ready_note(
                             &workspace,
                             group_id,
@@ -1591,6 +1636,7 @@ fn spawn_group_hook_watcher_with_engine(
                             local_endpoint,
                             note_uuid,
                             pending_info.saw_remote,
+                            emit_note_saved,
                             &mut hook_known[hook_idx],
                         );
                         let Ok(Some(ctx)) = maybe_ctx else {
@@ -1757,12 +1803,15 @@ fn schedule_catalog_diff(
                 pending
                     .entry((*uuid, hook_idx))
                     .and_modify(|p| {
-                        p.deadline = deadline;
+                        if !p.is_explicit_save {
+                            p.deadline = deadline;
+                        }
                         p.saw_remote |= saw_remote;
                     })
                     .or_insert(PendingNote {
                         deadline,
                         saw_remote,
+                        is_explicit_save: false,
                     });
             }
         }
@@ -1771,12 +1820,15 @@ fn schedule_catalog_diff(
                 pending
                     .entry((*uuid, hook_idx))
                     .and_modify(|p| {
-                        p.deadline = deadline;
+                        if !p.is_explicit_save {
+                            p.deadline = deadline;
+                        }
                         p.saw_remote |= saw_remote;
                     })
                     .or_insert(PendingNote {
                         deadline,
                         saw_remote,
+                        is_explicit_save: false,
                     });
             }
         }
@@ -1792,6 +1844,7 @@ fn process_ready_note(
     local_endpoint: EndpointId,
     note_uuid: Uuid,
     saw_remote: bool,
+    emit_note_saved: bool,
     known_notes: &mut HashMap<Uuid, KnownNoteState>,
 ) -> Result<Option<NoteEventContext>> {
     workspace.with_checkpoint(|store, _| {
@@ -1832,7 +1885,10 @@ fn process_ready_note(
             return Ok(None);
         }
 
-        let event = if known_notes.contains_key(&note_uuid) {
+        let current_last_saved_ms = note_last_saved_ms(&store.load(&room)?.document);
+        let event = if emit_note_saved {
+            HookEvent::NoteSaved
+        } else if known_notes.contains_key(&note_uuid) {
             HookEvent::NoteUpdated
         } else {
             HookEvent::NoteCreated
@@ -1850,11 +1906,15 @@ fn process_ready_note(
             !saw_remote,
         )?;
         ctx.is_local_device = !saw_remote;
+        if emit_note_saved && let Some(ts) = current_last_saved_ms {
+            ctx.timestamp_ms = ts;
+        }
 
         let new_sha = ctx.content_sha256.clone().unwrap_or_default();
         if let Some(prev) = known_notes.get(&note_uuid)
             && prev.content_sha256 == new_sha
             && prev.path == path
+            && !(emit_note_saved && last_saved_advanced(current_last_saved_ms, prev.last_saved_ms))
         {
             return Ok(None);
         }
@@ -1872,6 +1932,7 @@ fn process_ready_note(
                 content_sha256: new_sha,
                 frontmatter: ctx.frontmatter.clone(),
                 last_markdown: ctx.body.clone().unwrap_or_default(),
+                last_saved_ms: current_last_saved_ms,
             },
         );
         Ok(Some(ctx))
@@ -2927,6 +2988,179 @@ mod tests {
 
         let log_raw = fs::read_to_string(&log_file)?;
         assert!(!log_raw.contains("PABLO_REPLY_SECRET"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watcher_note_saved_fires_immediately_with_cumulative_diff_and_skips_startup()
+    -> Result<()> {
+        let dir = tempdir()?;
+        let db_path = dir.path().join("workspace.sqlite");
+        let md_dir = dir.path().join("markdown");
+        fs::create_dir_all(&md_dir)?;
+
+        let ws = Arc::new(FolderWorkspace::open(&db_path, &md_dir)?);
+        let peer = Arc::new(ws.peer()?);
+        peer.create_group("Personal".into(), "Daemon".into(), false)?;
+        let group_id = Uuid::parse_str(&peer.group_id()?.unwrap())?;
+
+        // Pre-existing note with a historical last_saved_ms so startup must NOT replay it.
+        let note_uuid = Uuid::new_v4();
+        ws.with_checkpoint(|store, _| {
+            let cat_cp = store.load(CATALOG_ROOM)?;
+            let cat = Catalog::load(&cat_cp.document)?;
+            cat.insert(
+                &cat_cp.document,
+                note_uuid,
+                &WorkspacePath::parse("projects/spiti/saved-test.md")?,
+            )?;
+            store.save(CATALOG_ROOM, &cat_cp)?;
+
+            let note_doc = LoroDoc::new();
+            note_doc.set_peer_id(42)?;
+            note_doc.get_text("content").insert(
+                0,
+                "---\nmosaico: \"@tango-agy\"\n---\n# Draft\n\nbase line\n",
+            )?;
+            note_doc
+                .get_map("note")
+                .insert("last_saved_ms", 1_700_000_000_000i64)?;
+            note_doc.commit();
+            store.save(
+                &format!("note/{note_uuid}"),
+                &RoomCheckpoint {
+                    document: note_doc,
+                    confirmed_coverage: None,
+                },
+            )?;
+            Ok(())
+        })?;
+
+        let payloads_file = dir.path().join("saved_payloads.jsonl");
+        let hook_script = dir.path().join("capture_saved.sh");
+        write_executable(
+            &hook_script,
+            &format!(
+                "#!/bin/sh\ntr -d '\\n' >> '{p}'\nprintf '\\n' >> '{p}'\n",
+                p = payloads_file.display()
+            ),
+        )?;
+
+        // Hook listens to both note.updated and note.saved with 180s debounce.
+        let mut hook = sample_hook("saved-watcher", vec![hook_script.to_string_lossy().into()]);
+        hook.events = vec![HookEvent::NoteUpdated, HookEvent::NoteSaved];
+        hook.debounce_secs = 180;
+        hook.include_diff = true;
+        hook.include_body = false;
+
+        let log_file = dir.path().join("hooks.log.jsonl");
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let handle = spawn_group_hook_watcher(
+            group_id,
+            Arc::new(RwLock::new(Some("Personal".into()))),
+            md_dir.clone(),
+            ws.clone(),
+            peer.clone(),
+            vec![hook],
+            log_file.clone(),
+            Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
+            stop_rx,
+        );
+
+        // Startup must not fire for historical last_saved_ms.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !payloads_file.exists(),
+            "startup must not replay historical last_saved_ms"
+        );
+
+        let remote_peer = iroh::SecretKey::generate().public();
+
+        // Two separate remote edits without explicit save -> debounced for 180s, must not fire yet.
+        ws.with_checkpoint(|store, _| {
+            let cp = store.load(&format!("note/{note_uuid}"))?;
+            cp.document.set_peer_id(999)?;
+            let text = cp.document.get_text("content");
+            let len = text.len_unicode();
+            text.insert(len, "first edit line\n")?;
+            cp.document.commit();
+            store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, true)?;
+            Ok(())
+        })?;
+        ws.with_checkpoint(|store, _| {
+            let cp = store.load(&format!("note/{note_uuid}"))?;
+            cp.document.set_peer_id(999)?;
+            let text = cp.document.get_text("content");
+            let len = text.len_unicode();
+            text.insert(len, "second edit line\n")?;
+            cp.document.commit();
+            store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, true)?;
+            Ok(())
+        })?;
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !payloads_file.exists(),
+            "edits without explicit save must stay debounced for 180s"
+        );
+
+        // Explicit save commit advances last_saved_ms -> must fire note.saved immediately once with cumulative diff.
+        ws.with_checkpoint(|store, _| {
+            let cp = store.load(&format!("note/{note_uuid}"))?;
+            cp.document.set_peer_id(999)?;
+            cp.document
+                .get_map("note")
+                .insert("last_saved_ms", 1_700_000_001_000i64)?;
+            cp.document
+                .set_next_commit_message(notes_peer::USER_SAVE_COMMIT_MESSAGE);
+            cp.document.commit();
+            store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, true)?;
+            Ok(())
+        })?;
+
+        tokio::time::sleep(Duration::from_millis(400)).await;
+
+        let raw = fs::read_to_string(&payloads_file)?;
+        let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "explicit save must fire note.saved once without duplicate note.updated"
+        );
+        let payload: Value = serde_json::from_str(lines[0])?;
+        assert_eq!(payload["event"].as_str(), Some("note.saved"));
+        let diff = payload["diff"].as_str().expect("cumulative diff expected");
+        assert!(diff.contains("+first edit line\n"));
+        assert!(diff.contains("+second edit line\n"));
+
+        // Explicit Cmd+S with unchanged content still fires note.saved when last_saved_ms advances.
+        ws.with_checkpoint(|store, _| {
+            let cp = store.load(&format!("note/{note_uuid}"))?;
+            cp.document.set_peer_id(999)?;
+            cp.document
+                .get_map("note")
+                .insert("last_saved_ms", 1_700_000_002_000i64)?;
+            cp.document
+                .set_next_commit_message(notes_peer::USER_SAVE_COMMIT_MESSAGE);
+            cp.document.commit();
+            store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, true)?;
+            Ok(())
+        })?;
+
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let _ = stop_tx.send(true);
+        let _ = handle.await;
+
+        let raw_after = fs::read_to_string(&payloads_file)?;
+        let lines_after: Vec<&str> = raw_after.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(
+            lines_after.len(),
+            2,
+            "explicit save with unchanged text must still fire note.saved"
+        );
+        let second_payload: Value = serde_json::from_str(lines_after[1])?;
+        assert_eq!(second_payload["event"].as_str(), Some("note.saved"));
+        assert!(second_payload.get("diff").is_none());
         Ok(())
     }
 }

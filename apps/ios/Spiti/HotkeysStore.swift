@@ -454,6 +454,7 @@ enum HotkeyScope: Equatable, Sendable {
 enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
     // General
     case newNote
+    case saveNote = "saveNote"
     case settings
     case close
 
@@ -501,6 +502,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
     var title: String {
         switch self {
         case .newNote: return "New Note"
+        case .saveNote: return "Save Note"
         case .settings: return "Settings"
         case .close: return "Close"
         case .quickOpen: return "Quick Open"
@@ -547,7 +549,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
 
     var category: HotkeyCategory {
         switch self {
-        case .newNote, .settings, .close:
+        case .newNote, .saveNote, .settings, .close:
             return .general
         case .quickOpen, .searchWorkspace, .findInAllNotes, .quickOpenTogglePin:
             return .search
@@ -627,6 +629,8 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
         switch self {
         case .newNote:
             return HotkeyBinding(key: .character("n"), modifiers: .command)
+        case .saveNote:
+            return HotkeyBinding(key: .character("s"), modifiers: .command)
         case .settings:
             return HotkeyBinding(key: .character(","), modifiers: .command)
         case .close:

@@ -5,7 +5,8 @@ use notes_peer::{
     LocalNotes,
     checkpoint::CheckpointStore,
     group::{self, PEOPLE_ROOM, People},
-    history::extract_note_changes,
+    history::{extract_note_changes, extract_note_changes_with_limit, note_last_saved_ms},
+    workspace::{CATALOG_ROOM, Catalog},
 };
 use tempfile::tempdir;
 
@@ -235,5 +236,59 @@ fn agent_session_attribution_separates_distinct_sessions_and_signs_auth() -> Res
     assert!(after_restore[0].is_restore);
     assert_eq!(after_restore[0].agent_session_id, None);
     assert_eq!(after_restore[0].markdown, "# Kitchen\n- Porcelain tiles\n");
+    Ok(())
+}
+
+#[test]
+fn mark_note_saved_advances_monotonically_without_spurious_history_entries() -> Result<()> {
+    let fixture = tempdir()?;
+    let db_path = fixture.path().join("saved.sqlite");
+    let peer = LocalNotes::open(db_path.to_string_lossy().into_owned())?;
+    peer.create_group("Home".into(), "Pablo".into(), true)?;
+
+    peer.save_note("projects/plan.md".into(), "# Plan\n- Step 1\n".into())?;
+
+    // Missing note returns an error.
+    assert!(peer.mark_note_saved("projects/missing.md".into()).is_err());
+
+    let read_saved_and_content = || -> Result<(Option<i64>, String, LoroDoc)> {
+        let store = CheckpointStore::open(&db_path)?;
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        let entry = catalog
+            .entries()
+            .find(|e| e.path.as_str() == "projects/plan.md")
+            .expect("note in catalog");
+        let cp = store.load(&format!("note/{}", entry.document))?;
+        let saved = note_last_saved_ms(&cp.document);
+        let content = cp.document.get_text("content").to_string();
+        Ok((saved, content, cp.document))
+    };
+
+    let (before_saved, before_content, _) = read_saved_and_content()?;
+    assert_eq!(before_saved, None);
+    assert_eq!(before_content, "# Plan\n- Step 1\n");
+
+    // Two rapid back-to-back saves within the same millisecond must advance strictly monotonically.
+    peer.mark_note_saved("projects/plan.md".into())?;
+    let (first_saved, first_content, _) = read_saved_and_content()?;
+    let first_ts = first_saved.expect("last_saved_ms set after first mark_note_saved");
+    assert!(first_ts > 0);
+    assert_eq!(first_content, "# Plan\n- Step 1\n");
+
+    peer.mark_note_saved("projects/plan.md".into())?;
+    let (second_saved, second_content, doc) = read_saved_and_content()?;
+    let second_ts = second_saved.expect("last_saved_ms set after second mark_note_saved");
+    assert!(
+        second_ts > first_ts,
+        "expected monotonic last_saved_ms: {second_ts} > {first_ts}"
+    );
+    assert_eq!(second_content, "# Plan\n- Step 1\n");
+
+    // History extraction must NOT create a spurious empty entry for mark_note_saved.
+    let endpoint: iroh::EndpointId = peer.endpoint_id().parse()?;
+    let store = CheckpointStore::open(&db_path)?;
+    let changes = extract_note_changes_with_limit(&doc, store.author(), endpoint, None, 10)?;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].markdown, "# Plan\n- Step 1\n");
     Ok(())
 }

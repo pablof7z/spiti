@@ -23,6 +23,7 @@ extension Notification.Name {
     static let spitiCreateNewNote = Notification.Name("app.pfer.spiti.createNewNote")
     static let spitiToggleSidebar = Notification.Name("app.pfer.spiti.toggleSidebar")
     static let spitiOpenCommandPalette = Notification.Name("app.pfer.spiti.openCommandPalette")
+    static let spitiSaveActiveNote = Notification.Name("app.pfer.spiti.saveActiveNote")
 }
 
 struct WorkspaceRootView: View {
@@ -203,6 +204,9 @@ struct WorkspaceRootView: View {
             } : nil,
             newNote: {
                 createNewNote(inDirectory: activeNewNoteDirectory)
+            },
+            saveNote: {
+                saveActiveNote()
             },
             showSearch: {
                 openSearch(tag: nil, focusField: true)
@@ -1084,6 +1088,48 @@ struct WorkspaceRootView: View {
         }
     }
 
+    private var isShowingNewDraftForCommands: Bool {
+        if !usesSidebarNavigation {
+            if let last = compactNavPath.last {
+                if case .newDraft = last { return true }
+                return false
+            }
+            if case .newDraft = (sidebarSelection ?? .home) { return true }
+            return false
+        }
+        if let last = splitDetailNavPath.last {
+            if case .newDraft = last { return true }
+            return false
+        }
+        let currentSelection: WorkspaceSidebarSelection
+        #if targetEnvironment(macCatalyst)
+        currentSelection = layoutController.activeSelection
+        #else
+        currentSelection = sidebarSelection ?? .home
+        #endif
+        if case .newDraft = currentSelection { return true }
+        return false
+    }
+
+    private func saveActiveNote() {
+        if let activePath = activeNotePathForCommands {
+            NotificationCenter.default.post(
+                name: .spitiSaveActiveNote,
+                object: store,
+                userInfo: ["path": activePath]
+            )
+            showCommandPaletteToast("Saved")
+        } else if isShowingNewDraftForCommands {
+            NotificationCenter.default.post(
+                name: .spitiSaveActiveNote,
+                object: store
+            )
+            if activeNotePathForCommands != nil {
+                showCommandPaletteToast("Saved")
+            }
+        }
+    }
+
     private func showCommandPaletteToast(_ message: String) {
         commandPaletteToastTask?.cancel()
         UIAccessibility.post(notification: .announcement, argument: message)
@@ -1141,6 +1187,19 @@ struct WorkspaceRootView: View {
             let document = NoteDocument(store.text(for: activePath))
             let isLocked = document.isLocked
             let canUnlock = document.canBeUnlocked(by: store.roster, displayName: store.displayName)
+
+            items.append(WorkspaceCommandItem(
+                id: "note.save",
+                title: "Save Note",
+                subtitle: relativePath,
+                category: .note,
+                systemImage: "square.and.arrow.down",
+                keywords: ["save", "note", "flush", "sync", "hook"],
+                hotkeyAction: .saveNote,
+                perform: {
+                    saveActiveNote()
+                }
+            ))
 
             items.append(WorkspaceCommandItem(
                 id: "copy-relative-path",
@@ -1765,6 +1824,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var focusTitleTrigger = 0
     @State private var focusEditorTrigger = 0
     @State private var editorFlushHandle = EditorFlushHandle()
+    @State private var hasEditedSinceLastExplicitSave = false
     @State private var isEditing: Bool
     @State private var reconciledUnlinkedPath: String?
     @State private var viewVisibilityToken = UUID()
@@ -2008,6 +2068,33 @@ struct WorkspaceDocumentScreen: View {
         .onChange(of: documentRouteKey) { _, _ in
             handleDocumentRouteChange()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .spitiSaveActiveNote)) { notification in
+            if let senderStore = notification.object as? WorkspaceStore, senderStore !== store {
+                return
+            }
+            #if targetEnvironment(macCatalyst)
+            guard isActivePane else { return }
+            #endif
+            let requestedPath = notification.userInfo?["path"] as? String
+            if let requestedPath {
+                guard activePath == requestedPath else { return }
+            } else if !isDraft {
+                return
+            }
+            editorFlushHandle.flush?()
+            if isDraft { commitDraftIfReady(force: true) }
+            if let activePath {
+                markExplicitSave(for: activePath, force: true)
+            }
+        }
+    }
+
+    private func markExplicitSave(for path: String, force: Bool) {
+        guard force || hasEditedSinceLastExplicitSave else { return }
+        editorFlushHandle.flush?()
+        if isDraft { commitDraftIfReady(force: true) }
+        store.markNoteSaved(path)
+        hasEditedSinceLastExplicitSave = false
     }
 
     private func handleDocumentRouteChange() {
@@ -2020,6 +2107,7 @@ struct WorkspaceDocumentScreen: View {
         pendingDraftSaveTask = nil
         if isDraft { commitDraftIfReady(force: true) }
         if let oldPath = activePath {
+            markExplicitSave(for: oldPath, force: false)
             sync.hideNote(oldPath)
         }
         showsProperties = false
@@ -2043,6 +2131,7 @@ struct WorkspaceDocumentScreen: View {
         activePath = nextActivePath
         draftBody = nextDraftBody
         isEditing = nextIsEditing
+        hasEditedSinceLastExplicitSave = false
         if let nextActivePath, isActivePane, !nextIsLocked, !nextIsView {
             sync.showNote(nextActivePath, editing: false)
         }
@@ -2258,6 +2347,9 @@ struct WorkspaceDocumentScreen: View {
                         if !isLocked && !isDraft && (isEditorFocused || (documentIsContact && isEditing)) {
                             Button("Done") {
                                 editorFlushHandle.flush?()
+                                if let activePath {
+                                    markExplicitSave(for: activePath, force: true)
+                                }
                                 editorFlushHandle.dismissEditing?()
                                 isEditing = false
                             }
@@ -2411,6 +2503,9 @@ struct WorkspaceDocumentScreen: View {
                         if !isLocked && !isDraft && (isEditorFocused || (documentIsContact && isEditing)) {
                             Button("Done") {
                                 editorFlushHandle.flush?()
+                                if let activePath {
+                                    markExplicitSave(for: activePath, force: true)
+                                }
                                 editorFlushHandle.dismissEditing?()
                                 isEditing = false
                             }
@@ -2538,8 +2633,11 @@ struct WorkspaceDocumentScreen: View {
             } else {
                 editorFlushHandle.flush?()
                 if isDraft { commitDraftIfReady(force: true) }
-                if let activePath, shouldKeepPresenceOpen?(activePath) != true {
-                    sync.hideNote(activePath)
+                if let activePath {
+                    markExplicitSave(for: activePath, force: false)
+                    if shouldKeepPresenceOpen?(activePath) != true {
+                        sync.hideNote(activePath)
+                    }
                 }
             }
         }
@@ -2586,8 +2684,11 @@ struct WorkspaceDocumentScreen: View {
             isEditing = false
             pendingDraftSaveTask?.cancel()
             if isDraft { commitDraftIfReady(force: true) }
-            if let activePath, shouldKeepPresenceOpen?(activePath) != true {
-                sync.hideNote(activePath)
+            if let activePath {
+                markExplicitSave(for: activePath, force: false)
+                if shouldKeepPresenceOpen?(activePath) != true {
+                    sync.hideNote(activePath)
+                }
             }
         }
         .onChange(of: saveFailed) { oldValue, newValue in
@@ -2848,6 +2949,7 @@ struct WorkspaceDocumentScreen: View {
     private func saveMetadata(_ source: String, at path: String) throws {
         store.edit(path, text: source)
         if store.didFailSave(path) { throw WorkspaceError.Save }
+        hasEditedSinceLastExplicitSave = true
     }
 
     private func performNoteAction(_ action: () throws -> Void) {
@@ -2882,6 +2984,7 @@ struct WorkspaceDocumentScreen: View {
                 targetPath: target,
                 initialText: newBody
             )
+            hasEditedSinceLastExplicitSave = true
             return
         }
         if let activePath {
@@ -2895,14 +2998,17 @@ struct WorkspaceDocumentScreen: View {
                 let promotedDoc = NoteDocument(promoted.source)
                 sync.recordLocalBodyEdit(from: doc.body, to: promotedDoc.body, for: activePath)
                 store.edit(activePath, text: promoted.source)
+                hasEditedSinceLastExplicitSave = true
                 return
             }
             sync.recordLocalBodyEdit(from: doc.body, to: newBody, for: activePath)
             store.edit(activePath, text: doc.replacingBody(with: newBody))
+            hasEditedSinceLastExplicitSave = true
             return
         }
         // Deferred draft mode: save to `<currentDirectory>/<sluggified-title>.md` as soon as the title line is finished.
         draftBody = newBody
+        hasEditedSinceLastExplicitSave = true
         if newBody.contains("\n") {
             pendingDraftSaveTask?.cancel()
             commitDraftIfReady(force: false)

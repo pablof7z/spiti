@@ -7,7 +7,15 @@ use loro::{ID, LoroDoc, LoroValue, ValueOrContainer, VersionVector};
 use crate::group::{PeerAuthor, People};
 
 pub const RESTORE_COMMIT_MESSAGE: &str = "restore";
+pub const USER_SAVE_COMMIT_MESSAGE: &str = "user-save";
 pub const AGENT_SESSION_PREFIX: &str = "agent-session:";
+
+pub fn note_last_saved_ms(doc: &LoroDoc) -> Option<i64> {
+    match doc.get_map("note").get("last_saved_ms") {
+        Some(ValueOrContainer::Value(LoroValue::I64(ts))) if ts > 0 => Some(ts),
+        _ => None,
+    }
+}
 const MAX_AGENT_SESSION_TITLE_CHARS: usize = 60;
 const COALESCE_GAP_MS: i64 = 30_000;
 const MAX_BURST_SPAN_MS: i64 = 300_000;
