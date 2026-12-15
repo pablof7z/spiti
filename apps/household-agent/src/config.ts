@@ -34,6 +34,7 @@ export type TelegramConfig = {
   webhookSecret: string;
   householdGroupChatId?: number;
   brainDumpChatId?: number;
+  groceryChatIds?: number[];
   whisperBin?: string;
   whisperModel?: string;
   ffmpegBin?: string;
@@ -147,6 +148,9 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env):
         isOperator: rec.isOperator === true,
       };
     });
+    const groceryChatIds = Array.isArray(t.groceryChatIds)
+      ? t.groceryChatIds.filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id))
+      : undefined;
     telegram = {
       botId,
       botUsername,
@@ -154,6 +158,7 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env):
       webhookSecret,
       householdGroupChatId: typeof t.householdGroupChatId === 'number' ? t.householdGroupChatId : undefined,
       brainDumpChatId: typeof t.brainDumpChatId === 'number' ? t.brainDumpChatId : undefined,
+      groceryChatIds: groceryChatIds && groceryChatIds.length > 0 ? groceryChatIds : undefined,
       whisperBin: typeof t.whisperBin === 'string' ? t.whisperBin : undefined,
       whisperModel: typeof t.whisperModel === 'string' ? t.whisperModel : undefined,
       ffmpegBin: typeof t.ffmpegBin === 'string' ? t.ffmpegBin : undefined,

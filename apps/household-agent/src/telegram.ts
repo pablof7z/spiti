@@ -152,7 +152,8 @@ export class TelegramBridge {
     const isDm = chatType === 'private';
     const isHouseholdGroup = this.config.householdGroupChatId !== undefined && chatId === this.config.householdGroupChatId;
     const isBrainDump = this.config.brainDumpChatId !== undefined && chatId === this.config.brainDumpChatId;
-    if (!isDm && !isHouseholdGroup && !isBrainDump) {
+    const isGroceryChat = this.config.groceryChatIds !== undefined && this.config.groceryChatIds.includes(chatId);
+    if (!isDm && !isHouseholdGroup && !isBrainDump && !isGroceryChat) {
       return;
     }
 
@@ -267,6 +268,8 @@ export class TelegramBridge {
 
     if (isBrainDump && !promptText.startsWith('[Voice note')) {
       promptText = `[Brain dump note from Telegram] ${promptText}`;
+    } else if (isGroceryChat) {
+      promptText = `[Grocery list message from Telegram] Update groceries.md via spiti edit (add needed items as unchecked todos under the right section, or check off bought items). Reply briefly confirming what changed.\n\n${promptText}`;
     }
 
     // Determine target Pi session per multi-session routing contract.
@@ -275,7 +278,7 @@ export class TelegramBridge {
     if (!forceNew && replyRoute) {
       session = this.store.getSession(group.groupId, binding.memberId, replyRoute.sessionId);
     }
-    if (!forceNew && !session && (isDm || isBrainDump)) {
+    if (!forceNew && !session && (isDm || isBrainDump || isGroceryChat)) {
       session = this.store.findLatestTelegramSession(chatId, group.groupId, binding.memberId);
     }
     if (!session) {

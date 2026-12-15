@@ -31,6 +31,7 @@ test('TelegramBridge routes DM, @mention, reply continuation, /new, Brain dump, 
     webhookSecret: 'secret-token-value-1234567890123456',
     householdGroupChatId: -1005780982225,
     brainDumpChatId: -5350689487,
+    groceryChatIds: [-1006056286750, -4609526642],
     users: [
       { telegramUserId: 101, memberId: 'member-pablo', groupId: group.groupId, isOperator: true },
       { telegramUserId: 102, memberId: 'member-marina', groupId: group.groupId, isOperator: false },
@@ -199,6 +200,31 @@ test('TelegramBridge routes DM, @mention, reply continuation, /new, Brain dump, 
       },
     });
     assert.ok(sent.at(-1)?.text.toLowerCase().includes('paused'));
+
+    // Resume and verify grocery chat routes without @mention and instructs groceries.md update.
+    await bridge.handleUpdate({
+      update_id: 10,
+      message: {
+        message_id: 19,
+        date: 1765280009,
+        chat: { id: 101, type: 'private' },
+        from: { id: 101, is_bot: false },
+        text: '/resume',
+      },
+    });
+    const sentBeforeGrocery = sent.length;
+    await bridge.handleUpdate({
+      update_id: 11,
+      message: {
+        message_id: 20,
+        date: 1765280010,
+        chat: { id: -1006056286750, type: 'supergroup' },
+        from: { id: 102, is_bot: false },
+        text: 'Olive oil',
+      },
+    });
+    assert.equal(sent.length, sentBeforeGrocery + 1);
+    assert.equal(sent.at(-1)?.chatId, -1006056286750);
   } finally {
     pi.shutdownAll();
     store.close();
