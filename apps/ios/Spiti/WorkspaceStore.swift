@@ -8,6 +8,8 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var paths: [String] = []
     @Published private(set) var revisionTick = 0
     private(set) var sidebarRevisionTick = 0
+    private(set) var todosRevisionTick = 0
+    private(set) var linkMetadataTick = 0
     @Published private(set) var assetRevisionTick = 0
     @Published private(set) var displayName = ""
     @Published private(set) var avatarData: Data?
@@ -616,8 +618,27 @@ final class WorkspaceStore: ObservableObject {
             if sidebarChanged {
                 sidebarRevisionTick += 1
             }
+            todosRevisionTick += 1
+            linkMetadataTick += 1
             revisionTick += 1
         }
+    }
+
+    private struct TodoFrontmatterSignature: Equatable {
+        let due: String?
+        let assignedTo: String?
+        let isLocked: Bool
+    }
+
+    private static func todoFrontmatterSignature(for markdown: String?) -> TodoFrontmatterSignature {
+        guard let markdown,
+              markdown == "---"
+                || markdown.utf8.starts(with: "---\n".utf8)
+                || markdown.utf8.starts(with: "---\r\n".utf8) else {
+            return TodoFrontmatterSignature(due: nil, assignedTo: nil, isLocked: false)
+        }
+        let doc = NoteDocument(markdown)
+        return TodoFrontmatterSignature(due: doc.dueDateString, assignedTo: doc.assignedTo, isLocked: doc.isLocked)
     }
 
     var currentMemberReference: String? {
@@ -742,6 +763,7 @@ final class WorkspaceStore: ObservableObject {
         guard let path = notePath(rawPath) else { return }
         reviewModifiedAtOverrides[path] = date
         modifiedAtByPath[path] = date
+        todosRevisionTick += 1
         revisionTick += 1
     }
     #endif
@@ -1010,6 +1032,8 @@ final class WorkspaceStore: ObservableObject {
         }
         paths = markdown.keys.sorted()
         sidebarRevisionTick += 1
+        todosRevisionTick += 1
+        linkMetadataTick += 1
         revisionTick += 1
         didSave?()
         reconcileAppleCalendarMirrorsIfNeeded()
@@ -1019,24 +1043,35 @@ final class WorkspaceStore: ObservableObject {
         failedDrafts[path] = draft
         sidebarSignatureByPath.removeValue(forKey: path)
         sidebarRevisionTick += 1
+        todosRevisionTick += 1
+        linkMetadataTick += 1
         revisionTick += 1
     }
 
     private func didWrite(_ updates: [String: String]) {
         let now = Date()
         var sidebarChanged = false
+        var todosChanged = false
         for (path, text) in updates {
             let previousText = failedDrafts[path] ?? markdown[path]
             let newSig = WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: text)
+            let oldSig: WorkspaceSidebarTree.SidebarSignature?
+            if let previousText {
+                oldSig = sidebarSignatureByPath[path]
+                    ?? WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: previousText)
+            } else {
+                oldSig = nil
+            }
             if !sidebarChanged {
-                if previousText == nil {
+                if oldSig == nil || oldSig != newSig {
                     sidebarChanged = true
-                } else {
-                    let oldSig = sidebarSignatureByPath[path]
-                        ?? WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: previousText)
-                    if oldSig != newSig {
-                        sidebarChanged = true
-                    }
+                }
+            }
+            if !todosChanged {
+                if (oldSig?.hasChecklistItems ?? false)
+                    || newSig.hasChecklistItems
+                    || Self.todoFrontmatterSignature(for: previousText) != Self.todoFrontmatterSignature(for: text) {
+                    todosChanged = true
                 }
             }
             sidebarSignatureByPath[path] = newSig
@@ -1052,6 +1087,10 @@ final class WorkspaceStore: ObservableObject {
         }
         if sidebarChanged {
             sidebarRevisionTick += 1
+            linkMetadataTick += 1
+        }
+        if todosChanged {
+            todosRevisionTick += 1
         }
         revisionTick += 1
         didSave?()
@@ -1405,6 +1444,8 @@ final class WorkspaceStore: ObservableObject {
             }
         }
         sidebarRevisionTick += 1
+        todosRevisionTick += 1
+        linkMetadataTick += 1
         revisionTick += 1
         didSave?()
         reconcileAppleCalendarMirrorsIfNeeded()

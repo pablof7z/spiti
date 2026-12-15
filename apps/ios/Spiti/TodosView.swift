@@ -52,7 +52,7 @@ struct TodosView: View {
     @State private var preparedCache = PreparedCache()
 
     private struct PreparedCacheKey: Equatable {
-        let revisionTick: Int
+        let todosRevisionTick: Int
         let sort: TodoSortOption
         let scopeRootPath: String?
         let sessionCompletedIDs: Set<String>
@@ -145,7 +145,7 @@ struct TodosView: View {
 
     private func cachedPreparedModel() -> PreparedModel {
         let key = PreparedCacheKey(
-            revisionTick: store.revisionTick,
+            todosRevisionTick: store.todosRevisionTick,
             sort: effectiveSortOption,
             scopeRootPath: activeScope.rootPath,
             sessionCompletedIDs: sessionCompletedIDs,
@@ -347,7 +347,7 @@ struct TodosView: View {
     }
 
     var body: some View {
-        let _ = store.revisionTick
+        let _ = store.todosRevisionTick
         let prepared = cachedPreparedModel()
         let outline = prepared.outline
 

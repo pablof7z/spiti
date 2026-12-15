@@ -1130,8 +1130,8 @@ struct WorkspaceSplitView: View {
                 }
             }
             if let destination = macBreadcrumbDestination(for: pane.selection),
-               let breadcrumb = macBreadcrumbView(for: destination, inPane: pane.id, controller: controller) {
-                breadcrumb
+               let crumbs = macBreadcrumbs(for: destination, inPane: pane.id, controller: controller) {
+                macBreadcrumbTitle(crumbs)
                     .font(.footnote)
             } else {
                 Text(pane.displayTitle(using: store))
@@ -1148,11 +1148,11 @@ struct WorkspaceSplitView: View {
         return .file(path: path, autoFocus: false)
     }
 
-    private func macBreadcrumbView(
+    private func macBreadcrumbs(
         for destination: WorkspaceDestination,
         inPane paneID: UUID,
         controller: WorkspaceLayoutController
-    ) -> AnyView? {
+    ) -> [Breadcrumb]? {
         let path: String?
         let draftDirectory: String?
         let draftTitle: String?
@@ -1179,7 +1179,7 @@ struct WorkspaceSplitView: View {
             icon: rootEntry?.icon,
             iconImage: store.noteIconImage(forPath: rootPath, frontmatterIcon: rootEntry?.icon)
         ) { controller.navigatePane(id: paneID, to: .home) }]
-        if path?.caseInsensitiveCompare(rootPath) == .orderedSame { return AnyView(macBreadcrumbTitle(crumbs)) }
+        if path?.caseInsensitiveCompare(rootPath) == .orderedSame { return crumbs }
 
         let hierarchy = WorkspaceSidebarTree.navigationHierarchy(
             forPath: path,
@@ -1216,7 +1216,7 @@ struct WorkspaceSplitView: View {
                 controller.navigatePane(id: paneID, to: .note(path: path))
             })
         }
-        return AnyView(macBreadcrumbTitle(crumbs))
+        return crumbs
     }
 
     @ViewBuilder

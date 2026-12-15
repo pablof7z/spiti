@@ -125,4 +125,48 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
             XCTAssertFalse(closeButtons.isEmpty, "Each tab cell must contain a native UIButton close control")
         }
     }
+
+    func testSiblingPanePreservesStructuralIdentityWhenActivePaneUpdates() {
+        let controller = WorkspaceLayoutController(initialSelection: .home)
+        let firstPaneID = controller.activePaneID
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "b.md")))
+        let secondPaneID = controller.activePaneID
+        XCTAssertNotEqual(firstPaneID, secondPaneID)
+
+        func makeTree() -> some View {
+            WorkspaceSplitTreeView(
+                node: controller.activeTab.root,
+                activePaneID: controller.activePaneID,
+                showsFocusIndicator: true,
+                onFocusPane: { controller.focusPane(id: $0) },
+                onUpdateRatio: { controller.updateSplitRatio(splitID: $0, ratio: $1) },
+                leafContent: { pane, _ in
+                    NavigationStack {
+                        Text(pane.selection.activeNotePath ?? "home")
+                            .navigationTitle(pane.id.uuidString)
+                            .navigationBarTitleDisplayMode(.inline)
+                    }
+                    .id(pane.id)
+                }
+            )
+        }
+
+        let (window, host) = hostView(makeTree(), size: CGSize(width: 1000, height: 700))
+        let navBarsBefore = collectSubviews(of: UINavigationBar.self, in: window)
+        XCTAssertEqual(navBarsBefore.count, 2)
+        let beforeIDs = Set(navBarsBefore.map { ObjectIdentifier($0) })
+
+        // Update Pane 1 selection while Pane 2 stays unchanged.
+        controller.focusPane(id: firstPaneID)
+        controller.navigatePane(id: firstPaneID, to: .note(path: "a.md"))
+        host.rootView = makeTree()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let navBarsAfter = collectSubviews(of: UINavigationBar.self, in: window)
+        XCTAssertEqual(navBarsAfter.count, 2)
+        let afterIDs = Set(navBarsAfter.map { ObjectIdentifier($0) })
+        XCTAssertEqual(beforeIDs, afterIDs, "Updating one split pane must preserve sibling UINavigationBar instances")
+    }
 }

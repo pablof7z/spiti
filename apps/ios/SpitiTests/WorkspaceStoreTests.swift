@@ -630,4 +630,90 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(third.title, "Updated Home")
         XCTAssertEqual(third.preview, "New preview")
     }
+
+    func testTodosRevisionTickAndLinkMetadataTickScope() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("notes/prose.md", text: "# Prose\nFirst line.\n")
+        store.edit("notes/tasks.md", text: "# Tasks\n- [ ] Walk dog\n")
+
+        let baseRev = store.revisionTick
+        let baseTodos = store.todosRevisionTick
+        let baseLink = store.linkMetadataTick
+
+        // Plain prose edit must bump revisionTick, but NOT todosRevisionTick or linkMetadataTick.
+        store.edit("notes/prose.md", text: "# Prose\nFirst line.\nSecond paragraph.\n")
+        XCTAssertGreaterThan(store.revisionTick, baseRev)
+        XCTAssertEqual(store.todosRevisionTick, baseTodos)
+        XCTAssertEqual(store.linkMetadataTick, baseLink)
+
+        // Title edit on a plain prose note bumps linkMetadataTick, but NOT todosRevisionTick.
+        store.edit("notes/prose.md", text: "# Renamed Prose\nFirst line.\nSecond paragraph.\n")
+        XCTAssertEqual(store.todosRevisionTick, baseTodos)
+        XCTAssertGreaterThan(store.linkMetadataTick, baseLink)
+        let afterTitleLink = store.linkMetadataTick
+
+        // Frontmatter icon edit bumps linkMetadataTick, but NOT todosRevisionTick.
+        store.edit("notes/prose.md", text: "---\nicon: 📝\n---\n# Renamed Prose\nFirst line.\n")
+        XCTAssertEqual(store.todosRevisionTick, baseTodos)
+        XCTAssertGreaterThan(store.linkMetadataTick, afterTitleLink)
+        let afterIconLink = store.linkMetadataTick
+
+        // Plain prose edit on a note WITH frontmatter still must NOT bump todosRevisionTick or linkMetadataTick.
+        store.edit("notes/prose.md", text: "---\nicon: 📝\n---\n# Renamed Prose\nUpdated body text.\n")
+        XCTAssertEqual(store.todosRevisionTick, baseTodos)
+        XCTAssertEqual(store.linkMetadataTick, afterIconLink)
+
+        // Frontmatter todo metadata (due) change bumps todosRevisionTick.
+        store.edit("notes/prose.md", text: "---\nicon: 📝\ndue: 2026-12-30\n---\n# Renamed Prose\nUpdated body text.\n")
+        XCTAssertGreaterThan(store.todosRevisionTick, baseTodos)
+        let afterDueTodos = store.todosRevisionTick
+
+        // Adding a checklist line bumps todosRevisionTick (and linkMetadataTick since hasChecklistItems changed).
+        store.edit("notes/prose.md", text: "---\nicon: 📝\ndue: 2026-12-30\n---\n# Renamed Prose\n- [ ] Buy milk\n")
+        XCTAssertGreaterThan(store.todosRevisionTick, afterDueTodos)
+        XCTAssertGreaterThan(store.linkMetadataTick, afterIconLink)
+        let afterAddChecklistTodos = store.todosRevisionTick
+        let afterAddChecklistLink = store.linkMetadataTick
+
+        // Toggling a checklist line bumps todosRevisionTick, NOT linkMetadataTick.
+        store.edit("notes/prose.md", text: "---\nicon: 📝\ndue: 2026-12-30\n---\n# Renamed Prose\n- [x] Buy milk\n")
+        XCTAssertGreaterThan(store.todosRevisionTick, afterAddChecklistTodos)
+        XCTAssertEqual(store.linkMetadataTick, afterAddChecklistLink)
+        let afterToggleTodos = store.todosRevisionTick
+
+        // Removing the last checklist line bumps todosRevisionTick (note previously had checklists).
+        store.edit("notes/prose.md", text: "---\nicon: 📝\ndue: 2026-12-30\n---\n# Renamed Prose\nAll done.\n")
+        XCTAssertGreaterThan(store.todosRevisionTick, afterToggleTodos)
+        let afterRemoveChecklistTodos = store.todosRevisionTick
+        let afterRemoveChecklistLink = store.linkMetadataTick
+
+        // Moving a node bumps both todosRevisionTick and linkMetadataTick.
+        let tasksNode = store.sidebarTree
+            .flatMap { [$0] + ($0.children ?? []) }
+            .first { $0.notePath == "notes/tasks.md" }
+        XCTAssertNotNil(tasksNode)
+        if let tasksNode {
+            XCTAssertNotNil(store.moveNode(tasksNode, toDirectory: "archive"))
+        }
+        XCTAssertGreaterThan(store.todosRevisionTick, afterRemoveChecklistTodos)
+        XCTAssertGreaterThan(store.linkMetadataTick, afterRemoveChecklistLink)
+        let afterMoveTodos = store.todosRevisionTick
+        let afterMoveLink = store.linkMetadataTick
+
+        // Soft delete bumps both todosRevisionTick and linkMetadataTick.
+        try store.softDelete("notes/prose.md")
+        XCTAssertGreaterThan(store.todosRevisionTick, afterMoveTodos)
+        XCTAssertGreaterThan(store.linkMetadataTick, afterMoveLink)
+        let afterDeleteTodos = store.todosRevisionTick
+        let afterDeleteLink = store.linkMetadataTick
+
+        // External save + reload bumps both todosRevisionTick and linkMetadataTick.
+        try store.notes.saveNote(path: "notes/external.md", markdown: "# External\nFrom sync.\n")
+        try store.reload()
+        XCTAssertGreaterThan(store.todosRevisionTick, afterDeleteTodos)
+        XCTAssertGreaterThan(store.linkMetadataTick, afterDeleteLink)
+    }
 }

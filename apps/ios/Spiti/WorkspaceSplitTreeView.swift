@@ -121,135 +121,193 @@ struct WorkspaceSplitTreeView<LeafContent: View>: View {
     @State private var dropTargetPaneID: UUID? = nil
 
     var body: some View {
-        renderNode(node)
+        SplitNodeView(
+            node: node,
+            activePaneID: activePaneID,
+            showsFocusIndicator: showsFocusIndicator,
+            onFocusPane: onFocusPane,
+            onUpdateRatio: onUpdateRatio,
+            onSwapPanes: onSwapPanes,
+            dragStartRatios: $dragStartRatios,
+            dropTargetPaneID: $dropTargetPaneID,
+            leafContent: leafContent
+        )
     }
+}
 
-    private func renderNode(_ current: SplitNode) -> AnyView {
-        switch current {
+private struct SplitNodeView<LeafContent: View>: View {
+    let node: SplitNode
+    let activePaneID: UUID
+    let showsFocusIndicator: Bool
+    let onFocusPane: (UUID) -> Void
+    let onUpdateRatio: (UUID, Double) -> Void
+    let onSwapPanes: ((UUID, UUID) -> Void)?
+    @Binding var dragStartRatios: [UUID: Double]
+    @Binding var dropTargetPaneID: UUID?
+    let leafContent: (WorkspacePaneState, Bool) -> LeafContent
+
+    var body: some View {
+        switch node {
         case .leaf(let pane):
             let isActive = pane.id == activePaneID
             let isDropTarget = dropTargetPaneID == pane.id
-            return AnyView(
-                leafContent(pane, isActive)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                    .background(
-                        GeometryReader { geo in
-                            Color.clear.preference(
-                                key: WorkspacePaneFramesPreferenceKey.self,
-                                value: [pane.id: geo.frame(in: .named("workspace-split-tree"))]
+            leafContent(pane, isActive)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: WorkspacePaneFramesPreferenceKey.self,
+                            value: [pane.id: geo.frame(in: .named("workspace-split-tree"))]
+                        )
+                    }
+                )
+                .overlay {
+                    if isDropTarget {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(Color(.label).opacity(0.5), lineWidth: 2)
+                            .allowsHitTesting(false)
+                    } else if showsFocusIndicator {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(
+                                isActive ? Color(.label).opacity(0.22) : Color(.separator).opacity(0.35),
+                                lineWidth: isActive ? 1.5 : 1
                             )
-                        }
-                    )
-                    .overlay {
-                        if isDropTarget {
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(Color(.label).opacity(0.5), lineWidth: 2)
-                                .allowsHitTesting(false)
-                        } else if showsFocusIndicator {
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(
-                                    isActive ? Color(.label).opacity(0.22) : Color(.separator).opacity(0.35),
-                                    lineWidth: isActive ? 1.5 : 1
-                                )
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .dropDestination(for: String.self) { items, _ in
-                        guard let raw = items.first,
-                              let sourceID = UUID(uuidString: raw),
-                              sourceID != pane.id,
-                              let onSwapPanes else {
-                            return false
-                        }
-                        onSwapPanes(sourceID, pane.id)
-                        return true
-                    } isTargeted: { targeted in
-                        if targeted {
-                            dropTargetPaneID = pane.id
-                        } else if dropTargetPaneID == pane.id {
-                            dropTargetPaneID = nil
-                        }
-                    }
-                    .simultaneousGesture(
-                        TapGesture().onEnded {
-                            onFocusPane(pane.id)
-                        }
-                    )
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("workspace-pane-\(pane.id.uuidString)")
-            )
-
-        case .split(let splitID, let axis, let ratio, let first, let second):
-            return AnyView(
-                GeometryReader { geo in
-                    let totalLength = axis == .vertical ? geo.size.width : geo.size.height
-                    let minChild = axis == .vertical ? SplitNode.minPaneWidth : SplitNode.minPaneHeight
-                    let lengths = SplitNode.resolvedChildLengths(
-                        totalLength: totalLength,
-                        ratio: ratio,
-                        minChildLength: minChild
-                    )
-                    let usable = max(1, totalLength - SplitNode.dividerThickness)
-                    let handleHitThickness: CGFloat = 11
-
-                    let dragHandle = SplitDividerHandleView(
-                        axis: axis,
-                        onDragDelta: { delta in
-                            let renderedRatio = Double(lengths.first / usable)
-                            let baseRatio = dragStartRatios[splitID] ?? renderedRatio
-                            if dragStartRatios[splitID] == nil {
-                                dragStartRatios[splitID] = renderedRatio
-                            }
-                            let minAllowedRatio: Double
-                            let maxAllowedRatio: Double
-                            if usable > minChild * 2 {
-                                minAllowedRatio = max(SplitNode.minRatio, Double(minChild / usable))
-                                maxAllowedRatio = min(SplitNode.maxRatio, 1.0 - Double(minChild / usable))
-                            } else {
-                                minAllowedRatio = 0.5
-                                maxAllowedRatio = 0.5
-                            }
-                            let rawNext = baseRatio + Double(delta / usable)
-                            let clampedNext = min(max(rawNext, minAllowedRatio), maxAllowedRatio)
-                            onUpdateRatio(splitID, clampedNext)
-                        },
-                        onDragEnded: {
-                            dragStartRatios.removeValue(forKey: splitID)
-                        }
-                    )
-
-                    ZStack(alignment: .topLeading) {
-                        if axis == .vertical {
-                            HStack(spacing: 0) {
-                                renderNode(first)
-                                    .frame(width: lengths.first, height: geo.size.height)
-                                Divider()
-                                    .frame(width: SplitNode.dividerThickness, height: geo.size.height)
-                                renderNode(second)
-                                    .frame(width: lengths.second, height: geo.size.height)
-                            }
-                            dragHandle
-                                .frame(width: handleHitThickness, height: geo.size.height)
-                                .offset(x: max(0, lengths.first - (handleHitThickness - SplitNode.dividerThickness) / 2))
-                                .zIndex(10)
-                        } else {
-                            VStack(spacing: 0) {
-                                renderNode(first)
-                                    .frame(width: geo.size.width, height: lengths.first)
-                                Divider()
-                                    .frame(width: geo.size.width, height: SplitNode.dividerThickness)
-                                renderNode(second)
-                                    .frame(width: geo.size.width, height: lengths.second)
-                            }
-                            dragHandle
-                                .frame(width: geo.size.width, height: handleHitThickness)
-                                .offset(y: max(0, lengths.first - (handleHitThickness - SplitNode.dividerThickness) / 2))
-                                .zIndex(10)
-                        }
+                            .allowsHitTesting(false)
                     }
                 }
-            )
+                .dropDestination(for: String.self) { items, _ in
+                    guard let raw = items.first,
+                          let sourceID = UUID(uuidString: raw),
+                          sourceID != pane.id,
+                          let onSwapPanes else {
+                        return false
+                    }
+                    onSwapPanes(sourceID, pane.id)
+                    return true
+                } isTargeted: { targeted in
+                    if targeted {
+                        dropTargetPaneID = pane.id
+                    } else if dropTargetPaneID == pane.id {
+                        dropTargetPaneID = nil
+                    }
+                }
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        onFocusPane(pane.id)
+                    }
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("workspace-pane-\(pane.id.uuidString)")
+
+        case .split(let splitID, let axis, let ratio, let first, let second):
+            GeometryReader { geo in
+                let totalLength = axis == .vertical ? geo.size.width : geo.size.height
+                let minChild = axis == .vertical ? SplitNode.minPaneWidth : SplitNode.minPaneHeight
+                let lengths = SplitNode.resolvedChildLengths(
+                    totalLength: totalLength,
+                    ratio: ratio,
+                    minChildLength: minChild
+                )
+                let usable = max(1, totalLength - SplitNode.dividerThickness)
+                let handleHitThickness: CGFloat = 11
+
+                let dragHandle = SplitDividerHandleView(
+                    axis: axis,
+                    onDragDelta: { delta in
+                        let renderedRatio = Double(lengths.first / usable)
+                        let baseRatio = dragStartRatios[splitID] ?? renderedRatio
+                        if dragStartRatios[splitID] == nil {
+                            dragStartRatios[splitID] = renderedRatio
+                        }
+                        let minAllowedRatio: Double
+                        let maxAllowedRatio: Double
+                        if usable > minChild * 2 {
+                            minAllowedRatio = max(SplitNode.minRatio, Double(minChild / usable))
+                            maxAllowedRatio = min(SplitNode.maxRatio, 1.0 - Double(minChild / usable))
+                        } else {
+                            minAllowedRatio = 0.5
+                            maxAllowedRatio = 0.5
+                        }
+                        let rawNext = baseRatio + Double(delta / usable)
+                        let clampedNext = min(max(rawNext, minAllowedRatio), maxAllowedRatio)
+                        onUpdateRatio(splitID, clampedNext)
+                    },
+                    onDragEnded: {
+                        dragStartRatios.removeValue(forKey: splitID)
+                    }
+                )
+
+                ZStack(alignment: .topLeading) {
+                    if axis == .vertical {
+                        HStack(spacing: 0) {
+                            SplitNodeView(
+                                node: first,
+                                activePaneID: activePaneID,
+                                showsFocusIndicator: showsFocusIndicator,
+                                onFocusPane: onFocusPane,
+                                onUpdateRatio: onUpdateRatio,
+                                onSwapPanes: onSwapPanes,
+                                dragStartRatios: $dragStartRatios,
+                                dropTargetPaneID: $dropTargetPaneID,
+                                leafContent: leafContent
+                            )
+                            .frame(width: lengths.first, height: geo.size.height)
+                            Divider()
+                                .frame(width: SplitNode.dividerThickness, height: geo.size.height)
+                            SplitNodeView(
+                                node: second,
+                                activePaneID: activePaneID,
+                                showsFocusIndicator: showsFocusIndicator,
+                                onFocusPane: onFocusPane,
+                                onUpdateRatio: onUpdateRatio,
+                                onSwapPanes: onSwapPanes,
+                                dragStartRatios: $dragStartRatios,
+                                dropTargetPaneID: $dropTargetPaneID,
+                                leafContent: leafContent
+                            )
+                            .frame(width: lengths.second, height: geo.size.height)
+                        }
+                        dragHandle
+                            .frame(width: handleHitThickness, height: geo.size.height)
+                            .offset(x: max(0, lengths.first - (handleHitThickness - SplitNode.dividerThickness) / 2))
+                            .zIndex(10)
+                    } else {
+                        VStack(spacing: 0) {
+                            SplitNodeView(
+                                node: first,
+                                activePaneID: activePaneID,
+                                showsFocusIndicator: showsFocusIndicator,
+                                onFocusPane: onFocusPane,
+                                onUpdateRatio: onUpdateRatio,
+                                onSwapPanes: onSwapPanes,
+                                dragStartRatios: $dragStartRatios,
+                                dropTargetPaneID: $dropTargetPaneID,
+                                leafContent: leafContent
+                            )
+                            .frame(width: geo.size.width, height: lengths.first)
+                            Divider()
+                                .frame(width: geo.size.width, height: SplitNode.dividerThickness)
+                            SplitNodeView(
+                                node: second,
+                                activePaneID: activePaneID,
+                                showsFocusIndicator: showsFocusIndicator,
+                                onFocusPane: onFocusPane,
+                                onUpdateRatio: onUpdateRatio,
+                                onSwapPanes: onSwapPanes,
+                                dragStartRatios: $dragStartRatios,
+                                dropTargetPaneID: $dropTargetPaneID,
+                                leafContent: leafContent
+                            )
+                            .frame(width: geo.size.width, height: lengths.second)
+                        }
+                        dragHandle
+                            .frame(width: geo.size.width, height: handleHitThickness)
+                            .offset(y: max(0, lengths.first - (handleHitThickness - SplitNode.dividerThickness) / 2))
+                            .zIndex(10)
+                    }
+                }
+            }
         }
     }
 }
