@@ -915,7 +915,8 @@ struct WorkspaceSplitView: View {
 
     @ViewBuilder
     private func macDetailContainer(controller: WorkspaceLayoutController) -> some View {
-        let stripWidth: CGFloat = min(max(CGFloat(controller.tabs.count) * 180, 220), 740)
+        let maxStripWidth = max(220, (macSplitContainerSize.width > 0 ? macSplitContainerSize.width : 1000) - 420)
+        let stripWidth: CGFloat = min(max(CGFloat(controller.tabs.count) * 180, 180), maxStripWidth)
         let tabs = controller.tabs
         let tabItems = tabs.enumerated().map { index, tab in
             let isActive = tab.id == controller.activeTabID
@@ -932,6 +933,10 @@ struct WorkspaceSplitView: View {
                 isActive: isActive,
                 showsTrailingSeparator: !isActive && !nextIsActive && !isLast
             )
+        }
+        let activePane = controller.activePane
+        let activeCrumbs = macBreadcrumbDestination(for: activePane.selection).flatMap {
+            macBreadcrumbs(for: $0, inPane: activePane.id, controller: controller)
         }
 
         Group {
@@ -955,9 +960,8 @@ struct WorkspaceSplitView: View {
                         }
                     }
             } else {
-                // Enclosing NavigationStack owns the macOS window chrome (NSToolbar) so
-                // the tab strip (.topBarLeading) and New Tab [+] (.topBarTrailing) always
-                // render directly inside the window titlebar.
+                // Enclosing NavigationStack owns the macOS window chrome (NSToolbar):
+                // [Sidebar Toggle] [Back/Forward] [Active Breadcrumbs] [Tabs...] ... [+] [View Actions]
                 NavigationStack {
                     Group {
                         if controller.hasMultiplePanesInActiveTab {
@@ -983,8 +987,7 @@ struct WorkspaceSplitView: View {
                                 onPaneFramesChange?(frames)
                             }
                         } else {
-                            let pane = controller.activePane
-                            macSinglePaneInMultiTabContent(pane: pane, controller: controller)
+                            macSinglePaneInMultiTabContent(pane: activePane, controller: controller)
                         }
                     }
                     .toolbar(removing: .sidebarToggle)
@@ -1007,7 +1010,39 @@ struct WorkspaceSplitView: View {
                             .sharedBackgroundVisibility(.hidden)
                         }
 
+                        if controller.canGoBackInActivePane || controller.canGoForwardInActivePane {
+                            ToolbarItemGroup(placement: .topBarLeading) {
+                                if controller.canGoBackInActivePane {
+                                    Button {
+                                        _ = controller.goBackInActivePane()
+                                    } label: {
+                                        Label("Back", systemImage: "chevron.backward")
+                                    }
+                                    .accessibilityIdentifier("mac-history-back")
+                                }
+                                if controller.canGoForwardInActivePane {
+                                    Button {
+                                        _ = controller.goForwardInActivePane()
+                                    } label: {
+                                        Label("Forward", systemImage: "chevron.forward")
+                                    }
+                                    .accessibilityIdentifier("mac-history-forward")
+                                }
+                            }
+                        }
+
+                        if let activeCrumbs {
+                            if columnVisibility == .detailOnly || controller.canGoBackInActivePane || controller.canGoForwardInActivePane {
+                                ToolbarSpacer(.fixed, placement: .topBarLeading)
+                            }
+                            ToolbarItem(placement: .topBarLeading) {
+                                macBreadcrumbTitle(activeCrumbs)
+                            }
+                            .sharedBackgroundVisibility(.hidden)
+                        }
+
                         if controller.hasMultipleTabs {
+                            ToolbarSpacer(.fixed, placement: .topBarLeading)
                             ToolbarItem(placement: .topBarLeading) {
                                 WorkspaceTabStripView(
                                     items: tabItems,
