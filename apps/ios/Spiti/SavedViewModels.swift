@@ -1132,9 +1132,9 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         return icon
     }
 
-    static let defaultTodosPath = "/views/todos.md"
-    static let defaultCalendarPath = "/views/calendar.md"
-    static let defaultContactsPath = "/views/contacts.md"
+    static let defaultTodosPath = "views/todos.md"
+    static let defaultCalendarPath = "views/calendar.md"
+    static let defaultContactsPath = "views/contacts.md"
 
     static var defaultViewPaths: [String] {
         [defaultTodosPath, defaultCalendarPath, defaultContactsPath]
@@ -1445,10 +1445,9 @@ enum SavedViewDocument {
     }
 
     static func normalizedViewPath(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: "/ \t\r\n"))
         guard !trimmed.isEmpty else { return "" }
-        let withSlash = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
-        return withSlash.lowercased().hasSuffix(".md") ? withSlash : "\(withSlash).md"
+        return trimmed.lowercased().hasSuffix(".md") ? trimmed : "\(trimmed).md"
     }
 
     /// Resolves a file-backed view note, applying 1-level `extends` if present.

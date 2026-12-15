@@ -150,7 +150,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         return dir
     }
 
-    private func makeCalendarView(id: String = "/views/calendar.md", title: String = "Calendar") -> SavedView {
+    private func makeCalendarView(id: String = "views/calendar.md", title: String = "Calendar") -> SavedView {
         SavedView(
             id: id,
             title: title,
@@ -405,7 +405,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir, appleCalendarClient: client)
         store.appleCalendarMirrorDebounceMilliseconds = 0
 
-        let calendarView = makeCalendarView(id: "/views/my-cal.md", title: "My Cal")
+        let calendarView = makeCalendarView(id: "views/my-cal.md", title: "My Cal")
         try store.saveViewNote(calendarView, at: calendarView.id)
         _ = try await store.appleCalendarMirror.enable(
             view: calendarView,

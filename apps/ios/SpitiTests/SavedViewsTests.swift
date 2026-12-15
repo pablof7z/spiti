@@ -184,7 +184,7 @@ final class SavedViewsTests: XCTestCase {
 
         // Custom file-backed view round-trips title, icon, layout, and filter
         let custom = SavedView(
-            id: "/views/move.md",
+            id: "views/move.md",
             title: "Move",
             icon: "📦",
             viewAs: .todos,
@@ -192,7 +192,7 @@ final class SavedViewsTests: XCTestCase {
         )
         try store.saveViewNote(custom, at: custom.id)
         let reloaded = try WorkspaceStore(rootDirectory: dir)
-        let parsed = try XCTUnwrap(reloaded.savedView(at: "/views/move.md"))
+        let parsed = try XCTUnwrap(reloaded.savedView(at: "views/move.md"))
         XCTAssertEqual(parsed.title, "Move")
         XCTAssertEqual(parsed.emojiIcon, "📦")
         XCTAssertEqual(parsed.todoLayout, .list)
@@ -215,7 +215,7 @@ final class SavedViewsTests: XCTestCase {
             ]
         )
         let baseBoard = SavedView(
-            id: "/views/project-board.md",
+            id: "views/project-board.md",
             title: "Project Board",
             filter: FilterGroup(match: .all, children: [
                 .rule(FilterRule(field: .property("status"), op: .notEquals, value: .string("archived")))
@@ -225,13 +225,13 @@ final class SavedViewsTests: XCTestCase {
         )
         try store.saveViewNote(baseBoard, at: baseBoard.id)
 
-        // Attach a 1-level overlay to /projects/spiti/README.md
+        // Attach a 1-level overlay to projects/spiti/README.md (leading slash in extends is normalized)
         let overlay = SavedViewOverlay(
             id: "board",
             name: "Board",
             extendsPath: "/views/project-board.md",
             filter: FilterGroup(match: .all, children: [
-                .rule(FilterRule(field: .path, op: .startsWith, value: .string("/projects/spiti")))
+                .rule(FilterRule(field: .path, op: .startsWith, value: .string("projects/spiti")))
             ])
         )
         let hostText = try NoteDocument("# Spiti\n").settingAttachedViews([.overlay(overlay)])
@@ -243,7 +243,7 @@ final class SavedViewsTests: XCTestCase {
         guard case .resolved(let resolvedView, let basePath) = resolution else {
             return XCTFail("Expected resolved view, got \(resolution)")
         }
-        XCTAssertEqual(basePath, "/views/project-board.md")
+        XCTAssertEqual(basePath, "views/project-board.md")
         XCTAssertEqual(resolvedView.viewAs, .kanban)
 
         let eval = store.evaluateSavedView(resolvedView)
@@ -257,11 +257,11 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertTrue(defaults.properties.contains { $0.key == "status" && $0.value == "backlog" })
 
         // 2nd-level extends is rejected cleanly
-        let level1 = SavedView(id: "/views/l1.md", title: "L1", extendsPath: "/views/project-board.md")
-        let level2 = SavedView(id: "/views/l2.md", title: "L2", extendsPath: "/views/l1.md")
+        let level1 = SavedView(id: "views/l1.md", title: "L1", extendsPath: "views/project-board.md")
+        let level2 = SavedView(id: "views/l2.md", title: "L2", extendsPath: "views/l1.md")
         try store.saveViewNote(level1, at: level1.id)
         try store.saveViewNote(level2, at: level2.id)
-        XCTAssertEqual(store.resolveSavedView(at: "/views/l2.md"), .chainedExtensionNotAllowed(basePath: "/views/l1.md"))
+        XCTAssertEqual(store.resolveSavedView(at: "views/l2.md"), .chainedExtensionNotAllowed(basePath: "views/l1.md"))
     }
 
     func testPersonalPinningIsPerPersonAndPreservesRootAppearance() throws {

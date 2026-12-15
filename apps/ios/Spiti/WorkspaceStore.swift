@@ -1734,11 +1734,11 @@ final class WorkspaceStore: ObservableObject {
     ) throws -> String {
         let baseSlug = WorkspacePath.slugify(view.title.isEmpty ? "view" : view.title)
         let cleanFolder = folder.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        let prefix = cleanFolder.isEmpty ? "" : "/\(cleanFolder)"
-        var candidate = "\(prefix)/\(baseSlug).md"
+        let prefix = cleanFolder.isEmpty ? "" : "\(cleanFolder)/"
+        var candidate = "\(prefix)\(baseSlug).md"
         var suffix = 2
         while exists(candidate) {
-            candidate = "\(prefix)/\(baseSlug)-\(suffix).md"
+            candidate = "\(prefix)\(baseSlug)-\(suffix).md"
             suffix += 1
         }
         try saveViewNote(view, at: candidate)
@@ -1832,11 +1832,11 @@ final class WorkspaceStore: ObservableObject {
         )
         let baseSlug = WorkspacePath.slugify(title.isEmpty ? "card" : title)
         let cleanFolder = defaults.folderPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        let prefix = cleanFolder.isEmpty ? "" : "/\(cleanFolder)"
-        var candidate = "\(prefix)/\(baseSlug).md"
+        let prefix = cleanFolder.isEmpty ? "" : "\(cleanFolder)/"
+        var candidate = "\(prefix)\(baseSlug).md"
         var suffix = 2
         while exists(candidate) {
-            candidate = "\(prefix)/\(baseSlug)-\(suffix).md"
+            candidate = "\(prefix)\(baseSlug)-\(suffix).md"
             suffix += 1
         }
 

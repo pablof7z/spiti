@@ -358,7 +358,7 @@ final class KanbanTests: XCTestCase {
 
         let colMine = KanbanColumn(id: "mine", title: "Mine", rules: [KanbanPropertyRule(key: "assigned_to", target: .currentUser)])
         let view = SavedView(
-            id: "/views/mine.md",
+            id: "views/mine.md",
             title: "Mine",
             viewAs: .kanban,
             kanbanConfig: KanbanBoardConfig(columns: [colMine], showMaybeColumn: false)
@@ -460,7 +460,7 @@ final class KanbanTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: dir)
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
-        let view = SavedView(id: "/views/kanban-nav-test.md", title: "Kanban Nav", viewAs: .kanban)
+        let view = SavedView(id: "views/kanban-nav-test.md", title: "Kanban Nav", viewAs: .kanban)
         try store.saveViewNote(view, at: view.id)
 
         let root = NavigationStack {

@@ -2294,6 +2294,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             if let id = nodeIDByLowerPath[path.lowercased()] {
                 return .note(id)
             }
+            if let pinnedMatch = pinnedByPath.keys.first(where: { $0.caseInsensitiveCompare(path) == .orderedSame }) {
+                return .pinned(pinnedMatch)
+            }
             return nil
         case .newDraft, .web, .none:
             return nil

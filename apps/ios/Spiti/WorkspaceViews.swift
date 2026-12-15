@@ -2380,7 +2380,7 @@ private struct AttachViewSheet: View {
                                         id: "scope-path",
                                         field: .path,
                                         op: .startsWith,
-                                        value: .string("/\(defaultScopeDirectory)")
+                                        value: .string(defaultScopeDirectory)
                                     ))
                                 )
                             }

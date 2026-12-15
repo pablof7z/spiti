@@ -958,12 +958,12 @@ struct SpitiApp: App {
                 store.edit("a-long-note.md", text: "# A detailed list of supplies and measurements for the upstairs renovation")
                 store.edit("b-short-note.md", text: "# Supplies")
                 try? store.saveViewNote(SavedView(
-                    id: "/views/long-title.md",
+                    id: "views/long-title.md",
                     title: "All supplies and measurements for the upstairs renovation"
-                ), at: "/views/long-title.md")
-                try? store.setPinned(true, path: "/views/long-title.md")
-                try? store.saveViewNote(SavedView(id: "/views/short-title.md", title: "Supplies"), at: "/views/short-title.md")
-                try? store.setPinned(true, path: "/views/short-title.md")
+                ), at: "views/long-title.md")
+                try? store.setPinned(true, path: "views/long-title.md")
+                try? store.saveViewNote(SavedView(id: "views/short-title.md", title: "Supplies"), at: "views/short-title.md")
+                try? store.setPinned(true, path: "views/short-title.md")
             }
             if reviewScenario == .linkedNoteRendering, store.paths.isEmpty {
                 store.edit("README.md", text: """
