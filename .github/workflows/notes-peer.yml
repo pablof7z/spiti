@@ -43,7 +43,7 @@ jobs:
           disk-cache: ${{ github.workflow }}
           repository-cache: true
       - run: tools/bazelw build --config=fmt-check //...
-      - run: tools/bazelw test //...
+      - run: tools/bazelw test //... --test_output=errors
 
   search-cli:
     runs-on: ubuntu-24.04
