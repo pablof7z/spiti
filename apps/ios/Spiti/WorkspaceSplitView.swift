@@ -1330,7 +1330,6 @@ struct WorkspaceSplitView: View {
                 )
                 .navigationTitle(paneTitle)
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar(isMultiPane ? .hidden : .automatic, for: .navigationBar)
                 .safeAreaBar(edge: .top, spacing: 0) {
                     if isMultiPane {
                         macGenericPaneHeaderBar(pane: pane, isActive: isActive, controller: controller)
@@ -1366,7 +1365,6 @@ struct WorkspaceSplitView: View {
                 macSplitLeafRootContent(pane: pane, isActive: isActive, controller: controller)
                     .navigationTitle(paneTitle)
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbar(isMultiPane ? .hidden : .automatic, for: .navigationBar)
                     .safeAreaBar(edge: .top, spacing: 0) {
                         if isMultiPane && !isDocumentPane {
                             macGenericPaneHeaderBar(pane: pane, isActive: isActive, controller: controller)
