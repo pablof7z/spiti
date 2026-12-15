@@ -439,7 +439,7 @@ final class MarkdownInputTextView: UITextView {
             }
             let loc = selectedRange.location
             if loc >= 2 {
-                let ns = textStorage.string as NSString
+                let ns = textStorage.mutableString
                 if loc <= ns.length, ns.character(at: loc - 1) == 10, ns.character(at: loc - 2) == 13 {
                     // Delete the full CRLF pair instead of leaving an orphan CR.
                     selectedRange = NSRange(location: loc - 2, length: 2)
@@ -852,6 +852,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func handleCodeBackspace() -> Bool {
+            guard isCaretInsideCodeBlock else { return false }
             guard let edit = CodeBlockEditEngine.softIndentBackspaceEdit(
                 in: projection.source,
                 selection: sourceSelection

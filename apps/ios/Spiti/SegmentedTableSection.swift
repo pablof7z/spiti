@@ -166,18 +166,18 @@ struct SegmentedTableSection: View {
                 }
                 .frame(minWidth: 80, maxWidth: .infinity, alignment: frameAlignment(for: align))
             } else {
-                MarkdownReadView(
-                    markdown: text.isEmpty ? " " : (isHeader ? "**\(text)**" : text),
-                    accentColor: accentColor,
+                MarkdownInlineCellView(
+                    markdown: text,
+                    isHeader: isHeader,
+                    alignment: textAlignment(for: align),
                     appearance: appearance,
+                    accentColor: accentColor,
                     roster: roster,
                     workspaceRevisionTick: workspaceRevisionTick,
-                    liveMarkers: [],
-                    liveHighlights: [],
                     resolveLinkedEntry: resolveLinkedEntry,
                     onOpenLink: onOpenLink,
                     onOpenTag: onOpenTag,
-                    onSingleTap: allowsEditing ? {
+                    onTapNonLink: allowsEditing ? {
                         editingCell = cellID
                         DispatchQueue.main.async {
                             focusedCell = cellID
@@ -364,5 +364,179 @@ struct SegmentedTableSection: View {
         case .center: return .center
         case .right: return .trailing
         }
+    }
+}
+
+/// Lightweight inline Markdown text renderer for unfocused table cells.
+/// Uses `MarkdownProseParser` directly (no per-cell `BlockCache`, `VStack`, or `confirmationDialog`)
+/// so large tables stay fast while matching Spiti+ link, inline-code, hashtag, and mention styling.
+private struct MarkdownInlineCellView: View {
+    let markdown: String
+    let isHeader: Bool
+    let alignment: TextAlignment
+    let appearance: AppearanceSettings
+    let accentColor: Color
+    let roster: HouseholdRoster?
+    let workspaceRevisionTick: Int
+    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
+    let onOpenLink: (String) -> Void
+    let onOpenTag: (String) -> Void
+    let onTapNonLink: (() -> Void)?
+
+    @State private var didHandleLinkTap = false
+
+    private static let linkScheme = "spiti-cell-link"
+    private static let tagScheme = "spiti-cell-tag"
+
+    var body: some View {
+        let _ = workspaceRevisionTick
+        Text(attributedText)
+            .multilineTextAlignment(alignment)
+            .fixedSize(horizontal: false, vertical: true)
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                TapGesture(count: 1).onEnded {
+                    DispatchQueue.main.async {
+                        if didHandleLinkTap {
+                            didHandleLinkTap = false
+                            return
+                        }
+                        onTapNonLink?()
+                    }
+                },
+                isEnabled: onTapNonLink != nil
+            )
+            .environment(\.openURL, OpenURLAction { url in
+                didHandleLinkTap = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    didHandleLinkTap = false
+                }
+                if url.scheme == Self.linkScheme, let target = Self.decodePayload(from: url) {
+                    onOpenLink(target)
+                    return .handled
+                }
+                if url.scheme == Self.tagScheme, let tag = Self.decodePayload(from: url) {
+                    onOpenTag(tag)
+                    return .handled
+                }
+                onOpenLink(url.absoluteString)
+                return .handled
+            })
+    }
+
+    private var attributedText: AttributedString {
+        let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return AttributedString(" ") }
+        let baseFont = AppearanceTypography.uiFont(
+            for: appearance.bodyFont,
+            textStyle: .subheadline,
+            weight: isHeader ? .bold : .regular,
+            fontSize: appearance.fontSize
+        )
+        let monoFont = AppearanceTypography.uiFont(
+            for: .mono,
+            textStyle: .subheadline,
+            fontSize: appearance.fontSize
+        )
+        let blocks = MarkdownProseParser.parseReadBlocks(markdown, roster: roster)
+        let inlines: [MarkdownReadInline] = blocks.compactMap { block -> [MarkdownReadInline]? in
+            if case .paragraph(_, let items) = block { return items }
+            return nil
+        }.flatMap { $0 }
+
+        guard !inlines.isEmpty else {
+            var plain = AttributedString(markdown)
+            plain.font = Font(baseFont)
+            plain.foregroundColor = .primary
+            return plain
+        }
+
+        let result = NSMutableAttributedString()
+        for inline in inlines {
+            switch inline {
+            case .text(let s, let traits):
+                var attrs: [NSAttributedString.Key: Any] = [
+                    .font: fontWithTraits(baseFont, traits: traits),
+                    .foregroundColor: UIColor.label
+                ]
+                if traits.contains(.strikethrough) {
+                    attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                    attrs[.foregroundColor] = UIColor.secondaryLabel
+                }
+                result.append(NSAttributedString(string: s, attributes: attrs))
+            case .code(let code):
+                if let parsedColor = CardColorSpec.parseInlineCodeColor(code) {
+                    result.append(NSAttributedString(string: code, attributes: [
+                        .font: monoFont,
+                        .foregroundColor: parsedColor.contrastingTextUIColor,
+                        .backgroundColor: parsedColor.uiColor
+                    ]))
+                } else {
+                    result.append(NSAttributedString(string: code, attributes: [
+                        .font: monoFont,
+                        .foregroundColor: UIColor.label,
+                        .backgroundColor: UIColor.secondarySystemFill
+                    ]))
+                }
+            case .link(let target, let label, let alias, let usesWikilink, let traits):
+                let resolved = resolveLinkedEntry(target)
+                let display: String
+                if usesWikilink {
+                    display = alias ?? resolved?.title ?? label
+                } else {
+                    display = label.isEmpty ? (resolved?.title ?? WorkspacePath.displayName(for: target)) : label
+                }
+                var attrs: [NSAttributedString.Key: Any] = [
+                    .font: fontWithTraits(baseFont, traits: traits),
+                    .foregroundColor: UIColor(accentColor)
+                ]
+                if let url = Self.encodeURL(scheme: Self.linkScheme, payload: target) {
+                    attrs[.link] = url
+                }
+                result.append(NSAttributedString(string: display, attributes: attrs))
+            case .mention(let displayText, let traits):
+                result.append(NSAttributedString(string: displayText, attributes: [
+                    .font: fontWithTraits(baseFont, traits: traits),
+                    .foregroundColor: UIColor(accentColor)
+                ]))
+            case .hashtag(let tag, let displayText, let traits):
+                var attrs: [NSAttributedString.Key: Any] = [
+                    .font: fontWithTraits(baseFont, traits: traits),
+                    .foregroundColor: HashtagColor.foreground(for: tag)
+                ]
+                if let url = Self.encodeURL(scheme: Self.tagScheme, payload: tag) {
+                    attrs[.link] = url
+                }
+                result.append(NSAttributedString(string: displayText, attributes: attrs))
+            case .softBreak:
+                result.append(NSAttributedString(string: " ", attributes: [.font: baseFont]))
+            case .lineBreak:
+                result.append(NSAttributedString(string: "\n", attributes: [.font: baseFont]))
+            }
+        }
+        return AttributedString(result)
+    }
+
+    private func fontWithTraits(_ base: UIFont, traits: MarkdownInlineTraits) -> UIFont {
+        var symbolic: UIFontDescriptor.SymbolicTraits = base.fontDescriptor.symbolicTraits
+        if traits.contains(.bold) { symbolic.insert(.traitBold) }
+        if traits.contains(.italic) { symbolic.insert(.traitItalic) }
+        guard let desc = base.fontDescriptor.withSymbolicTraits(symbolic) else { return base }
+        return UIFont(descriptor: desc, size: base.pointSize)
+    }
+
+    private static func encodeURL(scheme: String, payload: String) -> URL? {
+        var components = URLComponents()
+        components.scheme = scheme
+        components.host = "open"
+        components.queryItems = [URLQueryItem(name: "v", value: payload)]
+        return components.url
+    }
+
+    private static func decodePayload(from url: URL) -> String? {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name == "v" })?
+            .value
     }
 }

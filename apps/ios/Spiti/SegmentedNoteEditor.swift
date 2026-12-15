@@ -42,8 +42,6 @@ struct SegmentedNoteEditor: View {
     var pageIconImage: UIImage? = nil
     var showsDocumentTitle: Bool = true
     var isArchived: Bool = false
-    var alwaysMountProseEditors: Bool = true
-    var pinnedProseBlockIndex: Int? = nil
 
     let onTapIcon: () -> Void
     let onShowProperties: () -> Void
@@ -73,8 +71,6 @@ struct SegmentedNoteEditor: View {
     @State private var initialLoadTracker = InitialLoadTracker()
     @State private var lastInsertToken: Int = 0
     @State private var lastFocusTitleTrigger: Int = 0
-    @State private var pendingDoubleTapProseBlockID: UUID?
-    @State private var pendingDoubleTapBottomCanvas = false
     @State private var pendingTapTitle = false
     @State private var isTableFocused = false
     @State private var isLinkListFocused = false
@@ -235,8 +231,7 @@ struct SegmentedNoteEditor: View {
                         ForEach(Array(session.parsed.blocks.enumerated()), id: \.element.id) { blockIndex, block in
                             switch block {
                             case .prose(let blockID, let text):
-                                if allowsDocumentEditing && (alwaysMountProseEditors || session.focusedProseID == blockID || pinnedProseBlockIndex == blockIndex) {
-                                    SegmentedProseTextView(
+                                SegmentedProseTextView(
                                     markdown: Binding(
                                         get: {
                                             if let currentBlock = session.parsed.blocks.first(where: { $0.id == blockID }),
@@ -331,53 +326,9 @@ struct SegmentedNoteEditor: View {
                                     autocompleteItems: { trigger in
                                         SegmentedAutocompleteItem.items(for: trigger, store: store, currentPath: path)
                                     }
-                                    )
-                                    .padding(.horizontal, 20)
-                                    .id(blockID)
-                                } else {
-                                    MarkdownReadView(
-                                        markdown: text,
-                                        accentColor: accent,
-                                        appearance: appearance,
-                                        roster: store.roster,
-                                        workspaceRevisionTick: store.linkMetadataTick,
-                                        liveMarkers: session.markers(for: blockID),
-                                        liveHighlights: session.highlights(for: blockID),
-                                        resolveLinkedEntry: { target in
-                                            store.index.checklistLinkedNote(target, from: path)
-                                        },
-                                        resolveEntryIconImage: { entry in
-                                            store.noteIconImage(forPath: entry.path, frontmatterIcon: entry.icon)
-                                        },
-                                        onOpenLink: { target in
-                                            onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
-                                        },
-                                        onOpenTag: onOpenTag,
-                                        revealedSwipeRow: $revealedSwipeRow,
-                                        onRemoveBullet: interactionMode.allowsChecklistEditing ? { lines in
-                                            session.removeBullet(blockID: blockID, source: text, lines: lines)
-                                        } : nil,
-                                        onArchiveLink: interactionMode.allowsChecklistEditing ? onArchiveLink : nil,
-                                        canArchiveLink: { store.canArchive(path: $0) },
-                                        onSingleTap: allowsDocumentEditing ? {
-                                            revealedSwipeRow = nil
-                                            session.flushPendingPersist()
-                                            session.commitQuickNoteIfNeeded()
-                                            session.pruneEmptyChecklistItems(keeping: nil)
-                                            activeField = nil
-                                            isTableFocused = false
-                                            session.focusProseBlock(blockID)
-                                            onFocusChange(true)
-                                        } : nil,
-                                        onDoubleTap: interactionMode == .reading ? {
-                                            pendingDoubleTapProseBlockID = blockID
-                                            pendingDoubleTapBottomCanvas = false
-                                            onRequestEdit()
-                                        } : nil
-                                    )
-                                    .padding(.horizontal, 20)
-                                    .id(blockID)
-                                }
+                                )
+                                .padding(.horizontal, 20)
+                                .id(blockID)
 
                             case .linkList(let blockID, let items):
                                 SegmentedLinkListSection(
@@ -402,6 +353,8 @@ struct SegmentedNoteEditor: View {
                                     onRemoveItem: { itemID in
                                         session.removeLinkListItem(blockID: blockID, itemID: itemID)
                                     },
+                                    onArchiveLink: interactionMode.allowsChecklistEditing ? onArchiveLink : nil,
+                                    canArchiveLink: { store.canArchive(path: $0) },
                                     onReorder: { draggedID, targetID in
                                         session.reorderLinkListItem(blockID: blockID, draggedID: draggedID, targetID: targetID)
                                     },
@@ -592,14 +545,6 @@ struct SegmentedNoteEditor: View {
                             .onTapGesture {
                                 session.handleBottomCanvasTap()
                             }
-                            .simultaneousGesture(
-                                TapGesture(count: 2).onEnded {
-                                    guard interactionMode == .reading else { return }
-                                    pendingDoubleTapProseBlockID = nil
-                                    pendingDoubleTapBottomCanvas = true
-                                    onRequestEdit()
-                                }
-                            )
                     }
                     .frame(maxWidth: 760, minHeight: geo.size.height, alignment: .topLeading)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -611,8 +556,6 @@ struct SegmentedNoteEditor: View {
                     let promotedFromDraft = oldPath.hasSuffix("__draft__.md") && session.persistedBody == bodyText
                     if !promotedFromDraft {
                         revealedSwipeRow = nil
-                        pendingDoubleTapProseBlockID = nil
-                        pendingDoubleTapBottomCanvas = false
                         pendingTapTitle = false
                         session.dismissEditing()
                         activeField = nil
@@ -626,21 +569,12 @@ struct SegmentedNoteEditor: View {
                     guard allowsDocumentEditing else { return }
                     session.commitQuickNoteIfNeeded()
                     session.pruneEmptyChecklistItems(keeping: nil)
-                    let targetProseID = pendingDoubleTapProseBlockID
-                    let focusBottom = pendingDoubleTapBottomCanvas
                     let focusTitle = pendingTapTitle
-                    pendingDoubleTapProseBlockID = nil
-                    pendingDoubleTapBottomCanvas = false
                     pendingTapTitle = false
                     if focusTitle {
                         DispatchQueue.main.async {
                             activeField = .title
                         }
-                    } else if let targetProseID,
-                       session.parsed.blocks.contains(where: { if case .prose(let id, _) = $0 { return id == targetProseID }; return false }) {
-                        session.focusProseBlock(targetProseID)
-                    } else if focusBottom {
-                        session.handleBottomCanvasTap()
                     } else if let firstProse = session.parsed.blocks.first(where: { if case .prose = $0 { return true }; return false }) {
                         session.focusProseBlock(firstProse.id)
                     } else {

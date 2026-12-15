@@ -20,6 +20,8 @@ struct SegmentedLinkListSection: View {
     let onCreateNoteForTitle: (String) -> String?
     let onUpdateItem: (SegmentedLinkListItem) -> Void
     let onRemoveItem: (UUID) -> Void
+    var onArchiveLink: ((String) -> Void)? = nil
+    var canArchiveLink: (String) -> Bool = { _ in false }
     let onReorder: (UUID, UUID) -> Void
     let onMoveItem: (UUID, Int) -> Void
     let onEditRawMarkdown: () -> Void
@@ -27,6 +29,10 @@ struct SegmentedLinkListSection: View {
     var onRequestScrollTo: (AnyHashable) -> Void = { _ in }
 
     let blockID: UUID
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
+    @Environment(\.workspaceOpenWebLink) private var openWebLink
+    #endif
 
     private enum InlineFocus: Hashable {
         case newItem
@@ -42,8 +48,17 @@ struct SegmentedLinkListSection: View {
     @State private var editTargetDraft = ""
     @State private var confirmsRemovalID: UUID?
 
+    private var visibleItems: [SegmentedLinkListItem] {
+        items.filter { item in
+            guard let resolved = store.index.checklistLinkedNote(item.target, from: parentPath) else {
+                return true
+            }
+            return !resolved.isArchived
+        }
+    }
+
     private var hasAnyIcon: Bool {
-        items.contains { item in
+        visibleItems.contains { item in
             let resolved = store.index.checklistLinkedNote(item.target, from: parentPath)
             if let resolved, store.noteIconImage(forPath: resolved.path, frontmatterIcon: resolved.icon) != nil {
                 return true
@@ -69,7 +84,7 @@ struct SegmentedLinkListSection: View {
     var body: some View {
         let _ = store.linkMetadataTick
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+            ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
                 let resolved = store.index.checklistLinkedNote(item.target, from: parentPath)
                 let iconImage = resolved.flatMap { store.noteIconImage(forPath: $0.path, frontmatterIcon: $0.icon) }
                 let emojiIcon: String? = {
@@ -102,7 +117,9 @@ struct SegmentedLinkListSection: View {
                 } else {
                     linkRow(
                         item: item,
+                        resolvedPath: resolved?.path,
                         index: index,
+                        totalVisible: visibleItems.count,
                         title: displayTitle,
                         subtitle: subtitle,
                         emojiIcon: emojiIcon,
@@ -112,7 +129,7 @@ struct SegmentedLinkListSection: View {
                     )
                 }
 
-                if index < items.count - 1 || (allowsEditing && isComposingNew) {
+                if index < visibleItems.count - 1 || (allowsEditing && isComposingNew) {
                     Divider()
                         .padding(.leading, hasAnyIcon ? 56 : 20)
                 }
@@ -208,7 +225,7 @@ struct SegmentedLinkListSection: View {
                 if hasAnyIcon {
                     Image(systemName: isURL ? "link" : "doc.badge.plus")
                         .font(.system(size: 15))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(.secondary)
                         .frame(width: 24, height: 24)
                 }
 
@@ -228,7 +245,7 @@ struct SegmentedLinkListSection: View {
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.title3)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Color.spitiAccent)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Add")
@@ -519,7 +536,9 @@ struct SegmentedLinkListSection: View {
     @ViewBuilder
     private func linkRow(
         item: SegmentedLinkListItem,
+        resolvedPath: String?,
         index: Int,
+        totalVisible: Int,
         title: String,
         subtitle: String?,
         emojiIcon: String?,
@@ -584,7 +603,45 @@ struct SegmentedLinkListSection: View {
                 Label("Open", systemImage: isExternal ? "arrow.up.right" : "doc.text")
             }
 
+            #if targetEnvironment(macCatalyst)
+            if isExternal, let url = URL(string: item.target), let openWebLink {
+                Button {
+                    openWebLink(url, .splitVertical)
+                } label: {
+                    Label("Open in Split Right", systemImage: "rectangle.split.2x1")
+                }
+                Button {
+                    openWebLink(url, .newTab)
+                } label: {
+                    Label("Open in New Tab", systemImage: "plus.rectangle.on.rectangle")
+                }
+                Button {
+                    openWebLink(url, .externalBrowser)
+                } label: {
+                    Label("Open in Browser", systemImage: "safari")
+                }
+            } else if !isExternal, let openLinkInSplit {
+                Button {
+                    openLinkInSplit(item.target, .splitVertical)
+                } label: {
+                    Label("Open in Split Right", systemImage: "rectangle.split.2x1")
+                }
+                Button {
+                    openLinkInSplit(item.target, .splitHorizontal)
+                } label: {
+                    Label("Open in Split Below", systemImage: "rectangle.split.1x2")
+                }
+                Button {
+                    openLinkInSplit(item.target, .newTab)
+                } label: {
+                    Label("Open in New Tab", systemImage: "plus.rectangle.on.rectangle")
+                }
+            }
+            #endif
+
             if allowsEditing {
+                Divider()
+
                 Button {
                     beginInlineEdit(for: item, currentTitle: title)
                 } label: {
@@ -599,11 +656,19 @@ struct SegmentedLinkListSection: View {
                     }
                 }
 
-                if index < items.count - 1 {
+                if index < totalVisible - 1 {
                     Button {
                         onMoveItem(item.id, 1)
                     } label: {
                         Label("Move Down", systemImage: "arrow.down")
+                    }
+                }
+
+                if let resolvedPath, let onArchiveLink, canArchiveLink(resolvedPath) {
+                    Button {
+                        onArchiveLink(resolvedPath)
+                    } label: {
+                        Label("Archive", systemImage: "archivebox")
                     }
                 }
 
