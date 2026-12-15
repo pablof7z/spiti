@@ -1,0 +1,119 @@
+---
+name: verify-spiti
+description: "Verify Spiti+ (iOS 26 & Mac Catalyst) end-to-end by running iOS guardrails, isolated simulator/Mac Catalyst test suites, Release typing/perf probes, and capturing durable evidence. Use when verifying prose typing latency, fenced code-block syntax highlighting, sidebar tree & Saved View switching, or Mac split panes & tabs."
+---
+
+# Verify Spiti+
+
+Spiti+ is a native iOS 26 and Mac Catalyst collaborative household notes app (`apps/ios/Spiti.xcodeproj`, generated from `apps/ios/project.yml`, backed by the Rust `NotesPeer` XCFramework at `build/notes-peer/NotesPeer`). This skill drives Spiti+ through its real UIKit/SwiftUI view hierarchy and test harnesses in isolated storage so verification never touches the user's live household container (`~/Library/Containers/app.pfer.spiti/`).
+
+Read [`features/README.md`](./features/README.md) first, then follow the matching feature file as the verification recipe.
+
+## Launch
+
+Spiti+ does not run a long-lived dev server; verification builds the app and test bundle against a dedicated derived data path (`/tmp/verify-spiti-dd`) and launches each run in isolated storage.
+
+1. **Ensure `NotesPeer` is built** (required by `apps/ios/project.yml` at `build/notes-peer/NotesPeer`):
+   ```sh
+   test -f build/notes-peer/NotesPeer/Package.swift || apps/ios/scripts/build-notes-peer.sh
+   ```
+   In a clean worktree on the same host, you may symlink `build/notes-peer` from the primary checkout before running `doctor` (remove the untracked symlink before committing).
+2. **Isolate app state for live UI launches (DEBUG only):**
+   Spiti+ isolates both `UserDefaults` (`SpitiUIReview.<UUID>`) and its local storage directory (`NSTemporaryDirectory()/SpitiUIReview/<UUID>/`) when `SPITI_UI_REVIEW_ID` is set to a valid UUID in a `Debug` build on iOS Simulator or Mac Catalyst (`apps/ios/Spiti/SpitiApp.swift`).
+   - Always pass a fresh UUID: `SPITI_UI_REVIEW_ID="$(uuidgen)"`. If the value is not a valid UUID, Spiti+ falls back to `Application Support/Spiti`.
+   - Select a synthetic seed scenario with `SPITI_UI_REVIEW_SCENARIO` (e.g. `sample-workspace`, `unified-home-showcase`, `wysiwyg-markdown`, `gfm-showcase`, `sidebar-showcase`, `checklist-quick-add`).
+3. **Never touch the live household container:**
+   Never read-write or point an app run at `~/Library/Containers/app.pfer.spiti/`. When benchmarking against a large real workspace database, take a read-only SQLite backup into `/tmp/verify-spiti-scratch-*` first:
+   ```sh
+   .agents/skills/verify-spiti/scripts/verify-spiti.sh snapshot-db /path/to/workspace.sqlite
+   ```
+4. **Ready signal:** `doctor` exits `0` (`Doctor passed: environment is ready to drive Spiti+.`), and for interactive simulator UI runs `xcodebuildmcp simulator build-and-run` / `xcodebuild test` launches the app into the seeded workspace (root `Home` or the scenario's target note).
+5. **Teardown:** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh cleanup` after every run (pass or fail).
+
+## Doctor
+
+Run the read-only health check before driving any feature or whenever a run behaves unexpectedly:
+
+```sh
+.agents/skills/verify-spiti/scripts/verify-spiti.sh doctor
+```
+
+`doctor` verifies:
+- `apps/ios/Spiti.xcodeproj` exists and is in sync with `apps/ios/project.yml` and `.swift` files.
+- `build/notes-peer/NotesPeer/Package.swift` is present.
+- `xcodebuild` is installed and reports its version.
+- At least one iOS 26 Simulator is available via `xcrun simctl` (and prints the Mac Catalyst host OS/arch).
+- `DERIVED_DATA_PATH` and `EVIDENCE_ROOT` do not point inside `~/Library/Containers/app.pfer.spiti/`.
+- `python3 apps/ios/scripts/check-ios-guardrails.py` passes all 7 architectural/UX rules.
+
+## Drive
+
+Drive any mapped feature through the helper script:
+
+```sh
+.agents/skills/verify-spiti/scripts/verify-spiti.sh drive <feature> [--platform ios|mac] [--config Debug|Release] [--simulator-id <UUID>]
+```
+
+Mapped `<feature>` names (see [`features/README.md`](./features/README.md)):
+- `prose-typing` — fast-burst plain-ASCII prose typing, full-style byte-for-byte parity, 8400-char timing probe, debounced persist coalescing, and `NSFontManager` check.
+- `code-block-typing` — Spec 043 fenced code-block live syntax highlighting, 60-line block timing probe, `CodeSyntaxHighlighter` cache hit behavior, `CodeBlockEditEngine` auto-close/indent, and native UIKit editor/read-card hierarchy.
+- `tree-and-view-switching` — sidebar tree hierarchy, Read-mode coalesced `UITextView`, and Saved Views (`Todos`, `Calendar`, `Contacts`).
+- `split-panes` — Mac Catalyst recursive split panes & tabs, sibling `UINavigationBar` structural identity, native `SplitDividerUIView` pan/pointer handles, and scoped `todosRevisionTick` / `linkMetadataTick` isolation.
+
+For Release-mode timing probes (recommended before reporting latency numbers):
+```sh
+.agents/skills/verify-spiti/scripts/verify-spiti.sh drive prose-typing --platform ios --config Release
+```
+
+For interactive simulator UI review with screenshots and accessibility audits (see `apps/ios/DESIGN.md`):
+```sh
+SIM_ID="<simulator-uuid>"
+xcodebuild test \
+  -project apps/ios/Spiti.xcodeproj \
+  -scheme SpitiUIReview \
+  -configuration Debug \
+  -derivedDataPath /tmp/verify-spiti-dd \
+  -destination "platform=iOS Simulator,id=$SIM_ID" \
+  -only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/<testName>
+```
+Prefer stable accessibility identifiers (`note-edit-toggle`, `note-actions`, `settings-devices-row`, `settings-appearance-row`) and accessible button/cell labels over screen coordinates.
+
+## Evidence
+
+Every `drive` run writes durable proof artifacts to a timestamped directory that survives `cleanup`:
+
+```text
+/tmp/verify-spiti-evidence/<YYYYMMDDTHHMMSSZ>-<feature>/
+├── summary.json             # git_rev, platform, config, exit codes, passed/failed cases, PERF_BENCHMARK_* lines
+├── xcodebuild.log           # complete xcodebuild stdout/stderr including XCTest timings and prints
+├── guardrails.log           # output of python3 apps/ios/scripts/check-ios-guardrails.py
+└── nsfontmanager-check.log  # static scan confirming no NSFontManager calls in apps/ios/Spiti
+```
+
+Proof standards:
+- Exercise the real UIKit/SwiftUI view hierarchy (`UITextView`, `WorkspaceSplitTreeView`, `WorkspaceTabStripView`, `MarkdownReadView`, `WorkspaceSidebarOutlineView`) rather than calling internal setters alone.
+- Record the action, the resulting observable state (rendered text/attributes, view hierarchy, persisted Markdown), and any `PERF_BENCHMARK_*` metrics.
+- For UI review runs, export screenshots from `.xcresult` via `xcrun xcresulttool export attachments --path <xcresult> --output-path /tmp/verify-spiti-evidence/<run>/attachments` and inspect them in light and dark appearance.
+- Use only synthetic data or isolated read-only SQLite snapshots in captured evidence.
+
+## Cleanup
+
+Tear down scratch build artifacts and temporary snapshot directories without deleting proof evidence:
+
+```sh
+.agents/skills/verify-spiti/scripts/verify-spiti.sh cleanup
+```
+
+Rules:
+- Removes `/tmp/verify-spiti-dd` (dedicated derived data) and `/tmp/verify-spiti-scratch-*` (temporary SQLite snapshots/scratch dirs).
+- Never kills processes by name (`killall`/`pkill`).
+- Never deletes `/tmp/verify-spiti-evidence/`. Confirm the evidence directory still exists after cleanup before reporting completion.
+
+## Helpers
+
+- [`.agents/skills/verify-spiti/scripts/verify-spiti.sh`](./scripts/verify-spiti.sh) — executable driver with four subcommands:
+  - `verify-spiti.sh doctor` — read-only environment & guardrails check.
+  - `verify-spiti.sh drive <feature> [--platform ios|mac] [--config Debug|Release] [--simulator-id <UUID>] [--evidence-dir <path>]` — runs guardrails + mapped `xcodebuild test` targets with `SPITI_UI_REVIEW_ID=$(uuidgen)` and writes `summary.json` + logs to `/tmp/verify-spiti-evidence/<timestamp>-<feature>/`.
+  - `verify-spiti.sh snapshot-db <source-sqlite> [dest-dir]` — creates a read-only `sqlite3 -readonly ... .backup` copy in `/tmp/verify-spiti-scratch-*` and refuses to write inside `~/Library/Containers/app.pfer.spiti/`.
+  - `verify-spiti.sh cleanup` — deletes `/tmp/verify-spiti-dd` and `/tmp/verify-spiti-scratch-*`, leaving `/tmp/verify-spiti-evidence/` intact.
+  - Environment overrides: `VERIFY_SPITI_DERIVED_DATA` (default `/tmp/verify-spiti-dd`), `VERIFY_SPITI_EVIDENCE_ROOT` (default `/tmp/verify-spiti-evidence`).

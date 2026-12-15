@@ -1,0 +1,456 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+PROJECT_PATH="$REPO_ROOT/apps/ios/Spiti.xcodeproj"
+GUARDRAILS_SCRIPT="$REPO_ROOT/apps/ios/scripts/check-ios-guardrails.py"
+NOTES_PEER_PKG="$REPO_ROOT/build/notes-peer/NotesPeer/Package.swift"
+
+DERIVED_DATA_PATH="${VERIFY_SPITI_DERIVED_DATA:-/tmp/verify-spiti-dd}"
+EVIDENCE_ROOT="${VERIFY_SPITI_EVIDENCE_ROOT:-/tmp/verify-spiti-evidence}"
+SCRATCH_GLOB="/tmp/verify-spiti-scratch-*"
+LIVE_CONTAINER="$HOME/Library/Containers/app.pfer.spiti"
+
+usage() {
+  cat <<'EOF'
+Usage: verify-spiti.sh <command> [options]
+
+Commands:
+  doctor
+      Read-only environment and repo check (guardrails, NotesPeer, Xcode, simulator).
+  drive <feature> [--platform ios|mac] [--config Debug|Release] [--simulator-id <UUID>] [--evidence-dir <path>]
+      Run the mapped verification suite for <feature> and write durable evidence.
+      Features:
+        prose-typing
+        code-block-typing
+        tree-and-view-switching
+        split-panes
+  snapshot-db <source-sqlite> [dest-dir]
+      Create an isolated read-only SQLite backup (never modifies the live Spiti container).
+  cleanup
+      Remove scratch derived data (/tmp/verify-spiti-dd) and temporary scratch dirs.
+      Never deletes evidence under /tmp/verify-spiti-evidence/.
+EOF
+}
+
+resolve_simulator_id() {
+  if [[ -n "${1:-}" ]]; then
+    printf '%s\n' "$1"
+    return 0
+  fi
+  python3 - <<'PY'
+import json, subprocess, sys
+
+raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
+data = json.loads(raw)
+devices = data.get("devices", {})
+
+booted_ios26 = []
+avail_ios26 = []
+booted_any = []
+avail_any = []
+
+for runtime, dev_list in devices.items():
+    if "iOS" not in runtime:
+        continue
+    is_26 = "iOS-26" in runtime
+    for d in dev_list:
+        if not d.get("isAvailable", True):
+            continue
+        name = d.get("name", "")
+        udid = d.get("udid", "")
+        state = d.get("state", "")
+        # Prefer iPhone / non-iPad unless none exist
+        is_ipad = "iPad" in name
+        score = (1 if is_ipad else 0, name)
+        if state == "Booted":
+            (booted_ios26 if is_26 else booted_any).append((score, udid, name, runtime))
+        else:
+            (avail_ios26 if is_26 else avail_any).append((score, udid, name, runtime))
+
+for bucket in (booted_ios26, avail_ios26, booted_any, avail_any):
+    if bucket:
+        bucket.sort(key=lambda x: x[0])
+        print(bucket[0][1])
+        sys.exit(0)
+
+sys.exit(1)
+PY
+}
+
+cmd_doctor() {
+  local failures=0
+  echo "=== verify-spiti doctor ==="
+  echo "Repo root: $REPO_ROOT"
+
+  if [[ -d "$PROJECT_PATH" ]]; then
+    echo "[OK] Xcode project: $PROJECT_PATH"
+  else
+    echo "[FAIL] Missing Xcode project: $PROJECT_PATH (run: xcodegen generate --spec apps/ios/project.yml)"
+    failures=$((failures + 1))
+  fi
+
+  if [[ -f "$NOTES_PEER_PKG" ]]; then
+    echo "[OK] NotesPeer package: $NOTES_PEER_PKG"
+  else
+    echo "[FAIL] Missing NotesPeer package: $NOTES_PEER_PKG"
+    echo "       Build with: apps/ios/scripts/build-notes-peer.sh (or symlink build/notes-peer from primary checkout)"
+    failures=$((failures + 1))
+  fi
+
+  if xcodebuild -version >/dev/null 2>&1; then
+    local xb_ver
+    xb_ver="$(xcodebuild -version | tr '\n' ' ' | sed 's/ $//')"
+    echo "[OK] $xb_ver"
+  else
+    echo "[FAIL] xcodebuild not available"
+    failures=$((failures + 1))
+  fi
+
+  local sim_id=""
+  if sim_id="$(resolve_simulator_id "")"; then
+    echo "[OK] iOS Simulator available: $sim_id"
+  else
+    echo "[FAIL] No available iOS Simulator found via xcrun simctl"
+    failures=$((failures + 1))
+  fi
+
+  echo "[OK] Mac Catalyst host: $(sw_vers -productName) $(sw_vers -productVersion) ($(uname -m))"
+
+  if [[ "$DERIVED_DATA_PATH" == "$LIVE_CONTAINER"* ]] || [[ "$EVIDENCE_ROOT" == "$LIVE_CONTAINER"* ]]; then
+    echo "[FAIL] Verification paths must never point into live container $LIVE_CONTAINER"
+    failures=$((failures + 1))
+  else
+    echo "[OK] Isolation: derivedData=$DERIVED_DATA_PATH evidenceRoot=$EVIDENCE_ROOT (live container untouched)"
+  fi
+
+  if python3 "$GUARDRAILS_SCRIPT" "$REPO_ROOT"; then
+    echo "[OK] iOS guardrails passed"
+  else
+    echo "[FAIL] iOS guardrails failed"
+    failures=$((failures + 1))
+  fi
+
+  if [[ "$failures" -gt 0 ]]; then
+    echo "Doctor failed with $failures error(s)." >&2
+    return 1
+  fi
+  echo "Doctor passed: environment is ready to drive Spiti+."
+}
+
+cmd_snapshot_db() {
+  local src="${1:-}"
+  if [[ -z "$src" ]]; then
+    echo "Usage: verify-spiti.sh snapshot-db <source-sqlite> [dest-dir]" >&2
+    return 2
+  fi
+  if [[ ! -f "$src" ]]; then
+    echo "Source SQLite file not found: $src" >&2
+    return 1
+  fi
+  local dest_dir="${2:-/tmp/verify-spiti-scratch-db-$(date -u +%Y%m%dT%H%M%SZ)}"
+  case "$dest_dir" in
+    "$LIVE_CONTAINER"*)
+      echo "Refusing to write snapshot inside live container: $dest_dir" >&2
+      return 1
+      ;;
+  esac
+  mkdir -p "$dest_dir"
+  local dest_file="$dest_dir/workspace.sqlite"
+  sqlite3 -readonly "$src" ".timeout 5000" ".backup '$dest_file'"
+  echo "$dest_file"
+}
+
+cmd_drive() {
+  local feature="${1:-}"
+  if [[ -z "$feature" ]]; then
+    echo "Error: missing <feature>." >&2
+    usage >&2
+    return 2
+  fi
+  shift
+
+  local platform="ios"
+  local config="Debug"
+  local sim_id=""
+  local evidence_dir=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --platform)
+        platform="${2:?missing value for --platform}"
+        shift 2
+        ;;
+      --config)
+        config="${2:?missing value for --config}"
+        shift 2
+        ;;
+      --simulator-id)
+        sim_id="${2:?missing value for --simulator-id}"
+        shift 2
+        ;;
+      --evidence-dir)
+        evidence_dir="${2:?missing value for --evidence-dir}"
+        shift 2
+        ;;
+      *)
+        echo "Unknown option: $1" >&2
+        usage >&2
+        return 2
+        ;;
+    esac
+  done
+
+  local -a only_testing=()
+  case "$feature" in
+    prose-typing)
+      only_testing=(
+        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testNativePlainTypingFastPathMatchesFullStyleByteForByteAcrossRichDocument"
+        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testNativePlainTypingTimingProbeOn8400CharRichDocument"
+        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testTypingLatencyOnLargeDocumentStaysFast"
+        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testSyntaxCharImmediatelyAfterFastPathTransitionsCleanlyToFullStyling"
+        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testUndoAndRedoAcrossFastPathEdits"
+        "-only-testing:SpitiTests/SegmentedEditorTests/testSessionCoalescesRapidProseEditsAndFlushesDeterministically"
+        "-only-testing:SpitiTests/SegmentedEditorTests/testFlushPendingPersistPreservesFastDebouncedEditsBeforeLeavingEditMode"
+      )
+      ;;
+    code-block-typing)
+      only_testing=(
+        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testCodeBlockPlainTypingFastPathPreservesSyntaxHighlightingParityAndUndoRedo"
+        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testCodeBlockPlainTypingTimingProbeOn60LineBlockIn8500CharNote"
+        "-only-testing:SpitiTests/CodeSyntaxHighlighterTests"
+        "-only-testing:SpitiTests/CodeBlockEditEngineTests"
+        "-only-testing:SpitiTests/SegmentedEditorTests/testNativeUIKitHierarchyForCodeBlockEditorAndReadCard"
+        "-only-testing:SpitiTests/SegmentedEditorTests/testCollapsedCodeBlockEndCaretMapsInsideBodyAndCrossBoundaryEditsStayClean"
+      )
+      ;;
+    tree-and-view-switching)
+      only_testing=(
+        "-only-testing:SpitiTests/WorkspaceSidebarTreeTests"
+        "-only-testing:SpitiTests/MarkdownReadParserTests/testMacCoalescingCombinesConsecutiveProseAndSplitsAroundInteractiveBlocks"
+        "-only-testing:SpitiTests/SavedViewsTests"
+        "-only-testing:SpitiTests/TodosTests"
+        "-only-testing:SpitiTests/CalendarTests"
+      )
+      ;;
+    split-panes)
+      only_testing=(
+        "-only-testing:SpitiTests/WorkspaceSplitHierarchyTests"
+        "-only-testing:SpitiTests/WorkspaceLayoutTests"
+        "-only-testing:SpitiTests/SegmentedEditorTests/testSidebarRevisionTickSkipsPlainBodyEditsAndBumpsOnStructuralChanges"
+      )
+      ;;
+    *)
+      echo "Unknown feature: $feature" >&2
+      echo "Valid features: prose-typing, code-block-typing, tree-and-view-switching, split-panes" >&2
+      return 2
+      ;;
+  esac
+
+  if [[ ! -f "$NOTES_PEER_PKG" ]]; then
+    echo "Missing NotesPeer at $NOTES_PEER_PKG. Run doctor first." >&2
+    return 1
+  fi
+
+  local ts
+  ts="$(date -u +%Y%m%dT%H%M%SZ)"
+  if [[ -z "$evidence_dir" ]]; then
+    evidence_dir="$EVIDENCE_ROOT/${ts}-${feature}"
+  fi
+  mkdir -p "$evidence_dir"
+
+  local review_id
+  review_id="$(uuidgen)"
+  local destination=""
+  local xcode_config="$config"
+  local -a extra_build_args=()
+  if [[ "$config" == "Release" ]]; then
+    # SpitiTests uses @testable import Spiti and #if DEBUG test hooks (e.g. setReviewRoster, SPITI_UI_REVIEW_ID),
+    # while SPM dependencies like Yams rely on their own SWIFT_ACTIVE_COMPILATION_CONDITIONS (SWIFT_PACKAGE).
+    # Build the Debug scheme with SWIFT_OPTIMIZATION_LEVEL=-O to run optimized Release-speed perf probes cleanly.
+    xcode_config="Debug"
+    extra_build_args+=("SWIFT_OPTIMIZATION_LEVEL=-O")
+  fi
+  case "$platform" in
+    ios)
+      sim_id="$(resolve_simulator_id "$sim_id")"
+      destination="platform=iOS Simulator,id=$sim_id"
+      ;;
+    mac)
+      destination="platform=macOS,variant=Mac Catalyst"
+      extra_build_args+=("CODE_SIGNING_ALLOWED=NO")
+      ;;
+    *)
+      echo "Invalid --platform: $platform (expected ios or mac)" >&2
+      return 2
+      ;;
+  esac
+
+  echo "=== verify-spiti drive: $feature ==="
+  echo "Platform:    $platform ($destination)"
+  echo "Config:      $config"
+  echo "Review ID:   $review_id"
+  echo "DerivedData: $DERIVED_DATA_PATH"
+  echo "Evidence:    $evidence_dir"
+
+  local guardrails_rc=0
+  if ! python3 "$GUARDRAILS_SCRIPT" "$REPO_ROOT" >"$evidence_dir/guardrails.log" 2>&1; then
+    guardrails_rc=$?
+  fi
+
+  # Static check: ensure no NSFontManager calls crept into apps/ios/Spiti
+  local nsfont_hits=0
+  if grep -rn "NSFontManager" "$REPO_ROOT/apps/ios/Spiti" >"$evidence_dir/nsfontmanager-check.log" 2>&1; then
+    nsfont_hits="$(wc -l < "$evidence_dir/nsfontmanager-check.log" | tr -d ' ')"
+  else
+    echo "No NSFontManager references found in apps/ios/Spiti." >"$evidence_dir/nsfontmanager-check.log"
+  fi
+
+  local xcode_rc=0
+  local -a cmd=(
+    xcodebuild test
+    -project "$PROJECT_PATH"
+    -scheme Spiti
+    -configuration "$xcode_config"
+    -derivedDataPath "$DERIVED_DATA_PATH"
+    -destination "$destination"
+    "${only_testing[@]}"
+  )
+  if [[ ${#extra_build_args[@]} -gt 0 ]]; then
+    cmd+=("${extra_build_args[@]}")
+  fi
+
+  set +e
+  SPITI_UI_REVIEW_ID="$review_id" "${cmd[@]}" >"$evidence_dir/xcodebuild.log" 2>&1
+  xcode_rc=$?
+  set -e
+
+  local git_rev
+  git_rev="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+
+  python3 - "$evidence_dir" "$feature" "$platform" "$config" "$destination" "$review_id" "$git_rev" "$guardrails_rc" "$xcode_rc" "$nsfont_hits" <<'PY'
+import json, pathlib, re, sys
+
+(
+    evidence_dir,
+    feature,
+    platform,
+    config,
+    destination,
+    review_id,
+    git_rev,
+    guardrails_rc,
+    xcode_rc,
+    nsfont_hits,
+) = sys.argv[1:]
+
+log_path = pathlib.Path(evidence_dir) / "xcodebuild.log"
+log_text = log_path.read_text(encoding="utf-8", errors="replace")
+
+passed = re.findall(r"Test Case '([^']+)' passed \(([\d.]+) seconds\)", log_text)
+failed = re.findall(r"Test Case '([^']+)' failed \(([\d.]+) seconds\)", log_text)
+benchmarks = re.findall(r"(PERF_BENCHMARK_[^\r\n]+)", log_text)
+
+summary = {
+    "feature": feature,
+    "git_rev": git_rev,
+    "platform": platform,
+    "configuration": config,
+    "destination": destination,
+    "spiti_ui_review_id": review_id,
+    "guardrails_exit_code": int(guardrails_rc),
+    "xcodebuild_exit_code": int(xcode_rc),
+    "nsfontmanager_hits": int(nsfont_hits),
+    "tests_passed": len(passed),
+    "tests_failed": len(failed),
+    "passed_cases": [{"name": n, "seconds": float(s)} for n, s in passed],
+    "failed_cases": [{"name": n, "seconds": float(s)} for n, s in failed],
+    "perf_benchmarks": benchmarks,
+    "evidence_dir": evidence_dir,
+}
+
+summary_path = pathlib.Path(evidence_dir) / "summary.json"
+summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+
+print(json.dumps({
+    "feature": summary["feature"],
+    "git_rev": summary["git_rev"],
+    "platform": summary["platform"],
+    "configuration": summary["configuration"],
+    "guardrails_exit_code": summary["guardrails_exit_code"],
+    "xcodebuild_exit_code": summary["xcodebuild_exit_code"],
+    "tests_passed": summary["tests_passed"],
+    "tests_failed": summary["tests_failed"],
+    "perf_benchmarks": summary["perf_benchmarks"],
+    "summary_json": str(summary_path),
+}, indent=2))
+PY
+
+  if [[ "$guardrails_rc" -ne 0 ]] || [[ "$xcode_rc" -ne 0 ]]; then
+    echo "Drive failed (guardrails=$guardrails_rc, xcodebuild=$xcode_rc). Full logs preserved in $evidence_dir" >&2
+    return 1
+  fi
+  echo "Drive succeeded. Evidence preserved at: $evidence_dir"
+}
+
+cmd_cleanup() {
+  echo "=== verify-spiti cleanup ==="
+  if [[ -d "$DERIVED_DATA_PATH" ]]; then
+    rm -rf "$DERIVED_DATA_PATH"
+    echo "[OK] Removed derived data: $DERIVED_DATA_PATH"
+  else
+    echo "[OK] Derived data already clean: $DERIVED_DATA_PATH"
+  fi
+
+  local removed=0
+  for path in $SCRATCH_GLOB; do
+    if [[ -e "$path" ]]; then
+      rm -rf "$path"
+      echo "[OK] Removed scratch path: $path"
+      removed=$((removed + 1))
+    fi
+  done
+  if [[ "$removed" -eq 0 ]]; then
+    echo "[OK] No temporary scratch dirs to remove"
+  fi
+
+  if [[ -d "$EVIDENCE_ROOT" ]]; then
+    echo "[OK] Evidence preserved at: $EVIDENCE_ROOT"
+  else
+    echo "[OK] Evidence root (not yet created): $EVIDENCE_ROOT"
+  fi
+}
+
+main() {
+  local subcmd="${1:-}"
+  if [[ -z "$subcmd" ]]; then
+    usage >&2
+    return 2
+  fi
+  shift
+  case "$subcmd" in
+    doctor)
+      cmd_doctor "$@"
+      ;;
+    drive)
+      cmd_drive "$@"
+      ;;
+    snapshot-db)
+      cmd_snapshot_db "$@"
+      ;;
+    cleanup)
+      cmd_cleanup "$@"
+      ;;
+    -h|--help|help)
+      usage
+      ;;
+    *)
+      echo "Unknown subcommand: $subcmd" >&2
+      usage >&2
+      return 2
+      ;;
+  esac
+}
+
+main "$@"
