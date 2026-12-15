@@ -317,6 +317,12 @@ enum QuickOpenPathFormatting {
     }
 }
 
+struct QuickOpenBreadcrumb: Equatable, Hashable {
+    let directoryPath: String
+    let title: String
+    let icon: String?
+}
+
 struct QuickOpenItem: Identifiable, Equatable {
     enum Kind: Equatable {
         case note(path: String, title: String, icon: String?, isPinned: Bool, openCount: Int)
@@ -326,17 +332,20 @@ struct QuickOpenItem: Identifiable, Equatable {
 
     let kind: Kind
     let splitPath: QuickOpenPathFormatting.SplitPath
+    let breadcrumbs: [QuickOpenBreadcrumb]
     let matchedPathIndices: Set<Int>
     let matchedTitleIndices: Set<Int>
 
     init(
         kind: Kind,
         splitPath: QuickOpenPathFormatting.SplitPath,
+        breadcrumbs: [QuickOpenBreadcrumb] = [],
         matchedPathIndices: Set<Int>,
         matchedTitleIndices: Set<Int> = []
     ) {
         self.kind = kind
         self.splitPath = splitPath
+        self.breadcrumbs = breadcrumbs
         self.matchedPathIndices = matchedPathIndices
         self.matchedTitleIndices = matchedTitleIndices
     }
@@ -394,10 +403,18 @@ struct QuickOpenItem: Identifiable, Equatable {
     var completionText: String {
         switch kind {
         case .note(let path, _, _, _, _):
+            if WorkspacePath.isReadme(path) {
+                let dir = WorkspacePath.parentDirectory(of: path)
+                return dir.isEmpty ? "" : "\(dir)/"
+            }
             return QuickOpenPathFormatting.stripMarkdownExtension(path)
         case .folder(let path):
             return path.hasSuffix("/") ? path : path + "/"
         case .create(let path):
+            if WorkspacePath.isReadme(path) {
+                let dir = WorkspacePath.parentDirectory(of: path)
+                return dir.isEmpty ? "" : "\(dir)/"
+            }
             return QuickOpenPathFormatting.stripMarkdownExtension(path)
         }
     }
@@ -406,11 +423,19 @@ struct QuickOpenItem: Identifiable, Equatable {
     var footerTargetPath: String {
         switch kind {
         case .note(let path, _, _, _, _):
+            if WorkspacePath.isReadme(path) {
+                let dir = WorkspacePath.parentDirectory(of: path)
+                return dir.isEmpty ? "/" : dir
+            }
             return QuickOpenPathFormatting.stripMarkdownExtension(path)
         case .folder(let path):
-            let dir = path.hasSuffix("/") ? path : path + "/"
-            return "\(dir)README"
+            let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return dir.isEmpty ? "/" : dir
         case .create(let path):
+            if WorkspacePath.isReadme(path) {
+                let dir = WorkspacePath.parentDirectory(of: path)
+                return dir.isEmpty ? "/" : dir
+            }
             return QuickOpenPathFormatting.stripMarkdownExtension(path)
         }
     }
@@ -465,6 +490,7 @@ enum QuickOpenRanker {
             : normalizedQuery
         let foldedStrippedQuery = strippedQuery.lowercased()
         let existingLowerPaths = Set(entries.map { $0.path.lowercased() })
+        let readmeByDir = makeReadmeDirectoryMap(from: entries)
 
         struct ScoredCandidate {
             let item: QuickOpenItem
@@ -482,18 +508,21 @@ enum QuickOpenRanker {
         scored.reserveCapacity(entries.count + 8)
 
         for entry in entries {
-            let displayPath = QuickOpenPathFormatting.stripMarkdownExtension(entry.path)
+            let isReadme = WorkspacePath.isReadme(entry.path)
+            let parentDir = WorkspacePath.parentDirectory(of: entry.path)
+            let displayPath = isReadme
+                ? (parentDir.isEmpty ? "/" : parentDir)
+                : QuickOpenPathFormatting.stripMarkdownExtension(entry.path)
             let foldedPath = displayPath.lowercased()
             let split = QuickOpenPathFormatting.split(notePath: entry.path)
-            let foldedFilename = split.filename.lowercased()
+            let foldedFilename = isReadme ? "" : split.filename.lowercased()
             let foldedTitle = entry.title.lowercased()
-            let isReadme = WorkspacePath.isReadme(entry.path)
             let leafFolderName = split.leafFolder.hasSuffix("/") ? String(split.leafFolder.dropLast()) : split.leafFolder
             let foldedLeafFolder = leafFolderName.lowercased()
             let segments = foldedPath.split(separator: "/").map(String.init)
 
             let pathMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: displayPath)
-            let filenameMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: split.filename)
+            let filenameMatch = isReadme ? nil : QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: split.filename)
             let titleMatch = entry.title.isEmpty ? nil : QuickOpenFuzzyMatcher.match(query: query, candidate: entry.title)
 
             guard pathMatch != nil || filenameMatch != nil || titleMatch != nil else { continue }
@@ -611,6 +640,7 @@ enum QuickOpenRanker {
                     openCount: hist?.openCount ?? 0
                 ),
                 splitPath: split,
+                breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: readmeByDir),
                 matchedPathIndices: matchedIndices,
                 matchedTitleIndices: titleMatchIndices
             )
@@ -639,6 +669,11 @@ enum QuickOpenRanker {
             }
         }
         for folder in folders {
+            let folderDir = folder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            // Skip folder rows when that folder already has a README note, because opening either opens the same page.
+            if existingLowerPaths.contains("\(folderDir.lowercased())/readme.md") {
+                continue
+            }
             if foldedQuery.hasSuffix("/") && folder.lowercased() == foldedQuery {
                 continue
             }
@@ -698,6 +733,7 @@ enum QuickOpenRanker {
             let item = QuickOpenItem(
                 kind: .folder(path: folder),
                 splitPath: split,
+                breadcrumbs: makeBreadcrumbs(forDirectory: folderDir, readmeByDir: readmeByDir),
                 matchedPathIndices: matchedIndices,
                 matchedTitleIndices: folderTitleIndices
             )
@@ -731,9 +767,11 @@ enum QuickOpenRanker {
         // place it first when there are no matching notes, or append it so the user can pick/create it.
         if let createPath = QuickOpenPathFormatting.normalizedCreatePath(from: query),
            !existingLowerPaths.contains(createPath.lowercased()) {
+            let createDir = WorkspacePath.parentDirectory(of: createPath)
             let createItem = QuickOpenItem(
                 kind: .create(path: createPath),
                 splitPath: QuickOpenPathFormatting.split(notePath: createPath),
+                breadcrumbs: makeBreadcrumbs(forDirectory: createDir, readmeByDir: readmeByDir),
                 matchedPathIndices: []
             )
             let hasNoteMatch = results.contains { !$0.isFolder }
@@ -756,6 +794,7 @@ enum QuickOpenRanker {
         activeFolder: String,
         limit: Int
     ) -> [QuickOpenItem] {
+        let readmeByDir = makeReadmeDirectoryMap(from: entries)
         let sorted = entries.sorted { lhs, rhs in
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
             let lh = history[lhs.path.lowercased()]
@@ -776,7 +815,8 @@ enum QuickOpenRanker {
         }
 
         return sorted.prefix(limit).map { entry in
-            QuickOpenItem(
+            let parentDir = WorkspacePath.parentDirectory(of: entry.path)
+            return QuickOpenItem(
                 kind: .note(
                     path: entry.path,
                     title: entry.title,
@@ -785,8 +825,46 @@ enum QuickOpenRanker {
                     openCount: history[entry.path.lowercased()]?.openCount ?? 0
                 ),
                 splitPath: QuickOpenPathFormatting.split(notePath: entry.path),
+                breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: readmeByDir),
                 matchedPathIndices: []
             )
         }
+    }
+
+    private static func makeReadmeDirectoryMap(
+        from entries: [WorkspaceEntrySummary]
+    ) -> [String: WorkspaceEntrySummary] {
+        var map: [String: WorkspaceEntrySummary] = [:]
+        for entry in entries where WorkspacePath.isReadme(entry.path) {
+            let dir = WorkspacePath.parentDirectory(of: entry.path).lowercased()
+            map[dir] = entry
+        }
+        return map
+    }
+
+    private static func makeBreadcrumbs(
+        forDirectory directory: String,
+        readmeByDir: [String: WorkspaceEntrySummary]
+    ) -> [QuickOpenBreadcrumb] {
+        let trimmed = directory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty else { return [] }
+        let parts = trimmed.split(separator: "/").map(String.init)
+        var crumbs: [QuickOpenBreadcrumb] = []
+        crumbs.reserveCapacity(parts.count)
+        var accumulated = ""
+        for part in parts {
+            accumulated = accumulated.isEmpty ? part : "\(accumulated)/\(part)"
+            let readme = readmeByDir[accumulated.lowercased()]
+            let rawTitle = readme?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let title = rawTitle.isEmpty
+                ? WorkspacePath.displayName(for: "\(accumulated)/README.md")
+                : rawTitle
+            crumbs.append(QuickOpenBreadcrumb(
+                directoryPath: accumulated,
+                title: title,
+                icon: readme?.icon
+            ))
+        }
+        return crumbs
     }
 }

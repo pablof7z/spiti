@@ -126,6 +126,7 @@ struct QuickOpenView: View {
                             QuickOpenRowView(
                                 item: item,
                                 icon: resolvedIcon(for: item),
+                                breadcrumbs: resolvedBreadcrumbs(for: item),
                                 isSelected: item.id == activeItemID,
                                 onSelect: {
                                     selectedItemID = item.id
@@ -241,6 +242,21 @@ struct QuickOpenView: View {
         onTogglePin(path, !item.isPinned)
     }
 
+    private func resolvedBreadcrumbs(for item: QuickOpenItem) -> [QuickOpenResolvedBreadcrumb] {
+        item.breadcrumbs.map { crumb in
+            let readmePath = "\(crumb.directoryPath)/README.md"
+            let icon: QuickOpenResolvedIcon?
+            if let image = store.noteIconImage(forPath: readmePath, frontmatterIcon: crumb.icon) {
+                icon = .image(image)
+            } else if let rawIcon = crumb.icon, !rawIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rawIcon) {
+                icon = .emoji(rawIcon)
+            } else {
+                icon = nil
+            }
+            return QuickOpenResolvedBreadcrumb(title: crumb.title, icon: icon)
+        }
+    }
+
     private func resolvedIcon(for item: QuickOpenItem) -> QuickOpenResolvedIcon? {
         switch item.kind {
         case .note(let path, _, let rawIcon, _, _):
@@ -298,6 +314,11 @@ private enum QuickOpenResolvedIcon {
     case system(String)
 }
 
+private struct QuickOpenResolvedBreadcrumb {
+    let title: String
+    let icon: QuickOpenResolvedIcon?
+}
+
 private struct QuickOpenIconView: View {
     let icon: QuickOpenResolvedIcon
     let size: CGFloat
@@ -328,6 +349,7 @@ private struct QuickOpenIconView: View {
 private struct QuickOpenRowView: View {
     let item: QuickOpenItem
     let icon: QuickOpenResolvedIcon?
+    let breadcrumbs: [QuickOpenResolvedBreadcrumb]
     let isSelected: Bool
     let onSelect: () -> Void
     let onTogglePin: () -> Void
@@ -343,13 +365,23 @@ private struct QuickOpenRowView: View {
                         titleView
                     }
 
-                    HStack(spacing: 6) {
-                        pathView
-                        if item.isFolder {
-                            Text("· Tab to enter")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
+                    if !breadcrumbs.isEmpty || item.isCreate || item.isFolder {
+                        HStack(spacing: 4) {
+                            if item.isCreate {
+                                Text(breadcrumbs.isEmpty ? "Create" : "Create in")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .fixedSize()
+                            }
+                            breadcrumbRowView
+                            if item.isFolder {
+                                Text("· Tab to enter")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                                    .fixedSize()
+                            }
                         }
                     }
                 }
@@ -418,35 +450,28 @@ private struct QuickOpenRowView: View {
             .truncationMode(.tail)
     }
 
-    private var pathView: some View {
-        let split = item.splitPath
-        let isRootOnly = split.leafFolder.isEmpty && split.parentPrefix == "/"
-        let parentLen = isRootOnly ? 0 : split.parentPrefix.count
-        let parentText = attributedSegment(
-            split.parentPrefix,
-            baseOffset: 0,
-            color: .secondary,
-            matches: isRootOnly ? [] : item.matchedPathIndices
-        )
-        let leafText = attributedSegment(
-            split.leafFolder,
-            baseOffset: parentLen,
-            color: Color.accentColor,
-            matches: item.matchedPathIndices
-        )
-        let filenameText = attributedSegment(
-            split.filename,
-            baseOffset: parentLen + split.leafFolder.count,
-            color: .secondary,
-            matches: item.matchedPathIndices
-        )
-        let prefix: Text = item.isCreate
-            ? Text("Create · ").foregroundStyle(.secondary)
-            : Text("")
-        return (prefix + Text(parentText) + Text(leafText) + Text(filenameText))
-            .font(.caption)
-            .lineLimit(1)
-            .truncationMode(.head)
+    @ViewBuilder
+    private var breadcrumbRowView: some View {
+        ForEach(Array(breadcrumbs.enumerated()), id: \.offset) { index, crumb in
+            if index > 0 {
+                Image(systemName: "chevron.forward")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
+                    .accessibilityHidden(true)
+            }
+            HStack(spacing: 3) {
+                if let icon = crumb.icon {
+                    QuickOpenIconView(icon: icon, size: 12)
+                }
+                Text(crumb.title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .layoutPriority(index == breadcrumbs.count - 1 ? 1 : 0)
+        }
     }
 
     private func attributedSegment(
