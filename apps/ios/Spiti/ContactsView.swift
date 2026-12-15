@@ -248,7 +248,7 @@ private struct ContactListRow: View {
                 ContactAvatarBadge(name: contact.title, size: 34)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(contact.title)
+                Text(contact.displayTitle)
                     .font(.body.weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)

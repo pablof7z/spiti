@@ -1561,6 +1561,79 @@ private struct WorkspaceDownloadStatus: View {
     }
 }
 
+enum NoteArchiveMenuAction: Equatable {
+    case none
+    case archive
+    case unarchive
+    case openArchivedParent(String)
+
+    static func resolve(
+        path: String,
+        hasSavedDocument: Bool,
+        isLocked: Bool,
+        isDirectlyArchived: Bool,
+        archivedAncestorPath: String?
+    ) -> NoteArchiveMenuAction {
+        guard hasSavedDocument,
+              !isLocked,
+              path.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame else {
+            return .none
+        }
+        if isDirectlyArchived {
+            return .unarchive
+        }
+        if let ancestor = archivedAncestorPath {
+            return .openArchivedParent(ancestor)
+        }
+        return .archive
+    }
+}
+
+struct ArchivedNoteStatusBar: View {
+    let isDirectlyArchived: Bool
+    let ancestorTitle: String?
+    let canUnarchive: Bool
+    let onUnarchive: () -> Void
+    let onOpenAncestor: (() -> Void)?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Label(
+                    isDirectlyArchived
+                        ? "This item is archived."
+                        : "Archived via \(ancestorTitle ?? "parent folder").",
+                    systemImage: "archivebox"
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+
+                Spacer(minLength: 8)
+
+                if isDirectlyArchived && canUnarchive {
+                    Button("Unarchive", action: onUnarchive)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityLabel("Unarchive")
+                        .accessibilityIdentifier("archived-note-unarchive-button")
+                } else if !isDirectlyArchived, let onOpenAncestor {
+                    Button("Open \(ancestorTitle ?? "Parent")", action: onOpenAncestor)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityLabel("Open \(ancestorTitle ?? "Parent")")
+                        .accessibilityIdentifier("archived-note-open-ancestor-button")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(Color(.secondarySystemGroupedBackground))
+            Divider()
+        }
+        .accessibilityIdentifier("archived-note-status-bar")
+    }
+}
+
 struct WorkspaceDocumentScreen: View {
     let initialPath: String?
     let draftDirectory: String?
@@ -2002,9 +2075,34 @@ struct WorkspaceDocumentScreen: View {
                 } else if isRoot {
                     WorkspaceDownloadStatus(download: sync.download)
                 }
+                if let path = activePath, store.isArchived(path: path) {
+                    let isDirect = store.isDirectlyArchived(path: path)
+                    let ancestorPath = store.archivedAncestorPath(for: path)
+                    let ancestorTitle = ancestorPath.map {
+                        store.index.entry(forPath: $0)?.title ?? WorkspacePath.displayName(for: $0)
+                    }
+                    ArchivedNoteStatusBar(
+                        isDirectlyArchived: isDirect,
+                        ancestorTitle: ancestorTitle,
+                        canUnarchive: !isLocked,
+                        onUnarchive: {
+                            performNoteAction {
+                                try sync.setArchived(false, path: path)
+                            }
+                        },
+                        onOpenAncestor: ancestorPath.map { target in
+                            { onNavigate(.file(path: target, autoFocus: false)) }
+                        }
+                    )
+                }
             }
         }
-        .navigationTitle(usesNativeLargeTitle ? scopeHeader.title : "")
+        .navigationTitle(usesNativeLargeTitle
+            ? WorkspaceArchiveDisplay.titled(
+                scopeHeader.title,
+                isArchived: activePath.map { store.isArchived(path: $0) } ?? false
+            )
+            : "")
         .navigationBarTitleDisplayMode(usesNativeLargeTitle ? .large : .inline)
         .navigationBarBackButtonHidden(!isRoot && showsBackButton)
         #if !targetEnvironment(macCatalyst)
@@ -2058,6 +2156,7 @@ struct WorkspaceDocumentScreen: View {
                                 } label: {
                                     Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
                                 }
+                                archiveMenuItem(for: path, isLocked: isLocked, hasSavedDocument: hasSavedDocument)
                                 Button { showsPageSettings = true } label: {
                                     Label("Settings", systemImage: "gearshape")
                                 }
@@ -2208,6 +2307,7 @@ struct WorkspaceDocumentScreen: View {
                                 } label: {
                                     Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
                                 }
+                                archiveMenuItem(for: path, isLocked: isLocked, hasSavedDocument: hasSavedDocument)
                                 Button { showsPageSettings = true } label: {
                                     Label("Settings", systemImage: "gearshape")
                                 }
@@ -2385,6 +2485,46 @@ struct WorkspaceDocumentScreen: View {
         }
     }
 
+    @ViewBuilder
+    private func archiveMenuItem(for path: String, isLocked: Bool, hasSavedDocument: Bool) -> some View {
+        let action = NoteArchiveMenuAction.resolve(
+            path: path,
+            hasSavedDocument: hasSavedDocument,
+            isLocked: isLocked,
+            isDirectlyArchived: store.isDirectlyArchived(path: path),
+            archivedAncestorPath: store.archivedAncestorPath(for: path)
+        )
+        switch action {
+        case .none:
+            EmptyView()
+        case .archive:
+            Button {
+                performNoteAction {
+                    try sync.setArchived(true, path: path)
+                }
+            } label: {
+                Label("Archive", systemImage: "archivebox")
+            }
+            .accessibilityIdentifier("note-archive-action")
+        case .unarchive:
+            Button {
+                performNoteAction {
+                    try sync.setArchived(false, path: path)
+                }
+            } label: {
+                Label("Unarchive", systemImage: "tray.and.arrow.up")
+            }
+            .accessibilityIdentifier("note-unarchive-action")
+        case .openArchivedParent(let ancestor):
+            Button {
+                onNavigate(.file(path: ancestor, autoFocus: false))
+            } label: {
+                Label("Open Archived Parent", systemImage: "arrow.up.forward.square")
+            }
+            .accessibilityIdentifier("note-open-archived-parent-action")
+        }
+    }
+
     private func segmentedEditor(
         body editorBody: String,
         interactionMode: EditorInteractionMode,
@@ -2394,6 +2534,7 @@ struct WorkspaceDocumentScreen: View {
         showsDocumentTitle: Bool = true
     ) -> some View {
         let isLocked = document.isLocked
+        let isArchivedNote = activePath.map { store.isArchived(path: $0) } ?? false
         let showsInlineProperties = !isDraft && (document.isContact || (showsProperties && !isLocked))
         return SegmentedNoteEditor(
             store: store,
@@ -2419,6 +2560,7 @@ struct WorkspaceDocumentScreen: View {
             pageIcon: document.icon,
             pageIconImage: store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon),
             showsDocumentTitle: showsDocumentTitle,
+            isArchived: isArchivedNote,
             onTapIcon: {
                 if !isLocked { showsIconEditor = true }
             },
@@ -2451,6 +2593,11 @@ struct WorkspaceDocumentScreen: View {
             },
             onOpenPendingSubNote: handleCreateOrOpenSubNote,
             onOpenTag: onOpenTagSearch,
+            onArchiveLink: { targetPath in
+                performNoteAction {
+                    try sync.setArchived(true, path: targetPath)
+                }
+            },
             onTapImage: { assetPath, alt in
                 lightboxItem = PhotoLightboxItem(assetPath: assetPath, alt: alt)
             },

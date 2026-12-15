@@ -43,7 +43,7 @@ struct KanbanCardView: View {
                                 .font(.subheadline)
                                 .accessibilityHidden(true)
                         }
-                        Text(entry.title)
+                        Text(entry.displayTitle)
                             .font(.headline)
                             .foregroundStyle(.primary)
                             .lineLimit(2)

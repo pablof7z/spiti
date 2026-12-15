@@ -32,6 +32,8 @@ struct MarkdownReadView: View {
     let onOpenTag: (String) -> Void
     var revealedSwipeRow: Binding<UUID?> = .constant(nil)
     var onRemoveBullet: ((Range<Int>) -> Void)? = nil
+    var onArchiveLink: ((String) -> Void)? = nil
+    var canArchiveLink: ((String) -> Bool)? = nil
     var onDoubleTap: (() -> Void)? = nil
 
     private final class BlockCache {
@@ -199,7 +201,9 @@ struct MarkdownReadView: View {
                         items: linkItems,
                         appearance: appearance,
                         onOpenLink: onOpenLink,
-                        onRemove: onRemoveBullet == nil ? nil : { confirmsBulletRemoval = $0 }
+                        onRemove: onRemoveBullet == nil ? nil : { confirmsBulletRemoval = $0 },
+                        onArchive: onArchiveLink,
+                        canArchive: canArchiveLink
                     )
                     .padding(.top, topPadding)
                 case .block(_, let block, let topPadding):
@@ -707,7 +711,9 @@ struct MarkdownReadView: View {
                             items: linkItems,
                             appearance: appearance,
                             onOpenLink: onOpenLink,
-                            onRemove: onRemoveBullet == nil ? nil : { confirmsBulletRemoval = $0 }
+                            onRemove: onRemoveBullet == nil ? nil : { confirmsBulletRemoval = $0 },
+                            onArchive: onArchiveLink,
+                            canArchive: canArchiveLink
                         )
                         .padding(.top, index > 0 ? 6 : 0)
                     case .bullets(let bulletItems):
@@ -871,6 +877,7 @@ struct MarkdownReadView: View {
         var statusBadge: String? = nil
         var sourceLines: Range<Int>? = nil
         var iconImageKey: String? = nil
+        var resolvedPath: String? = nil
 
         var hasIcon: Bool {
             iconImage != nil || emojiIcon != nil
@@ -886,6 +893,7 @@ struct MarkdownReadView: View {
                 && lhs.isExternal == rhs.isExternal
                 && lhs.statusBadge == rhs.statusBadge
                 && lhs.sourceLines == rhs.sourceLines
+                && lhs.resolvedPath == rhs.resolvedPath
         }
 
         private static func iconImagesEqual(_ lhs: LinkListItem, _ rhs: LinkListItem) -> Bool {
@@ -910,17 +918,39 @@ struct MarkdownReadView: View {
         case blankLines(Int)
     }
 
+    private static func isArchivedStandaloneLink(
+        _ item: MarkdownReadListItem,
+        resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
+    ) -> Bool {
+        guard item.blocks.count == 1,
+              case .paragraph(_, let inlines) = item.blocks[0] else {
+            return false
+        }
+        let meaningful = inlines.filter { inline in
+            if case .text(let s, _) = inline {
+                return !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return true
+        }
+        guard meaningful.count == 1,
+              case .link(let target, _, _, _, _) = meaningful[0] else {
+            return false
+        }
+        return resolveLinkedEntry(target)?.isArchived == true
+    }
+
     static func partitionUnorderedList(
         _ items: [MarkdownReadListItem],
         resolveLinkedEntry: (String) -> WorkspaceEntrySummary?,
         resolveEntryIconImage: (WorkspaceEntrySummary) -> UIImage? = { _ in nil }
     ) -> [UnorderedListRun] {
-        guard !items.isEmpty else { return [] }
+        let visibleItems = items.filter { !isArchivedStandaloneLink($0, resolveLinkedEntry: resolveLinkedEntry) }
+        guard !visibleItems.isEmpty else { return [] }
 
         var groups: [(extraLeadingBlankLines: Int, items: [MarkdownReadListItem])] = []
         var currentGroup: [MarkdownReadListItem] = []
         var currentLeadingBlankLines = 0
-        for (index, item) in items.enumerated() {
+        for (index, item) in visibleItems.enumerated() {
             if index > 0 && item.extraLeadingBlankLines > 0 {
                 if !currentGroup.isEmpty {
                     groups.append((currentLeadingBlankLines, currentGroup))
@@ -1076,7 +1106,8 @@ struct MarkdownReadView: View {
             isExternal: WorkspacePath.isExternalURL(target),
             statusBadge: resolved?.statusProperty,
             sourceLines: item.sourceLines,
-            iconImageKey: iconImage != nil ? resolved?.icon : nil
+            iconImageKey: iconImage != nil ? resolved?.icon : nil,
+            resolvedPath: resolved?.path
         )
     }
 
@@ -1280,6 +1311,8 @@ struct MarkdownLinkListContainer: View {
     let appearance: AppearanceSettings
     let onOpenLink: (String) -> Void
     let onRemove: ((Range<Int>) -> Void)?
+    var onArchive: ((String) -> Void)? = nil
+    var canArchive: ((String) -> Bool)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -1289,14 +1322,16 @@ struct MarkdownLinkListContainer: View {
             appearance: appearance,
             isAccessibilitySize: typeSize.isAccessibilitySize,
             onOpenLink: onOpenLink,
-            onRemove: onRemove
+            onRemove: onRemove,
+            onArchive: onArchive,
+            canArchive: canArchive
         )
         .padding(.horizontal, -20)
         .accessibilityIdentifier("markdown-link-list")
     }
 }
 
-private final class SelfSizingLinkListCollectionView: UICollectionView {
+final class SelfSizingLinkListCollectionView: UICollectionView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let contentHeight = ceil(collectionViewLayout.collectionViewContentSize.height)
@@ -1368,21 +1403,34 @@ private final class MarkdownLinkListCell: UICollectionViewListCell {
     }
 }
 
-private struct NativeMarkdownLinkListView: UIViewRepresentable {
+struct NativeMarkdownLinkListView: UIViewRepresentable {
     let items: [MarkdownReadView.LinkListItem]
     let appearance: AppearanceSettings
     let isAccessibilitySize: Bool
     let onOpenLink: (String) -> Void
     let onRemove: ((Range<Int>) -> Void)?
+    var onArchive: ((String) -> Void)? = nil
+    var canArchive: ((String) -> Bool)? = nil
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     #endif
 
     func makeCoordinator() -> Coordinator {
         #if targetEnvironment(macCatalyst)
-        Coordinator(onOpenLink: onOpenLink, onOpenLinkInSplit: openLinkInSplit, onRemove: onRemove)
+        Coordinator(
+            onOpenLink: onOpenLink,
+            onOpenLinkInSplit: openLinkInSplit,
+            onRemove: onRemove,
+            onArchive: onArchive,
+            canArchive: canArchive
+        )
         #else
-        Coordinator(onOpenLink: onOpenLink, onRemove: onRemove)
+        Coordinator(
+            onOpenLink: onOpenLink,
+            onRemove: onRemove,
+            onArchive: onArchive,
+            canArchive: canArchive
+        )
         #endif
     }
 
@@ -1424,6 +1472,8 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
         context.coordinator.onOpenLinkInSplit = openLinkInSplit
         #endif
         context.coordinator.onRemove = onRemove
+        context.coordinator.onArchive = onArchive
+        context.coordinator.canArchive = canArchive
         context.coordinator.apply(
             items: items,
             appearance: appearance,
@@ -1461,6 +1511,8 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
         var onOpenLinkInSplit: ((String, WorkspaceLinkOpenMode) -> Void)?
         #endif
         var onRemove: ((Range<Int>) -> Void)?
+        var onArchive: ((String) -> Void)?
+        var canArchive: ((String) -> Bool)?
         private var items: [MarkdownReadView.LinkListItem] = []
         private var appearance: AppearanceSettings = .default
         private var isAccessibilitySize: Bool = false
@@ -1470,40 +1522,70 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
         init(
             onOpenLink: @escaping (String) -> Void,
             onOpenLinkInSplit: ((String, WorkspaceLinkOpenMode) -> Void)?,
-            onRemove: ((Range<Int>) -> Void)?
+            onRemove: ((Range<Int>) -> Void)?,
+            onArchive: ((String) -> Void)? = nil,
+            canArchive: ((String) -> Bool)? = nil
         ) {
             self.onOpenLink = onOpenLink
             self.onOpenLinkInSplit = onOpenLinkInSplit
             self.onRemove = onRemove
+            self.onArchive = onArchive
+            self.canArchive = canArchive
         }
         #else
-        init(onOpenLink: @escaping (String) -> Void, onRemove: ((Range<Int>) -> Void)?) {
+        init(
+            onOpenLink: @escaping (String) -> Void,
+            onRemove: ((Range<Int>) -> Void)?,
+            onArchive: ((String) -> Void)? = nil,
+            canArchive: ((String) -> Bool)? = nil
+        ) {
             self.onOpenLink = onOpenLink
             self.onRemove = onRemove
+            self.onArchive = onArchive
+            self.canArchive = canArchive
         }
         #endif
 
         func swipeActions(at indexPath: IndexPath, edge: HorizontalEdge) -> UISwipeActionsConfiguration? {
             guard items.indices.contains(indexPath.item) else { return nil }
             let item = items[indexPath.item]
-            let action: UIContextualAction
+            let actions: [UIContextualAction]
             switch edge {
             case .leading:
-                action = UIContextualAction(style: .normal, title: "Open") { [weak self] _, _, complete in
+                let openAction = UIContextualAction(style: .normal, title: "Open") { [weak self] _, _, complete in
                     complete(true)
                     self?.onOpenLink(item.target)
                 }
-                action.image = UIImage(systemName: "arrow.up.right")
-                action.backgroundColor = .spitiAccent
+                openAction.image = UIImage(systemName: "arrow.up.right")
+                openAction.backgroundColor = .spitiAccent
+                actions = [openAction]
             case .trailing:
-                guard let lines = item.sourceLines, onRemove != nil else { return nil }
-                action = UIContextualAction(style: .destructive, title: "Remove") { [weak self] _, _, complete in
-                    complete(false)
-                    self?.onRemove?(lines)
+                var trailing: [UIContextualAction] = []
+                if let lines = item.sourceLines, onRemove != nil {
+                    let removeAction = UIContextualAction(style: .destructive, title: "Remove") { [weak self] _, _, complete in
+                        complete(false)
+                        self?.onRemove?(lines)
+                    }
+                    removeAction.image = UIImage(systemName: "trash")
+                    trailing.append(removeAction)
                 }
-                action.image = UIImage(systemName: "trash")
+                if !item.isExternal,
+                   let resolvedPath = item.resolvedPath,
+                   resolvedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
+                   onArchive != nil,
+                   (canArchive?(resolvedPath) ?? true) {
+                    let archiveAction = UIContextualAction(style: .normal, title: "Archive") { [weak self] _, _, complete in
+                        complete(true)
+                        self?.onArchive?(resolvedPath)
+                    }
+                    archiveAction.image = UIImage(systemName: "archivebox")
+                    archiveAction.backgroundColor = .systemIndigo
+                    trailing.append(archiveAction)
+                }
+                guard !trailing.isEmpty else { return nil }
+                actions = trailing
             }
-            let configuration = UISwipeActionsConfiguration(actions: [action])
+            let configuration = UISwipeActionsConfiguration(actions: actions)
             configuration.performsFirstActionWithFullSwipe = false
             return configuration
         }

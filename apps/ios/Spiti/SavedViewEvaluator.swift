@@ -113,14 +113,17 @@ enum SavedViewEvaluator {
             }
         }
 
+        let effectiveArchived = effectiveArchiveMode(for: view.archived, group: effectiveGroup)
+
         switch view.viewAs {
         case .todos:
-            return evaluateTodos(group: effectiveGroup, sort: view.sort, context: context)
+            return evaluateTodos(group: effectiveGroup, archived: effectiveArchived, sort: view.sort, context: context)
         case .calendar:
-            return evaluateCalendar(group: effectiveGroup, sort: view.sort, context: context)
+            return evaluateCalendar(group: effectiveGroup, archived: effectiveArchived, sort: view.sort, context: context)
         case .contacts, .notes:
             return evaluateEntries(
                 group: effectiveGroup,
+                archived: effectiveArchived,
                 sort: view.sort,
                 contactsOnlyDefault: view.viewAs == .contacts,
                 context: context
@@ -128,6 +131,7 @@ enum SavedViewEvaluator {
         case .kanban:
             return evaluateKanban(
                 group: effectiveGroup,
+                archived: effectiveArchived,
                 sort: view.sort,
                 config: view.effectiveKanbanConfig,
                 context: context
@@ -135,14 +139,48 @@ enum SavedViewEvaluator {
         }
     }
 
+    static func effectiveArchiveMode(for declared: ArchiveFilterMode, group: FilterGroup) -> ArchiveFilterMode {
+        if declared == .exclude && explicitlyQueriesArchivedProperty(group) {
+            return .include
+        }
+        return declared
+    }
+
+    private static func matchesArchiveMode(_ isArchived: Bool, mode: ArchiveFilterMode) -> Bool {
+        switch mode {
+        case .exclude: return !isArchived
+        case .include: return true
+        case .only: return isArchived
+        }
+    }
+
+    private static func explicitlyQueriesArchivedProperty(_ group: FilterGroup) -> Bool {
+        for node in group.children {
+            switch node {
+            case .rule(let rule):
+                if case .property(let key) = rule.field,
+                   NoteDocument.normalizedKey(key) == "archived" {
+                    return true
+                }
+            case .group(let sub):
+                if explicitlyQueriesArchivedProperty(sub) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     static func evaluateKanban(
         group: FilterGroup,
+        archived: ArchiveFilterMode = .exclude,
         sort: SavedViewSort,
         config: KanbanBoardConfig,
         context: Context
     ) -> SavedViewEvaluationResult {
         let base = evaluateEntries(
             group: group,
+            archived: archived,
             sort: sort,
             contactsOnlyDefault: false,
             context: context
@@ -384,6 +422,7 @@ enum SavedViewEvaluator {
 
     private static func evaluateTodos(
         group: FilterGroup,
+        archived: ArchiveFilterMode = .exclude,
         sort: SavedViewSort,
         context: Context
     ) -> SavedViewEvaluationResult {
@@ -394,6 +433,7 @@ enum SavedViewEvaluator {
         let needsPageText = containsTextRule(group)
         for pageGroup in context.index.todos.sourceGroups {
             let entry = context.index.entry(forPath: pageGroup.pagePath)
+            guard matchesArchiveMode(entry?.isArchived ?? false, mode: archived) else { continue }
             let createdAt = entry?.createdAt
             let calendarDate = entry?.calendarDate
             let dateRange = entry?.dateRange
@@ -446,9 +486,10 @@ enum SavedViewEvaluator {
                 // when open items are empty or preserve open vs completed separation cleanly.
                 let visibleItems = matchedOpen.isEmpty ? matchedCompleted : matchedOpen
                 let collapsedCompleted = matchedOpen.isEmpty ? [] : matchedCompleted
+                let displayPageTitle = WorkspaceArchiveDisplay.titled(pageGroup.title, isArchived: entry?.isArchived ?? false)
                 var filteredGroup = WorkspaceTodoPageGroup(
                     pagePath: pageGroup.pagePath,
-                    title: pageGroup.title,
+                    title: displayPageTitle,
                     icon: pageGroup.icon,
                     isContact: pageGroup.isContact,
                     directoryLabel: pageGroup.directoryLabel,
@@ -467,7 +508,7 @@ enum SavedViewEvaluator {
                 if !matchedOpen.isEmpty && !matchedCompleted.isEmpty {
                     filteredGroup = WorkspaceTodoPageGroup(
                         pagePath: pageGroup.pagePath,
-                        title: pageGroup.title,
+                        title: displayPageTitle,
                         icon: pageGroup.icon,
                         isContact: pageGroup.isContact,
                         directoryLabel: pageGroup.directoryLabel,
@@ -504,6 +545,7 @@ enum SavedViewEvaluator {
 
     private static func evaluateCalendar(
         group: FilterGroup,
+        archived: ArchiveFilterMode = .exclude,
         sort: SavedViewSort,
         context: Context
     ) -> SavedViewEvaluationResult {
@@ -512,6 +554,7 @@ enum SavedViewEvaluator {
 
         for item in context.index.calendar.items {
             let entry = context.index.entry(forPath: item.pagePath)
+            guard matchesArchiveMode(entry?.isArchived ?? false, mode: archived) else { continue }
             let target = EvalTarget(
                 itemKind: "calendar",
                 isContact: item.isContact,
@@ -554,6 +597,7 @@ enum SavedViewEvaluator {
 
     private static func evaluateEntries(
         group: FilterGroup,
+        archived: ArchiveFilterMode = .exclude,
         sort: SavedViewSort,
         contactsOnlyDefault: Bool,
         context: Context
@@ -565,7 +609,7 @@ enum SavedViewEvaluator {
         let calendarPathsLower = Set(context.index.calendar.items.map { $0.pagePath.lowercased() })
         let shouldUnionTodos = !contactsOnlyDefault && !group.isEmpty && !containsNegatedRule(group)
         let todoMatchedPaths: Set<String> = shouldUnionTodos
-            ? evaluateTodos(group: group, sort: sort, context: context).matchingNotePaths
+            ? evaluateTodos(group: group, archived: archived, sort: sort, context: context).matchingNotePaths
             : []
 
         var matched: [WorkspaceEntrySummary] = []
@@ -573,6 +617,9 @@ enum SavedViewEvaluator {
         let includeViewNotes = explicitlyQueriesViewNotes(group)
 
         for entry in context.index.entries {
+            if !matchesArchiveMode(entry.isArchived, mode: archived) {
+                continue
+            }
             if entry.isView && !includeViewNotes {
                 continue
             }

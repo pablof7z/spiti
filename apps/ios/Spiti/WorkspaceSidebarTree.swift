@@ -109,10 +109,13 @@ enum WorkspaceSidebarTree {
     static func unseenKindByNodeID(
         in nodes: [WorkspaceSidebarNode],
         unseenPaths: Set<String>,
-        expandedNodeIDs: Set<String>
+        expandedNodeIDs: Set<String>,
+        archivedPaths: Set<String> = []
     ) -> [String: SidebarUnseenKind] {
         guard !unseenPaths.isEmpty else { return [:] }
-        let unseenLower = Set(unseenPaths.map { $0.lowercased() })
+        let archivedLower = Set(archivedPaths.map { $0.lowercased() })
+        let unseenLower = Set(unseenPaths.map { $0.lowercased() }).subtracting(archivedLower)
+        guard !unseenLower.isEmpty else { return [:] }
         var result: [String: SidebarUnseenKind] = [:]
 
         @discardableResult
@@ -195,6 +198,7 @@ enum WorkspaceSidebarTree {
         let title: String
         let icon: String?
         let isContact: Bool
+        let isDirectlyArchived: Bool
         let leafIconKind: WorkspaceSidebarIconKind
         let containerIconKind: WorkspaceSidebarIconKind
         let checklistLinkedTargets: Set<String>
@@ -210,6 +214,7 @@ enum WorkspaceSidebarTree {
                 title: WorkspacePath.displayName(for: path),
                 icon: nil,
                 isContact: false,
+                isDirectlyArchived: false,
                 leafIconKind: .document,
                 containerIconKind: .folder,
                 checklistLinkedTargets: [],
@@ -229,6 +234,7 @@ enum WorkspaceSidebarTree {
             title: title,
             icon: doc.icon,
             isContact: doc.isContact,
+            isDirectlyArchived: doc.isArchived && path.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
             leafIconKind: resolveIconKind(metrics: metrics, isDirectory: false, hasChildren: false),
             containerIconKind: resolveIconKind(metrics: metrics, isDirectory: false, hasChildren: true),
             checklistLinkedTargets: links,
@@ -244,6 +250,7 @@ enum WorkspaceSidebarTree {
         var contactPaths: Set<String> = []
 
         for entry in entries {
+            if entry.isArchived { continue }
             if entry.isContact {
                 contactPaths.insert(entry.path.lowercased())
                 continue

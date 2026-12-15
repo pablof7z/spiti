@@ -40,6 +40,7 @@ struct SegmentedNoteEditor: View {
     let pageIcon: String?
     var pageIconImage: UIImage? = nil
     var showsDocumentTitle: Bool = true
+    var isArchived: Bool = false
 
     let onTapIcon: () -> Void
     let onShowProperties: () -> Void
@@ -52,6 +53,7 @@ struct SegmentedNoteEditor: View {
     let onOpenCreatedPage: (String) -> Void
     let onOpenPendingSubNote: (MarkdownBlock) -> Void
     let onOpenTag: (String) -> Void
+    var onArchiveLink: ((String) -> Void)? = nil
     let onTapImage: (String, String) -> Void
     let onInsertPhoto: () -> Void
     let onDismissKeyboard: () -> Void
@@ -139,7 +141,11 @@ struct SegmentedNoteEditor: View {
                                 }
 
                                 TextField("Title", text: Binding(
-                                    get: { session.parsed.title },
+                                    get: {
+                                        allowsDocumentEditing
+                                            ? session.parsed.title
+                                            : WorkspaceArchiveDisplay.titled(session.parsed.title, isArchived: isArchived)
+                                    },
                                     set: { session.updateTitle($0) }
                                 ), axis: .vertical)
                                     .font(AppearanceTypography.titleSwiftUIFont(for: appearance))
@@ -163,6 +169,7 @@ struct SegmentedNoteEditor: View {
                                     roster: roster,
                                     isContact: isContact,
                                     isReadOnly: !interactionMode.allowsMetadataEditing,
+                                    allowsArchiving: path.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
                                     workspacePropertyKeys: workspacePropertyKeys,
                                     onChange: onPropertyChange,
                                     onHide: onHideProperties
@@ -306,6 +313,8 @@ struct SegmentedNoteEditor: View {
                                         onRemoveBullet: interactionMode.allowsChecklistEditing ? { lines in
                                             session.removeBullet(blockID: blockID, source: text, lines: lines)
                                         } : nil,
+                                        onArchiveLink: interactionMode.allowsChecklistEditing ? onArchiveLink : nil,
+                                        canArchiveLink: { store.canArchive(path: $0) },
                                         onDoubleTap: interactionMode == .reading ? {
                                             pendingDoubleTapProseBlockID = blockID
                                             pendingDoubleTapBottomCanvas = false

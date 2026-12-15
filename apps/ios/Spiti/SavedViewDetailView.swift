@@ -86,6 +86,7 @@ struct SavedViewDetailView: View {
     @State private var draftTitle: String
     @State private var showsIconEditor = false
     @State private var draftFilter: FilterGroup
+    @State private var draftArchived: ArchiveFilterMode
     @State private var draftSort: SavedViewSort
     @State private var draftViewAs: SavedViewPresentation
     @State private var draftNotesLayout: NotesViewLayout
@@ -119,6 +120,7 @@ struct SavedViewDetailView: View {
     private struct EvaluationCacheKey: Equatable {
         let viewID: String
         let filter: FilterGroup
+        let archived: ArchiveFilterMode
         let sort: SavedViewSort
         let viewAs: SavedViewPresentation
         let notesLayout: NotesViewLayout
@@ -191,6 +193,7 @@ struct SavedViewDetailView: View {
         }()
         _draftTitle = State(initialValue: initial?.title ?? "")
         _draftFilter = State(initialValue: initial?.filter ?? FilterGroup(id: "where"))
+        _draftArchived = State(initialValue: initial?.archived ?? .exclude)
         _draftSort = State(initialValue: initial?.sort ?? .defaultRecent)
         _draftViewAs = State(initialValue: initial?.viewAs ?? .notes)
         _draftNotesLayout = State(initialValue: initial?.notesLayout ?? .list)
@@ -216,6 +219,7 @@ struct SavedViewDetailView: View {
         let key = EvaluationCacheKey(
             viewID: view.id,
             filter: view.filter,
+            archived: view.archived,
             sort: view.sort,
             viewAs: view.viewAs,
             notesLayout: view.notesLayout,
@@ -242,6 +246,7 @@ struct SavedViewDetailView: View {
         let trimmedTitle = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.title = trimmedTitle.isEmpty ? original.title : trimmedTitle
         copy.filter = draftFilter
+        copy.archived = draftArchived
         copy.sort = draftSort
         copy.viewAs = draftViewAs
         copy.notesLayout = draftNotesLayout
@@ -261,6 +266,7 @@ struct SavedViewDetailView: View {
         let titleChanged = !trimmed.isEmpty && trimmed != original.title
         return titleChanged
             || draftFilter != original.filter
+            || draftArchived != original.archived
             || draftSort != original.sort
             || draftViewAs != original.viewAs
             || draftNotesLayout != original.notesLayout
@@ -346,6 +352,7 @@ struct SavedViewDetailView: View {
                     item: $compactFilterEditor,
                     store: store,
                     filter: $draftFilter,
+                    archived: $draftArchived,
                     onFilterChanged: showFilterPillsIfNeeded
                 )
                 .onAppear {
@@ -522,11 +529,12 @@ struct SavedViewDetailView: View {
         dirty: Bool
     ) -> some View {
         VStack(spacing: 0) {
-            if isShowingFilterPills && !draftFilter.isEmpty && activeView.viewAs != .notes && activeView.viewAs != .kanban {
+            if isShowingFilterPills && (!draftFilter.isEmpty || draftArchived != .exclude) && activeView.viewAs != .notes && activeView.viewAs != .kanban {
                 HStack(alignment: .top, spacing: 8) {
                     ActiveFilterPillsBar(
                         store: store,
                         filter: $draftFilter,
+                        archived: $draftArchived,
                         openCompactCriterion: { compactFilterEditor = .criterion($0) },
                         openCompactGroup: { compactFilterEditor = .group($0) }
                     )
@@ -584,17 +592,18 @@ struct SavedViewDetailView: View {
                 } label: {
                     Label(
                         "Filters",
-                        systemImage: draftFilter.isEmpty
+                        systemImage: (draftFilter.isEmpty && draftArchived == .exclude)
                             ? "line.3.horizontal.decrease.circle"
                             : "line.3.horizontal.decrease.circle.fill"
                     )
                 }
-                .tint(draftFilter.isEmpty ? nil : Color.spitiAccent)
+                .tint((draftFilter.isEmpty && draftArchived == .exclude) ? nil : Color.spitiAccent)
                 .accessibilityIdentifier("saved-view-filter-button")
                 .popover(isPresented: $showingFilterPopover) {
                     FilterBuilderPopover(
                         store: store,
                         filter: $draftFilter,
+                        archived: $draftArchived,
                         onFilterChanged: showFilterPillsIfNeeded
                     )
                 }
@@ -759,6 +768,7 @@ struct SavedViewDetailView: View {
             ActiveFilterPillsBar(
                 store: store,
                 filter: $draftFilter,
+                archived: $draftArchived,
                 openCompactCriterion: { compactFilterEditor = .criterion($0) },
                 openCompactGroup: { compactFilterEditor = .group($0) }
             )
@@ -782,6 +792,7 @@ struct SavedViewDetailView: View {
         isShowingFilterPills = false
         draftTitle = view.title
         draftFilter = view.filter
+        draftArchived = view.archived
         draftSort = view.sort
         draftViewAs = view.viewAs
         draftNotesLayout = view.notesLayout
@@ -1185,7 +1196,7 @@ struct SavedViewResultsView<FilterBar: View>: View {
                     } label: {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(item.title)
+                                Text(WorkspaceArchiveDisplay.titled(item.title, isArchived: store.isArchived(path: item.pagePath)))
                                     .font(.body)
                                     .foregroundStyle(.primary)
                                 Text(item.kind.badgeLabel)

@@ -55,7 +55,7 @@ struct QuickOpenView: View {
     private func refreshRankedItems(resetSelection: Bool) {
         let updated = QuickOpenRanker.rank(
             query: query,
-            entries: store.index.entries,
+            entries: store.index.entries.filter { !$0.isArchived },
             history: historySnapshot,
             activeFolder: activeFolder,
             limit: 50

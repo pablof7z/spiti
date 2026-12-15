@@ -591,6 +591,9 @@ struct WorkspacePageFilterMetadata {
         if document.isPinned {
             frontmatterProperties["pinned"] = "true"
         }
+        if document.isArchived {
+            frontmatterProperties["archived"] = "true"
+        }
         if let icon = document.icon {
             frontmatterProperties["icon"] = icon
         }

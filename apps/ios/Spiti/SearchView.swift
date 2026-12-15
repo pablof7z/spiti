@@ -17,6 +17,7 @@ struct WorkspaceSearchView: View {
     @State private var compactFilterEditor: CompactFilterEditor?
     @State private var showingSaveViewSheet = false
     @State private var filterGroup = FilterGroup()
+    @State private var archivedFilter: ArchiveFilterMode = .exclude
     @State private var sort = SavedViewSort.defaultRecent
     @State private var viewAs = SavedViewPresentation.notes
     @State private var notesLayout = NotesViewLayout.list
@@ -75,6 +76,7 @@ struct WorkspaceSearchView: View {
     private var hasActiveSearch: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !filterGroup.isEmpty
+            || archivedFilter != .exclude
             || viewAs != .notes
             || notesLayout != .list
             || todoLayout != .nested
@@ -83,7 +85,10 @@ struct WorkspaceSearchView: View {
     }
 
     private var englishSummary: String {
-        SavedViewRuleFormatter.englishSummary(for: filterGroup, query: query, roster: store.roster)
+        let base = SavedViewRuleFormatter.englishSummary(for: filterGroup, query: query, roster: store.roster)
+        guard archivedFilter != .exclude else { return base }
+        if base.isEmpty { return archivedFilter.label }
+        return "\(base) (\(archivedFilter.label.lowercased()))"
     }
 
     var body: some View {
@@ -93,6 +98,7 @@ struct WorkspaceSearchView: View {
             id: "__search_preview__",
             title: "Search",
             filter: composedFilterGroup(),
+            archived: archivedFilter,
             sort: sort,
             viewAs: viewAs,
             notesLayout: notesLayout,
@@ -149,17 +155,18 @@ struct WorkspaceSearchView: View {
                 } label: {
                     Label(
                         "Filters",
-                        systemImage: filterGroup.isEmpty
+                        systemImage: (filterGroup.isEmpty && archivedFilter == .exclude)
                             ? "line.3.horizontal.decrease.circle"
                             : "line.3.horizontal.decrease.circle.fill"
                     )
                 }
-                .tint(filterGroup.isEmpty ? nil : Color.spitiAccent)
+                .tint((filterGroup.isEmpty && archivedFilter == .exclude) ? nil : Color.spitiAccent)
                 .accessibilityIdentifier("add-filter-menu-button")
                 .popover(isPresented: $showingFilterPopover) {
                     FilterBuilderPopover(
                         store: store,
                         filter: $filterGroup,
+                        archived: $archivedFilter,
                         onFilterChanged: { recordCurrentSearchIfMeaningful() }
                     )
                 }
@@ -199,6 +206,7 @@ struct WorkspaceSearchView: View {
             item: $compactFilterEditor,
             store: store,
             filter: $filterGroup,
+            archived: $archivedFilter,
             onFilterChanged: recordCurrentSearchIfMeaningful
         )
         .sheet(isPresented: $showingSaveViewSheet) {
@@ -207,6 +215,7 @@ struct WorkspaceSearchView: View {
                 var view = SavedView(
                     title: title,
                     filter: composedFilterGroup(includingTextQuery: query),
+                    archived: archivedFilter,
                     sort: sort,
                     viewAs: viewAs,
                     notesLayout: notesLayout,
@@ -389,6 +398,7 @@ struct WorkspaceSearchView: View {
                 ActiveFilterPillsBar(
                     store: store,
                     filter: $filterGroup,
+                    archived: $archivedFilter,
                     openCompactCriterion: { compactFilterEditor = .criterion($0) },
                     openCompactGroup: { compactFilterEditor = .group($0) },
                     onFilterChanged: { recordCurrentSearchIfMeaningful() }
@@ -454,6 +464,7 @@ struct WorkspaceSearchView: View {
                 ActiveFilterPillsBar(
                     store: store,
                     filter: $filterGroup,
+                    archived: $archivedFilter,
                     openCompactCriterion: { compactFilterEditor = .criterion($0) },
                     openCompactGroup: { compactFilterEditor = .group($0) },
                     onFilterChanged: { recordCurrentSearchIfMeaningful() }
@@ -628,7 +639,7 @@ struct WorkspaceEntryRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         leadingIcon
-                        Text(entry.title)
+                        Text(entry.displayTitle)
                             .font(.body.weight(.semibold))
                             .foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -643,7 +654,7 @@ struct WorkspaceEntryRow: View {
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     leadingIcon
-                    Text(entry.title)
+                    Text(entry.displayTitle)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)

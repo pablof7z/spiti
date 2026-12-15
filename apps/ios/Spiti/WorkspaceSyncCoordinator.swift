@@ -237,6 +237,13 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         }
     }
 
+    func setArchived(_ archived: Bool, path: String) throws {
+        try store.setArchived(archived, path: path)
+        if isLinked {
+            store.notes.nudgeSync()
+        }
+    }
+
     func saveViewNote(_ view: SavedView, at path: String) throws {
         try store.saveViewNote(view, at: path)
         if isLinked {

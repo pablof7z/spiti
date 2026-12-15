@@ -684,7 +684,7 @@ struct TodosView: View {
         let editable = !store.folderUnavailable
             && !Self.isPageLocked(store.text(for: item.pagePath))
             && !store.didFailSave(item.pagePath)
-        let sourceTitle = store.index.entry(forPath: item.pagePath)?.title ?? WorkspacePath.displayName(for: item.pagePath)
+        let sourceTitle = store.index.entry(forPath: item.pagePath)?.displayTitle ?? WorkspacePath.displayName(for: item.pagePath)
         let rowID = "completed-\(item.occurrenceIndex)"
 
         return HStack(alignment: .top, spacing: 6) {

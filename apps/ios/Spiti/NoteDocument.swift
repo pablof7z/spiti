@@ -245,7 +245,7 @@ struct NoteDocument {
         }
 
         static func isReserved(_ key: String) -> Bool {
-            PersonField.contains(key: key) || ["due", "date", "date-range", "created_at", "icon", "pinned", "lock", "locked_by", "locked by", "views"].contains(NoteDocument.normalizedKey(key))
+            PersonField.contains(key: key) || ["due", "date", "date-range", "created_at", "icon", "pinned", "archived", "lock", "locked_by", "locked by", "views"].contains(NoteDocument.normalizedKey(key))
         }
     }
 
@@ -446,7 +446,7 @@ struct NoteDocument {
         rows.contains { row in
             guard row.key != nil && row.value == nil else { return false }
             switch row.id {
-            case "due", "pinned", "lock", "views":
+            case "due", "pinned", "archived", "lock", "views":
                 return false
             case "locked_by", "locked by":
                 return lockedBy == nil
@@ -476,6 +476,11 @@ struct NoteDocument {
 
     var isPinned: Bool {
         guard let row = rows.first(where: { $0.id == "pinned" }) else { return false }
+        return (row.value ?? Self.extractRawValue(from: row.line.text))?.lowercased() == "true"
+    }
+
+    var isArchived: Bool {
+        guard let row = rows.first(where: { $0.id == "archived" }) else { return false }
         return (row.value ?? Self.extractRawValue(from: row.line.text))?.lowercased() == "true"
     }
 
@@ -743,6 +748,12 @@ struct NoteDocument {
     func settingPinned(_ pinned: Bool) throws -> String {
         let previous = rows.first { $0.id == "pinned" }?.key
         return try changingRawScalarProperty(key: previous ?? "pinned", rawValue: pinned ? "true" : nil,
+                                             replacingKey: previous)
+    }
+
+    func settingArchived(_ archived: Bool) throws -> String {
+        let previous = rows.first { $0.id == "archived" }?.key
+        return try changingRawScalarProperty(key: previous ?? "archived", rawValue: archived ? "true" : nil,
                                              replacingKey: previous)
     }
 

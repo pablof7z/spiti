@@ -271,7 +271,7 @@ struct WorkspaceSplitView: View {
             pinnedItems: store.pinnedEntries,
             rootIcon: rootIcon,
             assetRevisionTick: store.assetRevisionTick,
-            unseenPaths: store.unseenPaths,
+            unseenPaths: store.activeUnseenPaths,
             showsAgent: agentStore.isEnabled,
             folderIconImage: { store.folderIconImage(forDirectory: $0) },
             noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
@@ -494,9 +494,10 @@ struct WorkspaceSplitView: View {
             crumbs.append(Breadcrumb(title: draftTitle, open: nil))
         } else if let path {
             let entry = index.entry(forPath: path)
-            let title = hierarchy.siblings.first(where: \.isCurrent)?.title
+            let rawTitle = hierarchy.siblings.first(where: \.isCurrent)?.title
                 ?? entry?.title
                 ?? WorkspacePath.displayName(for: path)
+            let title = WorkspaceArchiveDisplay.titled(rawTitle, isArchived: entry?.isArchived ?? false)
             let icon = hierarchy.siblings.first(where: \.isCurrent)?.icon ?? entry?.icon
             let iconImage = store.noteIconImage(forPath: path, frontmatterIcon: icon)
             crumbs.append(Breadcrumb(title: title, icon: icon, iconImage: iconImage) { onOpenEntry(path) })
@@ -1376,9 +1377,10 @@ struct WorkspaceSplitView: View {
             crumbs.append(Breadcrumb(title: draftTitle, open: nil))
         } else if let path {
             let entry = index.entry(forPath: path)
-            let title = hierarchy.siblings.first(where: \.isCurrent)?.title
+            let rawTitle = hierarchy.siblings.first(where: \.isCurrent)?.title
                 ?? entry?.title
                 ?? WorkspacePath.displayName(for: path)
+            let title = WorkspaceArchiveDisplay.titled(rawTitle, isArchived: entry?.isArchived ?? false)
             let icon = hierarchy.siblings.first(where: \.isCurrent)?.icon ?? entry?.icon
             let iconImage = store.noteIconImage(forPath: path, frontmatterIcon: icon)
             crumbs.append(Breadcrumb(title: title, icon: icon, iconImage: iconImage) {

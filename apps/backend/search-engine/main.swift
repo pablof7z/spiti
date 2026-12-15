@@ -31,13 +31,15 @@ private struct Entry: Encodable {
     let kind: String
     let tags: [String]
     let updatedAtMs: Int64
+    let isArchived: Bool
 
     init(_ entry: WorkspaceEntrySummary) {
         path = entry.path
-        title = entry.title
+        title = entry.displayTitle
         kind = entry.isContact ? "contact" : "note"
         tags = entry.tags
         updatedAtMs = milliseconds(entry.updatedAt)
+        isArchived = entry.isArchived
     }
 }
 

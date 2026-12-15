@@ -85,6 +85,7 @@ enum NotePropertiesView {
         case setCalendarDate(String?)
         case setDateRange(WorkspaceDateRange?)
         case setIcon(String?)
+        case setArchived(Bool)
 
         func applying(to source: String) throws -> String {
             let document = NoteDocument(source)
@@ -103,6 +104,8 @@ enum NotePropertiesView {
                 return try document.settingDateRange(range)
             case .setIcon(let icon):
                 return try document.settingIcon(icon)
+            case .setArchived(let archived):
+                return try document.settingArchived(archived)
             }
         }
     }
@@ -279,6 +282,7 @@ struct InlinePropertiesPanel: View {
     let roster: HouseholdRoster?
     let isContact: Bool
     var isReadOnly: Bool = false
+    var allowsArchiving: Bool = true
     var workspacePropertyKeys: [String] = []
     let onChange: (NotePropertiesView.Change) throws -> Void
     let onHide: () -> Void
@@ -306,6 +310,7 @@ struct InlinePropertiesPanel: View {
 
     private enum DisplayRow: Identifiable {
         case lockedBy(String)
+        case archived
         case due
         case date
         case dateRange
@@ -315,6 +320,7 @@ struct InlinePropertiesPanel: View {
         var id: String {
             switch self {
             case .lockedBy: return "builtin-locked-by"
+            case .archived: return "builtin-archived"
             case .due: return "builtin-due"
             case .date: return "builtin-date"
             case .dateRange: return "builtin-date-range"
@@ -407,6 +413,9 @@ struct InlinePropertiesPanel: View {
                 result.append(.person(.createdBy))
             }
         } else {
+            if allowsArchiving && document.isArchived {
+                result.append(.archived)
+            }
             if document.dueDate != nil || !document.canEditDueDate {
                 result.append(.due)
             }
@@ -445,6 +454,23 @@ struct InlinePropertiesPanel: View {
             )
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("property-locked-by")
+        case .archived:
+            propertyRowLayout(
+                key: propertyKeyLabel(title: "Archived"),
+                value: Toggle(
+                    "Archived",
+                    isOn: Binding(
+                        get: { document.isArchived },
+                        set: { apply(.setArchived($0)) }
+                    )
+                )
+                .labelsHidden()
+                .disabled(isReadOnly)
+                .accessibilityLabel("Archived")
+                .accessibilityIdentifier("property-archived-toggle"),
+                trailing: nil
+            )
+            .accessibilityIdentifier("property-archived-row")
         case .due:
             dueRow(document)
         case .date:

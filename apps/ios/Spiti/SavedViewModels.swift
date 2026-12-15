@@ -1000,6 +1000,39 @@ enum SavedViewAssigneeToken {
     static let unassigned = "unassigned"
 }
 
+enum ArchiveFilterMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case exclude
+    case include
+    case only
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .exclude: return "Exclude archived"
+        case .include: return "Include archived"
+        case .only: return "Only archived"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .exclude: return "Exclude"
+        case .include: return "Include"
+        case .only: return "Only"
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let mode = ArchiveFilterMode(rawValue: raw.lowercased()) else {
+            throw SavedQueryError.invalid("Unknown archived mode '\(raw)'. Use exclude, include, or only.")
+        }
+        self = mode
+    }
+}
+
 struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
     /// Canonical workspace note path (e.g. `"/views/todos.md"`), or a synthetic ID for ad-hoc Search/CLI queries.
     var id: String
@@ -1008,6 +1041,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
     /// Optional path to a base view note (max 1 level of extension).
     var extendsPath: String?
     var filter: FilterGroup
+    var archived: ArchiveFilterMode
     var sort: SavedViewSort
     var viewAs: SavedViewPresentation
     var notesLayout: NotesViewLayout
@@ -1023,6 +1057,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         icon: String? = nil,
         extendsPath: String? = nil,
         filter: FilterGroup = FilterGroup(),
+        archived: ArchiveFilterMode = .exclude,
         sort: SavedViewSort = .defaultRecent,
         viewAs: SavedViewPresentation = .notes,
         notesLayout: NotesViewLayout = .list,
@@ -1037,6 +1072,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.icon = icon
         self.extendsPath = extendsPath
         self.filter = filter
+        self.archived = archived
         self.sort = sort
         self.viewAs = viewAs
         self.notesLayout = notesLayout
@@ -1054,6 +1090,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, title, icon
         case extendsPath = "extends"
+        case archived
         case sort, viewAs
         case query = "where"
         case notesLayout, todoLayout, calendarLayout, kanbanConfig
@@ -1068,10 +1105,10 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
             let fields = try decoder.container(keyedBy: SavedQueryKey.self).allKeys
             let unknown = fields.filter { CodingKeys(rawValue: $0.stringValue) == nil }
             if let key = unknown.sorted(by: { $0.stringValue < $1.stringValue }).first {
-                throw SavedQueryError.invalid("Unknown query field '\(key.stringValue)'. Use viewAs, sort, or where.")
+                throw SavedQueryError.invalid("Unknown query field '\(key.stringValue)'. Use viewAs, sort, archived, or where.")
             }
             guard !fields.isEmpty else {
-                throw SavedQueryError.invalid("Expected viewAs, sort, or where in the query.")
+                throw SavedQueryError.invalid("Expected viewAs, sort, archived, or where in the query.")
             }
             id = try c.decodeIfPresent(String.self, forKey: .id) ?? "__cli_search__"
             title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Search"
@@ -1095,6 +1132,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
             filter = FilterGroup(id: "where")
         }
         sort = try c.decodeIfPresent(SavedViewSort.self, forKey: .sort) ?? .defaultRecent
+        archived = try c.decodeIfPresent(ArchiveFilterMode.self, forKey: .archived) ?? .exclude
         viewAs = try c.decodeIfPresent(SavedViewPresentation.self, forKey: .viewAs) ?? .notes
         notesLayout = try c.decodeIfPresent(NotesViewLayout.self, forKey: .notesLayout) ?? .list
         todoLayout = try c.decodeIfPresent(TodoViewLayout.self, forKey: .todoLayout) ?? .nested
@@ -1111,6 +1149,9 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         try c.encodeIfPresent(icon, forKey: .icon)
         try c.encodeIfPresent(extendsPath, forKey: .extendsPath)
         try c.encode(filter, forKey: .query)
+        if archived != .exclude {
+            try c.encode(archived, forKey: .archived)
+        }
         try c.encode(sort, forKey: .sort)
         try c.encode(viewAs, forKey: .viewAs)
         try c.encode(notesLayout, forKey: .notesLayout)
@@ -1208,6 +1249,7 @@ struct SavedViewOverlay: Codable, Equatable, Hashable, Identifiable, Sendable {
     var icon: String?
     var extendsPath: String?
     var filter: FilterGroup
+    var archived: ArchiveFilterMode?
     var sort: SavedViewSort?
     var viewAs: SavedViewPresentation?
     var notesLayout: NotesViewLayout?
@@ -1223,6 +1265,7 @@ struct SavedViewOverlay: Codable, Equatable, Hashable, Identifiable, Sendable {
         icon: String? = nil,
         extendsPath: String? = nil,
         filter: FilterGroup = FilterGroup(),
+        archived: ArchiveFilterMode? = nil,
         sort: SavedViewSort? = nil,
         viewAs: SavedViewPresentation? = nil,
         notesLayout: NotesViewLayout? = nil,
@@ -1237,6 +1280,7 @@ struct SavedViewOverlay: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.icon = icon
         self.extendsPath = extendsPath
         self.filter = filter
+        self.archived = archived
         self.sort = sort
         self.viewAs = viewAs
         self.notesLayout = notesLayout
@@ -1251,6 +1295,7 @@ struct SavedViewOverlay: Codable, Equatable, Hashable, Identifiable, Sendable {
         case id, name, icon
         case extendsPath = "extends"
         case filter = "where"
+        case archived
         case sort, viewAs, notesLayout, todoLayout, calendarLayout, kanbanConfig
         case showMatchingCount, showUnreadIndicator
     }
@@ -1301,6 +1346,7 @@ enum SavedViewDocument {
     private struct BlockPayload: Codable {
         var extendsPath: String?
         var filter: FilterGroup?
+        var archived: ArchiveFilterMode?
         var sort: SavedViewSort?
         var viewAs: SavedViewPresentation?
         var notesLayout: NotesViewLayout?
@@ -1313,6 +1359,7 @@ enum SavedViewDocument {
         private enum CodingKeys: String, CodingKey {
             case extendsPath = "extends"
             case filter = "where"
+            case archived
             case sort, viewAs, notesLayout, todoLayout, calendarLayout, kanbanConfig
             case showMatchingCount, showUnreadIndicator
         }
@@ -1360,6 +1407,7 @@ enum SavedViewDocument {
             icon: icon,
             extendsPath: (trimmedExtends?.isEmpty == false) ? trimmedExtends : nil,
             filter: payload.filter ?? FilterGroup(id: "where"),
+            archived: payload.archived ?? .exclude,
             sort: payload.sort ?? .defaultRecent,
             viewAs: payload.viewAs ?? .notes,
             notesLayout: payload.notesLayout ?? .list,
@@ -1375,6 +1423,7 @@ enum SavedViewDocument {
         let payload = BlockPayload(
             extendsPath: view.extendsPath,
             filter: view.filter,
+            archived: view.archived == .exclude ? nil : view.archived,
             sort: view.sort,
             viewAs: view.viewAs,
             notesLayout: view.notesLayout,
@@ -1468,6 +1517,9 @@ enum SavedViewDocument {
         }
         var merged = view
         merged.filter = conjoin(base.filter, view.filter)
+        if merged.archived == .exclude && base.archived != .exclude {
+            merged.archived = base.archived
+        }
         if merged.kanbanConfig == nil {
             merged.kanbanConfig = base.kanbanConfig
         }
@@ -1505,6 +1557,7 @@ enum SavedViewDocument {
                     icon: overlay.icon ?? base.icon,
                     extendsPath: basePath,
                     filter: conjoin(base.filter, overlay.filter),
+                    archived: overlay.archived ?? base.archived,
                     sort: overlay.sort ?? base.sort,
                     viewAs: overlay.viewAs ?? base.viewAs,
                     notesLayout: overlay.notesLayout ?? base.notesLayout,
@@ -1523,6 +1576,7 @@ enum SavedViewDocument {
                 icon: overlay.icon,
                 extendsPath: nil,
                 filter: overlay.filter,
+                archived: overlay.archived ?? .exclude,
                 sort: overlay.sort ?? .defaultRecent,
                 viewAs: overlay.viewAs ?? .notes,
                 notesLayout: overlay.notesLayout ?? .list,

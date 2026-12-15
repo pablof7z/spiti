@@ -8,6 +8,14 @@ struct WorkspaceTagSummary: Equatable, Identifiable, Hashable {
     var display: String { "#\(tag)" }
 }
 
+enum WorkspaceArchiveDisplay {
+    static func titled(_ title: String, isArchived: Bool) -> String {
+        guard isArchived else { return title }
+        if title.hasSuffix(" (Archived)") { return title }
+        return "\(title) (Archived)"
+    }
+}
+
 struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     let path: String
     let title: String
@@ -33,8 +41,18 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     var assignedMemberIDs: Set<UUID> = []
     var mentionedMemberIDs: Set<UUID> = []
     var frontmatterProperties: [String: String] = [:]
+    var isDirectlyArchived: Bool = false
+    var archivedAncestorPath: String? = nil
 
     var id: String { path }
+
+    var isArchived: Bool {
+        isDirectlyArchived || archivedAncestorPath != nil
+    }
+
+    var displayTitle: String {
+        WorkspaceArchiveDisplay.titled(title, isArchived: isArchived)
+    }
 
     var statusProperty: String? {
         guard let raw = frontmatterProperties["status"]
@@ -262,6 +280,8 @@ struct WorkspaceIndex {
             summary.assignedMemberIDs = pageMetadata.assignedMemberIDs
             summary.mentionedMemberIDs = pageMetadata.allMentionedMemberIDs
             summary.frontmatterProperties = pageMetadata.frontmatterProperties
+            summary.isDirectlyArchived = document.isArchived
+                && path.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame
             let previewBody = pageMetadata.blocks.filter { !$0.isChecklist }.map(\.rawText).joined(separator: "\n")
             let explicitTitle: String?
             if let first = pageMetadata.blocks.first(where: { !$0.rawText.trimmingCharacters(in: .whitespaces).isEmpty }),
@@ -282,6 +302,21 @@ struct WorkspaceIndex {
     }
 
     private static func assemble(_ pages: [Page]) -> WorkspaceIndex {
+        // Pass 1: collect companion directories of all directly archived non-root notes.
+        var archivedDirsByLowerPrefix: [String: String] = [:]
+        for page in pages where page.summary.isDirectlyArchived {
+            let companionDir = WorkspacePath.companionDirectory(for: page.summary.path)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !companionDir.isEmpty else { continue }
+            let key = companionDir.lowercased()
+            if archivedDirsByLowerPrefix[key] == nil {
+                archivedDirsByLowerPrefix[key] = page.summary.path
+            }
+        }
+
+        // Pass 2: resolve outermost archived ancestor per entry and build derived aggregates.
+        var resolvedEntries: [WorkspaceEntrySummary] = []
+        resolvedEntries.reserveCapacity(pages.count)
         var globalTagCounts: [String: Int] = [:]
         var contactTagCounts: [String: Int] = [:]
         var todoGroups: [WorkspaceTodoPageGroup] = []
@@ -292,6 +327,24 @@ struct WorkspaceIndex {
         var builtInKeysByID: [String: String] = [:]
 
         for page in pages {
+            var summary = page.summary
+            if !archivedDirsByLowerPrefix.isEmpty {
+                let parentDir = WorkspacePath.parentDirectory(of: summary.path)
+                if !parentDir.isEmpty {
+                    let segments = parentDir.split(separator: "/").map(String.init)
+                    var running = ""
+                    for segment in segments {
+                        running = running.isEmpty ? segment : "\(running)/\(segment)"
+                        if let ancestorPath = archivedDirsByLowerPrefix[running.lowercased()],
+                           ancestorPath.caseInsensitiveCompare(summary.path) != .orderedSame {
+                            summary.archivedAncestorPath = ancestorPath
+                            break
+                        }
+                    }
+                }
+            }
+            resolvedEntries.append(summary)
+
             for prop in page.customPropertyKeys where propertyKeysByID[prop.id] == nil {
                 propertyKeysByID[prop.id] = prop.key
             }
@@ -299,10 +352,12 @@ struct WorkspaceIndex {
                 let id = NoteDocument.normalizedKey(key)
                 if builtInKeysByID[id] == nil { builtInKeysByID[id] = key }
             }
-            for tag in page.summary.tags {
-                globalTagCounts[tag, default: 0] += 1
-                if page.summary.isContact {
-                    contactTagCounts[tag, default: 0] += 1
+            if !summary.isArchived {
+                for tag in summary.tags {
+                    globalTagCounts[tag, default: 0] += 1
+                    if summary.isContact {
+                        contactTagCounts[tag, default: 0] += 1
+                    }
                 }
             }
 
@@ -332,7 +387,7 @@ struct WorkspaceIndex {
         }
 
         return WorkspaceIndex(
-            entries: pages.map(\.summary),
+            entries: resolvedEntries,
             allTags: allTags,
             contactTags: contactTags,
             todos: todos,
@@ -351,6 +406,7 @@ struct WorkspaceIndex {
         guard let cutoff = calendar.date(byAdding: .day, value: days, to: startOfToday) else { return [] }
         return entries
             .filter { entry in
+                guard !entry.isArchived else { return false }
                 guard let due = entry.dueDate else { return false }
                 let dueDay = calendar.startOfDay(for: due)
                 return dueDay <= cutoff
@@ -364,7 +420,7 @@ struct WorkspaceIndex {
     }
 
     var pinnedItems: [WorkspaceEntrySummary] {
-        entries.filter(\.isPinned).sorted {
+        entries.filter { $0.isPinned && !$0.isArchived }.sorted {
             let order = $0.title.localizedStandardCompare($1.title)
             return order == .orderedSame ? $0.path < $1.path : order == .orderedAscending
         }
@@ -378,6 +434,7 @@ struct WorkspaceIndex {
     ) -> [WorkspaceEntrySummary] {
         entries
             .filter { entry in
+                if entry.isArchived { return false }
                 if !scope.contains(path: entry.path) { return false }
                 if excludingPinned && entry.isPinned { return false }
                 if excludingContacts && entry.isContact { return false }
@@ -397,14 +454,14 @@ struct WorkspaceIndex {
 
     func contacts(in scope: WorkspaceScope) -> [WorkspaceEntrySummary] {
         entries
-            .filter { $0.isContact && scope.contains(path: $0.path) }
+            .filter { $0.isContact && !$0.isArchived && scope.contains(path: $0.path) }
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
     func tags(in scope: WorkspaceScope) -> [WorkspaceTagSummary] {
         if scope.isHome { return allTags }
         var counts: [String: Int] = [:]
-        for entry in entries where scope.contains(path: entry.path) {
+        for entry in entries where !entry.isArchived && scope.contains(path: entry.path) {
             for tag in entry.tags {
                 counts[tag, default: 0] += 1
             }
@@ -417,7 +474,7 @@ struct WorkspaceIndex {
     func contactTags(in scope: WorkspaceScope) -> [WorkspaceTagSummary] {
         if scope.isHome { return contactTags }
         var counts: [String: Int] = [:]
-        for entry in entries where entry.isContact && scope.contains(path: entry.path) {
+        for entry in entries where entry.isContact && !entry.isArchived && scope.contains(path: entry.path) {
             for tag in entry.tags {
                 counts[tag, default: 0] += 1
             }
@@ -444,6 +501,7 @@ struct WorkspaceIndex {
         } ?? []
         return entries
             .filter { entry in
+                guard !entry.isArchived else { return false }
                 guard entry.path.caseInsensitiveCompare(documentPath) != .orderedSame else { return false }
                 guard !entry.isContact else { return false }
                 guard !linkedLowerPaths.contains(entry.path.lowercased()) else { return false }
@@ -509,6 +567,7 @@ struct WorkspaceIndex {
 
         return entries
             .compactMap { entry -> (entry: WorkspaceEntrySummary, literal: Bool)? in
+                if entry.isArchived { return nil }
                 if !scope.contains(path: entry.path) { return nil }
                 if contactsOnly && !entry.isContact { return nil }
                 if !normalizedTags.isEmpty && normalizedTags.isDisjoint(with: entry.tags) {

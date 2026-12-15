@@ -1792,7 +1792,10 @@ final class WorkspaceStore: ObservableObject {
     var pinnedEntries: [WorkspaceEntrySummary] {
         let currentPinned = pinnedPaths
         if cachedPinnedEntriesTick != sidebarRevisionTick || cachedPinnedEntriesPaths != currentPinned {
-            cachedPinnedEntries = currentPinned.compactMap { index.entry(forPath: $0) }
+            cachedPinnedEntries = currentPinned.compactMap { path in
+                guard let entry = index.entry(forPath: path), !entry.isArchived else { return nil }
+                return entry
+            }
             cachedPinnedEntriesTick = sidebarRevisionTick
             cachedPinnedEntriesPaths = currentPinned
         }
@@ -1822,6 +1825,47 @@ final class WorkspaceStore: ObservableObject {
             settingsJson: update.node.jsonString()
         )
         try reload()
+    }
+
+    var activeUnseenPaths: Set<String> {
+        unseenPaths.filter { !isArchived(path: $0) }
+    }
+
+    func isDirectlyArchived(path: String) -> Bool {
+        index.entry(forPath: path)?.isDirectlyArchived ?? false
+    }
+
+    func isArchived(path: String) -> Bool {
+        index.entry(forPath: path)?.isArchived ?? false
+    }
+
+    func archivedAncestorPath(for path: String) -> String? {
+        index.entry(forPath: path)?.archivedAncestorPath
+    }
+
+    func canArchive(path rawPath: String) -> Bool {
+        guard let canonical = notePath(rawPath) ?? (exists(rawPath) ? rawPath : nil) else { return false }
+        if canonical.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+            return false
+        }
+        return !NoteDocument(text(for: canonical)).isLocked
+    }
+
+    func setArchived(_ archived: Bool, path rawPath: String) throws {
+        guard let canonical = notePath(rawPath) ?? (exists(rawPath) ? rawPath : nil) else { return }
+        if archived && canonical.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+            return
+        }
+        let current = text(for: canonical)
+        let doc = NoteDocument(current)
+        guard !doc.isLocked else { return }
+        let updated = try doc.settingArchived(archived)
+        guard updated != current else { return }
+        try beforeSave?(updated)
+        try notes.saveNote(path: canonical, markdown: updated)
+        let savedText = resolvedSavedText(for: canonical, fallback: updated)
+        didWrite([canonical: savedText])
+        reconcileAppleCalendarMirrorsIfNeeded()
     }
 
     func saveViewNote(_ view: SavedView, at rawPath: String) throws {

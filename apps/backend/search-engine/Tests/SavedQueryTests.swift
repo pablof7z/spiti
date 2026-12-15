@@ -188,4 +188,53 @@ final class SavedQueryTests: XCTestCase {
         let neqView = try cli.decode(SavedView.self, from: neqJSON)
         XCTAssertEqual(SavedViewEvaluator.evaluate(view: neqView, context: context).matchingNotePaths, Set(["assigned.md", "email.md"]))
     }
+
+    func testCanonicalArchivedModesAndRecursiveInheritance() throws {
+        let now = Date()
+        let texts = [
+            "README.md": "---\narchived: true\n---\n# Home",
+            "active.md": "# Active Note\nhello world",
+            "projects/old/README.md": "---\narchived: true\n---\n# Old Project\nhello world",
+            "projects/old/child.md": "# Old Child\nhello world",
+            "projects/old-2.md": "# Old 2\nhello world",
+        ]
+        let read: (String) -> String = { texts[$0] ?? "" }
+        let index = WorkspaceIndex.build(
+            paths: texts.keys.sorted(),
+            textForPath: read,
+            modifiedAtForPath: { _ in now }
+        )
+        let context = SavedViewEvaluator.Context(
+            index: index,
+            textForPath: read,
+            currentMemberID: nil,
+            now: now
+        )
+
+        let cli = JSONDecoder()
+        cli.userInfo[.requireCanonicalSavedQuery] = true
+
+        // Default (exclude) hides archived folder and its descendants, but keeps root README and sibling prefix.
+        let defaultView = try cli.decode(SavedView.self, from: Data(#"{"viewAs":"notes","where":["text","contains","hello"]}"#.utf8))
+        XCTAssertEqual(
+            SavedViewEvaluator.evaluate(view: defaultView, context: context).matchingNotePaths,
+            Set(["active.md", "projects/old-2.md"])
+        )
+
+        // Include returns both active and archived.
+        let includeView = try cli.decode(SavedView.self, from: Data(#"{"viewAs":"notes","archived":"include","where":["text","contains","hello"]}"#.utf8))
+        XCTAssertEqual(
+            SavedViewEvaluator.evaluate(view: includeView, context: context).matchingNotePaths,
+            Set(["active.md", "projects/old/readme.md", "projects/old/child.md", "projects/old-2.md"])
+        )
+
+        // Only returns archived items (direct and inherited) with (Archived) displayTitle.
+        let onlyView = try cli.decode(SavedView.self, from: Data(#"{"viewAs":"notes","archived":"only"}"#.utf8))
+        let onlyResult = SavedViewEvaluator.evaluate(view: onlyView, context: context)
+        XCTAssertEqual(onlyResult.matchingNotePaths, Set(["projects/old/readme.md", "projects/old/child.md"]))
+        XCTAssertTrue(onlyResult.entries.allSatisfy { $0.displayTitle.hasSuffix(" (Archived)") })
+
+        // Invalid archived value fails canonical decode.
+        XCTAssertThrowsError(try cli.decode(SavedView.self, from: Data(#"{"viewAs":"notes","archived":"invalid"}"#.utf8)))
+    }
 }

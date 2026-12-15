@@ -287,6 +287,7 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
 struct ActiveFilterPillsBar: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
+    var archived: Binding<ArchiveFilterMode>? = nil
     let openCompactCriterion: (FilterRule) -> Void
     var openCompactGroup: ((String) -> Void)? = nil
     var onFilterChanged: (() -> Void)? = nil
@@ -295,9 +296,38 @@ struct ActiveFilterPillsBar: View {
         filter.visibleEditorNodes
     }
 
+    private var activeArchivedMode: ArchiveFilterMode? {
+        guard let mode = archived?.wrappedValue, mode != .exclude else { return nil }
+        return mode
+    }
+
     var body: some View {
-        if !visibleNodes.isEmpty {
+        if !visibleNodes.isEmpty || activeArchivedMode != nil {
             TagFlowLayout(spacing: 6) {
+                if let archivedMode = activeArchivedMode {
+                    Button {
+                        archived?.wrappedValue = .exclude
+                        onFilterChanged?()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "archivebox")
+                                .font(.caption2)
+                            Text(archivedMode.label)
+                                .font(.caption.weight(.medium))
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color(.secondarySystemFill), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove \(archivedMode.label) filter")
+                    .accessibilityIdentifier("filter-archived-pill")
+                }
+
                 ForEach(Array(visibleNodes.enumerated()), id: \.element.id) { position, node in
                     if position > 0 {
                         Button {
@@ -741,12 +771,13 @@ extension View {
         item: Binding<CompactFilterEditor?>,
         store: WorkspaceStore,
         filter: Binding<FilterGroup>,
+        archived: Binding<ArchiveFilterMode>? = nil,
         onFilterChanged: (() -> Void)? = nil
     ) -> some View {
         sheet(item: item) { editor in
             switch editor {
             case .builder:
-                FilterBuilderPopover(store: store, filter: filter, onFilterChanged: onFilterChanged)
+                FilterBuilderPopover(store: store, filter: filter, archived: archived, onFilterChanged: onFilterChanged)
             case .criterion(let rule):
                 StandaloneFilterCriterionEditor(
                     store: store,
@@ -798,6 +829,7 @@ private struct StandaloneFilterCriterionEditor: View {
 struct FilterBuilderPopover: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
+    var archived: Binding<ArchiveFilterMode>? = nil
     var onFilterChanged: (() -> Void)? = nil
 
     var body: some View {
@@ -805,6 +837,7 @@ struct FilterBuilderPopover: View {
             FilterGroupBuilderList(
                 store: store,
                 filter: $filter,
+                archived: archived,
                 title: "Filters",
                 isRoot: true,
                 onFilterChanged: onFilterChanged
@@ -819,6 +852,7 @@ struct FilterBuilderPopover: View {
 private struct FilterGroupBuilderList: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
+    var archived: Binding<ArchiveFilterMode>? = nil
     let title: String
     let isRoot: Bool
     var onFilterChanged: (() -> Void)? = nil
@@ -837,6 +871,28 @@ private struct FilterGroupBuilderList: View {
 
     var body: some View {
         List {
+            if isRoot, let archivedBinding = archived {
+                Section("Archived") {
+                    Picker(
+                        "Archived",
+                        selection: Binding(
+                            get: { archivedBinding.wrappedValue },
+                            set: { newValue in
+                                archivedBinding.wrappedValue = newValue
+                                onFilterChanged?()
+                            }
+                        )
+                    ) {
+                        ForEach(ArchiveFilterMode.allCases) { mode in
+                            Text(mode.shortLabel).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityLabel("Archived items")
+                    .accessibilityIdentifier("filter-archived-picker")
+                }
+            }
+
             if !visibleNodes.isEmpty {
                 Section("Active") {
                     ForEach(visibleNodes) { node in
