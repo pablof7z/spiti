@@ -9,6 +9,11 @@ Enforces architectural and UX invariants learned from repeated corrections:
   5. single-hashtag-parser: use WorkspaceHashtags.spans(in:) in WorkspaceIndex.swift instead of custom tag regexes.
   6. no-sync-reconcile-on-main: use WorkspaceStore.scheduleReconcileFolder() / reconcileFolderAsync() instead of synchronous reconcileFolder()/refreshFolder() from live UI/coordinator paths.
   7. pbxproj-in-sync: every Swift source file in Spiti/ and SpitiTests/ must match apps/ios/Spiti.xcodeproj/project.pbxproj.
+  8. no-uitextview-sizethatfits: do not call uiView.sizeThatFits(...) inside UITextView UIViewRepresentable.sizeThatFits; use layoutManager.ensureLayout(for:) + layoutManager.usedRect(for:) + height caching.
+  9. no-anyview-in-split-tree: do not use AnyView in WorkspaceSplitTreeView.swift; use the concrete recursive SplitNodeView struct.
+  10. no-mirror-fullfsync: do not call .sync_all() on recoverable .md mirror files in crates/notes-peer/src/markdown.rs; SQLite WAL + file_projection.pending is authoritative.
+  11. no-notesummary-in-sidebar-signature: do not construct NoteSummary(...) in WorkspaceSidebarTree.swift; use NoteSummary.explicitTitle(from:).
+  12. no-raw-revisiontick-in-read-or-todos: pass store.linkMetadataTick to MarkdownReadView and key TodosView on store.todosRevisionTick instead of store.revisionTick.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -132,9 +137,228 @@ def check_pbxproj_sync(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def strip_line_comment(line: str) -> str:
+    return line.split("//", 1)[0]
+
+
+def check_line_rule(
+    rel: pathlib.Path,
+    lineno: int,
+    line: str,
+    rule: str,
+    guidance: str,
+    today: datetime.date,
+    errors: list[str],
+) -> None:
+    allowed, allow_err = is_allowed(line, rule, today)
+    if allow_err:
+        errors.append(f"{rel}:{lineno}: [{rule}] {allow_err}")
+    elif not allowed:
+        errors.append(f"{rel}:{lineno}: [{rule}] {guidance}")
+
+
+def check_performance_guardrails(root: pathlib.Path) -> list[str]:
+    today = datetime.date.today()
+    errors: list[str] = []
+
+    # 8. no-uitextview-sizethatfits
+    spiti_dir = root / "apps" / "ios" / "Spiti"
+    uitextview_sig_re = re.compile(r"\bfunc\s+sizeThatFits\b.*\bUITextView\b")
+    uiview_stf_re = re.compile(r"\buiView\.sizeThatFits\s*\(")
+    uitextview_guidance = (
+        "Do not call uiView.sizeThatFits(...) inside UITextView UIViewRepresentable.sizeThatFits; "
+        "it mutates textContainer.size.height to .greatestFiniteMagnitude and forces a full-document "
+        "TextKit re-layout (~12.3 ms even with 0 edits). Use layoutManager.ensureLayout(for:) + "
+        "layoutManager.usedRect(for:) with height caching instead."
+    )
+    if spiti_dir.is_dir():
+        for swift_file in sorted(spiti_dir.rglob("*.swift")):
+            rel = swift_file.relative_to(root)
+            lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
+            always_check = swift_file.name in {
+                "SegmentedProseTextView.swift",
+                "MarkdownReadView.swift",
+            }
+            in_uitextview_stf = False
+            brace_depth = 0
+            for lineno, line in enumerate(lines, start=1):
+                code = strip_line_comment(line)
+                if not in_uitextview_stf and uitextview_sig_re.search(code):
+                    in_uitextview_stf = True
+                    brace_depth = code.count("{") - code.count("}")
+                elif in_uitextview_stf:
+                    brace_depth += code.count("{") - code.count("}")
+                    if brace_depth <= 0:
+                        in_uitextview_stf = False
+
+                if (always_check or in_uitextview_stf) and uiview_stf_re.search(code):
+                    check_line_rule(
+                        rel,
+                        lineno,
+                        line,
+                        "no-uitextview-sizethatfits",
+                        uitextview_guidance,
+                        today,
+                        errors,
+                    )
+
+    # 9. no-anyview-in-split-tree
+    split_tree_file = spiti_dir / "WorkspaceSplitTreeView.swift"
+    if split_tree_file.is_file():
+        rel = split_tree_file.relative_to(root)
+        anyview_re = re.compile(r"\bAnyView\b")
+        anyview_guidance = (
+            "Do not use AnyView in WorkspaceSplitTreeView.swift; type erasure defeats SwiftUI "
+            "structural diffing across sibling split panes (2.57x cross-pane cascade). "
+            "Use the concrete recursive SplitNodeView struct instead."
+        )
+        for lineno, line in enumerate(
+            split_tree_file.read_text(encoding="utf-8", errors="replace").splitlines(),
+            start=1,
+        ):
+            if anyview_re.search(strip_line_comment(line)):
+                check_line_rule(
+                    rel,
+                    lineno,
+                    line,
+                    "no-anyview-in-split-tree",
+                    anyview_guidance,
+                    today,
+                    errors,
+                )
+
+    # 10. no-mirror-fullfsync
+    markdown_rs = root / "crates" / "notes-peer" / "src" / "markdown.rs"
+    if markdown_rs.is_file():
+        rel = markdown_rs.relative_to(root)
+        sync_all_re = re.compile(r"\.sync_all\s*\(")
+        sync_all_guidance = (
+            "Do not call .sync_all() on recoverable .md mirror files in crates/notes-peer/src/markdown.rs; "
+            "each call triggers F_FULLFSYNC (~15 ms on Apple Silicon). SQLite WAL + "
+            "file_projection.pending is already authoritative—use atomic rename/exchange without sync_all()."
+        )
+        for lineno, line in enumerate(
+            markdown_rs.read_text(encoding="utf-8", errors="replace").splitlines(),
+            start=1,
+        ):
+            if sync_all_re.search(strip_line_comment(line)):
+                check_line_rule(
+                    rel,
+                    lineno,
+                    line,
+                    "no-mirror-fullfsync",
+                    sync_all_guidance,
+                    today,
+                    errors,
+                )
+
+    # 11. no-notesummary-in-sidebar-signature
+    sidebar_tree_file = spiti_dir / "WorkspaceSidebarTree.swift"
+    if sidebar_tree_file.is_file():
+        rel = sidebar_tree_file.relative_to(root)
+        note_summary_re = re.compile(r"\bNoteSummary\s*\(")
+        note_summary_guidance = (
+            "Do not construct NoteSummary(...) in WorkspaceSidebarTree.swift; it runs 26 regexes "
+            "across every line of the document just to extract line 1's title. "
+            "Use NoteSummary.explicitTitle(from:) instead."
+        )
+        for lineno, line in enumerate(
+            sidebar_tree_file.read_text(encoding="utf-8", errors="replace").splitlines(),
+            start=1,
+        ):
+            if note_summary_re.search(strip_line_comment(line)):
+                check_line_rule(
+                    rel,
+                    lineno,
+                    line,
+                    "no-notesummary-in-sidebar-signature",
+                    note_summary_guidance,
+                    today,
+                    errors,
+                )
+
+    # 12. no-raw-revisiontick-in-read-or-todos
+    raw_tick_re = re.compile(r"\bstore\.revisionTick\b")
+    editor_file = spiti_dir / "SegmentedNoteEditor.swift"
+    if editor_file.is_file():
+        rel = editor_file.relative_to(root)
+        read_view_call_re = re.compile(r"\bMarkdownReadView\s*\(")
+        read_view_guidance = (
+            "Pass store.linkMetadataTick (not store.revisionTick) to MarkdownReadView in "
+            "SegmentedNoteEditor.swift so unrelated note edits do not bust read-mode caches."
+        )
+        in_read_view_call = False
+        paren_depth = 0
+        for lineno, line in enumerate(
+            editor_file.read_text(encoding="utf-8", errors="replace").splitlines(),
+            start=1,
+        ):
+            code = strip_line_comment(line)
+            if not in_read_view_call:
+                match = read_view_call_re.search(code)
+                if match:
+                    in_read_view_call = True
+                    tail = code[match.start() :]
+                    paren_depth = tail.count("(") - tail.count(")")
+                    if raw_tick_re.search(tail):
+                        check_line_rule(
+                            rel,
+                            lineno,
+                            line,
+                            "no-raw-revisiontick-in-read-or-todos",
+                            read_view_guidance,
+                            today,
+                            errors,
+                        )
+                    if paren_depth <= 0:
+                        in_read_view_call = False
+            else:
+                if raw_tick_re.search(code):
+                    check_line_rule(
+                        rel,
+                        lineno,
+                        line,
+                        "no-raw-revisiontick-in-read-or-todos",
+                        read_view_guidance,
+                        today,
+                        errors,
+                    )
+                paren_depth += code.count("(") - code.count(")")
+                if paren_depth <= 0:
+                    in_read_view_call = False
+
+    todos_file = spiti_dir / "TodosView.swift"
+    if todos_file.is_file():
+        rel = todos_file.relative_to(root)
+        todos_tick_guidance = (
+            "Key TodosView's prepared cache and observation on store.todosRevisionTick "
+            "(not store.revisionTick) so prose edits outside todo notes do not bust the Todos cache."
+        )
+        for lineno, line in enumerate(
+            todos_file.read_text(encoding="utf-8", errors="replace").splitlines(),
+            start=1,
+        ):
+            if raw_tick_re.search(strip_line_comment(line)):
+                check_line_rule(
+                    rel,
+                    lineno,
+                    line,
+                    "no-raw-revisiontick-in-read-or-todos",
+                    todos_tick_guidance,
+                    today,
+                    errors,
+                )
+
+    return errors
+
+
 def main(argv: list[str]) -> int:
     root = pathlib.Path(argv[1]).resolve() if len(argv) > 1 else ROOT
-    errors = check_swift_files(root) + check_pbxproj_sync(root)
+    errors = (
+        check_swift_files(root)
+        + check_performance_guardrails(root)
+        + check_pbxproj_sync(root)
+    )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)
         for err in errors:

@@ -29,6 +29,11 @@
 | Keep Segmented editor state in `SegmentedEditorSession` and Markdown parsing behind `SegmentedDocumentCodec` | Architecture (`3529013`) + `check-ios-guardrails.py` (`single-codec-boundary`) + CI |
 | Parse/style hashtags only via `WorkspaceHashtags.spans(in:)` | `check-ios-guardrails.py` (`single-hashtag-parser`) + `SegmentedEditorTests` + CI |
 | Never call synchronous `reconcileFolder()`/`refreshFolder()` from live UI/coordinator code (use `scheduleReconcileFolder()` / `reconcileFolderAsync()`) | `check-ios-guardrails.py` (`no-sync-reconcile-on-main`) + CI `ios-guardrails` |
+| Never call `uiView.sizeThatFits(...)` inside `UITextView` `UIViewRepresentable.sizeThatFits` (use `layoutManager.ensureLayout(for:)` + `layoutManager.usedRect(for:)` + height caching) | `check-ios-guardrails.py` (`no-uitextview-sizethatfits`) + CI `ios-guardrails` |
+| Never use `AnyView` in `WorkspaceSplitTreeView.swift` (use concrete recursive `SplitNodeView`) | `check-ios-guardrails.py` (`no-anyview-in-split-tree`) + CI `ios-guardrails` |
+| Never call `.sync_all()` on recoverable `.md` mirror files in `crates/notes-peer/src/markdown.rs` (SQLite WAL + `file_projection.pending` is authoritative) | `check-ios-guardrails.py` (`no-mirror-fullfsync`) + CI `ios-guardrails` |
+| Never construct `NoteSummary(...)` in `WorkspaceSidebarTree.swift` (use `NoteSummary.explicitTitle(from:)`) | `check-ios-guardrails.py` (`no-notesummary-in-sidebar-signature`) + CI `ios-guardrails` |
+| Pass `store.linkMetadataTick` to `MarkdownReadView` and key `TodosView` on `store.todosRevisionTick` (never raw `store.revisionTick`) | `check-ios-guardrails.py` (`no-raw-revisiontick-in-read-or-todos`) + CI `ios-guardrails` |
 | Keep `apps/ios/Spiti.xcodeproj/project.pbxproj` in sync with `apps/ios/project.yml` and `.swift` files | `check-ios-guardrails.py` (`pbxproj-in-sync`) + CI `ios-guardrails` |
 | Keep catalog decodes sublinear (no O(N²) `Catalog::load` in per-item/per-room loops), keep `reconcile_folder()` strictly idempotent across all file types, and yield `LocalNotes.store` mutex across chunks | `crates/notes-peer/tests/scaling_invariants.rs` (`perf_counters`) + CI `rust` (`cargo test --locked --workspace`) |
 | Never drop concurrent external edits during background folder reconciliation or trigger `FolderWatcher` on staging dotfiles | `SpitiTests/WorkspaceStoreTests.swift` |
