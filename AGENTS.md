@@ -38,4 +38,5 @@
 | Keep catalog decodes sublinear (no O(N²) `Catalog::load` in per-item/per-room loops), keep `reconcile_folder()` strictly idempotent across all file types, and yield `LocalNotes.store` mutex across chunks | `crates/notes-peer/tests/scaling_invariants.rs` (`perf_counters`) + CI `rust` (`cargo test --locked --workspace`) |
 | Never drop concurrent external edits during background folder reconciliation or trigger `FolderWatcher` on staging dotfiles | `SpitiTests/WorkspaceStoreTests.swift` |
 | Preserve Markdown round-trip, bullet/heading edits, lead notes, and hidden leaf todo tree items | `SpitiTests/SegmentedEditorTests.swift` |
+| Keep `.agents/skills/verify-spiti/` feature map and harness in sync after UI/perf feature waves | `.agents/skills/speckit-maintain-verification/SKILL.md` (`after_implement` / `after_converge` hook, priority 15) |
 | Commit and push verified changes promptly; always leave main checkout on `master == origin/master` | `.agents/skills/speckit-ship-verify/SKILL.md` + agent workflow discipline |

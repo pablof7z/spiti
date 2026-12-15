@@ -1,6 +1,7 @@
 installed:
 - assess
 - native-ui-audit
+- maintain-verification
 - ship-verify
 settings:
   auto_execute_hooks: true
@@ -25,6 +26,16 @@ hooks:
     description: Run a zero-context independent diff audit to catch hand-rolled fake
       native UI components before reporting completion.
     condition: null
+  - extension: maintain-verification
+    command: speckit.maintain-verification
+    enabled: true
+    optional: false
+    priority: 15
+    prompt: Execute speckit.maintain-verification?
+    description: Automatically check if the diff affects verify-spiti surfaces or
+      adds a new feature; when affected, drive verify-spiti and sync the feature
+      map and harness before ship-verify.
+    condition: null
   - extension: ship-verify
     command: speckit.ship-verify
     enabled: true
@@ -44,4 +55,13 @@ hooks:
     prompt: Execute speckit.native-ui-audit.review?
     description: Re-verify no hand-rolled fake native UI components were introduced
       during convergence.
+    condition: null
+  - extension: maintain-verification
+    command: speckit.maintain-verification
+    enabled: true
+    optional: false
+    priority: 15
+    prompt: Execute speckit.maintain-verification?
+    description: Automatically re-check and sync verify-spiti features and harness
+      if convergence touched verified surfaces.
     condition: null
