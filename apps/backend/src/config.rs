@@ -10,6 +10,102 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 const DEFAULT_RECONCILE_INTERVAL_SECS: u64 = 2;
+const DEFAULT_HOOK_DEBOUNCE_SECS: u64 = 3;
+const DEFAULT_HOOK_TIMEOUT_SECS: u64 = 30;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+pub enum HookEvent {
+    #[serde(rename = "note.created")]
+    NoteCreated,
+    #[serde(rename = "note.updated")]
+    NoteUpdated,
+    #[serde(rename = "note.deleted")]
+    NoteDeleted,
+}
+
+impl HookEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoteCreated => "note.created",
+            Self::NoteUpdated => "note.updated",
+            Self::NoteDeleted => "note.deleted",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim() {
+            "note.created" => Ok(Self::NoteCreated),
+            "note.updated" => Ok(Self::NoteUpdated),
+            "note.deleted" => Ok(Self::NoteDeleted),
+            other => anyhow::bail!(
+                "unknown hook event '{other}' (expected note.created, note.updated, or note.deleted)"
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HookConfig {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default = "default_hook_events")]
+    pub events: Vec<HookEvent>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub frontmatter: BTreeMap<String, String>,
+    #[serde(default = "default_true")]
+    pub ignore_local: bool,
+    #[serde(default = "default_true")]
+    pub ignore_agent_edits: bool,
+    #[serde(default = "default_hook_debounce_secs")]
+    pub debounce_secs: u64,
+    #[serde(default = "default_hook_timeout_secs")]
+    pub timeout_secs: u64,
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub include_body: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_hook_events() -> Vec<HookEvent> {
+    vec![HookEvent::NoteUpdated]
+}
+
+fn default_hook_debounce_secs() -> u64 {
+    DEFAULT_HOOK_DEBOUNCE_SECS
+}
+
+fn default_hook_timeout_secs() -> u64 {
+    DEFAULT_HOOK_TIMEOUT_SECS
+}
+
+pub fn validate_hooks(hooks: &[HookConfig]) -> Result<()> {
+    let mut seen_ids = BTreeSet::new();
+    for hook in hooks {
+        let id = hook.id.trim();
+        ensure!(!id.is_empty(), "hook config has an empty id");
+        ensure!(
+            seen_ids.insert(id.to_owned()),
+            "duplicate hook id '{id}' in daemon hook configuration"
+        );
+        ensure!(
+            !hook.command.is_empty() && !hook.command[0].trim().is_empty(),
+            "hook '{id}' must specify a non-empty command array"
+        );
+        ensure!(
+            hook.timeout_secs > 0,
+            "hook '{id}' timeout_secs must be at least 1"
+        );
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct DaemonConfig {
@@ -19,6 +115,10 @@ pub struct DaemonConfig {
     pub socket_path: String,
     #[serde(default = "default_reconcile_interval_secs")]
     pub reconcile_interval_secs: u64,
+    #[serde(default = "default_true")]
+    pub hooks_enabled: bool,
+    #[serde(default)]
+    pub hooks: Vec<HookConfig>,
 }
 
 fn default_state_dir_str() -> String {
@@ -39,6 +139,8 @@ impl Default for DaemonConfig {
             state_dir: default_state_dir_str(),
             socket_path: default_socket_path_str(),
             reconcile_interval_secs: DEFAULT_RECONCILE_INTERVAL_SECS,
+            hooks_enabled: true,
+            hooks: Vec::new(),
         }
     }
 }
@@ -51,6 +153,9 @@ pub struct ResolvedConfig {
     pub socket_path: PathBuf,
     pub lock_path: PathBuf,
     pub reconcile_interval: Duration,
+    pub hooks_enabled: bool,
+    pub hooks: Vec<HookConfig>,
+    pub hooks_log_path: PathBuf,
 }
 
 pub fn home_dir() -> Result<PathBuf> {
@@ -117,6 +222,23 @@ impl ResolvedConfig {
 
         let lock_path = state_dir.join("daemon.lock");
 
+        let config_dir = config_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let hooks_log_path = config_dir.join("hooks.log.jsonl");
+        let mut hooks = raw_cfg.hooks;
+        let companion_hooks_path = config_dir.join("hooks.json");
+        if companion_hooks_path.exists() {
+            let text = fs::read_to_string(&companion_hooks_path)
+                .with_context(|| format!("read hooks config {}", companion_hooks_path.display()))?;
+            let extra: Vec<HookConfig> = serde_json::from_str(&text).with_context(|| {
+                format!("parse hooks config {}", companion_hooks_path.display())
+            })?;
+            hooks.extend(extra);
+        }
+        validate_hooks(&hooks)?;
+
         let secs = raw_cfg.reconcile_interval_secs.max(1);
         let groups_dir = state_dir.join("groups");
         Ok(Self {
@@ -126,6 +248,9 @@ impl ResolvedConfig {
             socket_path,
             lock_path,
             reconcile_interval: Duration::from_secs(secs),
+            hooks_enabled: raw_cfg.hooks_enabled,
+            hooks,
+            hooks_log_path,
         })
     }
 }
@@ -302,6 +427,83 @@ mod tests {
             Path::new(&id_b.to_string())
         );
         assert!(!dir.path().join("home-00000000").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn loads_and_merges_companion_hooks_json_and_validates() -> Result<()> {
+        let dir = tempdir()?;
+        let cfg_path = dir.path().join("config.json");
+        let hooks_path = dir.path().join("hooks.json");
+        fs::write(
+            &cfg_path,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "state_dir": dir.path().join("state").to_string_lossy(),
+                "socket_path": dir.path().join("spiti.sock").to_string_lossy(),
+                "hooks_enabled": true,
+                "hooks": [
+                    {
+                        "id": "inline-hook",
+                        "command": ["/usr/bin/true"]
+                    }
+                ]
+            }))?,
+        )?;
+        fs::write(
+            &hooks_path,
+            serde_json::to_string_pretty(&serde_json::json!([
+                {
+                    "id": "companion-hook",
+                    "group": "personal",
+                    "events": ["note.updated", "note.created"],
+                    "paths": ["projects/**/*.md"],
+                    "frontmatter": { "mosaico": "*" },
+                    "command": ["/bin/echo", "hi"]
+                }
+            ]))?,
+        )?;
+
+        let resolved = ResolvedConfig::load(Some(&cfg_path), None, None)?;
+        assert!(resolved.hooks_enabled);
+        assert_eq!(resolved.hooks.len(), 2);
+        assert_eq!(resolved.hooks[0].id, "inline-hook");
+        assert!(resolved.hooks[0].enabled);
+        assert!(resolved.hooks[0].ignore_local);
+        assert!(resolved.hooks[0].ignore_agent_edits);
+        assert!(!resolved.hooks[0].include_body);
+        assert_eq!(resolved.hooks[0].debounce_secs, 3);
+        assert_eq!(resolved.hooks[0].timeout_secs, 30);
+        assert_eq!(resolved.hooks[0].events, vec![HookEvent::NoteUpdated]);
+        assert_eq!(resolved.hooks[1].id, "companion-hook");
+        assert_eq!(resolved.hooks_log_path, dir.path().join("hooks.log.jsonl"));
+
+        // Duplicate ID fails validation.
+        fs::write(
+            &hooks_path,
+            serde_json::to_string_pretty(&serde_json::json!([
+                { "id": "inline-hook", "command": ["/usr/bin/true"] }
+            ]))?,
+        )?;
+        assert!(ResolvedConfig::load(Some(&cfg_path), None, None).is_err());
+
+        // Empty command fails validation.
+        fs::write(
+            &hooks_path,
+            serde_json::to_string_pretty(&serde_json::json!([
+                { "id": "bad-cmd", "command": [] }
+            ]))?,
+        )?;
+        assert!(ResolvedConfig::load(Some(&cfg_path), None, None).is_err());
+
+        // Empty ID fails validation.
+        fs::write(
+            &hooks_path,
+            serde_json::to_string_pretty(&serde_json::json!([
+                { "id": "  ", "command": ["/usr/bin/true"] }
+            ]))?,
+        )?;
+        assert!(ResolvedConfig::load(Some(&cfg_path), None, None).is_err());
+
         Ok(())
     }
 }

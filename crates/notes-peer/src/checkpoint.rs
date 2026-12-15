@@ -22,12 +22,12 @@ struct RoomChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RoomDelta {
+pub enum RoomDelta {
     Rooms { next_seq: u64, rooms: Vec<String> },
     FullSync { next_seq: u64 },
 }
 
-pub(crate) struct RoomChangeLog {
+pub struct RoomChangeLog {
     state: Mutex<ChangeBuffer>,
     notify: watch::Sender<u64>,
 }
@@ -48,11 +48,11 @@ impl Default for RoomChangeLog {
 }
 
 impl RoomChangeLog {
-    pub(crate) fn current_seq(&self) -> u64 {
+    pub fn current_seq(&self) -> u64 {
         self.state.lock().map(|state| state.seq).unwrap_or(0)
     }
 
-    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.notify.subscribe()
     }
 
@@ -75,7 +75,7 @@ impl RoomChangeLog {
         self.notify.send_replace(next_seq);
     }
 
-    pub(crate) fn since(&self, after_seq: u64, exclude_source: Option<EndpointId>) -> RoomDelta {
+    pub fn since(&self, after_seq: u64, exclude_source: Option<EndpointId>) -> RoomDelta {
         let Ok(state) = self.state.lock() else {
             return RoomDelta::FullSync {
                 next_seq: after_seq,
@@ -106,6 +106,25 @@ impl RoomChangeLog {
         let mut rooms: Vec<String> = unique.into_iter().collect();
         rooms.sort_by_key(|room| (room_sync_order(room), room.clone()));
         RoomDelta::Rooms { next_seq, rooms }
+    }
+
+    /// Returns true if any recorded change after `after_seq` touching `room`
+    /// originated from a remote peer (`source.is_some()`), or if the change log
+    /// wrapped around so provenance is unknown.
+    pub fn has_remote_change_since(&self, after_seq: u64, room: &str) -> bool {
+        let Ok(state) = self.state.lock() else {
+            return true;
+        };
+        if let Some(oldest) = state.entries.front().map(|entry| entry.seq)
+            && after_seq + 1 < oldest
+        {
+            return true;
+        }
+        state
+            .entries
+            .iter()
+            .filter(|entry| entry.seq > after_seq)
+            .any(|entry| entry.source.is_some() && entry.rooms.iter().any(|r| r == room))
     }
 }
 
@@ -222,7 +241,7 @@ impl CheckpointStore {
         self.access.subscribe()
     }
 
-    pub(crate) fn change_log(&self) -> Arc<RoomChangeLog> {
+    pub fn change_log(&self) -> Arc<RoomChangeLog> {
         self.changes.clone()
     }
 
@@ -340,7 +359,7 @@ impl CheckpointStore {
         self.save_all(&[(room, checkpoint)])
     }
 
-    pub(crate) fn save_from_peer(
+    pub fn save_from_peer(
         &mut self,
         room: &str,
         checkpoint: &RoomCheckpoint,

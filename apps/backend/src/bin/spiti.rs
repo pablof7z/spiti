@@ -11,12 +11,18 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use notes_peer::{
     LocalNotes,
-    group::{GroupInvite, label},
+    checkpoint::CheckpointStore,
+    group::{GroupInvite, PEOPLE_ROOM, People, label},
+    workspace::{CATALOG_ROOM, Catalog},
+    workspace_path::WorkspacePath,
 };
 use spiti::{
-    config::{ResolvedConfig, slugify_group_name, sync_group_symlinks},
+    config::{HookEvent, ResolvedConfig, slugify_group_name, sync_group_symlinks},
     control_socket::{ControlRequest, ControlSocketServer},
     daemon::{DaemonLock, GroupManager},
+    hooks::{
+        HookPayload, build_note_context_from_store, evaluate_hook, execute_hook, read_hook_log,
+    },
     live_edit::EditSession,
     outline::{ContentInput, ItemInput, NodePatch, OrderedPatches, ReplaceSpec},
 };
@@ -37,6 +43,9 @@ const USAGE: &str = "Usage:
   spiti [--config PATH] [--state-dir PATH] [--socket PATH] leave GROUP
   spiti [--config PATH] [--state-dir PATH] group create NAME --display-name CREATOR
   spiti [--config PATH] [--state-dir PATH] group invite GROUP [--name RECIPIENT]
+  spiti [--config PATH] [--state-dir PATH] hooks list [--json]
+  spiti [--config PATH] [--state-dir PATH] hooks test HOOK_ID --group GROUP --path PATH [--event EVENT] [--dry-run] [--force] [--json]
+  spiti [--config PATH] [--state-dir PATH] hooks log [--limit N] [--json]
   spiti [--socket PATH] [--group GROUP] list [PREFIX] [--json]
   spiti [--socket PATH] [--group GROUP] read PATH [--json] [--depth N]
   spiti [--socket PATH] [--group GROUP] edit --json [--dry-run] [--force]
@@ -177,6 +186,7 @@ async fn run() -> Result<()> {
         "groups" => run_groups(&cfg, &args[1..]).await,
         "leave" => run_leave(&cfg, &args[1..]).await,
         "group" => run_group(&cfg, &args[1..]).await,
+        "hooks" => run_hooks(&cfg, group_override, &args[1..]).await,
         _ => bail!("{USAGE}"),
     }
 }
@@ -203,10 +213,13 @@ pub(crate) async fn send_rpc(socket: &Path, request: &ControlRequest) -> Result<
 
 async fn run_daemon(cfg: &ResolvedConfig) -> Result<()> {
     let _lock = DaemonLock::acquire(&cfg.lock_path)?;
-    let manager = Arc::new(GroupManager::new(
-        cfg.groups_dir.clone(),
-        cfg.reconcile_interval,
-    ));
+    let manager = Arc::new(
+        GroupManager::new(cfg.groups_dir.clone(), cfg.reconcile_interval).with_hooks(
+            cfg.hooks_enabled,
+            cfg.hooks.clone(),
+            cfg.hooks_log_path.clone(),
+        ),
+    );
     manager.load_all().await?;
 
     let server = ControlSocketServer::bind(&cfg.socket_path, manager.clone())?;
@@ -518,6 +531,340 @@ async fn run_group(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
         }
         _ => bail!("{USAGE}"),
     }
+}
+
+async fn run_hooks(
+    cfg: &ResolvedConfig,
+    global_group: Option<String>,
+    args: &[String],
+) -> Result<()> {
+    let Some((sub, rest)) = args.split_first() else {
+        bail!("{USAGE}");
+    };
+    match sub.as_str() {
+        "list" => run_hooks_list(cfg, rest),
+        "test" => run_hooks_test(cfg, global_group, rest).await,
+        "log" => run_hooks_log(cfg, rest),
+        _ => bail!("{USAGE}"),
+    }
+}
+
+fn run_hooks_list(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
+    let as_json = match args {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => bail!("{USAGE}"),
+    };
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "ok": true,
+                "hooks_enabled": cfg.hooks_enabled,
+                "hooks_log_path": cfg.hooks_log_path.to_string_lossy(),
+                "hooks": cfg.hooks,
+            }))?
+        );
+        return Ok(());
+    }
+    println!(
+        "Hooks globally: {}",
+        if cfg.hooks_enabled {
+            "enabled"
+        } else {
+            "paused"
+        }
+    );
+    println!("Log file: {}", cfg.hooks_log_path.display());
+    if cfg.hooks.is_empty() {
+        println!("No hooks configured.");
+        return Ok(());
+    }
+    for hook in &cfg.hooks {
+        let state = if !cfg.hooks_enabled {
+            "paused"
+        } else if hook.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        };
+        let group = hook.group.as_deref().unwrap_or("*");
+        let events: Vec<&str> = hook.events.iter().map(|e| e.as_str()).collect();
+        let paths = if hook.paths.is_empty() {
+            "*".to_owned()
+        } else {
+            hook.paths.join(", ")
+        };
+        let fm = if hook.frontmatter.is_empty() {
+            "-".to_owned()
+        } else {
+            hook.frontmatter
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        println!(
+            "{}\t[{}]\tgroup={}\tevents={}\tpaths={}\tfrontmatter={}\tcmd={}",
+            hook.id,
+            state,
+            group,
+            events.join(","),
+            paths,
+            fm,
+            hook.command.join(" ")
+        );
+    }
+    Ok(())
+}
+
+async fn run_hooks_test(
+    cfg: &ResolvedConfig,
+    global_group: Option<String>,
+    args: &[String],
+) -> Result<()> {
+    let mut hook_id: Option<String> = None;
+    let mut group_sel: Option<String> = global_group;
+    let mut note_path: Option<String> = None;
+    let mut event = HookEvent::NoteUpdated;
+    let mut dry_run = false;
+    let mut force = false;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--group" => {
+                group_sel = Some(
+                    args.get(i + 1)
+                        .context("--group requires a group id or slug")?
+                        .clone(),
+                );
+                i += 2;
+            }
+            "--path" => {
+                note_path = Some(
+                    args.get(i + 1)
+                        .context("--path requires a note path")?
+                        .clone(),
+                );
+                i += 2;
+            }
+            "--event" => {
+                let raw = args.get(i + 1).context("--event requires an event name")?;
+                event = HookEvent::parse(raw)?;
+                i += 2;
+            }
+            "--dry-run" => {
+                dry_run = true;
+                i += 1;
+            }
+            "--force" => {
+                force = true;
+                i += 1;
+            }
+            "--json" => {
+                as_json = true;
+                i += 1;
+            }
+            arg if hook_id.is_none() && !arg.starts_with("--") => {
+                hook_id = Some(arg.to_owned());
+                i += 1;
+            }
+            _ => bail!("{USAGE}"),
+        }
+    }
+
+    let hook_id = hook_id.context("hooks test requires HOOK_ID")?;
+    let group_sel = group_sel.context("hooks test requires --group GROUP")?;
+    let raw_path = note_path.context("hooks test requires --path PATH")?;
+
+    let hook = cfg
+        .hooks
+        .iter()
+        .find(|h| h.id == hook_id)
+        .with_context(|| format!("unknown hook '{hook_id}'"))?
+        .clone();
+
+    let group_id = resolve_disk_group_id(&cfg.groups_dir, &group_sel)?;
+    let group_dir = cfg.groups_dir.join(group_id.to_string());
+    let db_path = group_dir.join("workspace.sqlite");
+    let markdown_dir = group_dir.join("markdown");
+
+    let peer = LocalNotes::open(db_path.to_string_lossy().into_owned())?;
+    let local_endpoint: iroh::EndpointId = peer
+        .endpoint_id()
+        .parse()
+        .context("parse local endpoint id")?;
+    let store = CheckpointStore::open(&db_path)?;
+    let group_name = if store.contains(PEOPLE_ROOM)? {
+        Some(People::load(&store.load(PEOPLE_ROOM)?.document)?.group.name)
+    } else {
+        None
+    };
+
+    let canonical_path = WorkspacePath::parse(&raw_path)
+        .map(|p| p.as_str().to_owned())
+        .unwrap_or_else(|_| raw_path.trim().trim_start_matches('/').to_owned());
+
+    let note_uuid = if store.contains(CATALOG_ROOM)? {
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        catalog
+            .entries()
+            .find(|e| e.path.as_str().eq_ignore_ascii_case(&canonical_path))
+            .map(|e| e.document)
+    } else {
+        None
+    };
+
+    let note_uuid = match note_uuid {
+        Some(id) => id,
+        None if event == HookEvent::NoteDeleted => Uuid::nil(),
+        None => bail!("note '{canonical_path}' not found in group '{group_sel}'"),
+    };
+
+    let ctx = build_note_context_from_store(
+        &store,
+        group_id,
+        group_name,
+        &markdown_dir,
+        local_endpoint,
+        note_uuid,
+        canonical_path,
+        event,
+        false,
+    )?;
+    let decision = evaluate_hook(&hook, &ctx);
+    let payload = HookPayload::from_context(&hook, &ctx);
+
+    let should_execute = !dry_run && (decision.matched || force);
+    let execution = if !should_execute {
+        None
+    } else {
+        Some(
+            execute_hook(
+                hook.clone(),
+                payload.clone(),
+                Some(cfg.hooks_log_path.clone()),
+            )
+            .await
+            .entry,
+        )
+    };
+
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "ok": true,
+                "hook_id": hook.id,
+                "matched": decision.matched,
+                "reason": decision.reason,
+                "dry_run": dry_run,
+                "force": force,
+                "payload": payload,
+                "execution": execution,
+            }))?
+        );
+        return Ok(());
+    }
+
+    println!(
+        "Hook '{}': {}",
+        hook.id,
+        if decision.matched {
+            "MATCHED".to_owned()
+        } else {
+            format!(
+                "NOT MATCHED ({})",
+                decision.reason.as_deref().unwrap_or("filtered")
+            )
+        }
+    );
+    println!("Payload:\n{}", serde_json::to_string_pretty(&payload)?);
+    if let Some(entry) = execution {
+        println!(
+            "Execution: status={} exit_code={} duration_ms={}{}",
+            entry.status,
+            entry
+                .exit_code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "-".to_owned()),
+            entry.duration_ms,
+            entry
+                .error
+                .as_deref()
+                .map(|e| format!(" error={e}"))
+                .unwrap_or_default()
+        );
+    } else if dry_run {
+        println!("Dry run: command not executed.");
+    } else {
+        println!("Skipped: hook did not match (pass --force to execute anyway).");
+    }
+    Ok(())
+}
+
+fn run_hooks_log(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
+    let mut limit: usize = 20;
+    let mut as_json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {
+                as_json = true;
+                i += 1;
+            }
+            "--limit" => {
+                let raw = args.get(i + 1).context("--limit requires an integer")?;
+                limit = raw
+                    .parse::<usize>()
+                    .context("--limit must be a non-negative integer")?;
+                i += 2;
+            }
+            _ => bail!("{USAGE}"),
+        }
+    }
+    let entries = read_hook_log(&cfg.hooks_log_path, limit)?;
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "ok": true,
+                "log_path": cfg.hooks_log_path.to_string_lossy(),
+                "entries": entries,
+            }))?
+        );
+        return Ok(());
+    }
+    if entries.is_empty() {
+        println!("No hook executions logged.");
+        return Ok(());
+    }
+    for entry in entries {
+        let code = entry
+            .exit_code
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "-".to_owned());
+        let err = entry.error.as_deref().unwrap_or("");
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}\texit={}\t{}ms{}",
+            entry.timestamp_ms,
+            entry.hook_id,
+            entry.event.as_str(),
+            entry.group,
+            entry.path,
+            entry.status,
+            code,
+            entry.duration_ms,
+            if err.is_empty() {
+                String::new()
+            } else {
+                format!("\t{err}")
+            }
+        );
+    }
+    Ok(())
 }
 
 fn scan_disk_groups(groups_dir: &Path) -> Result<Vec<(Uuid, Option<String>)>> {

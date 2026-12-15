@@ -10,14 +10,15 @@ use anyhow::{Context, Result, bail, ensure};
 use notes_peer::LocalNotes;
 use serde::Serialize;
 use tokio::{
-    sync::{RwLock, watch},
+    sync::{RwLock, Semaphore, watch},
     task::JoinHandle,
     time::interval,
 };
 use uuid::Uuid;
 
 use crate::{
-    config::{slugify_group_name, sync_group_symlinks},
+    config::{HookConfig, slugify_group_name, sync_group_symlinks},
+    hooks::{MAX_CONCURRENT_HOOKS, spawn_group_hook_watcher},
     live_edit::PathLocks,
     workspace_peer::FolderWorkspace,
 };
@@ -69,12 +70,16 @@ pub struct RunningGroup {
     pub name: Arc<RwLock<Option<String>>>,
     stop_tx: watch::Sender<bool>,
     task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
+    hook_task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
 impl RunningGroup {
     async fn stop(&self) {
         let _ = self.stop_tx.send(true);
         if let Some(handle) = self.task.lock().await.take() {
+            let _ = handle.await;
+        }
+        if let Some(handle) = self.hook_task.lock().await.take() {
             let _ = handle.await;
         }
         self.peer.pause().await;
@@ -84,6 +89,10 @@ impl RunningGroup {
 pub struct GroupManager {
     groups_dir: Option<PathBuf>,
     reconcile_interval: Duration,
+    hooks_enabled: bool,
+    hooks: Vec<HookConfig>,
+    hooks_log_path: Option<PathBuf>,
+    hook_semaphore: Arc<Semaphore>,
     groups: RwLock<BTreeMap<Uuid, Arc<RunningGroup>>>,
     lifecycle_lock: tokio::sync::Mutex<()>,
 }
@@ -93,9 +102,25 @@ impl GroupManager {
         Self {
             groups_dir: Some(groups_dir),
             reconcile_interval,
+            hooks_enabled: true,
+            hooks: Vec::new(),
+            hooks_log_path: None,
+            hook_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
             groups: RwLock::new(BTreeMap::new()),
             lifecycle_lock: tokio::sync::Mutex::new(()),
         }
+    }
+
+    pub fn with_hooks(
+        mut self,
+        enabled: bool,
+        hooks: Vec<HookConfig>,
+        hooks_log_path: PathBuf,
+    ) -> Self {
+        self.hooks_enabled = enabled;
+        self.hooks = hooks;
+        self.hooks_log_path = Some(hooks_log_path);
+        self
     }
 
     /// Wraps a single in-memory/test `(FolderWorkspace, LocalNotes)` for unit tests.
@@ -120,12 +145,17 @@ impl GroupManager {
             name: Arc::new(RwLock::new(group_name)),
             stop_tx,
             task: tokio::sync::Mutex::new(None),
+            hook_task: tokio::sync::Mutex::new(None),
         });
         let mut map = BTreeMap::new();
         map.insert(group_id, entry);
         Ok(Self {
             groups_dir: None,
             reconcile_interval: Duration::from_secs(2),
+            hooks_enabled: false,
+            hooks: Vec::new(),
+            hooks_log_path: None,
+            hook_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
             groups: RwLock::new(map),
             lifecycle_lock: tokio::sync::Mutex::new(()),
         })
@@ -232,6 +262,26 @@ impl GroupManager {
             }
         });
 
+        let hook_handle = if self.hooks_enabled && !self.hooks.is_empty() {
+            let log_path = self
+                .hooks_log_path
+                .clone()
+                .unwrap_or_else(|| group_dir.join("hooks.log.jsonl"));
+            Some(spawn_group_hook_watcher(
+                group_id,
+                name_lock.clone(),
+                markdown_dir.clone(),
+                workspace.clone(),
+                peer.clone(),
+                self.hooks.clone(),
+                log_path,
+                self.hook_semaphore.clone(),
+                stop_tx.subscribe(),
+            ))
+        } else {
+            None
+        };
+
         let entry = Arc::new(RunningGroup {
             group_id,
             markdown_dir,
@@ -241,6 +291,7 @@ impl GroupManager {
             name: name_lock,
             stop_tx,
             task: tokio::sync::Mutex::new(Some(handle)),
+            hook_task: tokio::sync::Mutex::new(hook_handle),
         });
         self.groups.write().await.insert(group_id, entry.clone());
         self.refresh_symlinks().await?;

@@ -1,4 +1,5 @@
 pub mod checkpoint;
+pub use checkpoint::{RoomChangeLog, RoomDelta};
 mod ffi;
 pub mod folder;
 pub mod group;

@@ -1,0 +1,1739 @@
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Arc,
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result};
+use iroh::EndpointId;
+use notes_peer::{
+    LocalNotes,
+    checkpoint::{CheckpointStore, RoomDelta},
+    group::{PEOPLE_ROOM, People},
+    history::extract_note_changes_with_limit,
+    workspace::{CATALOG_ROOM, Catalog},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::{
+    sync::{RwLock, Semaphore, watch},
+    task::JoinHandle,
+};
+use uuid::Uuid;
+
+use crate::{
+    config::{HookConfig, HookEvent, slugify_group_name},
+    frontmatter::{Frontmatter, normalized_key},
+    live_edit::sha256_hex,
+    workspace_peer::FolderWorkspace,
+};
+
+pub const MAX_CONCURRENT_HOOKS: usize = 4;
+const MAX_ERROR_SNIPPET_BYTES: usize = 512;
+
+/// Matches a workspace note path against a glob pattern supporting `*` (single
+/// segment), `**` (zero or more segments), and `?` (single non-slash char).
+pub fn glob_matches(pattern: &str, path: &str) -> bool {
+    let pat = pattern.trim().trim_start_matches('/');
+    let target = path.trim().trim_start_matches('/');
+    if pat.is_empty() {
+        return target.is_empty();
+    }
+    let pat_segs: Vec<&str> = pat.split('/').collect();
+    let path_segs: Vec<&str> = target.split('/').collect();
+
+    // If any segment contains `**` mixed with other characters (e.g. `**.md`),
+    // fall back to character-level glob matching.
+    if pat_segs
+        .iter()
+        .any(|seg| seg.contains("**") && *seg != "**")
+    {
+        return glob_matches_chars(pat, target);
+    }
+
+    let n = pat_segs.len();
+    let m = path_segs.len();
+    let mut dp = vec![vec![false; m + 1]; n + 1];
+    dp[0][0] = true;
+    for i in 1..=n {
+        if pat_segs[i - 1] == "**" {
+            dp[i][0] = dp[i - 1][0];
+        }
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            if pat_segs[i - 1] == "**" {
+                dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
+            } else if segment_matches(pat_segs[i - 1], path_segs[j - 1]) {
+                dp[i][j] = dp[i - 1][j - 1];
+            }
+        }
+    }
+    dp[n][m]
+}
+
+fn segment_matches(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti: usize = 0;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn glob_matches_chars(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let n = p.len();
+    let m = t.len();
+    let mut dp = vec![vec![false; m + 1]; n + 1];
+    dp[0][0] = true;
+    for i in 1..=n {
+        if p[i - 1] == '*' {
+            dp[i][0] = dp[i - 1][0];
+        }
+    }
+    for i in 1..=n {
+        let is_double_star =
+            p[i - 1] == '*' && ((i >= 2 && p[i - 2] == '*') || (i < n && p[i] == '*'));
+        for j in 1..=m {
+            if p[i - 1] == '*' {
+                dp[i][j] = dp[i - 1][j] || ((is_double_star || t[j - 1] != '/') && dp[i][j - 1]);
+            } else if (p[i - 1] == '?' && t[j - 1] != '/') || p[i - 1] == t[j - 1] {
+                dp[i][j] = dp[i - 1][j - 1];
+            }
+        }
+    }
+    dp[n][m]
+}
+
+fn scalar_value_string(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.trim().to_owned(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => {
+            if *b {
+                "true".to_owned()
+            } else {
+                "false".to_owned()
+            }
+        }
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// Checks whether `actual` frontmatter satisfies every `required` rule.
+/// A required value of `"*"` matches any non-empty value for that key;
+/// any other value requires an exact string match.
+pub fn frontmatter_matches(
+    required: &BTreeMap<String, String>,
+    actual: &BTreeMap<String, Value>,
+) -> bool {
+    if required.is_empty() {
+        return true;
+    }
+    let normalized_actual: HashMap<String, String> = actual
+        .iter()
+        .map(|(k, v)| (normalized_key(k), scalar_value_string(v)))
+        .collect();
+    for (req_key, req_val) in required {
+        let key = normalized_key(req_key);
+        let Some(actual_val) = normalized_actual.get(&key) else {
+            return false;
+        };
+        if req_val == "*" {
+            if actual_val.is_empty() {
+                return false;
+            }
+        } else if actual_val != req_val {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn group_matches(
+    hook_group: Option<&str>,
+    group_id: Uuid,
+    group_name: Option<&str>,
+    group_slug: Option<&str>,
+) -> bool {
+    let Some(selector) = hook_group.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    if selector == "*" {
+        return true;
+    }
+    if selector.eq_ignore_ascii_case(&group_id.to_string()) {
+        return true;
+    }
+    if let Some(slug) = group_slug
+        && selector.eq_ignore_ascii_case(slug)
+    {
+        return true;
+    }
+    if let Some(name) = group_name {
+        if selector.eq_ignore_ascii_case(name) {
+            return true;
+        }
+        let derived = slugify_group_name(name);
+        if !derived.is_empty() && selector.eq_ignore_ascii_case(&derived) {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Clone, Debug)]
+pub struct NoteEventContext {
+    pub event: HookEvent,
+    pub group_id: Uuid,
+    pub group_name: Option<String>,
+    pub group_slug: Option<String>,
+    pub path: String,
+    pub file_path: PathBuf,
+    pub timestamp_ms: i64,
+    pub content_sha256: Option<String>,
+    pub author_id: Option<String>,
+    pub author_name: Option<String>,
+    pub agent_session_id: Option<String>,
+    pub is_local_device: bool,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub frontmatter: BTreeMap<String, Value>,
+    pub body: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchDecision {
+    pub matched: bool,
+    pub reason: Option<String>,
+}
+
+impl MatchDecision {
+    fn yes() -> Self {
+        Self {
+            matched: true,
+            reason: None,
+        }
+    }
+
+    fn no(reason: impl Into<String>) -> Self {
+        Self {
+            matched: false,
+            reason: Some(reason.into()),
+        }
+    }
+}
+
+pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision {
+    if !hook.enabled {
+        return MatchDecision::no("hook is disabled");
+    }
+    if !group_matches(
+        hook.group.as_deref(),
+        ctx.group_id,
+        ctx.group_name.as_deref(),
+        ctx.group_slug.as_deref(),
+    ) {
+        return MatchDecision::no("group does not match");
+    }
+    if !hook.events.contains(&ctx.event) {
+        return MatchDecision::no(format!(
+            "event '{}' not subscribed by hook",
+            ctx.event.as_str()
+        ));
+    }
+    if hook.ignore_local && ctx.is_local_device {
+        return MatchDecision::no("local device edit ignored (ignore_local=true)");
+    }
+    if hook.ignore_agent_edits && ctx.agent_session_id.is_some() {
+        return MatchDecision::no("agent edit ignored (ignore_agent_edits=true)");
+    }
+    if !hook.paths.is_empty() && !hook.paths.iter().any(|p| glob_matches(p, &ctx.path)) {
+        return MatchDecision::no("note path does not match configured path globs");
+    }
+    if !frontmatter_matches(&hook.frontmatter, &ctx.frontmatter) {
+        return MatchDecision::no("note frontmatter does not match filter");
+    }
+    MatchDecision::yes()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HookPayload {
+    pub hook_id: String,
+    pub event: HookEvent,
+    pub group_id: String,
+    pub group_name: Option<String>,
+    pub group_slug: Option<String>,
+    pub path: String,
+    pub file_path: String,
+    pub timestamp_ms: i64,
+    pub content_sha256: Option<String>,
+    pub author_id: Option<String>,
+    pub author_name: Option<String>,
+    pub agent_session_id: Option<String>,
+    pub is_local_device: bool,
+    pub added_lines: u32,
+    pub removed_lines: u32,
+    pub frontmatter: BTreeMap<String, Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+}
+
+impl HookPayload {
+    pub fn from_context(hook: &HookConfig, ctx: &NoteEventContext) -> Self {
+        Self {
+            hook_id: hook.id.clone(),
+            event: ctx.event,
+            group_id: ctx.group_id.to_string(),
+            group_name: ctx.group_name.clone(),
+            group_slug: ctx.group_slug.clone(),
+            path: ctx.path.clone(),
+            file_path: ctx.file_path.to_string_lossy().into_owned(),
+            timestamp_ms: ctx.timestamp_ms,
+            content_sha256: ctx.content_sha256.clone(),
+            author_id: ctx.author_id.clone(),
+            author_name: ctx.author_name.clone(),
+            agent_session_id: ctx.agent_session_id.clone(),
+            is_local_device: ctx.is_local_device,
+            added_lines: ctx.added_lines,
+            removed_lines: ctx.removed_lines,
+            frontmatter: ctx.frontmatter.clone(),
+            body: if hook.include_body {
+                ctx.body.clone()
+            } else {
+                None
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HookLogEntry {
+    pub timestamp_ms: i64,
+    pub hook_id: String,
+    pub event: HookEvent,
+    pub group: String,
+    pub path: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct HookExecutionResult {
+    pub entry: HookLogEntry,
+}
+
+fn sanitize_env_key(key: &str) -> String {
+    let mut out = String::with_capacity(key.len());
+    for ch in key.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_uppercase());
+        } else {
+            out.push('_');
+        }
+    }
+    out
+}
+
+fn truncate_utf8(input: &str, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return input.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &input[..end])
+}
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn build_hook_env(payload: &HookPayload) -> Vec<(String, String)> {
+    let group_label = payload
+        .group_slug
+        .as_deref()
+        .unwrap_or(payload.group_id.as_str())
+        .to_owned();
+    let author = payload
+        .author_name
+        .as_deref()
+        .or(payload.author_id.as_deref())
+        .unwrap_or("")
+        .to_owned();
+    let mut vars = vec![
+        ("SPITI_HOOK_ID".to_owned(), payload.hook_id.clone()),
+        ("SPITI_EVENT".to_owned(), payload.event.as_str().to_owned()),
+        ("SPITI_GROUP".to_owned(), group_label),
+        ("SPITI_GROUP_ID".to_owned(), payload.group_id.clone()),
+        ("SPITI_NOTE_PATH".to_owned(), payload.path.clone()),
+        ("SPITI_NOTE_FILE".to_owned(), payload.file_path.clone()),
+        ("SPITI_AUTHOR".to_owned(), author),
+        (
+            "SPITI_CONTENT_SHA256".to_owned(),
+            payload.content_sha256.clone().unwrap_or_default(),
+        ),
+    ];
+    for (k, v) in &payload.frontmatter {
+        let sanitized = sanitize_env_key(k);
+        if !sanitized.is_empty() {
+            vars.push((format!("SPITI_FM_{sanitized}"), scalar_value_string(v)));
+        }
+    }
+    vars
+}
+
+/// Appends a privacy-safe JSONL log record (never includes note bodies).
+pub fn append_hook_log(log_path: &Path, entry: &HookLogEntry) -> Result<()> {
+    if let Some(parent) = log_path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("create hook log directory {}", parent.display()))?;
+    }
+    let mut open_opts = OpenOptions::new();
+    open_opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.mode(0o600);
+    }
+    let mut file = open_opts
+        .open(log_path)
+        .with_context(|| format!("open hook log {}", log_path.display()))?;
+    let line = serde_json::to_string(entry)?;
+    writeln!(file, "{line}")?;
+    Ok(())
+}
+
+/// Reads the most recent `limit` entries from `hooks.log.jsonl` (oldest to newest).
+pub fn read_hook_log(log_path: &Path, limit: usize) -> Result<Vec<HookLogEntry>> {
+    if !log_path.exists() || limit == 0 {
+        return Ok(Vec::new());
+    }
+    let text = fs::read_to_string(log_path)
+        .with_context(|| format!("read hook log {}", log_path.display()))?;
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(entry) = serde_json::from_str::<HookLogEntry>(trimmed) {
+            entries.push(entry);
+        }
+    }
+    if entries.len() > limit {
+        entries.drain(0..entries.len() - limit);
+    }
+    Ok(entries)
+}
+
+/// Executes a configured hook safely without a shell, piping JSON on stdin,
+/// enforcing `timeout_secs` with a hard child kill, and recording a privacy-safe
+/// JSONL log entry.
+pub async fn execute_hook(
+    hook: HookConfig,
+    payload: HookPayload,
+    log_path: Option<PathBuf>,
+) -> HookExecutionResult {
+    let timeout_dur = Duration::from_secs(hook.timeout_secs.max(1));
+    let started_ms = now_epoch_ms();
+    let group_label = payload
+        .group_slug
+        .clone()
+        .unwrap_or_else(|| payload.group_id.clone());
+    let hook_id = hook.id.clone();
+    let event = payload.event;
+    let note_path = payload.path.clone();
+
+    let blocking_result = tokio::task::spawn_blocking(move || {
+        let start = Instant::now();
+        let json_bytes = match serde_json::to_vec(&payload) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return HookLogEntry {
+                    timestamp_ms: started_ms,
+                    hook_id,
+                    event,
+                    group: group_label,
+                    path: note_path,
+                    status: "spawn_error".to_owned(),
+                    exit_code: None,
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    error: Some(format!("serialize payload: {err}")),
+                };
+            }
+        };
+
+        let mut cmd = Command::new(&hook.command[0]);
+        cmd.args(&hook.command[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        for (k, v) in build_hook_env(&payload) {
+            cmd.env(k, v);
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(err) => {
+                return HookLogEntry {
+                    timestamp_ms: started_ms,
+                    hook_id,
+                    event,
+                    group: group_label,
+                    path: note_path,
+                    status: "spawn_error".to_owned(),
+                    exit_code: None,
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    error: Some(truncate_utf8(&err.to_string(), MAX_ERROR_SNIPPET_BYTES)),
+                };
+            }
+        };
+
+        const MAX_STDERR_CAPTURE_BYTES: usize = 8 * 1024;
+        let stderr_handle = child.stderr.take().map(|mut stderr| {
+            thread::spawn(move || {
+                let mut captured = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match stderr.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let remaining = MAX_STDERR_CAPTURE_BYTES.saturating_sub(captured.len());
+                            if remaining > 0 {
+                                captured.extend_from_slice(&chunk[..n.min(remaining)]);
+                            }
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+                String::from_utf8_lossy(&captured).trim().to_owned()
+            })
+        });
+
+        if let Some(mut stdin) = child.stdin.take() {
+            thread::spawn(move || {
+                let _ = stdin.write_all(&json_bytes);
+                let _ = stdin.flush();
+            });
+        }
+
+        let deadline = start + timeout_dur;
+        let mut timed_out = false;
+        let exit_status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        timed_out = true;
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+
+        let stderr_text = if !timed_out && exit_status.is_some() {
+            stderr_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let duration_ms = start.elapsed().as_millis() as u64;
+
+        if timed_out {
+            HookLogEntry {
+                timestamp_ms: started_ms,
+                hook_id,
+                event,
+                group: group_label,
+                path: note_path,
+                status: "timeout".to_owned(),
+                exit_code: None,
+                duration_ms,
+                error: Some(format!("hook timed out after {}s", timeout_dur.as_secs())),
+            }
+        } else if let Some(status) = exit_status {
+            let code = status.code();
+            if status.success() {
+                HookLogEntry {
+                    timestamp_ms: started_ms,
+                    hook_id,
+                    event,
+                    group: group_label,
+                    path: note_path,
+                    status: "ok".to_owned(),
+                    exit_code: code,
+                    duration_ms,
+                    error: None,
+                }
+            } else {
+                let err = if stderr_text.is_empty() {
+                    format!("exited with status {}", code.unwrap_or(-1))
+                } else {
+                    truncate_utf8(&stderr_text, MAX_ERROR_SNIPPET_BYTES)
+                };
+                HookLogEntry {
+                    timestamp_ms: started_ms,
+                    hook_id,
+                    event,
+                    group: group_label,
+                    path: note_path,
+                    status: "failed".to_owned(),
+                    exit_code: code,
+                    duration_ms,
+                    error: Some(err),
+                }
+            }
+        } else {
+            HookLogEntry {
+                timestamp_ms: started_ms,
+                hook_id,
+                event,
+                group: group_label,
+                path: note_path,
+                status: "failed".to_owned(),
+                exit_code: None,
+                duration_ms,
+                error: Some("failed waiting for hook child process".to_owned()),
+            }
+        }
+    })
+    .await;
+
+    let entry = match blocking_result {
+        Ok(e) => e,
+        Err(err) => HookLogEntry {
+            timestamp_ms: started_ms,
+            hook_id: String::new(),
+            event,
+            group: String::new(),
+            path: String::new(),
+            status: "failed".to_owned(),
+            exit_code: None,
+            duration_ms: 0,
+            error: Some(format!("hook worker panicked: {err}")),
+        },
+    };
+
+    if let Some(ref path) = log_path
+        && let Err(err) = append_hook_log(path, &entry)
+    {
+        eprintln!("Failed to write hook log {}: {err:#}", path.display());
+    }
+
+    HookExecutionResult { entry }
+}
+
+/// Builds a `NoteEventContext` by inspecting a note directly from a `CheckpointStore`
+/// (used by both the live watcher and `spiti hooks test`).
+pub fn build_note_context_from_store(
+    store: &CheckpointStore,
+    group_id: Uuid,
+    group_name: Option<String>,
+    markdown_dir: &Path,
+    local_endpoint: EndpointId,
+    note_uuid: Uuid,
+    path: String,
+    event: HookEvent,
+    fallback_is_local: bool,
+) -> Result<NoteEventContext> {
+    let group_slug = group_name
+        .as_deref()
+        .map(slugify_group_name)
+        .filter(|s| !s.is_empty());
+    let file_path = markdown_dir.join(&path);
+    let room = format!("note/{note_uuid}");
+
+    if event == HookEvent::NoteDeleted || !store.contains(&room)? {
+        return Ok(NoteEventContext {
+            event,
+            group_id,
+            group_name,
+            group_slug,
+            path,
+            file_path,
+            timestamp_ms: now_epoch_ms(),
+            content_sha256: None,
+            author_id: None,
+            author_name: None,
+            agent_session_id: None,
+            is_local_device: fallback_is_local,
+            added_lines: 0,
+            removed_lines: 0,
+            frontmatter: BTreeMap::new(),
+            body: None,
+        });
+    }
+
+    let checkpoint = store.load(&room)?;
+    let text = checkpoint.document.get_text("content").to_string();
+    let content_sha256 = Some(sha256_hex(&text));
+    let frontmatter = Frontmatter::parse(&text)
+        .and_then(|fm| fm.properties_map())
+        .unwrap_or_default();
+    let people = if store.contains(PEOPLE_ROOM)? {
+        People::load(&store.load(PEOPLE_ROOM)?.document).ok()
+    } else {
+        None
+    };
+    let latest = extract_note_changes_with_limit(
+        &checkpoint.document,
+        store.author(),
+        local_endpoint,
+        people.as_ref(),
+        1,
+    )
+    .ok()
+    .and_then(|mut list| list.pop());
+
+    let (
+        timestamp_ms,
+        author_id,
+        author_name,
+        agent_session_id,
+        is_local_device,
+        added_lines,
+        removed_lines,
+    ) = if let Some(change) = latest {
+        (
+            if change.timestamp_ms > 0 {
+                change.timestamp_ms
+            } else {
+                now_epoch_ms()
+            },
+            change.author_id,
+            change.author_name,
+            change.agent_session_id,
+            change.is_local_device,
+            change.added_lines,
+            change.removed_lines,
+        )
+    } else {
+        (now_epoch_ms(), None, None, None, fallback_is_local, 0, 0)
+    };
+
+    Ok(NoteEventContext {
+        event,
+        group_id,
+        group_name,
+        group_slug,
+        path,
+        file_path,
+        timestamp_ms,
+        content_sha256,
+        author_id,
+        author_name,
+        agent_session_id,
+        is_local_device,
+        added_lines,
+        removed_lines,
+        frontmatter,
+        body: Some(text),
+    })
+}
+
+#[derive(Clone, Debug)]
+struct KnownNoteState {
+    path: String,
+    content_sha256: String,
+    frontmatter: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug)]
+struct PendingNote {
+    deadline: tokio::time::Instant,
+    saw_remote: bool,
+}
+
+fn snapshot_known_notes(store: &CheckpointStore) -> HashMap<Uuid, KnownNoteState> {
+    let mut map = HashMap::new();
+    let Ok(true) = store.contains(CATALOG_ROOM) else {
+        return map;
+    };
+    let Ok(cat_cp) = store.load(CATALOG_ROOM) else {
+        return map;
+    };
+    let Ok(catalog) = Catalog::load(&cat_cp.document) else {
+        return map;
+    };
+    for entry in catalog.entries() {
+        let room = format!("note/{}", entry.document);
+        let text = if store.contains(&room).unwrap_or(false) {
+            store
+                .load(&room)
+                .map(|cp| cp.document.get_text("content").to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let sha = sha256_hex(&text);
+        let frontmatter = Frontmatter::parse(&text)
+            .and_then(|fm| fm.properties_map())
+            .unwrap_or_default();
+        map.insert(
+            entry.document,
+            KnownNoteState {
+                path: entry.path.as_str().to_owned(),
+                content_sha256: sha,
+                frontmatter,
+            },
+        );
+    }
+    map
+}
+
+fn parse_note_room_uuid(room: &str) -> Option<Uuid> {
+    room.strip_prefix("note/")
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+}
+
+/// Spawns a background watcher for one `RunningGroup` that listens to
+/// `CheckpointStore::change_log()`, debounces bursts per `(note, hook)`, suppresses loops
+/// and duplicate content hashes, and runs matching hooks with bounded concurrency.
+pub fn spawn_group_hook_watcher(
+    group_id: Uuid,
+    group_name: Arc<RwLock<Option<String>>>,
+    markdown_dir: PathBuf,
+    workspace: Arc<FolderWorkspace>,
+    peer: Arc<LocalNotes>,
+    hooks: Vec<HookConfig>,
+    hooks_log_path: PathBuf,
+    semaphore: Arc<Semaphore>,
+    mut stop_rx: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let local_endpoint: EndpointId = match peer.endpoint_id().parse() {
+            Ok(ep) => ep,
+            Err(err) => {
+                eprintln!("Hook watcher disabled for group {group_id}: invalid endpoint id: {err}");
+                return;
+            }
+        };
+
+        let init = workspace.with_checkpoint(|store, _| {
+            let change_log = store.change_log();
+            let cursor = change_log.current_seq();
+            let known = snapshot_known_notes(store);
+            Ok((change_log, cursor, known))
+        });
+        let (change_log, mut cursor, initial_known) = match init {
+            Ok(v) => v,
+            Err(err) => {
+                eprintln!("Hook watcher init failed for group {group_id}: {err:#}");
+                return;
+            }
+        };
+
+        let mut hook_known: Vec<HashMap<Uuid, KnownNoteState>> = vec![initial_known; hooks.len()];
+        let mut change_rx = change_log.subscribe();
+        let mut pending: HashMap<(Uuid, usize), PendingNote> = HashMap::new();
+
+        loop {
+            let next_deadline = pending.values().map(|p| p.deadline).min();
+
+            tokio::select! {
+                _ = stop_rx.changed() => {
+                    if *stop_rx.borrow() {
+                        break;
+                    }
+                }
+                res = change_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                    let prev_cursor = cursor;
+                    let delta = change_log.since(prev_cursor, None);
+                    let now = tokio::time::Instant::now();
+                    match delta {
+                        RoomDelta::Rooms { next_seq, rooms } => {
+                            cursor = next_seq;
+                            let mut catalog_changed = false;
+                            let mut catalog_remote = false;
+                            for room in rooms {
+                                if room == CATALOG_ROOM {
+                                    catalog_changed = true;
+                                    if change_log.has_remote_change_since(prev_cursor, CATALOG_ROOM) {
+                                        catalog_remote = true;
+                                    }
+                                } else if let Some(uuid) = parse_note_room_uuid(&room) {
+                                    let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
+                                    for (hook_idx, hook) in hooks.iter().enumerate() {
+                                        if !hook.enabled {
+                                            continue;
+                                        }
+                                        let deadline = now + Duration::from_secs(hook.debounce_secs);
+                                        pending
+                                            .entry((uuid, hook_idx))
+                                            .and_modify(|p| {
+                                                p.deadline = deadline;
+                                                p.saw_remote |= saw_remote;
+                                            })
+                                            .or_insert(PendingNote { deadline, saw_remote });
+                                    }
+                                }
+                            }
+                            if catalog_changed {
+                                schedule_catalog_diff(
+                                    &workspace,
+                                    &hooks,
+                                    &hook_known,
+                                    &mut pending,
+                                    now,
+                                    catalog_remote,
+                                    false,
+                                );
+                            }
+                        }
+                        RoomDelta::FullSync { next_seq } => {
+                            cursor = next_seq;
+                            schedule_catalog_diff(
+                                &workspace,
+                                &hooks,
+                                &hook_known,
+                                &mut pending,
+                                now,
+                                true,
+                                true,
+                            );
+                        }
+                    }
+                }
+                _ = async {
+                    if let Some(dl) = next_deadline {
+                        tokio::time::sleep_until(dl).await;
+                    }
+                }, if next_deadline.is_some() => {
+                    let now = tokio::time::Instant::now();
+                    let ready: Vec<((Uuid, usize), PendingNote)> = pending
+                        .iter()
+                        .filter(|(_, p)| p.deadline <= now)
+                        .map(|(key, p)| (*key, p.clone()))
+                        .collect();
+                    for (key, _) in &ready {
+                        pending.remove(key);
+                    }
+                    let current_group_name = group_name.read().await.clone();
+                    for ((note_uuid, hook_idx), pending_info) in ready {
+                        let hook = &hooks[hook_idx];
+                        let maybe_ctx = process_ready_note(
+                            &workspace,
+                            group_id,
+                            current_group_name.clone(),
+                            &markdown_dir,
+                            local_endpoint,
+                            note_uuid,
+                            pending_info.saw_remote,
+                            &mut hook_known[hook_idx],
+                        );
+                        let Ok(Some(ctx)) = maybe_ctx else {
+                            continue;
+                        };
+                        let decision = evaluate_hook(hook, &ctx);
+                        if !decision.matched {
+                            continue;
+                        }
+                        let payload = HookPayload::from_context(hook, &ctx);
+                        let hook_clone = hook.clone();
+                        let log_path = hooks_log_path.clone();
+                        let sem = semaphore.clone();
+                        tokio::spawn(async move {
+                            let Ok(_permit) = sem.acquire_owned().await else {
+                                return;
+                            };
+                            let _ = execute_hook(hook_clone, payload, Some(log_path)).await;
+                        });
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn schedule_catalog_diff(
+    workspace: &FolderWorkspace,
+    hooks: &[HookConfig],
+    hook_known: &[HashMap<Uuid, KnownNoteState>],
+    pending: &mut HashMap<(Uuid, usize), PendingNote>,
+    now: tokio::time::Instant,
+    saw_remote: bool,
+    include_all_existing: bool,
+) {
+    let catalog_map: HashMap<Uuid, String> = workspace
+        .with_checkpoint(|store, _| {
+            if !store.contains(CATALOG_ROOM)? {
+                return Ok(HashMap::new());
+            }
+            let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+            Ok(catalog
+                .entries()
+                .map(|e| (e.document, e.path.as_str().to_owned()))
+                .collect())
+        })
+        .unwrap_or_default();
+
+    for (hook_idx, hook) in hooks.iter().enumerate() {
+        if !hook.enabled {
+            continue;
+        }
+        let known_notes = &hook_known[hook_idx];
+        let deadline = now + Duration::from_secs(hook.debounce_secs);
+
+        for (uuid, path) in &catalog_map {
+            let changed = include_all_existing
+                || match known_notes.get(uuid) {
+                    None => true,
+                    Some(prev) => prev.path != *path,
+                };
+            if changed {
+                pending
+                    .entry((*uuid, hook_idx))
+                    .and_modify(|p| {
+                        p.deadline = deadline;
+                        p.saw_remote |= saw_remote;
+                    })
+                    .or_insert(PendingNote {
+                        deadline,
+                        saw_remote,
+                    });
+            }
+        }
+        for uuid in known_notes.keys() {
+            if !catalog_map.contains_key(uuid) {
+                pending
+                    .entry((*uuid, hook_idx))
+                    .and_modify(|p| {
+                        p.deadline = deadline;
+                        p.saw_remote |= saw_remote;
+                    })
+                    .or_insert(PendingNote {
+                        deadline,
+                        saw_remote,
+                    });
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_ready_note(
+    workspace: &FolderWorkspace,
+    group_id: Uuid,
+    group_name: Option<String>,
+    markdown_dir: &Path,
+    local_endpoint: EndpointId,
+    note_uuid: Uuid,
+    saw_remote: bool,
+    known_notes: &mut HashMap<Uuid, KnownNoteState>,
+) -> Result<Option<NoteEventContext>> {
+    workspace.with_checkpoint(|store, _| {
+        let catalog_path: Option<String> = if store.contains(CATALOG_ROOM)? {
+            let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+            catalog
+                .entries()
+                .find(|e| e.document == note_uuid)
+                .map(|e| e.path.as_str().to_owned())
+        } else {
+            None
+        };
+
+        let Some(path) = catalog_path else {
+            let Some(prev) = known_notes.remove(&note_uuid) else {
+                return Ok(None);
+            };
+            let mut ctx = build_note_context_from_store(
+                store,
+                group_id,
+                group_name,
+                markdown_dir,
+                local_endpoint,
+                note_uuid,
+                prev.path,
+                HookEvent::NoteDeleted,
+                !saw_remote,
+            )?;
+            ctx.is_local_device = !saw_remote;
+            ctx.frontmatter = prev.frontmatter;
+            return Ok(Some(ctx));
+        };
+
+        let room = format!("note/{note_uuid}");
+        if !store.contains(&room)? {
+            return Ok(None);
+        }
+
+        let event = if known_notes.contains_key(&note_uuid) {
+            HookEvent::NoteUpdated
+        } else {
+            HookEvent::NoteCreated
+        };
+
+        let mut ctx = build_note_context_from_store(
+            store,
+            group_id,
+            group_name,
+            markdown_dir,
+            local_endpoint,
+            note_uuid,
+            path.clone(),
+            event,
+            !saw_remote,
+        )?;
+        ctx.is_local_device = !saw_remote;
+
+        let new_sha = ctx.content_sha256.clone().unwrap_or_default();
+        if let Some(prev) = known_notes.get(&note_uuid)
+            && prev.content_sha256 == new_sha
+            && prev.path == path
+        {
+            return Ok(None);
+        }
+
+        known_notes.insert(
+            note_uuid,
+            KnownNoteState {
+                path,
+                content_sha256: new_sha,
+                frontmatter: ctx.frontmatter.clone(),
+            },
+        );
+        Ok(Some(ctx))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use loro::LoroDoc;
+    use notes_peer::{checkpoint::RoomCheckpoint, workspace_path::WorkspacePath};
+    use tempfile::tempdir;
+
+    #[test]
+    fn glob_matches_single_double_star_and_question_mark() {
+        assert!(glob_matches(
+            "projects/**/*.md",
+            "projects/spiti/ideas/hooks.md"
+        ));
+        assert!(glob_matches("projects/**/*.md", "projects/hooks.md"));
+        assert!(!glob_matches("projects/**/*.md", "inbox/hooks.md"));
+        assert!(!glob_matches(
+            "projects/**/*.md",
+            "projects/spiti/hooks.txt"
+        ));
+
+        assert!(glob_matches("inbox/*.md", "inbox/note.md"));
+        assert!(!glob_matches("inbox/*.md", "inbox/sub/note.md"));
+
+        assert!(glob_matches("notes/day-?.md", "notes/day-1.md"));
+        assert!(!glob_matches("notes/day-?.md", "notes/day-12.md"));
+
+        assert!(glob_matches("**/*.md", "readme.md"));
+        assert!(glob_matches("**/*.md", "a/b/c/readme.md"));
+        assert!(glob_matches("**.md", "a/b/readme.md"));
+    }
+
+    #[test]
+    fn frontmatter_matches_exact_and_wildcard_presence() {
+        let mut actual = BTreeMap::new();
+        actual.insert("mosaico".into(), Value::String("@tango-agy".into()));
+        actual.insert("status".into(), Value::String("needs-decision".into()));
+        actual.insert("empty".into(), Value::String("   ".into()));
+
+        let mut req = BTreeMap::new();
+        req.insert("mosaico".into(), "*".into());
+        req.insert("status".into(), "needs-decision".into());
+        assert!(frontmatter_matches(&req, &actual));
+
+        // Wildcard rejects blank values.
+        let mut req_empty = BTreeMap::new();
+        req_empty.insert("empty".into(), "*".into());
+        assert!(!frontmatter_matches(&req_empty, &actual));
+
+        // Exact mismatch fails.
+        let mut req_wrong = BTreeMap::new();
+        req_wrong.insert("status".into(), "done".into());
+        assert!(!frontmatter_matches(&req_wrong, &actual));
+
+        // Missing key fails.
+        let mut req_missing = BTreeMap::new();
+        req_missing.insert("owner".into(), "*".into());
+        assert!(!frontmatter_matches(&req_missing, &actual));
+    }
+
+    fn sample_hook(id: &str, command: Vec<String>) -> HookConfig {
+        HookConfig {
+            id: id.to_owned(),
+            enabled: true,
+            group: Some("personal".to_owned()),
+            events: vec![HookEvent::NoteUpdated],
+            paths: vec!["projects/**/*.md".to_owned()],
+            frontmatter: BTreeMap::from([("mosaico".to_owned(), "*".to_owned())]),
+            ignore_local: true,
+            ignore_agent_edits: true,
+            debounce_secs: 0,
+            timeout_secs: 5,
+            command,
+            include_body: false,
+        }
+    }
+
+    fn sample_ctx(is_local: bool, agent_session_id: Option<&str>) -> NoteEventContext {
+        NoteEventContext {
+            event: HookEvent::NoteUpdated,
+            group_id: Uuid::nil(),
+            group_name: Some("Personal".to_owned()),
+            group_slug: Some("personal".to_owned()),
+            path: "projects/spiti/ideas/hooks.md".to_owned(),
+            file_path: PathBuf::from("/tmp/projects/spiti/ideas/hooks.md"),
+            timestamp_ms: 1_797_360_000_000,
+            content_sha256: Some("abc123".to_owned()),
+            author_id: Some("person-1".to_owned()),
+            author_name: Some("Pablo".to_owned()),
+            agent_session_id: agent_session_id.map(str::to_owned),
+            is_local_device: is_local,
+            added_lines: 2,
+            removed_lines: 0,
+            frontmatter: BTreeMap::from([(
+                "mosaico".to_owned(),
+                Value::String("@tango-agy".into()),
+            )]),
+            body: Some("SECRET PRIVATE BODY".to_owned()),
+        }
+    }
+
+    #[test]
+    fn loop_prevention_blocks_local_and_agent_edits_by_default() {
+        let hook = sample_hook("mosaico", vec!["/usr/bin/true".into()]);
+        assert!(evaluate_hook(&hook, &sample_ctx(false, None)).matched);
+        assert!(!evaluate_hook(&hook, &sample_ctx(true, None)).matched);
+        assert!(!evaluate_hook(&hook, &sample_ctx(false, Some("sess-1"))).matched);
+
+        let mut allow_all = hook;
+        allow_all.ignore_local = false;
+        allow_all.ignore_agent_edits = false;
+        assert!(evaluate_hook(&allow_all, &sample_ctx(true, Some("sess-1"))).matched);
+    }
+
+    #[tokio::test]
+    async fn execute_hook_delivers_json_stdin_env_and_omits_body_from_log() -> Result<()> {
+        let dir = tempdir()?;
+        let out_file = dir.path().join("captured.json");
+        let env_file = dir.path().join("captured.env");
+        let log_file = dir.path().join("hooks.log.jsonl");
+        let script = dir.path().join("capture.sh");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncat > '{}'\nprintf '%s|%s' \"$SPITI_HOOK_ID\" \"$SPITI_FM_MOSAICO\" > '{}'\n",
+                out_file.display(),
+                env_file.display(),
+            ),
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        }
+
+        let hook = sample_hook("mosaico-reply", vec![script.to_string_lossy().into_owned()]);
+        let ctx = sample_ctx(false, None);
+        let payload = HookPayload::from_context(&hook, &ctx);
+        assert!(payload.body.is_none());
+
+        let result = execute_hook(hook, payload, Some(log_file.clone())).await;
+        assert_eq!(result.entry.status, "ok");
+        assert_eq!(result.entry.exit_code, Some(0));
+
+        let captured: Value = serde_json::from_str(&fs::read_to_string(&out_file)?)?;
+        assert_eq!(captured["hook_id"], "mosaico-reply");
+        assert_eq!(captured["path"], "projects/spiti/ideas/hooks.md");
+        assert_eq!(captured["frontmatter"]["mosaico"], "@tango-agy");
+        assert!(captured.get("body").is_none());
+
+        assert_eq!(fs::read_to_string(&env_file)?, "mosaico-reply|@tango-agy");
+
+        let log_raw = fs::read_to_string(&log_file)?;
+        assert!(!log_raw.contains("SECRET PRIVATE BODY"));
+        let entries = read_hook_log(&log_file, 10)?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].hook_id, "mosaico-reply");
+        assert_eq!(entries[0].status, "ok");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn execute_hook_kills_child_on_timeout() -> Result<()> {
+        let dir = tempdir()?;
+        let log_file = dir.path().join("hooks.log.jsonl");
+        let mut hook = sample_hook("slow-hook", vec!["/bin/sleep".into(), "10".into()]);
+        hook.timeout_secs = 1;
+        let payload = HookPayload::from_context(&hook, &sample_ctx(false, None));
+
+        let started = Instant::now();
+        let result = execute_hook(hook, payload, Some(log_file.clone())).await;
+        assert_eq!(result.entry.status, "timeout");
+        assert!(started.elapsed() < Duration::from_secs(4));
+        let entries = read_hook_log(&log_file, 5)?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].status, "timeout");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watcher_coalesces_burst_skips_startup_and_fires_once() -> Result<()> {
+        let dir = tempdir()?;
+        let db_path = dir.path().join("workspace.sqlite");
+        let md_dir = dir.path().join("markdown");
+        fs::create_dir_all(&md_dir)?;
+
+        let ws = Arc::new(FolderWorkspace::open(&db_path, &md_dir)?);
+        let peer = Arc::new(ws.peer()?);
+        peer.create_group("Personal".into(), "Daemon".into(), false)?;
+        let group_id = Uuid::parse_str(&peer.group_id()?.unwrap())?;
+
+        // Seed an existing note BEFORE starting the watcher (must NOT trigger on startup).
+        let seed_uuid = Uuid::new_v4();
+        let note_uuid = Uuid::new_v4();
+        ws.with_checkpoint(|store, _| {
+            let cat_cp = store.load(CATALOG_ROOM)?;
+            let cat = Catalog::load(&cat_cp.document)?;
+            cat.insert(
+                &cat_cp.document,
+                seed_uuid,
+                &WorkspacePath::parse("projects/spiti/seed.md")?,
+            )?;
+            cat.insert(
+                &cat_cp.document,
+                note_uuid,
+                &WorkspacePath::parse("projects/spiti/hooks.md")?,
+            )?;
+            store.save(CATALOG_ROOM, &cat_cp)?;
+
+            let seed_doc = LoroDoc::new();
+            seed_doc.set_peer_id(42)?;
+            seed_doc
+                .get_text("content")
+                .insert(0, "---\nmosaico: \"@tango-agy\"\n---\nseed\n")?;
+            seed_doc.commit();
+            store.save(
+                &format!("note/{seed_uuid}"),
+                &RoomCheckpoint {
+                    document: seed_doc,
+                    confirmed_coverage: None,
+                },
+            )?;
+
+            let note_doc = LoroDoc::new();
+            note_doc.set_peer_id(42)?;
+            note_doc
+                .get_text("content")
+                .insert(0, "---\nmosaico: \"@tango-agy\"\n---\ninitial\n")?;
+            note_doc.commit();
+            store.save(
+                &format!("note/{note_uuid}"),
+                &RoomCheckpoint {
+                    document: note_doc,
+                    confirmed_coverage: None,
+                },
+            )?;
+            Ok(())
+        })?;
+
+        let count_file = dir.path().join("fires.txt");
+        let script = dir.path().join("on_hook.sh");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\necho fired >> '{}'\n", count_file.display()),
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        }
+
+        let mut hook = sample_hook("burst-hook", vec![script.to_string_lossy().into_owned()]);
+        hook.debounce_secs = 1;
+        let log_file = dir.path().join("hooks.log.jsonl");
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let handle = spawn_group_hook_watcher(
+            group_id,
+            Arc::new(RwLock::new(Some("Personal".into()))),
+            md_dir.clone(),
+            ws.clone(),
+            peer.clone(),
+            vec![hook],
+            log_file.clone(),
+            Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
+            stop_rx,
+        );
+
+        // Give the watcher a brief moment to complete its startup snapshot.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(!count_file.exists(), "startup snapshot must not fire hooks");
+
+        // Simulate 3 rapid remote edits via `save_from_peer`.
+        let remote_peer = iroh::SecretKey::generate().public();
+        for step in 1..=3 {
+            ws.with_checkpoint(|store, _| {
+                let cp = store.load(&format!("note/{note_uuid}"))?;
+                cp.document.set_peer_id(999)?;
+                let len = cp.document.get_text("content").len_unicode();
+                cp.document
+                    .get_text("content")
+                    .insert(len, &format!("reply {step}\n"))?;
+                cp.document.commit();
+                store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, true)?;
+                Ok(())
+            })?;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        // Wait for debounce (1s) + script execution.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let _ = stop_tx.send(true);
+        let _ = handle.await;
+
+        let fires = fs::read_to_string(&count_file)?;
+        assert_eq!(
+            fires.lines().count(),
+            1,
+            "rapid edits within debounce window must coalesce into 1 hook fire"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn execute_hook_handles_large_payload_without_stdin_deadlock() -> Result<()> {
+        let dir = tempdir()?;
+        let log_file = dir.path().join("hooks.log.jsonl");
+        let mut hook = sample_hook("no-stdin-read", vec!["/bin/sleep".into(), "10".into()]);
+        hook.timeout_secs = 1;
+        hook.include_body = true;
+
+        let mut ctx = sample_ctx(false, None);
+        ctx.body = Some("x".repeat(512 * 1024));
+        let payload = HookPayload::from_context(&hook, &ctx);
+
+        let started = Instant::now();
+        let result = execute_hook(hook, payload, Some(log_file)).await;
+        assert_eq!(result.entry.status, "timeout");
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "timeout loop must not block on stdin write"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn execute_hook_drains_verbose_stderr_without_sigpipe() -> Result<()> {
+        let dir = tempdir()?;
+        let script = dir.path().join("verbose_stderr.sh");
+        // Write > 64 KiB to stderr (exceeding the 8 KiB capture cap) and exit 0.
+        fs::write(
+            &script,
+            "#!/bin/sh\nawk 'BEGIN { for (i = 0; i < 2000; i++) print \"stderr-line-0123456789012345678901234567890123456789\" }' >&2\nexit 0\n",
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        }
+
+        let hook = sample_hook(
+            "verbose-stderr",
+            vec![script.to_string_lossy().into_owned()],
+        );
+        let payload = HookPayload::from_context(&hook, &sample_ctx(false, None));
+        let result = execute_hook(hook, payload, None).await;
+        assert_eq!(result.entry.status, "ok");
+        assert_eq!(result.entry.exit_code, Some(0));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn execute_hook_timeout_does_not_hang_on_grandchild_holding_stderr() -> Result<()> {
+        let dir = tempdir()?;
+        let script = dir.path().join("grandchild.sh");
+        fs::write(&script, "#!/bin/sh\nsleep 10 &\nsleep 10\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        }
+
+        let mut hook = sample_hook(
+            "grandchild-hook",
+            vec![script.to_string_lossy().into_owned()],
+        );
+        hook.timeout_secs = 1;
+        let payload = HookPayload::from_context(&hook, &sample_ctx(false, None));
+
+        let started = Instant::now();
+        let result = execute_hook(hook, payload, None).await;
+        assert_eq!(result.entry.status, "timeout");
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "timeout must not block waiting on grandchild stderr EOF"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watcher_suppresses_local_forked_peer_edit_when_ignore_local() -> Result<()> {
+        let dir = tempdir()?;
+        let db_path = dir.path().join("workspace.sqlite");
+        let md_dir = dir.path().join("markdown");
+        fs::create_dir_all(&md_dir)?;
+
+        let ws = Arc::new(FolderWorkspace::open(&db_path, &md_dir)?);
+        let peer = Arc::new(ws.peer()?);
+        peer.create_group("Personal".into(), "Daemon".into(), false)?;
+        let group_id = Uuid::parse_str(&peer.group_id()?.unwrap())?;
+
+        let note_uuid = Uuid::new_v4();
+        ws.with_checkpoint(|store, _| {
+            let cat_cp = store.load(CATALOG_ROOM)?;
+            let cat = Catalog::load(&cat_cp.document)?;
+            cat.insert(
+                &cat_cp.document,
+                note_uuid,
+                &WorkspacePath::parse("projects/spiti/local.md")?,
+            )?;
+            store.save(CATALOG_ROOM, &cat_cp)?;
+
+            let note_doc = LoroDoc::new();
+            note_doc.set_peer_id(42)?;
+            note_doc
+                .get_text("content")
+                .insert(0, "---\nmosaico: \"@tango-agy\"\n---\ninitial\n")?;
+            note_doc.commit();
+            store.save(
+                &format!("note/{note_uuid}"),
+                &RoomCheckpoint {
+                    document: note_doc,
+                    confirmed_coverage: None,
+                },
+            )?;
+            Ok(())
+        })?;
+
+        let count_file = dir.path().join("fires.txt");
+        let script = dir.path().join("on_hook.sh");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\necho fired >> '{}'\n", count_file.display()),
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        }
+
+        let mut hook = sample_hook(
+            "ignore-local-hook",
+            vec![script.to_string_lossy().into_owned()],
+        );
+        hook.ignore_local = true;
+        hook.debounce_secs = 0;
+
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let handle = spawn_group_hook_watcher(
+            group_id,
+            Arc::new(RwLock::new(Some("Personal".into()))),
+            md_dir.clone(),
+            ws.clone(),
+            peer.clone(),
+            vec![hook],
+            dir.path().join("hooks.log.jsonl"),
+            Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
+            stop_rx,
+        );
+
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        // Simulate a local reconcile commit with a forked peer ID (!= store.author()) saved via local `store.save`.
+        ws.with_checkpoint(|store, _| {
+            let cp = store.load(&format!("note/{note_uuid}"))?;
+            cp.document.set_peer_id(777_777)?;
+            let len = cp.document.get_text("content").len_unicode();
+            cp.document
+                .get_text("content")
+                .insert(len, "local edit from forked peer\n")?;
+            cp.document.commit();
+            store.save(&format!("note/{note_uuid}"), &cp)?;
+            Ok(())
+        })?;
+
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let _ = stop_tx.send(true);
+        let _ = handle.await;
+
+        assert!(
+            !count_file.exists(),
+            "local edit with forked peer ID must still be suppressed when ignore_local=true"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watcher_honors_per_hook_debounce_secs() -> Result<()> {
+        let dir = tempdir()?;
+        let db_path = dir.path().join("workspace.sqlite");
+        let md_dir = dir.path().join("markdown");
+        fs::create_dir_all(&md_dir)?;
+
+        let ws = Arc::new(FolderWorkspace::open(&db_path, &md_dir)?);
+        let peer = Arc::new(ws.peer()?);
+        peer.create_group("Personal".into(), "Daemon".into(), false)?;
+        let group_id = Uuid::parse_str(&peer.group_id()?.unwrap())?;
+
+        let note_uuid = Uuid::new_v4();
+        ws.with_checkpoint(|store, _| {
+            let cat_cp = store.load(CATALOG_ROOM)?;
+            let cat = Catalog::load(&cat_cp.document)?;
+            cat.insert(
+                &cat_cp.document,
+                note_uuid,
+                &WorkspacePath::parse("projects/spiti/debounce.md")?,
+            )?;
+            store.save(CATALOG_ROOM, &cat_cp)?;
+
+            let note_doc = LoroDoc::new();
+            note_doc.set_peer_id(42)?;
+            note_doc
+                .get_text("content")
+                .insert(0, "---\nmosaico: \"@tango-agy\"\n---\ninitial\n")?;
+            note_doc.commit();
+            store.save(
+                &format!("note/{note_uuid}"),
+                &RoomCheckpoint {
+                    document: note_doc,
+                    confirmed_coverage: None,
+                },
+            )?;
+            Ok(())
+        })?;
+
+        let fast_file = dir.path().join("fast.txt");
+        let slow_file = dir.path().join("slow.txt");
+        let fast_script = dir.path().join("fast.sh");
+        let slow_script = dir.path().join("slow.sh");
+        fs::write(
+            &fast_script,
+            format!("#!/bin/sh\necho fast >> '{}'\n", fast_file.display()),
+        )?;
+        fs::write(
+            &slow_script,
+            format!("#!/bin/sh\necho slow >> '{}'\n", slow_file.display()),
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&fast_script, fs::Permissions::from_mode(0o755))?;
+            fs::set_permissions(&slow_script, fs::Permissions::from_mode(0o755))?;
+        }
+
+        let mut fast_hook = sample_hook(
+            "fast-hook",
+            vec![fast_script.to_string_lossy().into_owned()],
+        );
+        fast_hook.debounce_secs = 0;
+
+        let mut slow_hook = sample_hook(
+            "slow-hook",
+            vec![slow_script.to_string_lossy().into_owned()],
+        );
+        slow_hook.debounce_secs = 2;
+
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let handle = spawn_group_hook_watcher(
+            group_id,
+            Arc::new(RwLock::new(Some("Personal".into()))),
+            md_dir.clone(),
+            ws.clone(),
+            peer.clone(),
+            vec![fast_hook, slow_hook],
+            dir.path().join("hooks.log.jsonl"),
+            Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
+            stop_rx,
+        );
+
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        let remote_peer = iroh::SecretKey::generate().public();
+        ws.with_checkpoint(|store, _| {
+            let cp = store.load(&format!("note/{note_uuid}"))?;
+            cp.document.set_peer_id(999)?;
+            let len = cp.document.get_text("content").len_unicode();
+            cp.document.get_text("content").insert(len, "edit 1\n")?;
+            cp.document.commit();
+            store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, true)?;
+            Ok(())
+        })?;
+
+        // After 500ms, fast_hook (0s debounce) must have fired, while slow_hook (2s debounce) must NOT have fired yet.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(fast_file.exists(), "0s debounce hook must fire promptly");
+        assert!(
+            !slow_file.exists(),
+            "2s debounce hook must not fire prematurely because of a 0s debounce sibling hook"
+        );
+
+        // Wait for slow_hook's 2s debounce to elapse and verify it fires.
+        tokio::time::sleep(Duration::from_millis(2000)).await;
+        let _ = stop_tx.send(true);
+        let _ = handle.await;
+
+        assert!(
+            slow_file.exists(),
+            "2s debounce hook must fire after its own debounce window"
+        );
+        assert_eq!(fs::read_to_string(&slow_file)?.lines().count(), 1);
+        Ok(())
+    }
+}
