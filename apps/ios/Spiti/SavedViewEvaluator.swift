@@ -576,7 +576,31 @@ enum SavedViewEvaluator {
                 fallbackPageText: nil
             )
             if evaluateGroup(group, against: target, context: context) {
-                matched.append(item)
+                if entry?.isArchived == true {
+                    let archivedItem = WorkspaceCalendarItem(
+                        id: item.id,
+                        pagePath: item.pagePath,
+                        title: WorkspaceArchiveDisplay.titled(item.title, isArchived: true),
+                        icon: item.icon,
+                        isContact: item.isContact,
+                        directoryLabel: item.directoryLabel,
+                        topLevelFolder: item.topLevelFolder,
+                        updatedAt: item.updatedAt,
+                        dueDate: item.dueDate,
+                        kind: item.kind,
+                        startDate: item.startDate,
+                        endDate: item.endDate,
+                        isAllDay: item.isAllDay,
+                        effectiveTags: item.effectiveTags,
+                        assignedMemberIDs: item.assignedMemberIDs,
+                        mentionedMemberIDs: item.mentionedMemberIDs,
+                        mentionedFallbackNames: item.mentionedFallbackNames,
+                        frontmatterProperties: item.frontmatterProperties
+                    )
+                    matched.append(archivedItem)
+                } else {
+                    matched.append(item)
+                }
                 matchingPaths.insert(item.pagePath.lowercased())
             }
         }
@@ -1291,6 +1315,7 @@ struct SavedViewStickyRetention: Equatable {
     struct ResetKey: Equatable {
         let viewID: String
         let filter: FilterGroup
+        let archived: ArchiveFilterMode
         let viewAs: SavedViewPresentation
         let searchQuery: String
         let kanbanConfig: KanbanBoardConfig?
@@ -1298,12 +1323,14 @@ struct SavedViewStickyRetention: Equatable {
         init(
             viewID: String,
             filter: FilterGroup,
+            archived: ArchiveFilterMode = .exclude,
             viewAs: SavedViewPresentation,
             searchQuery: String = "",
             kanbanConfig: KanbanBoardConfig? = nil
         ) {
             self.viewID = viewID
             self.filter = filter
+            self.archived = archived
             self.viewAs = viewAs
             self.searchQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             self.kanbanConfig = viewAs == .kanban ? kanbanConfig : nil

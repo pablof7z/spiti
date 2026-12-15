@@ -686,6 +686,7 @@ final class WorkspaceStore: ObservableObject {
         let due: String?
         let assignedTo: String?
         let isLocked: Bool
+        let isArchived: Bool
     }
 
     private static func todoFrontmatterSignature(for markdown: String?) -> TodoFrontmatterSignature {
@@ -693,10 +694,10 @@ final class WorkspaceStore: ObservableObject {
               markdown == "---"
                 || markdown.utf8.starts(with: "---\n".utf8)
                 || markdown.utf8.starts(with: "---\r\n".utf8) else {
-            return TodoFrontmatterSignature(due: nil, assignedTo: nil, isLocked: false)
+            return TodoFrontmatterSignature(due: nil, assignedTo: nil, isLocked: false, isArchived: false)
         }
         let doc = NoteDocument(markdown)
-        return TodoFrontmatterSignature(due: doc.dueDateString, assignedTo: doc.assignedTo, isLocked: doc.isLocked)
+        return TodoFrontmatterSignature(due: doc.dueDateString, assignedTo: doc.assignedTo, isLocked: doc.isLocked, isArchived: doc.isArchived)
     }
 
     var currentMemberReference: String? {

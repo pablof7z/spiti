@@ -427,4 +427,43 @@ final class ArchiveItemsTests: XCTestCase {
             "Expected real UISegmentedControl backing Archived Picker in FilterBuilderPopover"
         )
     }
+
+    // MARK: - Interrogate Regression Tests
+
+    func testStickyRetentionResetKeyChangesWhenArchiveModeChanges() {
+        let excludeKey = SavedViewStickyRetention.ResetKey(viewID: "v", filter: FilterGroup(), archived: .exclude, viewAs: .notes)
+        let onlyKey = SavedViewStickyRetention.ResetKey(viewID: "v", filter: FilterGroup(), archived: .only, viewAs: .notes)
+        let includeKey = SavedViewStickyRetention.ResetKey(viewID: "v", filter: FilterGroup(), archived: .include, viewAs: .notes)
+        XCTAssertNotEqual(excludeKey, onlyKey)
+        XCTAssertNotEqual(excludeKey, includeKey)
+        XCTAssertNotEqual(onlyKey, includeKey)
+    }
+
+    func testAttachedViewOverlayRoundTripsArchivedMode() throws {
+        let base = "# Host\n\nBody\n"
+        let overlay = SavedViewOverlay(id: "ov1", name: "Archived View", archived: .only, viewAs: .notes)
+        let updated = try NoteDocument(base).settingAttachedViews([.overlay(overlay)])
+        let parsed = NoteDocument(updated).attachedViews
+        guard case .overlay(let roundTripped)? = parsed.first else {
+            return XCTFail("Expected parsed overlay")
+        }
+        XCTAssertEqual(roundTripped.archived, .only)
+    }
+
+    func testTodoOutlineDoesNotLeakArchivedParentAndCalendarAppendsArchivedLabel() {
+        let todayISO = NoteDocument.formatISODate(Date())
+        let files: [String: String] = [
+            "old.md": "---\narchived: true\ndate: \(todayISO)\n---\n# Old Parent\n\n- [ ] [Active Child](active.md)\n",
+            "active.md": "# Active Child\n\n- [ ] Active leaf task\n"
+        ]
+        let index = makeIndex(files)
+        let ctx = SavedViewEvaluator.Context(index: index, textForPath: { files[$0] ?? "" }, currentMemberID: nil)
+        let todosResult = SavedViewEvaluator.evaluate(view: SavedView(title: "Todos", viewAs: .todos), context: ctx)
+        let allowedIDs = Set(todosResult.todoGroups.flatMap(\.allItems).map(\.id))
+        let outline = index.todoOutline(sort: .mostRecent, allowedItemIDs: allowedIDs)
+        XCTAssertFalse(outline.sections.contains(where: { $0.page.pagePath == "old.md" }), "Archived parent checklist must not leak into default Todos outline")
+
+        let calOnly = SavedViewEvaluator.evaluate(view: SavedView(title: "Cal", archived: .only, viewAs: .calendar), context: ctx)
+        XCTAssertEqual(calOnly.calendarItems.first?.title, "Old Parent (Archived)")
+    }
 }

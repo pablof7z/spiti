@@ -288,6 +288,7 @@ struct SavedViewDetailView: View {
             let retentionKey = SavedViewStickyRetention.ResetKey(
                 viewID: source.trackingID,
                 filter: activeView.filter,
+                archived: activeView.archived,
                 viewAs: activeView.viewAs,
                 searchQuery: inlineSearchQuery,
                 kanbanConfig: activeView.viewAs == .kanban ? activeView.effectiveKanbanConfig : nil
@@ -362,6 +363,7 @@ struct SavedViewDetailView: View {
                     let seedKey = SavedViewStickyRetention.ResetKey(
                         viewID: seedView.id,
                         filter: seedView.filter,
+                        archived: seedView.archived,
                         viewAs: seedView.viewAs,
                         searchQuery: inlineSearchQuery,
                         kanbanConfig: seedView.viewAs == .kanban ? seedView.effectiveKanbanConfig : nil
@@ -375,6 +377,7 @@ struct SavedViewDetailView: View {
                         let nextKey = SavedViewStickyRetention.ResetKey(
                             viewID: next.id,
                             filter: next.filter,
+                            archived: next.archived,
                             viewAs: next.viewAs,
                             searchQuery: inlineSearchQuery,
                             kanbanConfig: next.viewAs == .kanban ? next.effectiveKanbanConfig : nil
@@ -396,6 +399,7 @@ struct SavedViewDetailView: View {
                     let currentKey = SavedViewStickyRetention.ResetKey(
                         viewID: source.trackingID,
                         filter: activeView.filter,
+                        archived: activeView.archived,
                         viewAs: activeView.viewAs,
                         searchQuery: inlineSearchQuery,
                         kanbanConfig: activeView.viewAs == .kanban ? activeView.effectiveKanbanConfig : nil
@@ -816,6 +820,7 @@ struct SavedViewDetailView: View {
                 updatedOverlay.name = view.title
                 updatedOverlay.icon = view.icon
                 updatedOverlay.filter = view.filter
+                updatedOverlay.archived = view.archived
                 updatedOverlay.sort = view.sort
                 updatedOverlay.viewAs = view.viewAs
                 updatedOverlay.notesLayout = view.notesLayout

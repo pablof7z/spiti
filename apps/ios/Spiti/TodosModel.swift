@@ -399,6 +399,11 @@ extension WorkspaceIndex {
             let showInline = !item.isChecked || includeMatchedCompletedInSections || isRetainedNonMatching
             if showInline { visible.insert(root.id) }
             while let parent = parentByID[root.id].flatMap({ itemsByID[$0] }) {
+                if let allowedItemIDs,
+                   !allowedItemIDs.contains(parent.id),
+                   entry(forPath: parent.pagePath)?.isArchived == true {
+                    break
+                }
                 root = parent
                 if showInline { visible.insert(root.id) }
             }

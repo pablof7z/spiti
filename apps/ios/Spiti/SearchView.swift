@@ -112,6 +112,7 @@ struct WorkspaceSearchView: View {
         let retentionKey = SavedViewStickyRetention.ResetKey(
             viewID: "__search_preview__",
             filter: previewView.filter,
+            archived: previewView.archived,
             viewAs: viewAs,
             searchQuery: query,
             kanbanConfig: viewAs == .kanban ? kanbanConfig : nil

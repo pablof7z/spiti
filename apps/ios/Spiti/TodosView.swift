@@ -418,7 +418,7 @@ struct TodosView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(section.page.title)
+                                    Text(WorkspaceArchiveDisplay.titled(section.page.title, isArchived: store.isArchived(path: section.page.pagePath)))
                                         .font(.body)
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
@@ -1166,7 +1166,7 @@ private struct TodoUnfocusedItemRow: View {
         let item = row.item
         let preview = WorkspaceIndex.checklistPreview(for: row.linkedNote, itemTitle: row.displayTitle)
         let rowID = item.isChecked ? "completed-\(item.occurrenceIndex)" : "\(item.occurrenceIndex)"
-        let sourceTitle = index.entry(forPath: item.pagePath)?.title ?? sectionTitle
+        let sourceTitle = index.entry(forPath: item.pagePath)?.displayTitle ?? sectionTitle
         let itemDueLabel = row.linkedNote?.dueLabel()
 
         VStack(spacing: 0) {
@@ -1294,7 +1294,7 @@ private struct TodoFlatItemRow: View {
         let item = row.item
         let preview = WorkspaceIndex.checklistPreview(for: row.linkedNote, itemTitle: row.displayTitle)
         let rowID = item.isChecked ? "completed-\(item.occurrenceIndex)" : "\(item.occurrenceIndex)"
-        let sourceTitle = index.entry(forPath: item.pagePath)?.title ?? sectionTitle
+        let sourceTitle = index.entry(forPath: item.pagePath)?.displayTitle ?? sectionTitle
         let itemDueDate = row.linkedNote?.dueDate
         let itemDueLabel = row.linkedNote?.dueLabel()
 

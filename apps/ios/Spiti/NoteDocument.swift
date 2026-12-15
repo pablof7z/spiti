@@ -677,6 +677,7 @@ struct NoteDocument {
         let calendarLayout = (dict["calendarLayout"] as? String).flatMap(CalendarViewLayout.init(rawValue:))
         let icon = (dict["icon"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let showMatchingCount = dict["showMatchingCount"] as? Bool
+        let archived = (dict["archived"] as? String).flatMap { ArchiveFilterMode(rawValue: $0.lowercased()) }
         let showUnreadIndicator = dict["showUnreadIndicator"] as? Bool
 
         var sort: SavedViewSort?
@@ -698,6 +699,7 @@ struct NoteDocument {
             icon: (icon?.isEmpty == false) ? icon : nil,
             extendsPath: extendsPath,
             filter: filter,
+            archived: archived,
             sort: sort,
             viewAs: viewAs,
             notesLayout: notesLayout,
@@ -725,6 +727,7 @@ struct NoteDocument {
                let json = try? JSONSerialization.jsonObject(with: data) {
                 dict["where"] = json
             }
+            if let archived = overlay.archived, archived != .exclude { dict["archived"] = archived.rawValue }
             if let viewAs = overlay.viewAs { dict["viewAs"] = viewAs.rawValue }
             if let notesLayout = overlay.notesLayout { dict["notesLayout"] = notesLayout.rawValue }
             if let todoLayout = overlay.todoLayout { dict["todoLayout"] = todoLayout.rawValue }
