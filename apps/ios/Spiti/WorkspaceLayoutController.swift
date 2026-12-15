@@ -63,6 +63,10 @@ final class WorkspaceLayoutController: ObservableObject {
         activePane.selection
     }
 
+    var activeAttachedViewID: String? {
+        activePane.attachedViewID
+    }
+
     var isSingleTabSinglePane: Bool {
         tabs.count == 1 && activeTab.paneCount == 1
     }
@@ -116,9 +120,10 @@ final class WorkspaceLayoutController: ObservableObject {
     func splitActivePane(
         axis: SplitAxis,
         opening target: WorkspaceSidebarSelection? = nil,
+        autoFocus: Bool = false,
         availableSize: CGSize? = nil
     ) -> Bool {
-        splitPane(id: activePaneID, axis: axis, opening: target, availableSize: availableSize)
+        splitPane(id: activePaneID, axis: axis, opening: target, autoFocus: autoFocus, availableSize: availableSize)
     }
 
     @discardableResult
@@ -126,6 +131,7 @@ final class WorkspaceLayoutController: ObservableObject {
         id targetID: UUID,
         axis: SplitAxis,
         opening target: WorkspaceSidebarSelection? = nil,
+        autoFocus: Bool = false,
         availableSize: CGSize? = nil
     ) -> Bool {
         let tabIdx = activeTabIndex
@@ -143,7 +149,13 @@ final class WorkspaceLayoutController: ObservableObject {
             if case .newDraft = sourcePane.selection { return .home }
             return sourcePane.selection
         }()
-        let newPane = WorkspacePaneState(selection: resolvedTarget)
+        let clonedAttachedViewID: String? = target == nil ? sourcePane.attachedViewID : nil
+        let autoFocusPath = autoFocus ? resolvedTarget.activeNotePath : nil
+        let newPane = WorkspacePaneState(
+            selection: resolvedTarget,
+            attachedViewID: clonedAttachedViewID,
+            pendingAutoFocusPath: autoFocusPath
+        )
         tabs[tabIdx].root = tabs[tabIdx].root.splittingPane(
             id: sourcePane.id,
             axis: axis,
@@ -304,10 +316,11 @@ final class WorkspaceLayoutController: ObservableObject {
         let tabIdx = activeTabIndex
         tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: paneID) { pane in
             pane.selection = .home
+            pane.attachedViewID = nil
             pane.webTitle = nil
             pane.detailNavPath = []
             pane.agentNavPath = []
-            pane.history = [.home]
+            pane.history = [WorkspaceHistoryEntry(selection: .home)]
             pane.historyIndex = 0
             pane.pendingAutoFocusPath = nil
         }
@@ -395,11 +408,20 @@ final class WorkspaceLayoutController: ObservableObject {
 
     // MARK: - Navigation & History
 
-    func navigateActivePane(to selection: WorkspaceSidebarSelection, recordHistory: Bool = true) {
-        navigatePane(id: activePaneID, to: selection, recordHistory: recordHistory)
+    func navigateActivePane(
+        to selection: WorkspaceSidebarSelection,
+        attachedViewID: String? = nil,
+        recordHistory: Bool = true
+    ) {
+        navigatePane(id: activePaneID, to: selection, attachedViewID: attachedViewID, recordHistory: recordHistory)
     }
 
-    func navigatePane(id paneID: UUID, to selection: WorkspaceSidebarSelection, recordHistory: Bool = true) {
+    func navigatePane(
+        id paneID: UUID,
+        to selection: WorkspaceSidebarSelection,
+        attachedViewID: String? = nil,
+        recordHistory: Bool = true
+    ) {
         let tabIdx = activeTabIndex
         guard tabs[tabIdx].root.containsPane(id: paneID) else { return }
         if tabs[tabIdx].activePaneID != paneID {
@@ -409,7 +431,22 @@ final class WorkspaceLayoutController: ObservableObject {
             flushPane(id: paneID)
         }
         tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: paneID) { pane in
-            pane.navigate(to: selection, recordHistory: recordHistory)
+            pane.navigate(to: selection, attachedViewID: attachedViewID, recordHistory: recordHistory)
+        }
+        persistImmediately()
+    }
+
+    func setAttachedView(_ attachedViewID: String?, inPane paneID: UUID, recordHistory: Bool = true) {
+        let tabIdx = activeTabIndex
+        guard tabs[tabIdx].root.containsPane(id: paneID) else { return }
+        if tabs[tabIdx].activePaneID != paneID {
+            flushPane(id: tabs[tabIdx].activePaneID)
+            tabs[tabIdx].activePaneID = paneID
+        } else {
+            flushPane(id: paneID)
+        }
+        tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: paneID) { pane in
+            pane.setAttachedViewID(attachedViewID, recordHistory: recordHistory)
         }
         persistImmediately()
     }
@@ -433,8 +470,8 @@ final class WorkspaceLayoutController: ObservableObject {
                 if pane.selection != nextSelection {
                     pane.selection = nextSelection
                     pane.webTitle = normalizedTitle
-                    if pane.historyIndex < pane.history.count, pane.history[pane.historyIndex].isWeb {
-                        pane.history[pane.historyIndex] = nextSelection
+                    if pane.historyIndex < pane.history.count, pane.history[pane.historyIndex].selection.isWeb {
+                        pane.history[pane.historyIndex] = WorkspaceHistoryEntry(selection: nextSelection)
                     }
                     changed = true
                 } else if pane.webTitle != normalizedTitle {
@@ -507,9 +544,9 @@ final class WorkspaceLayoutController: ObservableObject {
                     changed = true
                 }
                 updated.history = pane.history.map { entry in
-                    if case .note(let path) = entry,
+                    if case .note(let path) = entry.selection,
                        let remapped = lowerMap[path.lowercased()] {
-                        return .note(path: remapped)
+                        return WorkspaceHistoryEntry(selection: .note(path: remapped), attachedViewID: entry.attachedViewID)
                     }
                     return entry
                 }
@@ -530,17 +567,17 @@ final class WorkspaceLayoutController: ObservableObject {
                 var updated = pane
                 let previousHistoryCount = updated.history.count
                 let removedBeforeOrAtIndex = updated.history.prefix(updated.historyIndex + 1).filter { entry in
-                    if case .note(let p) = entry { return lowerDeleted.contains(p.lowercased()) }
+                    if case .note(let p) = entry.selection { return lowerDeleted.contains(p.lowercased()) }
                     return false
                 }.count
                 updated.history.removeAll { entry in
-                    if case .note(let p) = entry { return lowerDeleted.contains(p.lowercased()) }
+                    if case .note(let p) = entry.selection { return lowerDeleted.contains(p.lowercased()) }
                     return false
                 }
                 if updated.history.count != previousHistoryCount {
                     changed = true
                     if updated.history.isEmpty {
-                        updated.history = [.home]
+                        updated.history = [WorkspaceHistoryEntry(selection: .home)]
                         updated.historyIndex = 0
                     } else {
                         updated.historyIndex = min(
@@ -570,7 +607,7 @@ final class WorkspaceLayoutController: ObservableObject {
                     missingPaths.insert(path)
                 }
                 for entry in leaf.history {
-                    if case .note(let path) = entry, !store.exists(path) {
+                    if case .note(let path) = entry.selection, !store.exists(path) {
                         missingPaths.insert(path)
                     }
                 }
@@ -590,9 +627,9 @@ final class WorkspaceLayoutController: ObservableObject {
                     updated.navigate(to: .home, recordHistory: false)
                     changed = true
                 }
-                updated.history.removeAll { $0 == .agent }
+                updated.history.removeAll { $0.selection == .agent }
                 if updated.history.isEmpty {
-                    updated.history = [.home]
+                    updated.history = [WorkspaceHistoryEntry(selection: .home)]
                     updated.historyIndex = 0
                 } else {
                     updated.historyIndex = min(updated.historyIndex, updated.history.count - 1)

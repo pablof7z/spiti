@@ -15,7 +15,8 @@ struct KanbanBoardView<FilterBar: View>: View {
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
-    var onCreateCard: ((KanbanColumn) -> Void)? = nil
+    var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
+    var supportsSplitOpen: Bool = false
     let onEditColumns: (() -> Void)?
     let onEnableMaybeColumn: (() -> Void)?
     let onEditFilters: (() -> Void)?
@@ -43,6 +44,7 @@ struct KanbanBoardView<FilterBar: View>: View {
                 onOpenPage: onOpenPage,
                 onMoveCard: onMoveCard,
                 onCreateCard: onCreateCard,
+                supportsSplitOpen: supportsSplitOpen,
                 filterBar: filterBar
             )
         } else {
@@ -56,6 +58,7 @@ struct KanbanBoardView<FilterBar: View>: View {
                 onOpenPage: onOpenPage,
                 onMoveCard: onMoveCard,
                 onCreateCard: onCreateCard,
+                supportsSplitOpen: supportsSplitOpen,
                 filterBar: filterBar
             )
         }
@@ -129,11 +132,13 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
-    var onCreateCard: ((KanbanColumn) -> Void)? = nil
+    var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
+    var supportsSplitOpen: Bool = false
     @ViewBuilder let filterBar: () -> FilterBar
 
     @State private var expandedByBucketID: [String: Bool] = [:]
     @State private var lastDefaultStartsFolded: [String: Bool] = [:]
+    @State private var composingColumnID: String? = nil
 
     var body: some View {
         List {
@@ -154,7 +159,21 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
 
             ForEach(board.buckets) { bucket in
                 Section(isExpanded: expansionBinding(for: bucket)) {
-                    if bucket.entries.isEmpty {
+                    if let column = bucket.column, composingColumnID == bucket.id, let onCreateCard {
+                        KanbanInlineCardComposer(
+                            columnTitle: bucket.title,
+                            accentColor: bucket.color.swiftUIColor,
+                            supportsSplitOpen: supportsSplitOpen,
+                            onSubmit: { title, description, openInSplit in
+                                composingColumnID = nil
+                                onCreateCard(column, title, description, openInSplit)
+                            },
+                            onCancel: {
+                                composingColumnID = nil
+                            }
+                        )
+                    }
+                    if bucket.entries.isEmpty && composingColumnID != bucket.id {
                         Text("No cards")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -181,6 +200,21 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                         Spacer()
+                        if bucket.column != nil, onCreateCard != nil {
+                            Button {
+                                expandedByBucketID[bucket.id] = true
+                                composingColumnID = bucket.id
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(minWidth: 24, minHeight: 24)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("New card in \(bucket.title)")
+                            .accessibilityIdentifier("kanban-new-card-\(bucket.id)")
+                        }
                         Text("\(bucket.entries.count)")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
@@ -252,12 +286,14 @@ struct KanbanWideBoardView<FilterBar: View>: View {
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
-    var onCreateCard: ((KanbanColumn) -> Void)? = nil
+    var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
+    var supportsSplitOpen: Bool = false
     @ViewBuilder let filterBar: () -> FilterBar
 
     @State private var foldedByBucketID: [String: Bool] = [:]
     @State private var lastDefaultStartsFolded: [String: Bool] = [:]
     @State private var targetedDropColumnID: String?
+    @State private var composingColumnID: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -411,9 +447,11 @@ struct KanbanWideBoardView<FilterBar: View>: View {
 
                 Spacer(minLength: 4)
 
-                if let column = bucket.column, let onCreateCard {
+                if bucket.column != nil, onCreateCard != nil {
                     Button {
-                        onCreateCard(column)
+                        withAnimation(.snappy(duration: 0.18)) {
+                            composingColumnID = bucket.id
+                        }
                     } label: {
                         Image(systemName: "plus")
                             .font(.caption.weight(.semibold))
@@ -449,7 +487,22 @@ struct KanbanWideBoardView<FilterBar: View>: View {
             Divider()
 
             List {
-                if bucket.entries.isEmpty {
+                if let column = bucket.column, composingColumnID == bucket.id, let onCreateCard {
+                    KanbanInlineCardComposer(
+                        columnTitle: bucket.title,
+                        accentColor: bucket.color.swiftUIColor,
+                        supportsSplitOpen: supportsSplitOpen,
+                        onSubmit: { title, description, openInSplit in
+                            composingColumnID = nil
+                            onCreateCard(column, title, description, openInSplit)
+                        },
+                        onCancel: {
+                            composingColumnID = nil
+                        }
+                    )
+                    .listRowBackground(Color(.secondarySystemGroupedBackground))
+                }
+                if bucket.entries.isEmpty && composingColumnID != bucket.id {
                     Text(bucket.isCatchAll ? "No untriaged cards" : "Drop a card here")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -523,5 +576,108 @@ private struct KanbanDropModifier: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+private struct KanbanInlineCardComposer: View {
+    let columnTitle: String
+    let accentColor: Color
+    let supportsSplitOpen: Bool
+    let onSubmit: (_ title: String, _ description: String, _ openInSplit: Bool) -> Void
+    let onCancel: () -> Void
+
+    @State private var title: String = ""
+    @State private var description: String = ""
+    @FocusState private var focusedField: Field?
+
+    private enum Field: Hashable {
+        case title
+        case description
+    }
+
+    private var canSubmit: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Card title", text: $title)
+                .font(.subheadline.weight(.semibold))
+                .textFieldStyle(.plain)
+                .focused($focusedField, equals: .title)
+                .submitLabel(.next)
+                .onSubmit {
+                    focusedField = .description
+                }
+                #if targetEnvironment(macCatalyst)
+                .autocorrectionDisabled(true)
+                #endif
+                .accessibilityIdentifier("kanban-inline-composer-title")
+
+            TextField("Description (optional)", text: $description, axis: .vertical)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textFieldStyle(.plain)
+                .lineLimit(2...6)
+                .focused($focusedField, equals: .description)
+                #if targetEnvironment(macCatalyst)
+                .autocorrectionDisabled(true)
+                #endif
+                .accessibilityIdentifier("kanban-inline-composer-description")
+
+            HStack(spacing: 8) {
+                Button("Cancel", role: .cancel) {
+                    onCancel()
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .foregroundStyle(.secondary)
+                .keyboardShortcut(.escape, modifiers: [])
+                .accessibilityIdentifier("kanban-inline-composer-cancel")
+
+                Spacer(minLength: 4)
+
+                Button {
+                    submit(openInSplit: true)
+                } label: {
+                    if supportsSplitOpen {
+                        Label("Split", systemImage: "rectangle.split.2x1")
+                    } else {
+                        Label("Open", systemImage: "square.and.pencil")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!canSubmit)
+                .keyboardShortcut(.return, modifiers: .command)
+                .help(supportsSplitOpen ? "Save and open in split pane on right (⌘↩)" : "Save and open in editor (⌘↩)")
+                .accessibilityIdentifier("kanban-inline-composer-split")
+
+                Button("Add") {
+                    submit(openInSplit: false)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(accentColor)
+                .disabled(!canSubmit)
+                .accessibilityIdentifier("kanban-inline-composer-add")
+            }
+            .padding(.top, 2)
+        }
+        .padding(.vertical, 6)
+        .onAppear {
+            DispatchQueue.main.async {
+                focusedField = .title
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("New card in \(columnTitle)")
+        .accessibilityIdentifier("kanban-inline-composer")
+    }
+
+    private func submit(openInSplit: Bool) {
+        guard canSubmit else { return }
+        onSubmit(title, description, openInSplit)
     }
 }

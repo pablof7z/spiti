@@ -49,6 +49,8 @@ struct WorkspaceSplitView: View {
     let onOpenEntry: (String) -> Void
     let onCreateNote: (String) -> Void
     let onSelectHistoryTarget: (WorkspaceSidebarSelection) -> Void
+    var selectedAttachedViewID: String? = nil
+    var onSelectAttachedView: ((String?, Bool) -> Void)? = nil
     let canGoBack: Bool
     let canGoForward: Bool
     let onGoBack: () -> Void
@@ -698,7 +700,9 @@ struct WorkspaceSplitView: View {
                     { path in
                         controller.activeSelection.activeNotePath?.caseInsensitiveCompare(path) == .orderedSame
                     }
-                }
+                },
+                externalAttachedViewID: selectedAttachedViewID,
+                onSelectAttachedView: onSelectAttachedView
             )
 
         case .search:
@@ -1624,6 +1628,28 @@ struct WorkspaceSplitView: View {
                 },
                 onRequestFocusPane: {
                     controller.focusPane(id: pane.id)
+                },
+                externalAttachedViewID: pane.attachedViewID,
+                onSelectAttachedView: { nextID, recordHistory in
+                    controller.setAttachedView(nextID, inPane: pane.id, recordHistory: recordHistory)
+                },
+                onOpenInSplit: { targetPath, autoFocus in
+                    let target: WorkspaceSidebarSelection = targetPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                        ? .home
+                        : .note(path: targetPath)
+                    let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+                    if !controller.splitPane(
+                        id: pane.id,
+                        axis: .vertical,
+                        opening: target,
+                        autoFocus: autoFocus,
+                        availableSize: size
+                    ) {
+                        controller.updatePane(id: pane.id) {
+                            $0.pendingAutoFocusPath = autoFocus ? targetPath : nil
+                        }
+                        controller.navigatePane(id: pane.id, to: target)
+                    }
                 }
             )
 

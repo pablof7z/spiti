@@ -156,6 +156,8 @@ struct SavedViewDetailView: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let source: SavedViewSource
     let onOpenPage: (String) -> Void
+    let onOpenPageInEditMode: ((String) -> Void)?
+    let onOpenPageInSplit: ((String, Bool) -> Void)?
     let onOpenSubNote: ((PendingSubNote) -> Void)?
     let onJumpToHome: () -> Void
     let onOpenTagSearch: (String) -> Void
@@ -222,6 +224,8 @@ struct SavedViewDetailView: View {
         sync: WorkspaceSyncCoordinator,
         viewID: String,
         onOpenPage: @escaping (String) -> Void,
+        onOpenPageInEditMode: ((String) -> Void)? = nil,
+        onOpenPageInSplit: ((String, Bool) -> Void)? = nil,
         onOpenSubNote: ((PendingSubNote) -> Void)?,
         onJumpToHome: @escaping () -> Void,
         onOpenTagSearch: @escaping (String) -> Void,
@@ -233,6 +237,8 @@ struct SavedViewDetailView: View {
             sync: sync,
             source: .viewNote(path: viewID),
             onOpenPage: onOpenPage,
+            onOpenPageInEditMode: onOpenPageInEditMode,
+            onOpenPageInSplit: onOpenPageInSplit,
             onOpenSubNote: onOpenSubNote,
             onJumpToHome: onJumpToHome,
             onOpenTagSearch: onOpenTagSearch,
@@ -246,6 +252,8 @@ struct SavedViewDetailView: View {
         sync: WorkspaceSyncCoordinator,
         source: SavedViewSource,
         onOpenPage: @escaping (String) -> Void,
+        onOpenPageInEditMode: ((String) -> Void)? = nil,
+        onOpenPageInSplit: ((String, Bool) -> Void)? = nil,
         onOpenSubNote: ((PendingSubNote) -> Void)?,
         onJumpToHome: @escaping () -> Void,
         onOpenTagSearch: @escaping (String) -> Void,
@@ -256,6 +264,8 @@ struct SavedViewDetailView: View {
         self.sync = sync
         self.source = source
         self.onOpenPage = onOpenPage
+        self.onOpenPageInEditMode = onOpenPageInEditMode
+        self.onOpenPageInSplit = onOpenPageInSplit
         self.onOpenSubNote = onOpenSubNote
         self.onJumpToHome = onJumpToHome
         self.onOpenTagSearch = onOpenTagSearch
@@ -829,14 +839,28 @@ struct SavedViewDetailView: View {
             onMoveKanbanCard: { path, targetColumn in
                 handleKanbanMove(path: path, to: targetColumn, in: activeView)
             },
-            onCreateKanbanCard: { column in
+            onCreateKanbanCard: { column, title, description, openInSplit in
                 do {
-                    let createdPath = try store.createKanbanCard(in: activeView, column: column)
-                    onOpenPage(createdPath)
+                    let createdPath = try store.createKanbanCard(
+                        in: activeView,
+                        column: column,
+                        title: title,
+                        description: description
+                    )
+                    if openInSplit {
+                        if let onOpenPageInSplit {
+                            onOpenPageInSplit(createdPath, true)
+                        } else if let onOpenPageInEditMode {
+                            onOpenPageInEditMode(createdPath)
+                        } else {
+                            onOpenPage(createdPath)
+                        }
+                    }
                 } catch {
                     saveErrorMessage = error.localizedDescription
                 }
             },
+            supportsKanbanSplitOpen: onOpenPageInSplit != nil,
             onEditKanbanColumns: { showingKanbanColumnsEditor = true },
             onEnableKanbanMaybeColumn: { draftKanbanConfig.showMaybeColumn = true },
             onEditKanbanFilters: {
@@ -1027,7 +1051,8 @@ struct SavedViewResultsView<FilterBar: View>: View {
     var onJumpToHome: () -> Void = {}
     var onOpenTagSearch: (String) -> Void = { _ in }
     var onMoveKanbanCard: ((String, KanbanColumn) -> Void)? = nil
-    var onCreateKanbanCard: ((KanbanColumn) -> Void)? = nil
+    var onCreateKanbanCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
+    var supportsKanbanSplitOpen: Bool = false
     var onEditKanbanColumns: (() -> Void)? = nil
     var onEnableKanbanMaybeColumn: (() -> Void)? = nil
     var onEditKanbanFilters: (() -> Void)? = nil
@@ -1127,6 +1152,7 @@ struct SavedViewResultsView<FilterBar: View>: View {
                     }
                 },
                 onCreateCard: onCreateKanbanCard,
+                supportsSplitOpen: supportsKanbanSplitOpen,
                 onEditColumns: onEditKanbanColumns,
                 onEnableMaybeColumn: onEnableKanbanMaybeColumn,
                 onEditFilters: onEditKanbanFilters,

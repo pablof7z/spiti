@@ -72,6 +72,7 @@ struct SegmentedNoteEditor: View {
     @State private var lastFocusTitleTrigger: Int = 0
     @State private var pendingDoubleTapProseBlockID: UUID?
     @State private var pendingDoubleTapBottomCanvas = false
+    @State private var pendingTapTitle = false
     @FocusState private var activeField: ActiveField?
 
     enum ActiveField: Hashable {
@@ -140,22 +141,32 @@ struct SegmentedNoteEditor: View {
                                     )
                                 }
 
-                                TextField("Title", text: Binding(
-                                    get: {
-                                        allowsDocumentEditing
-                                            ? session.parsed.title
-                                            : WorkspaceArchiveDisplay.titled(session.parsed.title, isArchived: isArchived)
-                                    },
-                                    set: { session.updateTitle($0) }
-                                ), axis: .vertical)
-                                    .font(AppearanceTypography.titleSwiftUIFont(for: appearance))
-                                    .foregroundStyle(.primary)
-                                    .disabled(!allowsDocumentEditing)
-                                    .focused($activeField, equals: .title)
-                                    #if targetEnvironment(macCatalyst)
-                                    .autocorrectionDisabled(true)
-                                    #endif
-                                    .accessibilityIdentifier("segmented-note-title")
+                                if allowsDocumentEditing {
+                                    TextField("Title", text: Binding(
+                                        get: { session.parsed.title },
+                                        set: { session.updateTitle($0) }
+                                    ), axis: .vertical)
+                                        .font(AppearanceTypography.titleSwiftUIFont(for: appearance))
+                                        .foregroundStyle(.primary)
+                                        .focused($activeField, equals: .title)
+                                        #if targetEnvironment(macCatalyst)
+                                        .autocorrectionDisabled(true)
+                                        #endif
+                                        .accessibilityIdentifier("segmented-note-title")
+                                } else {
+                                    let readTitle = WorkspaceArchiveDisplay.titled(session.parsed.title, isArchived: isArchived)
+                                    Text(readTitle.isEmpty ? "Title" : readTitle)
+                                        .font(AppearanceTypography.titleSwiftUIFont(for: appearance))
+                                        .foregroundStyle(readTitle.isEmpty ? .tertiary : .primary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture {
+                                            guard interactionMode == .reading else { return }
+                                            pendingTapTitle = true
+                                            onRequestEdit()
+                                        }
+                                        .accessibilityIdentifier("segmented-note-title")
+                                }
                             }
                             .padding(.horizontal, 20)
                             .padding(.top, 8)
@@ -438,6 +449,7 @@ struct SegmentedNoteEditor: View {
                         revealedSwipeRow = nil
                         pendingDoubleTapProseBlockID = nil
                         pendingDoubleTapBottomCanvas = false
+                        pendingTapTitle = false
                         session.dismissEditing()
                         activeField = nil
                         proxy.scrollTo("segmented-editor-top", anchor: .top)
@@ -452,9 +464,15 @@ struct SegmentedNoteEditor: View {
                     session.pruneEmptyChecklistItems(keeping: nil)
                     let targetProseID = pendingDoubleTapProseBlockID
                     let focusBottom = pendingDoubleTapBottomCanvas
+                    let focusTitle = pendingTapTitle
                     pendingDoubleTapProseBlockID = nil
                     pendingDoubleTapBottomCanvas = false
-                    if let targetProseID,
+                    pendingTapTitle = false
+                    if focusTitle {
+                        DispatchQueue.main.async {
+                            activeField = .title
+                        }
+                    } else if let targetProseID,
                        session.parsed.blocks.contains(where: { if case .prose(let id, _) = $0 { return id == targetProseID }; return false }) {
                         session.focusProseBlock(targetProseID)
                     } else if focusBottom {
@@ -509,9 +527,16 @@ struct SegmentedNoteEditor: View {
             }
             lastInsertToken = pendingInsertToken
             lastFocusTitleTrigger = focusTitleTrigger
-            if autoFocus && allowsDocumentEditing && session.parsed.blocks.isEmpty {
+            if autoFocus && allowsDocumentEditing {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    activeField = .title
+                    guard allowsDocumentEditing else { return }
+                    if session.parsed.blocks.isEmpty {
+                        activeField = .title
+                    } else if let firstProse = session.parsed.blocks.first(where: { if case .prose = $0 { return true }; return false }) {
+                        session.focusProseBlock(firstProse.id)
+                    } else {
+                        session.handleBottomCanvasTap()
+                    }
                 }
             }
         }

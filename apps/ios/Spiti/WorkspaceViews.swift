@@ -95,7 +95,8 @@ struct WorkspaceRootView: View {
     @State private var compactNavPath: [WorkspaceDestination] = []
     @State private var splitDetailNavPath: [WorkspaceDestination] = []
     @State private var sidebarSelection: WorkspaceSidebarSelection? = .home
-    @State private var sidebarHistory: [WorkspaceSidebarSelection] = [.home]
+    @State private var sidebarAttachedViewID: String? = nil
+    @State private var sidebarHistory: [WorkspaceHistoryEntry] = [WorkspaceHistoryEntry(selection: .home)]
     @State private var sidebarHistoryIndex = 0
     @State private var isNavigatingSidebarHistory = false
     @State private var pendingAutoFocusPath: String?
@@ -247,6 +248,10 @@ struct WorkspaceRootView: View {
                     onOpenEntry: openEntry,
                     onCreateNote: createNewNote(inDirectory:),
                     onSelectHistoryTarget: navigateSidebar(to:),
+                    selectedAttachedViewID: sidebarAttachedViewID,
+                    onSelectAttachedView: { nextID, recordHistory in
+                        setSidebarAttachedView(nextID, recordHistory: recordHistory)
+                    },
                     canGoBack: canGoBack,
                     canGoForward: canGoForward,
                     onGoBack: goBackInSidebar,
@@ -318,10 +323,10 @@ struct WorkspaceRootView: View {
             layoutController.handleAgentDisabled()
             sidebarSelection = layoutController.activeSelection
             #else
-            let previousAgentEntries = sidebarHistory.prefix(sidebarHistoryIndex + 1).filter { $0 == .agent }
-            sidebarHistory.removeAll { $0 == .agent }
+            let previousAgentEntries = sidebarHistory.prefix(sidebarHistoryIndex + 1).filter { $0.selection == .agent }
+            sidebarHistory.removeAll { $0.selection == .agent }
             if sidebarHistory.isEmpty {
-                sidebarHistory = [.home]
+                sidebarHistory = [WorkspaceHistoryEntry(selection: .home)]
                 sidebarHistoryIndex = 0
             } else {
                 sidebarHistoryIndex = min(sidebarHistory.count - 1, max(0, sidebarHistoryIndex - previousAgentEntries.count))
@@ -607,7 +612,11 @@ struct WorkspaceRootView: View {
                 onJumpToHierarchy: handleJumpToHierarchy,
                 onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
                 onOpenTreeSheet: { showingTreeSheet = true },
-                onOpenSearch: { openSearch(tag: nil, focusField: true) }
+                onOpenSearch: { openSearch(tag: nil, focusField: true) },
+                externalAttachedViewID: sidebarAttachedViewID,
+                onSelectAttachedView: { nextID, recordHistory in
+                    setSidebarAttachedView(nextID, recordHistory: recordHistory)
+                }
             )
             .id("compact-home")
 
@@ -643,7 +652,11 @@ struct WorkspaceRootView: View {
                 onJumpToHierarchy: handleJumpToHierarchy,
                 onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
                 onOpenTreeSheet: { showingTreeSheet = true },
-                onOpenSearch: { openSearch(tag: nil, focusField: true) }
+                onOpenSearch: { openSearch(tag: nil, focusField: true) },
+                externalAttachedViewID: sidebarAttachedViewID,
+                onSelectAttachedView: { nextID, recordHistory in
+                    setSidebarAttachedView(nextID, recordHistory: recordHistory)
+                }
             )
             .id("compact-note-\(path)")
 
@@ -893,20 +906,49 @@ struct WorkspaceRootView: View {
         layoutController.navigateActivePane(to: target)
         sidebarSelection = layoutController.activeSelection
         #else
+        sidebarAttachedViewID = nil
         sidebarSelection = target
+        #endif
+    }
+
+    private func setSidebarAttachedView(_ nextID: String?, recordHistory: Bool = true) {
+        #if targetEnvironment(macCatalyst)
+        layoutController.setAttachedView(nextID, inPane: layoutController.activePaneID, recordHistory: recordHistory)
+        #else
+        let currentSelection = sidebarSelection ?? .home
+        guard currentSelection.activeNotePath != nil else { return }
+        guard sidebarAttachedViewID != nextID else { return }
+        sidebarAttachedViewID = nextID
+        let entry = WorkspaceHistoryEntry(selection: currentSelection, attachedViewID: nextID)
+        if !recordHistory {
+            if sidebarHistoryIndex < sidebarHistory.count, sidebarHistory[sidebarHistoryIndex].selection == currentSelection {
+                sidebarHistory[sidebarHistoryIndex] = entry
+            }
+            return
+        }
+        if sidebarHistoryIndex < sidebarHistory.count, sidebarHistory[sidebarHistoryIndex] == entry {
+            return
+        }
+        if sidebarHistoryIndex < sidebarHistory.count - 1 {
+            sidebarHistory.removeSubrange((sidebarHistoryIndex + 1)...)
+        }
+        sidebarHistory.append(entry)
+        sidebarHistoryIndex = sidebarHistory.count - 1
         #endif
     }
 
     private func recordSidebarHistoryIfNeeded(_ target: WorkspaceSidebarSelection) {
         guard !isNavigatingSidebarHistory else { return }
         if case .newDraft = target { return }
-        if sidebarHistoryIndex < sidebarHistory.count, sidebarHistory[sidebarHistoryIndex] == target {
+        let attachedID = target.activeNotePath != nil ? sidebarAttachedViewID : nil
+        let entry = WorkspaceHistoryEntry(selection: target, attachedViewID: attachedID)
+        if sidebarHistoryIndex < sidebarHistory.count, sidebarHistory[sidebarHistoryIndex] == entry {
             return
         }
         if sidebarHistoryIndex < sidebarHistory.count - 1 {
             sidebarHistory.removeSubrange((sidebarHistoryIndex + 1)...)
         }
-        sidebarHistory.append(target)
+        sidebarHistory.append(entry)
         sidebarHistoryIndex = sidebarHistory.count - 1
     }
 
@@ -924,12 +966,15 @@ struct WorkspaceRootView: View {
         if sidebarHistoryIndex > 0 {
             isNavigatingSidebarHistory = true
             sidebarHistoryIndex -= 1
-            sidebarSelection = sidebarHistory[sidebarHistoryIndex]
+            let entry = sidebarHistory[sidebarHistoryIndex]
+            sidebarAttachedViewID = entry.attachedViewID
+            sidebarSelection = entry.selection
             isNavigatingSidebarHistory = false
-        } else if sidebarSelection != .home {
+        } else if sidebarSelection != .home || sidebarAttachedViewID != nil {
             isNavigatingSidebarHistory = true
-            sidebarHistory = [.home]
+            sidebarHistory = [WorkspaceHistoryEntry(selection: .home)]
             sidebarHistoryIndex = 0
+            sidebarAttachedViewID = nil
             sidebarSelection = .home
             isNavigatingSidebarHistory = false
         }
@@ -951,7 +996,9 @@ struct WorkspaceRootView: View {
         pendingAutoFocusPath = nil
         isNavigatingSidebarHistory = true
         sidebarHistoryIndex += 1
-        sidebarSelection = sidebarHistory[sidebarHistoryIndex]
+        let entry = sidebarHistory[sidebarHistoryIndex]
+        sidebarAttachedViewID = entry.attachedViewID
+        sidebarSelection = entry.selection
         isNavigatingSidebarHistory = false
         #endif
     }
@@ -1659,6 +1706,9 @@ struct WorkspaceDocumentScreen: View {
     let onUnregisterFlush: ((UUID) -> Void)?
     let shouldKeepPresenceOpen: ((String) -> Bool)?
     let onRequestFocusPane: (() -> Void)?
+    let externalAttachedViewID: String?
+    let onSelectAttachedView: ((String?, Bool) -> Void)?
+    let onOpenInSplit: ((String, Bool) -> Void)?
 
     @State private var activePath: String?
     @State private var draftBody: String
@@ -1727,7 +1777,10 @@ struct WorkspaceDocumentScreen: View {
         onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)? = nil,
         onUnregisterFlush: ((UUID) -> Void)? = nil,
         shouldKeepPresenceOpen: ((String) -> Bool)? = nil,
-        onRequestFocusPane: (() -> Void)? = nil
+        onRequestFocusPane: (() -> Void)? = nil,
+        externalAttachedViewID: String? = nil,
+        onSelectAttachedView: ((String?, Bool) -> Void)? = nil,
+        onOpenInSplit: ((String, Bool) -> Void)? = nil
     ) {
         self.initialPath = path
         self.draftDirectory = draftDirectory
@@ -1753,6 +1806,9 @@ struct WorkspaceDocumentScreen: View {
         self.onUnregisterFlush = onUnregisterFlush
         self.shouldKeepPresenceOpen = shouldKeepPresenceOpen
         self.onRequestFocusPane = onRequestFocusPane
+        self.externalAttachedViewID = externalAttachedViewID
+        self.onSelectAttachedView = onSelectAttachedView
+        self.onOpenInSplit = onOpenInSplit
         let isUnwrittenSubNote = pendingSubNote != nil
             && !(path.map { store.exists($0) || store.didFailSave($0) } ?? false)
         _activePath = State(initialValue: isUnwrittenSubNote ? nil : path)
@@ -1879,6 +1935,10 @@ struct WorkspaceDocumentScreen: View {
                     onOpenPage: { targetPath in
                         onNavigate(.file(path: targetPath, autoFocus: false))
                     },
+                    onOpenPageInEditMode: { targetPath in
+                        onNavigate(.file(path: targetPath, autoFocus: true))
+                    },
+                    onOpenPageInSplit: onOpenInSplit,
                     onOpenSubNote: { draft in
                         onNavigate(.file(
                             path: store.proposedSubNotePath(for: draft),
@@ -1916,7 +1976,9 @@ struct WorkspaceDocumentScreen: View {
         }
         showsProperties = false
         showsIconEditor = false
-        selectedAttachedViewID = nil
+        if onSelectAttachedView == nil {
+            selectedAttachedViewID = nil
+        }
         showsPageSettings = false
         confirmsDelete = false
         reconciledUnlinkedPath = nil
@@ -1936,8 +1998,12 @@ struct WorkspaceDocumentScreen: View {
         if let nextActivePath, isActivePane, !nextIsLocked, !nextIsView {
             sync.showNote(nextActivePath, editing: false)
         }
-        if nextActivePath == nil && autoFocus && !nextIsLocked {
-            focusTitleTrigger += 1
+        if autoFocus && !nextIsLocked && !nextIsView {
+            if nextActivePath == nil {
+                focusTitleTrigger += 1
+            } else {
+                focusEditorTrigger += 1
+            }
         }
         if !nextIsView {
             onRegisterFlush?(flushRegistrationToken) {
@@ -1947,10 +2013,22 @@ struct WorkspaceDocumentScreen: View {
         }
     }
 
+    private var effectiveAttachedViewID: String? {
+        onSelectAttachedView != nil ? externalAttachedViewID : selectedAttachedViewID
+    }
+
+    private func selectAttachedView(_ nextID: String?, recordHistory: Bool = true) {
+        if let onSelectAttachedView {
+            onSelectAttachedView(nextID, recordHistory)
+        } else {
+            selectedAttachedViewID = nextID
+        }
+    }
+
     @ViewBuilder
     private func regularDocumentBody(document: NoteDocument, assetTick: Int) -> some View {
         let attachedViews = activePath != nil ? document.attachedViews : []
-        let activeAttachedSpec = attachedViews.first { $0.id == selectedAttachedViewID }
+        let activeAttachedSpec = attachedViews.first { $0.id == effectiveAttachedViewID }
         let isLocked = document.isLocked
         let documentIsContact = activePath != nil && document.isContact
         let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
@@ -2000,9 +2078,9 @@ struct WorkspaceDocumentScreen: View {
         let hasCustomLargeTitleTypography = resolvedAppearance.effectiveHeadingFont != .default || resolvedAppearance.fontSize != .default
         let viewSwitcher: HostNoteViewSwitcher? = attachedViews.isEmpty ? nil : HostNoteViewSwitcher(
             views: attachedViews,
-            selectedID: selectedAttachedViewID,
+            selectedID: effectiveAttachedViewID,
             onSelect: { nextID in
-                selectedAttachedViewID = nextID
+                selectAttachedView(nextID, recordHistory: true)
             }
         )
         Group {
@@ -2014,6 +2092,10 @@ struct WorkspaceDocumentScreen: View {
                     onOpenPage: { targetPath in
                         onNavigate(.file(path: targetPath, autoFocus: false))
                     },
+                    onOpenPageInEditMode: { targetPath in
+                        onNavigate(.file(path: targetPath, autoFocus: true))
+                    },
+                    onOpenPageInSplit: onOpenInSplit,
                     onOpenSubNote: { draft in
                         onNavigate(.file(
                             path: store.proposedSubNotePath(for: draft),
@@ -2676,9 +2758,9 @@ struct WorkspaceDocumentScreen: View {
             onSaveAttachedViews: { updatedSpecs in
                 let updated = try NoteDocument(store.text(for: path)).settingAttachedViews(updatedSpecs)
                 try saveMetadata(updated, at: path)
-                if let currentSelected = selectedAttachedViewID,
+                if let currentSelected = effectiveAttachedViewID,
                    !updatedSpecs.contains(where: { $0.id == currentSelected }) {
-                    selectedAttachedViewID = nil
+                    selectAttachedView(nil, recordHistory: false)
                 }
             },
             onRestoredVersion: {

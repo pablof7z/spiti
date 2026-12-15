@@ -348,7 +348,7 @@ final class WorkspaceLayoutTests: XCTestCase {
 
         // Inactive Tab 1 history no longer contains deleted a.md
         let tab1Pane = controller.tabs[0].activePane
-        XCTAssertFalse(tab1Pane.history.contains(.note(path: "a.md")))
+        XCTAssertFalse(tab1Pane.history.contains(where: { $0.selection == .note(path: "a.md") }))
         // Active Tab 2 leaf showing a.md fell back to .home while keeping .agent sibling
         XCTAssertTrue(controller.tabs[1].root.allLeaves.contains { $0.selection == .home })
         XCTAssertTrue(controller.tabs[1].root.allLeaves.contains { $0.selection == .agent })
@@ -424,6 +424,89 @@ final class WorkspaceLayoutTests: XCTestCase {
         """.data(using: .utf8)!
         let decoded = try JSONDecoder().decode(PersistedPaneSelection.self, from: invalidJSON)
         XCTAssertEqual(decoded, .home)
+    }
+
+    func testAttachedViewPreservedAcrossBackForwardPersistenceAndSplit() throws {
+        let dir = try makeTempDirectory()
+        let layoutStore = WorkspaceLayoutStore(rootDirectory: dir)
+        let controller = WorkspaceLayoutController(
+            layoutStore: layoutStore,
+            initialSelection: .note(path: "projects/spiti/README.md")
+        )
+        controller.ratioSaveDebounceNanoseconds = 0
+        let paneID = controller.activePaneID
+
+        // Switch to an attached view on the host note
+        controller.setAttachedView("board", inPane: paneID)
+        XCTAssertEqual(controller.activeSelection, .note(path: "projects/spiti/README.md"))
+        XCTAssertEqual(controller.activeAttachedViewID, "board")
+
+        // Navigate away to another note, then navigate back -> must return to the attached view, not default Note view
+        controller.navigateActivePane(to: .note(path: "projects/spiti/card-1.md"))
+        XCTAssertEqual(controller.activeSelection, .note(path: "projects/spiti/card-1.md"))
+        XCTAssertNil(controller.activeAttachedViewID)
+
+        XCTAssertTrue(controller.goBackInActivePane())
+        XCTAssertEqual(controller.activeSelection, .note(path: "projects/spiti/README.md"))
+        XCTAssertEqual(controller.activeAttachedViewID, "board")
+
+        // Back once more returns to the default Note view of the host note
+        XCTAssertTrue(controller.goBackInActivePane())
+        XCTAssertEqual(controller.activeSelection, .note(path: "projects/spiti/README.md"))
+        XCTAssertNil(controller.activeAttachedViewID)
+
+        // Forward restores the attached view, then the card note
+        XCTAssertTrue(controller.goForwardInActivePane())
+        XCTAssertEqual(controller.activeAttachedViewID, "board")
+
+        // Persistence round-trip preserves attachedViewID
+        let restored = WorkspaceLayoutController(layoutStore: layoutStore)
+        XCTAssertEqual(restored.activeSelection, .note(path: "projects/spiti/README.md"))
+        XCTAssertEqual(restored.activeAttachedViewID, "board")
+
+        // Opening a newly created card in a vertical split pane with autoFocus sets pendingAutoFocusPath
+        XCTAssertTrue(
+            controller.splitPane(
+                id: paneID,
+                axis: .vertical,
+                opening: .note(path: "projects/spiti/new-card.md"),
+                autoFocus: true
+            )
+        )
+        XCTAssertEqual(controller.activeSelection, .note(path: "projects/spiti/new-card.md"))
+        XCTAssertEqual(controller.activePane.pendingAutoFocusPath, "projects/spiti/new-card.md")
+    }
+
+    func testCreateKanbanCardIncludesTitleDescriptionAndColumnProperties() throws {
+        let dir = try makeTempDirectory()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let column = KanbanColumn(
+            id: "in-progress",
+            title: "In Progress",
+            color: .blue,
+            rules: [KanbanPropertyRule(key: "status", target: .value("in-progress"))]
+        )
+        let view = SavedView(
+            id: "views/board.md",
+            title: "Board",
+            icon: nil,
+            filter: FilterGroup(),
+            sort: .defaultRecent,
+            viewAs: .kanban,
+            kanbanConfig: KanbanBoardConfig(columns: [column], showMaybeColumn: false)
+        )
+
+        let path = try store.createKanbanCard(
+            in: view,
+            column: column,
+            title: "Ship inline composer",
+            description: "Allow typing title and description directly inside the column."
+        )
+        let saved = store.text(for: path)
+        let doc = NoteDocument(saved)
+        XCTAssertEqual(doc.propertyValue(forKey: "status"), "in-progress")
+        XCTAssertTrue(doc.body.contains("# Ship inline composer"))
+        XCTAssertTrue(doc.body.contains("Allow typing title and description directly inside the column."))
     }
 
     #if targetEnvironment(macCatalyst)

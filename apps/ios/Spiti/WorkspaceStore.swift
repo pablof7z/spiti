@@ -1979,14 +1979,18 @@ final class WorkspaceStore: ObservableObject {
     func createKanbanCard(
         in view: SavedView,
         column: KanbanColumn,
-        title: String = "Untitled Card"
+        title: String = "Untitled Card",
+        description: String = ""
     ) throws -> String {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTitle = trimmedTitle.isEmpty ? "Untitled Card" : trimmedTitle
+        let cleanDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
         let defaults = SavedViewCreationDefaults.compute(
             from: view,
             column: column,
             currentMemberReference: currentMemberReference
         )
-        let baseSlug = WorkspacePath.slugify(title.isEmpty ? "card" : title)
+        let baseSlug = WorkspacePath.slugify(cleanTitle.isEmpty ? "card" : cleanTitle)
         let cleanFolder = defaults.folderPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         let prefix = cleanFolder.isEmpty ? "" : "\(cleanFolder)/"
         var candidate = "\(prefix)\(baseSlug).md"
@@ -1997,7 +2001,7 @@ final class WorkspaceStore: ObservableObject {
         }
 
         let createdTimestamp = ISO8601DateFormatter().string(from: Date())
-        var working = "---\ncreated_at: \(createdTimestamp)\n---\n\n# \(title)\n"
+        var working = "---\ncreated_at: \(createdTimestamp)\n---\n\n# \(cleanTitle)\n"
         var doc = NoteDocument(working)
         if let typeVal = defaults.type, !typeVal.isEmpty {
             working = (try? doc.settingType(typeVal)) ?? working
@@ -2011,9 +2015,15 @@ final class WorkspaceStore: ObservableObject {
             working = (try? doc.settingProperty(key: key, value: value)) ?? working
             doc = NoteDocument(working)
         }
+        var bodySections: [String] = ["# \(cleanTitle)"]
+        if !cleanDescription.isEmpty {
+            bodySections.append(cleanDescription)
+        }
         if !defaults.tags.isEmpty {
-            let tagLine = defaults.tags.map { "#\($0)" }.joined(separator: " ")
-            working = doc.replacingBody(with: "# \(title)\n\n\(tagLine)\n")
+            bodySections.append(defaults.tags.map { "#\($0)" }.joined(separator: " "))
+        }
+        if bodySections.count > 1 {
+            working = doc.replacingBody(with: bodySections.joined(separator: "\n\n") + "\n")
         }
 
         try beforeSave?(working)

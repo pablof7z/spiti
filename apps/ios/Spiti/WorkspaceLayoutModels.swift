@@ -131,38 +131,47 @@ enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+struct WorkspaceHistoryEntry: Equatable, Hashable, Sendable {
+    var selection: WorkspaceSidebarSelection
+    var attachedViewID: String? = nil
+}
+
 struct WorkspacePaneState: Equatable, Identifiable {
     let id: UUID
     var selection: WorkspaceSidebarSelection
+    var attachedViewID: String? = nil
     var webTitle: String? = nil
     var detailNavPath: [WorkspaceDestination] = []
     var agentNavPath: [AgentSessionsView.AgentSessionRoute] = []
-    var history: [WorkspaceSidebarSelection]
+    var history: [WorkspaceHistoryEntry]
     var historyIndex: Int
     var pendingAutoFocusPath: String?
 
     init(
         id: UUID = UUID(),
         selection: WorkspaceSidebarSelection = .home,
+        attachedViewID: String? = nil,
         webTitle: String? = nil,
         detailNavPath: [WorkspaceDestination] = [],
         agentNavPath: [AgentSessionsView.AgentSessionRoute] = [],
-        history: [WorkspaceSidebarSelection]? = nil,
+        history: [WorkspaceHistoryEntry]? = nil,
         historyIndex: Int? = nil,
         pendingAutoFocusPath: String? = nil
     ) {
         self.id = id
         self.selection = selection
+        let normalizedAttachedViewID = selection.activeNotePath != nil ? attachedViewID : nil
+        self.attachedViewID = normalizedAttachedViewID
         self.webTitle = selection.isWeb ? webTitle : nil
         self.detailNavPath = detailNavPath
         self.agentNavPath = agentNavPath
-        let resolvedHistory: [WorkspaceSidebarSelection]
+        let resolvedHistory: [WorkspaceHistoryEntry]
         if let history, !history.isEmpty {
             resolvedHistory = history
         } else if case .newDraft = selection {
-            resolvedHistory = [.home]
+            resolvedHistory = [WorkspaceHistoryEntry(selection: .home)]
         } else {
-            resolvedHistory = [selection]
+            resolvedHistory = [WorkspaceHistoryEntry(selection: selection, attachedViewID: normalizedAttachedViewID)]
         }
         self.history = resolvedHistory
         let defaultIndex = resolvedHistory.count - 1
@@ -178,7 +187,11 @@ struct WorkspacePaneState: Equatable, Identifiable {
         historyIndex < history.count - 1
     }
 
-    mutating func navigate(to target: WorkspaceSidebarSelection, recordHistory: Bool = true) {
+    mutating func navigate(
+        to target: WorkspaceSidebarSelection,
+        attachedViewID nextAttachedViewID: String? = nil,
+        recordHistory: Bool = true
+    ) {
         if target.activeNotePath != pendingAutoFocusPath {
             pendingAutoFocusPath = nil
         }
@@ -187,18 +200,42 @@ struct WorkspacePaneState: Equatable, Identifiable {
         } else if selection != target {
             webTitle = nil
         }
+        let normalizedAttachedViewID = target.activeNotePath != nil ? nextAttachedViewID : nil
         selection = target
+        attachedViewID = normalizedAttachedViewID
         detailNavPath = []
         agentNavPath = []
         guard recordHistory else { return }
         if case .newDraft = target { return }
-        if historyIndex < history.count, history[historyIndex] == target {
+        let entry = WorkspaceHistoryEntry(selection: target, attachedViewID: normalizedAttachedViewID)
+        if historyIndex < history.count, history[historyIndex] == entry {
             return
         }
         if historyIndex < history.count - 1 {
             history.removeSubrange((historyIndex + 1)...)
         }
-        history.append(target)
+        history.append(entry)
+        historyIndex = history.count - 1
+    }
+
+    mutating func setAttachedViewID(_ nextID: String?, recordHistory: Bool = true) {
+        guard selection.activeNotePath != nil else { return }
+        guard attachedViewID != nextID else { return }
+        attachedViewID = nextID
+        let entry = WorkspaceHistoryEntry(selection: selection, attachedViewID: nextID)
+        if !recordHistory {
+            if historyIndex < history.count, history[historyIndex].selection == selection {
+                history[historyIndex] = entry
+            }
+            return
+        }
+        if historyIndex < history.count, history[historyIndex] == entry {
+            return
+        }
+        if historyIndex < history.count - 1 {
+            history.removeSubrange((historyIndex + 1)...)
+        }
+        history.append(entry)
         historyIndex = history.count - 1
     }
 
@@ -208,12 +245,14 @@ struct WorkspacePaneState: Equatable, Identifiable {
         agentNavPath = []
         if historyIndex > 0 {
             historyIndex -= 1
-            selection = history[historyIndex]
+            selection = history[historyIndex].selection
+            attachedViewID = history[historyIndex].attachedViewID
             return true
-        } else if selection != .home {
-            history = [.home]
+        } else if selection != .home || attachedViewID != nil {
+            history = [WorkspaceHistoryEntry(selection: .home)]
             historyIndex = 0
             selection = .home
+            attachedViewID = nil
             return true
         }
         return false
@@ -225,7 +264,8 @@ struct WorkspacePaneState: Equatable, Identifiable {
         detailNavPath = []
         agentNavPath = []
         historyIndex += 1
-        selection = history[historyIndex]
+        selection = history[historyIndex].selection
+        attachedViewID = history[historyIndex].attachedViewID
         return true
     }
 
@@ -584,13 +624,14 @@ struct WorkspaceTab: Equatable, Identifiable {
 // MARK: - Persistence Models
 
 indirect enum PersistedSplitNode: Codable, Equatable {
-    case leaf(id: UUID, selection: PersistedPaneSelection)
+    case leaf(id: UUID, selection: PersistedPaneSelection, attachedViewID: String? = nil)
     case split(id: UUID, axis: SplitAxis, ratio: Double, first: PersistedSplitNode, second: PersistedSplitNode)
 
     private enum CodingKeys: String, CodingKey {
         case kind
         case id
         case selection
+        case attachedViewID
         case axis
         case ratio
         case first
@@ -605,7 +646,11 @@ indirect enum PersistedSplitNode: Codable, Equatable {
     init(from node: SplitNode) {
         switch node {
         case .leaf(let pane):
-            self = .leaf(id: pane.id, selection: PersistedPaneSelection(from: pane.selection, webTitle: pane.webTitle))
+            self = .leaf(
+                id: pane.id,
+                selection: PersistedPaneSelection(from: pane.selection, webTitle: pane.webTitle),
+                attachedViewID: pane.attachedViewID
+            )
         case .split(let id, let axis, let ratio, let first, let second):
             self = .split(
                 id: id,
@@ -619,8 +664,13 @@ indirect enum PersistedSplitNode: Codable, Equatable {
 
     func toSplitNode() -> SplitNode {
         switch self {
-        case .leaf(let id, let selection):
-            return .leaf(WorkspacePaneState(id: id, selection: selection.sidebarSelection, webTitle: selection.persistedWebTitle))
+        case .leaf(let id, let selection, let attachedViewID):
+            return .leaf(WorkspacePaneState(
+                id: id,
+                selection: selection.sidebarSelection,
+                attachedViewID: attachedViewID,
+                webTitle: selection.persistedWebTitle
+            ))
         case .split(let id, let axis, let ratio, let first, let second):
             return .split(
                 id: id,
@@ -639,7 +689,8 @@ indirect enum PersistedSplitNode: Codable, Equatable {
         switch kind {
         case .leaf:
             let selection = try container.decode(PersistedPaneSelection.self, forKey: .selection)
-            self = .leaf(id: id, selection: selection)
+            let attachedViewID = try container.decodeIfPresent(String.self, forKey: .attachedViewID)
+            self = .leaf(id: id, selection: selection, attachedViewID: attachedViewID)
         case .split:
             let axis = try container.decode(SplitAxis.self, forKey: .axis)
             let ratio = try container.decode(Double.self, forKey: .ratio)
@@ -658,10 +709,11 @@ indirect enum PersistedSplitNode: Codable, Equatable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .leaf(let id, let selection):
+        case .leaf(let id, let selection, let attachedViewID):
             try container.encode(Kind.leaf, forKey: .kind)
             try container.encode(id, forKey: .id)
             try container.encode(selection, forKey: .selection)
+            try container.encodeIfPresent(attachedViewID, forKey: .attachedViewID)
         case .split(let id, let axis, let ratio, let first, let second):
             try container.encode(Kind.split, forKey: .kind)
             try container.encode(id, forKey: .id)
