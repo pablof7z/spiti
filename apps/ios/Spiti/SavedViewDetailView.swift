@@ -491,6 +491,7 @@ struct SavedViewDetailView: View {
                 .modifier(SavedViewKanbanPresentationModifier(
                     showingColumnsEditor: $showingKanbanColumnsEditor,
                     draftKanbanConfig: $draftKanbanConfig,
+                    viewFilter: activeView.filter,
                     alertTitle: kanbanAlertTitle,
                     alertMessage: $kanbanAlertMessage,
                     onSaveKanbanConfig: { updatedConfig in
@@ -1274,6 +1275,10 @@ struct SavedViewResultsView<FilterBar: View>: View {
                 },
                 onCreateCard: onCreateKanbanCard,
                 supportsSplitOpen: supportsKanbanSplitOpen,
+                columnValidationIssues: KanbanColumnValidator.validate(
+                    columns: activeView.effectiveKanbanConfig.columns,
+                    against: activeView.filter
+                ),
                 onToggleColumnFolded: onToggleKanbanColumnFolded,
                 onEditColumns: onEditKanbanColumns,
                 onEditFilters: onEditKanbanFilters,
@@ -1503,6 +1508,7 @@ struct SavedViewInlineTitle: View {
 private struct SavedViewKanbanPresentationModifier: ViewModifier {
     @Binding var showingColumnsEditor: Bool
     @Binding var draftKanbanConfig: KanbanBoardConfig
+    let viewFilter: FilterGroup
     let alertTitle: String
     @Binding var alertMessage: String?
     let onSaveKanbanConfig: (KanbanBoardConfig) -> Void
@@ -1510,7 +1516,7 @@ private struct SavedViewKanbanPresentationModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: $showingColumnsEditor) {
-                KanbanColumnsEditorSheet(config: draftKanbanConfig) { updatedConfig in
+                KanbanColumnsEditorSheet(config: draftKanbanConfig, viewFilter: viewFilter) { updatedConfig in
                     onSaveKanbanConfig(updatedConfig)
                 }
             }

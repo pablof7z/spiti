@@ -1679,6 +1679,422 @@ enum SavedViewDocument {
     }
 }
 
+/// Static satisfiability validator for Kanban column rules against a resolved view's `where` filter.
+/// Prevents unreachable columns (where no note could simultaneously satisfy the view filter and the column rules)
+/// and selects a satisfiable conjunctive branch for card creation defaults.
+enum KanbanColumnValidator {
+    private static let maxDNFBranches = 64
+
+    private enum ColumnConstraint: Equatable {
+        case empty(displayKey: String)
+        case value(displayKey: String, value: String)
+        case currentUser(displayKey: String)
+
+        var displayKey: String {
+            switch self {
+            case .empty(let key), .value(let key, _), .currentUser(let key):
+                return key
+            }
+        }
+    }
+
+    static func validate(
+        columns: [KanbanColumn],
+        against viewFilter: FilterGroup
+    ) -> [String: String] {
+        var issues: [String: String] = [:]
+        for column in columns {
+            if let issue = validate(column: column, against: viewFilter) {
+                issues[column.id] = issue
+            }
+        }
+        return issues
+    }
+
+    static func validate(
+        column: KanbanColumn,
+        against viewFilter: FilterGroup
+    ) -> String? {
+        if let internalConflict = extractColumnConstraints(for: column).conflict {
+            return internalConflict
+        }
+        guard let branches = expandDNF(viewFilter, limit: maxDNFBranches) else {
+            return nil
+        }
+        guard !branches.isEmpty else { return nil }
+        let constraints = extractColumnConstraints(for: column).constraints
+
+        var reasons: [String] = []
+        for branch in branches {
+            if let reason = branchConflictReason(branch: branch, constraints: constraints) {
+                if !reasons.contains(reason) {
+                    reasons.append(reason)
+                }
+            } else {
+                return nil
+            }
+        }
+        if reasons.isEmpty {
+            return "This column's rules can never match notes in this view."
+        }
+        if reasons.count == 1 {
+            return "Unreachable column: \(reasons[0])."
+        }
+        return "Unreachable column: \(reasons.joined(separator: "; "))."
+    }
+
+    static func bestSatisfiableBranch(
+        for column: KanbanColumn?,
+        in viewFilter: FilterGroup
+    ) -> [FilterRule]? {
+        guard let branches = expandDNF(viewFilter, limit: maxDNFBranches), !branches.isEmpty else {
+            return nil
+        }
+        let constraints: [String: ColumnConstraint]
+        if let column {
+            let extracted = extractColumnConstraints(for: column)
+            if extracted.conflict != nil { return nil }
+            constraints = extracted.constraints
+        } else {
+            constraints = [:]
+        }
+
+        let satisfiable = branches.filter { branch in
+            branchConflictReason(branch: branch, constraints: constraints) == nil
+        }
+        guard !satisfiable.isEmpty else { return nil }
+
+        // Prefer branches that introduce the fewest path constraints (so e.g. `status = planning`
+        // uses the `status exists` branch rather than forcing `/inbox`), then fewest total rules.
+        return satisfiable.min { lhs, rhs in
+            let lhsPathCount = lhs.filter { $0.field == .path && ($0.op == .startsWith || $0.op == .equals || $0.op == .inList) }.count
+            let rhsPathCount = rhs.filter { $0.field == .path && ($0.op == .startsWith || $0.op == .equals || $0.op == .inList) }.count
+            if lhsPathCount != rhsPathCount {
+                return lhsPathCount < rhsPathCount
+            }
+            return lhs.count < rhs.count
+        }
+    }
+
+    private static func extractColumnConstraints(
+        for column: KanbanColumn
+    ) -> (constraints: [String: ColumnConstraint], conflict: String?) {
+        guard !column.isFallback else { return ([:], nil) }
+        var map: [String: ColumnConstraint] = [:]
+        for rule in column.rules {
+            let displayKey = rule.trimmedKey
+            guard !displayKey.isEmpty else { continue }
+            let key = displayKey.lowercased()
+            let next: ColumnConstraint
+            switch rule.target {
+            case .empty:
+                next = .empty(displayKey: displayKey)
+            case .value(let raw):
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                next = .value(displayKey: displayKey, value: trimmed)
+            case .currentUser:
+                next = .currentUser(displayKey: displayKey)
+            }
+            if let existing = map[key] {
+                switch (existing, next) {
+                case (.empty, .empty), (.currentUser, .currentUser):
+                    break
+                case (.value(_, let a), .value(_, let b)) where a.caseInsensitiveCompare(b) == .orderedSame:
+                    break
+                default:
+                    return ([:], "Column has conflicting rules for '\(displayKey)'.")
+                }
+            } else {
+                map[key] = next
+            }
+        }
+        return (map, nil)
+    }
+
+    private static func expandDNF(_ group: FilterGroup, limit: Int) -> [[FilterRule]]? {
+        guard !group.children.isEmpty else { return [[]] }
+        switch group.match {
+        case .any:
+            var result: [[FilterRule]] = []
+            for child in group.children {
+                guard let childBranches = expandChild(child, limit: limit) else { return nil }
+                result.append(contentsOf: childBranches)
+                if result.count > limit { return nil }
+            }
+            return result
+        case .all:
+            var acc: [[FilterRule]] = [[]]
+            for child in group.children {
+                guard let childBranches = expandChild(child, limit: limit) else { return nil }
+                var next: [[FilterRule]] = []
+                next.reserveCapacity(min(limit, acc.count * childBranches.count))
+                for lhs in acc {
+                    for rhs in childBranches {
+                        next.append(lhs + rhs)
+                        if next.count > limit { return nil }
+                    }
+                }
+                acc = next
+            }
+            return acc
+        }
+    }
+
+    private static func expandChild(_ node: FilterNode, limit: Int) -> [[FilterRule]]? {
+        switch node {
+        case .rule(let rule):
+            return [[rule]]
+        case .group(let group):
+            return expandDNF(group, limit: limit)
+        }
+    }
+
+    private static func branchConflictReason(
+        branch: [FilterRule],
+        constraints: [String: ColumnConstraint]
+    ) -> String? {
+        if let pathReason = pathConflictReason(in: branch) {
+            return pathReason
+        }
+        for rule in branch {
+            switch rule.field {
+            case .property(let rawKey):
+                let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard let constraint = constraints[key] else { continue }
+                if let reason = propertyConflictReason(rule: rule, constraint: constraint) {
+                    return reason
+                }
+            case .assigned:
+                let assigneeConstraint = constraints.first { KanbanPropertyRule.isAssigneeKey($0.key) }?.value
+                guard let constraint = assigneeConstraint else { continue }
+                if let reason = assignedConflictReason(rule: rule, constraint: constraint) {
+                    return reason
+                }
+            default:
+                continue
+            }
+        }
+        return nil
+    }
+
+    private static func normalizePath(_ raw: String) -> String {
+        raw.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")).lowercased()
+    }
+
+    private static func isPath(_ path: String, under prefix: String) -> Bool {
+        if prefix.isEmpty { return true }
+        return path == prefix || path.hasPrefix(prefix + "/")
+    }
+
+    private static func pathConflictReason(in branch: [FilterRule]) -> String? {
+        var requiredPrefixes: [String] = []
+        var requiredExact: String?
+        var excludedPrefixes: [String] = []
+        var excludedExact: Set<String> = []
+        var requiredInLists: [[String]] = []
+
+        for rule in branch where rule.field == .path {
+            switch rule.op {
+            case .startsWith:
+                let p = normalizePath(rule.value.stringValue)
+                if !p.isEmpty { requiredPrefixes.append(p) }
+            case .equals:
+                let p = normalizePath(rule.value.stringValue)
+                if !p.isEmpty {
+                    if let existing = requiredExact, existing != p {
+                        return "path cannot equal both '/\(existing)' and '/\(p)'"
+                    }
+                    requiredExact = p
+                }
+            case .notEquals:
+                let p = normalizePath(rule.value.stringValue)
+                if !p.isEmpty { excludedExact.insert(p) }
+            case .inList:
+                let list = rule.value.listValue.map(normalizePath).filter { !$0.isEmpty }
+                if !list.isEmpty { requiredInLists.append(list) }
+            case .notInList:
+                let list = rule.value.listValue.map(normalizePath).filter { !$0.isEmpty }
+                excludedPrefixes.append(contentsOf: list)
+            default:
+                break
+            }
+        }
+
+        // Pairwise check required prefixes: two `path under` constraints are compatible iff one is under the other.
+        for i in 0..<requiredPrefixes.count {
+            for j in (i + 1)..<requiredPrefixes.count {
+                let a = requiredPrefixes[i]
+                let b = requiredPrefixes[j]
+                if !isPath(a, under: b) && !isPath(b, under: a) {
+                    return "path cannot be under both '/\(a)' and '/\(b)'"
+                }
+            }
+        }
+
+        let deepestRequired = requiredPrefixes.max(by: { $0.count < $1.count }) ?? ""
+
+        if let exact = requiredExact {
+            if !isPath(exact, under: deepestRequired) {
+                return "path '/\(exact)' is not under '/\(deepestRequired)'"
+            }
+            if excludedExact.contains(exact) {
+                return "path '/\(exact)' is excluded"
+            }
+            if let ex = excludedPrefixes.first(where: { isPath(exact, under: $0) }) {
+                return "path '/\(exact)' is excluded by '/\(ex)'"
+            }
+        } else if !deepestRequired.isEmpty {
+            if let ex = excludedPrefixes.first(where: { isPath(deepestRequired, under: $0) }) {
+                return "path '/\(deepestRequired)' is excluded by '/\(ex)'"
+            }
+        }
+
+        for list in requiredInLists {
+            let anyCompatible = list.contains { candidate in
+                let prefixOK = deepestRequired.isEmpty || isPath(candidate, under: deepestRequired) || isPath(deepestRequired, under: candidate)
+                let exactOK = requiredExact.map { isPath($0, under: candidate) } ?? true
+                let notExcluded = !excludedPrefixes.contains(where: { isPath(candidate, under: $0) })
+                return prefixOK && exactOK && notExcluded
+            }
+            if !anyCompatible {
+                return "required path filter conflicts with excluded or narrowed paths"
+            }
+        }
+        return nil
+    }
+
+    private static func propertyConflictReason(
+        rule: FilterRule,
+        constraint: ColumnConstraint
+    ) -> String? {
+        let key = constraint.displayKey
+        switch constraint {
+        case .empty:
+            switch rule.op {
+            case .exists:
+                return "'\(key)' must be empty, but the view requires '\(key)' to be set"
+            case .equals:
+                let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !val.isEmpty {
+                    return "'\(key)' must be empty, but the view requires '\(key)' = '\(val)'"
+                }
+            case .contains, .startsWith:
+                let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !val.isEmpty {
+                    return "'\(key)' must be empty, but the view requires '\(key)' to match '\(val)'"
+                }
+            case .inList:
+                let list = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                if !list.isEmpty {
+                    return "'\(key)' must be empty, but the view requires '\(key)' to be set"
+                }
+            default:
+                break
+            }
+        case .value(_, let colVal):
+            let lowerCol = colVal.lowercased()
+            switch rule.op {
+            case .isEmpty:
+                return "'\(key)' = '\(colVal)' conflicts with the view requiring '\(key)' to be empty"
+            case .equals:
+                let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !val.isEmpty && val.lowercased() != lowerCol {
+                    return "'\(key)' = '\(colVal)' conflicts with the view requiring '\(key)' = '\(val)'"
+                }
+            case .notEquals:
+                let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !val.isEmpty && val.lowercased() == lowerCol {
+                    return "'\(key)' = '\(colVal)' is excluded by the view"
+                }
+            case .inList:
+                let list = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                if !list.isEmpty && !list.contains(where: { $0.lowercased() == lowerCol }) {
+                    return "'\(key)' = '\(colVal)' is not allowed by the view filter"
+                }
+            case .notInList:
+                let list = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                if list.contains(where: { $0.lowercased() == lowerCol }) {
+                    return "'\(key)' = '\(colVal)' is excluded by the view filter"
+                }
+            case .contains:
+                let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !val.isEmpty && !lowerCol.contains(val.lowercased()) {
+                    return "'\(key)' = '\(colVal)' does not contain '\(val)'"
+                }
+            case .startsWith:
+                let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !val.isEmpty && !lowerCol.hasPrefix(val.lowercased()) {
+                    return "'\(key)' = '\(colVal)' does not start with '\(val)'"
+                }
+            default:
+                break
+            }
+        case .currentUser:
+            if rule.op == .isEmpty {
+                return "'\(key)' requires current user, but the view requires '\(key)' to be empty"
+            }
+        }
+        return nil
+    }
+
+    private static func assignedConflictReason(
+        rule: FilterRule,
+        constraint: ColumnConstraint
+    ) -> String? {
+        let key = constraint.displayKey
+        switch constraint {
+        case .empty:
+            switch rule.op {
+            case .exists:
+                return "'\(key)' must be empty, but the view requires an assignee"
+            case .equals:
+                let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !val.isEmpty && val != SavedViewAssigneeToken.unassigned {
+                    return "'\(key)' must be empty, but the view requires an assignee"
+                }
+            case .inList:
+                let list = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+                if !list.isEmpty && !list.contains(SavedViewAssigneeToken.unassigned) {
+                    return "'\(key)' must be empty, but the view requires an assignee"
+                }
+            default:
+                break
+            }
+        case .value(_, let colVal):
+            switch rule.op {
+            case .isEmpty:
+                return "'\(key)' = '\(colVal)' conflicts with the view requiring unassigned items"
+            case .equals:
+                let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if val == SavedViewAssigneeToken.unassigned {
+                    return "'\(key)' = '\(colVal)' conflicts with the view requiring unassigned items"
+                }
+            case .inList:
+                let list = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+                if list == [SavedViewAssigneeToken.unassigned] {
+                    return "'\(key)' = '\(colVal)' conflicts with the view requiring unassigned items"
+                }
+            default:
+                break
+            }
+        case .currentUser:
+            switch rule.op {
+            case .isEmpty:
+                return "'\(key)' requires current user, but the view requires unassigned items"
+            case .inList:
+                let list = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+                if list == [SavedViewAssigneeToken.unassigned] {
+                    return "'\(key)' requires current user, but the view requires unassigned items"
+                }
+            default:
+                break
+            }
+        }
+        return nil
+    }
+}
+
 /// Computes deterministic initial folder path & frontmatter properties when creating a new card/note inside a view.
 struct SavedViewCreationDefaults: Equatable {
     var folderPath: String
@@ -1708,70 +2124,85 @@ struct SavedViewCreationDefaults: Equatable {
         var assignedTo: String?
         var typeValue: String?
 
-        func visit(_ group: FilterGroup) {
-            guard group.match == .all else { return }
-            for child in group.children {
-                switch child {
-                case .group(let nested):
-                    visit(nested)
-                case .rule(let rule):
-                    switch rule.field {
-                    case .path:
-                        if rule.op == .startsWith || rule.op == .equals {
-                            let raw = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !raw.isEmpty {
-                                folderPath = normalizedFolder(raw)
-                            }
-                        } else if rule.op == .inList {
-                            let list = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                            if list.count == 1 {
-                                folderPath = normalizedFolder(list[0])
-                            }
+        func applyRule(_ rule: FilterRule) {
+            switch rule.field {
+            case .path:
+                if rule.op == .startsWith || rule.op == .equals {
+                    let raw = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !raw.isEmpty {
+                        let candidate = normalizedFolder(raw)
+                        if folderPath.isEmpty || candidate.count > folderPath.count {
+                            folderPath = candidate
                         }
-                    case .property(let key):
-                        if rule.op == .equals {
-                            let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmedKey.isEmpty, !val.isEmpty, !KanbanPropertyRule.isNonWritableReservedKey(trimmedKey) {
-                                propertyMap[trimmedKey.lowercased()] = (trimmedKey, val)
-                            }
+                    }
+                } else if rule.op == .inList {
+                    let list = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                    if list.count == 1 {
+                        let candidate = normalizedFolder(list[0])
+                        if folderPath.isEmpty || candidate.count > folderPath.count {
+                            folderPath = candidate
                         }
-                    case .type:
-                        if rule.op == .equals {
-                            let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                            if !val.isEmpty, val != "note", val != "todo", val != "calendar" {
-                                typeValue = val
-                            }
-                        }
-                    case .assigned:
-                        if rule.op == .inList || rule.op == .equals {
-                            let tokens = rule.value.listValue.filter { $0.lowercased() != SavedViewAssigneeToken.unassigned }
-                            if tokens.count == 1 {
-                                let token = tokens[0]
-                                if token.lowercased() == SavedViewAssigneeToken.currentUser {
-                                    assignedTo = currentMemberReference
-                                } else {
-                                    assignedTo = token
-                                }
-                            }
-                        }
-                    case .tags:
-                        if rule.op == .inList || rule.op == .equals {
-                            for rawTag in rule.value.listValue {
-                                let cleaned = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
-                                if !cleaned.isEmpty, !tags.contains(cleaned) {
-                                    tags.append(cleaned)
-                                }
-                            }
-                        }
-                    default:
-                        break
                     }
                 }
+            case .property(let key):
+                if rule.op == .equals {
+                    let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedKey.isEmpty, !val.isEmpty, !KanbanPropertyRule.isNonWritableReservedKey(trimmedKey) {
+                        propertyMap[trimmedKey.lowercased()] = (trimmedKey, val)
+                    }
+                }
+            case .type:
+                if rule.op == .equals {
+                    let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if !val.isEmpty, val != "note", val != "todo", val != "calendar" {
+                        typeValue = val
+                    }
+                }
+            case .assigned:
+                if rule.op == .inList || rule.op == .equals {
+                    let tokens = rule.value.listValue.filter { $0.lowercased() != SavedViewAssigneeToken.unassigned }
+                    if tokens.count == 1 {
+                        let token = tokens[0]
+                        if token.lowercased() == SavedViewAssigneeToken.currentUser {
+                            assignedTo = currentMemberReference
+                        } else {
+                            assignedTo = token
+                        }
+                    }
+                }
+            case .tags:
+                if rule.op == .inList || rule.op == .equals {
+                    for rawTag in rule.value.listValue {
+                        let cleaned = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+                        if !cleaned.isEmpty, !tags.contains(cleaned) {
+                            tags.append(cleaned)
+                        }
+                    }
+                }
+            default:
+                break
             }
         }
 
-        visit(view.filter)
+        if let branch = KanbanColumnValidator.bestSatisfiableBranch(for: column, in: view.filter) {
+            for rule in branch {
+                applyRule(rule)
+            }
+        } else {
+            func visit(_ group: FilterGroup) {
+                guard group.match == .all else { return }
+                for child in group.children {
+                    switch child {
+                    case .group(let nested):
+                        visit(nested)
+                    case .rule(let rule):
+                        applyRule(rule)
+                    }
+                }
+            }
+            visit(view.filter)
+        }
 
         if let column {
             for rule in column.rules {

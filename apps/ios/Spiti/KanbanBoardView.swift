@@ -17,6 +17,7 @@ struct KanbanBoardView<FilterBar: View>: View {
     let onMoveCard: (String, KanbanColumn) -> Void
     var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
     var supportsSplitOpen: Bool = false
+    var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
     let onEditColumns: (() -> Void)?
     let onEditFilters: (() -> Void)?
@@ -45,6 +46,7 @@ struct KanbanBoardView<FilterBar: View>: View {
                 onMoveCard: onMoveCard,
                 onCreateCard: onCreateCard,
                 supportsSplitOpen: supportsSplitOpen,
+                columnValidationIssues: columnValidationIssues,
                 onToggleColumnFolded: onToggleColumnFolded,
                 filterBar: filterBar
             )
@@ -60,6 +62,7 @@ struct KanbanBoardView<FilterBar: View>: View {
                 onMoveCard: onMoveCard,
                 onCreateCard: onCreateCard,
                 supportsSplitOpen: supportsSplitOpen,
+                columnValidationIssues: columnValidationIssues,
                 onToggleColumnFolded: onToggleColumnFolded,
                 filterBar: filterBar
             )
@@ -132,12 +135,14 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
     let onMoveCard: (String, KanbanColumn) -> Void
     var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
     var supportsSplitOpen: Bool = false
+    var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
     @ViewBuilder let filterBar: () -> FilterBar
 
     @State private var expandedByBucketID: [String: Bool] = [:]
     @State private var lastDefaultStartsFolded: [String: Bool] = [:]
     @State private var composingColumnID: String? = nil
+    @State private var activeIssueAlert: (title: String, message: String)? = nil
 
     var body: some View {
         List {
@@ -199,7 +204,21 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                         Spacer()
-                        if bucket.column != nil, onCreateCard != nil {
+                        if let issue = columnValidationIssues[bucket.id] {
+                            Button {
+                                activeIssueAlert = (bucket.title, issue)
+                            } label: {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                                    .frame(minWidth: 24, minHeight: 24)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(issue)
+                            .accessibilityLabel("\(bucket.title) filter conflict")
+                            .accessibilityIdentifier("kanban-column-conflict-\(bucket.id)")
+                        } else if bucket.column != nil, onCreateCard != nil {
                             Button {
                                 let wasCollapsed = !(expandedByBucketID[bucket.id] ?? !bucket.startsFolded)
                                 expandedByBucketID[bucket.id] = true
@@ -233,6 +252,17 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
         }
         .onChange(of: board.buckets.map { "\($0.id):\($0.startsFolded)" }) { _, _ in
             seedCompactExpansionIfNeeded()
+        }
+        .alert(
+            activeIssueAlert?.title ?? "Column Conflict",
+            isPresented: Binding(
+                get: { activeIssueAlert != nil },
+                set: { if !$0 { activeIssueAlert = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { activeIssueAlert = nil }
+        } message: {
+            Text(activeIssueAlert?.message ?? "")
         }
     }
 
@@ -283,6 +313,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
     let onMoveCard: (String, KanbanColumn) -> Void
     var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
     var supportsSplitOpen: Bool = false
+    var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
     @ViewBuilder let filterBar: () -> FilterBar
 
@@ -290,6 +321,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
     @State private var lastDefaultStartsFolded: [String: Bool] = [:]
     @State private var targetedDropColumnID: String?
     @State private var composingColumnID: String? = nil
+    @State private var activeIssueAlert: (title: String, message: String)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -325,6 +357,17 @@ struct KanbanWideBoardView<FilterBar: View>: View {
         }
         .onChange(of: board.buckets.map { "\($0.id):\($0.startsFolded)" }) { _, _ in
             syncFoldedDefaults()
+        }
+        .alert(
+            activeIssueAlert?.title ?? "Column Conflict",
+            isPresented: Binding(
+                get: { activeIssueAlert != nil },
+                set: { if !$0 { activeIssueAlert = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { activeIssueAlert = nil }
+        } message: {
+            Text(activeIssueAlert?.message ?? "")
         }
     }
 
@@ -444,7 +487,21 @@ struct KanbanWideBoardView<FilterBar: View>: View {
 
                 Spacer(minLength: 4)
 
-                if bucket.column != nil, onCreateCard != nil {
+                if let issue = columnValidationIssues[bucket.id] {
+                    Button {
+                        activeIssueAlert = (bucket.title, issue)
+                    } label: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .frame(minWidth: 24, minHeight: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(issue)
+                    .accessibilityLabel("\(bucket.title) filter conflict")
+                    .accessibilityIdentifier("kanban-column-conflict-\(bucket.id)")
+                } else if bucket.column != nil, onCreateCard != nil {
                     Button {
                         withAnimation(.snappy(duration: 0.18)) {
                             composingColumnID = bucket.id

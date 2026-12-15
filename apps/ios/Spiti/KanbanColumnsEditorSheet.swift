@@ -6,15 +6,26 @@ struct KanbanColumnsEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft: KanbanBoardConfig
+    let viewFilter: FilterGroup
     let onSave: (KanbanBoardConfig) -> Void
 
-    init(config: KanbanBoardConfig, onSave: @escaping (KanbanBoardConfig) -> Void) {
+    init(
+        config: KanbanBoardConfig,
+        viewFilter: FilterGroup = FilterGroup(),
+        onSave: @escaping (KanbanBoardConfig) -> Void
+    ) {
         self._draft = State(initialValue: config)
+        self.viewFilter = viewFilter
         self.onSave = onSave
     }
 
+    private var columnIssues: [String: String] {
+        KanbanColumnValidator.validate(columns: draft.columns, against: viewFilter)
+    }
+
     private var allColumnsValid: Bool {
-        draft.columns.allSatisfy(\.isValid)
+        let issues = columnIssues
+        return draft.columns.allSatisfy { $0.isValid && issues[$0.id] == nil }
     }
 
     var body: some View {
@@ -22,9 +33,12 @@ struct KanbanColumnsEditorSheet: View {
             List {
                 Section {
                     ForEach($draft.columns) { $column in
+                        let conflictIssue = columnIssues[column.id]
+                        let isRowValid = column.isValid && conflictIssue == nil
                         NavigationLink {
                             KanbanColumnRuleEditorView(
                                 column: $column,
+                                viewFilter: viewFilter,
                                 onToggleFallback: { enabled in
                                     guard enabled else { return }
                                     for idx in draft.columns.indices where draft.columns[idx].id != column.id {
@@ -43,7 +57,7 @@ struct KanbanColumnsEditorSheet: View {
                                     HStack(spacing: 6) {
                                         Text(column.trimmedTitle.isEmpty ? "Untitled Column" : column.trimmedTitle)
                                             .font(.body.weight(.medium))
-                                            .foregroundStyle(column.isValid ? Color.primary : Color.red)
+                                            .foregroundStyle(isRowValid ? Color.primary : Color.red)
                                         if column.startsFolded {
                                             Text("Folded")
                                                 .font(.caption2.weight(.medium))
@@ -54,7 +68,12 @@ struct KanbanColumnsEditorSheet: View {
                                         }
                                     }
 
-                                    if column.isFallback {
+                                    if let conflictIssue {
+                                        Label(conflictIssue, systemImage: "exclamationmark.triangle.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.red)
+                                            .lineLimit(3)
+                                    } else if column.isFallback {
                                         Text("Fallback (unmatched notes)")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
@@ -128,7 +147,12 @@ struct KanbanColumnsEditorSheet: View {
 
 struct KanbanColumnRuleEditorView: View {
     @Binding var column: KanbanColumn
+    var viewFilter: FilterGroup = FilterGroup()
     var onToggleFallback: ((Bool) -> Void)? = nil
+
+    private var conflictIssue: String? {
+        KanbanColumnValidator.validate(column: column, against: viewFilter)
+    }
 
     var body: some View {
         Form {
@@ -187,7 +211,10 @@ struct KanbanColumnRuleEditorView: View {
                 } header: {
                     Text("Matching Rules (All Must Match)")
                 } footer: {
-                    if column.rules.isEmpty {
+                    if let conflictIssue {
+                        Label(conflictIssue, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                    } else if column.rules.isEmpty {
                         Text("Each column requires at least one property rule unless it is used as a fallback.")
                             .foregroundStyle(.red)
                     } else {

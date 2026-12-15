@@ -731,4 +731,101 @@ final class KanbanTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(collectSubviews(of: UITextField.self, in: h2.view).count, 2, "Empty-board ContentUnavailableView state must preserve editableTitle and filterBar")
         XCTAssertTrue(collectSubviews(of: UICollectionView.self, in: h2.view).isEmpty, "Empty-board state should render ContentUnavailableView rather than a board list")
     }
+
+    func testKanbanColumnValidatorFlagsUnreachableExtendedInboxAndResolvesBranchDefaults() {
+        let inboxCol = KanbanColumn(
+            id: "inbox",
+            title: "Inbox",
+            color: .purple,
+            rules: [KanbanPropertyRule(key: "status", target: .empty)]
+        )
+        let planningCol = KanbanColumn(
+            id: "planning",
+            title: "Planning",
+            color: .indigo,
+            rules: [KanbanPropertyRule(key: "status", target: .value("planning"))]
+        )
+
+        // Global Work Board: path not in [/archive] AND (path under /inbox OR property:status exists)
+        let globalFilter = FilterGroup(
+            match: .all,
+            children: [
+                .rule(FilterRule(field: .path, op: .notInList, value: .stringList(["/archive"]))),
+                .group(FilterGroup(
+                    match: .any,
+                    children: [
+                        .rule(FilterRule(field: .path, op: .startsWith, value: .string("/inbox"))),
+                        .rule(FilterRule(field: .property("status"), op: .exists, value: .none))
+                    ]
+                ))
+            ]
+        )
+
+        // On global Work Board, BOTH Inbox and Planning are satisfiable
+        XCTAssertNil(KanbanColumnValidator.validate(column: inboxCol, against: globalFilter))
+        XCTAssertNil(KanbanColumnValidator.validate(column: planningCol, against: globalFilter))
+
+        let globalView = SavedView(
+            id: "views/work-board.md",
+            title: "Work Board",
+            filter: globalFilter,
+            viewAs: .kanban,
+            kanbanConfig: KanbanBoardConfig(columns: [inboxCol, planningCol])
+        )
+        // Creating a card in global Inbox MUST target `inbox` folder via the satisfiable OR branch
+        let globalInboxDefaults = SavedViewCreationDefaults.compute(from: globalView, column: inboxCol)
+        XCTAssertEqual(globalInboxDefaults.folderPath, "inbox")
+        XCTAssertTrue(globalInboxDefaults.properties.isEmpty)
+
+        // Creating a card in global Planning MUST NOT force `inbox` folder
+        let globalPlanningDefaults = SavedViewCreationDefaults.compute(from: globalView, column: planningCol)
+        XCTAssertEqual(globalPlanningDefaults.folderPath, "")
+        XCTAssertEqual(globalPlanningDefaults.properties.first?.key, "status")
+        XCTAssertEqual(globalPlanningDefaults.properties.first?.value, "planning")
+
+        // Extended Spiti+ Work Board: globalFilter AND (path under projects/spiti)
+        let spitiFilter = FilterGroup(
+            match: .all,
+            children: [
+                .group(globalFilter),
+                .rule(FilterRule(field: .path, op: .startsWith, value: .string("projects/spiti")))
+            ]
+        )
+        // Inbox (status is empty) is now UNREACHABLE because projects/spiti and /inbox are disjoint
+        let inboxIssue = KanbanColumnValidator.validate(column: inboxCol, against: spitiFilter)
+        XCTAssertNotNil(inboxIssue)
+        XCTAssertTrue(inboxIssue?.contains("status") == true || inboxIssue?.contains("inbox") == true)
+
+        // Planning (status = planning) remains satisfiable and targets projects/spiti
+        XCTAssertNil(KanbanColumnValidator.validate(column: planningCol, against: spitiFilter))
+        let spitiView = SavedView(
+            id: "projects/spiti/README.md#view:board",
+            title: "Work Board",
+            filter: spitiFilter,
+            viewAs: .kanban,
+            kanbanConfig: KanbanBoardConfig(columns: [inboxCol, planningCol])
+        )
+        let spitiPlanningDefaults = SavedViewCreationDefaults.compute(from: spitiView, column: planningCol)
+        XCTAssertEqual(spitiPlanningDefaults.folderPath, "projects/spiti")
+        XCTAssertEqual(spitiPlanningDefaults.properties.first?.value, "planning")
+
+        // Internal column conflict (status = planning AND status = done)
+        let contradictoryCol = KanbanColumn(
+            id: "broken",
+            title: "Broken",
+            color: .red,
+            rules: [
+                KanbanPropertyRule(key: "status", target: .value("planning")),
+                KanbanPropertyRule(key: "status", target: .value("done"))
+            ]
+        )
+        XCTAssertNotNil(KanbanColumnValidator.validate(column: contradictoryCol, against: FilterGroup()))
+
+        // Direct property conflict (view requires status = done, column requires status = planning)
+        let doneOnlyFilter = FilterGroup(
+            match: .all,
+            children: [.rule(FilterRule(field: .property("status"), op: .equals, value: .string("done")))]
+        )
+        XCTAssertNotNil(KanbanColumnValidator.validate(column: planningCol, against: doneOnlyFilter))
+    }
 }
