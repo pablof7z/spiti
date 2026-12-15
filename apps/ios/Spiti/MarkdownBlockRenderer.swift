@@ -146,11 +146,12 @@ struct CardColorSpec: Equatable {
     private static func parseHSL(_ lower: String) -> CardColorSpec? {
         guard lower.hasSuffix(")"),
               let open = lower.firstIndex(of: "("),
-              let close = lower.lastIndex(of: ")"),
-              open < close else {
+              let firstClose = lower.firstIndex(of: ")"),
+              firstClose == lower.index(before: lower.endIndex),
+              open < firstClose else {
             return nil
         }
-        let inner = String(lower[lower.index(after: open)..<close])
+        let inner = String(lower[lower.index(after: open)..<firstClose])
             .replacingOccurrences(of: "/", with: " ")
             .replacingOccurrences(of: ",", with: " ")
         let tokens = inner.split(whereSeparator: { $0.isWhitespace }).map(String.init)
@@ -158,7 +159,7 @@ struct CardColorSpec: Equatable {
 
         let hString = tokens[0]
             .replacingOccurrences(of: "deg", with: "")
-        guard let rawH = Double(hString) else { return nil }
+        guard let rawH = Double(hString), rawH.isFinite else { return nil }
 
         guard let sVal = parsePercentageOrUnit(tokens[1], defaultScale: 100),
               let lVal = parsePercentageOrUnit(tokens[2], defaultScale: 100) else {
@@ -192,22 +193,23 @@ struct CardColorSpec: Equatable {
         default:        (r1, g1, b1) = (c, 0, x)
         }
 
-        return CardColorSpec(
-            red: min(max(r1 + m, 0), 1),
-            green: min(max(g1 + m, 0), 1),
-            blue: min(max(b1 + m, 0), 1),
-            alpha: min(max(alpha, 0), 1)
-        )
+        let r = min(max(r1 + m, 0), 1)
+        let g = min(max(g1 + m, 0), 1)
+        let b = min(max(b1 + m, 0), 1)
+        let a = min(max(alpha, 0), 1)
+        guard r.isFinite, g.isFinite, b.isFinite, a.isFinite else { return nil }
+        return CardColorSpec(red: r, green: g, blue: b, alpha: a)
     }
 
     private static func parseRGB(_ lower: String) -> CardColorSpec? {
         guard lower.hasSuffix(")"),
               let open = lower.firstIndex(of: "("),
-              let close = lower.lastIndex(of: ")"),
-              open < close else {
+              let firstClose = lower.firstIndex(of: ")"),
+              firstClose == lower.index(before: lower.endIndex),
+              open < firstClose else {
             return nil
         }
-        let inner = String(lower[lower.index(after: open)..<close])
+        let inner = String(lower[lower.index(after: open)..<firstClose])
             .replacingOccurrences(of: "/", with: " ")
             .replacingOccurrences(of: ",", with: " ")
         let tokens = inner.split(whereSeparator: { $0.isWhitespace }).map(String.init)
@@ -232,33 +234,36 @@ struct CardColorSpec: Equatable {
 
     private static func parseRGBChannel(_ token: String) -> Double? {
         if token.hasSuffix("%") {
-            guard let value = Double(token.dropLast()), value >= 0, value <= 100 else { return nil }
+            guard let value = Double(token.dropLast()), value.isFinite, value >= 0, value <= 100 else { return nil }
             return value / 100.0
         }
-        guard let value = Double(token), value >= 0, value <= 255 else { return nil }
+        guard let value = Double(token), value.isFinite, value >= 0, value <= 255 else { return nil }
         return value / 255.0
     }
 
     private static func parsePercentageOrUnit(_ token: String, defaultScale: Double) -> Double? {
         if token.hasSuffix("%") {
-            guard let value = Double(token.dropLast()) else { return nil }
+            guard let value = Double(token.dropLast()), value.isFinite else { return nil }
             return value / 100.0
         }
-        guard let value = Double(token) else { return nil }
+        guard let value = Double(token), value.isFinite else { return nil }
         return value > 1.0 ? value / defaultScale : value
     }
 
     private static func parseAlpha(_ token: String) -> Double? {
         if token.hasSuffix("%") {
-            guard let value = Double(token.dropLast()) else { return nil }
+            guard let value = Double(token.dropLast()), value.isFinite else { return nil }
             return min(max(value / 100.0, 0), 1)
         }
-        guard let value = Double(token) else { return nil }
+        guard let value = Double(token), value.isFinite else { return nil }
         return min(max(value, 0), 1)
     }
 
     private static func parseHex(_ lower: String) -> CardColorSpec? {
         let hex = String(lower.dropFirst())
+        guard !hex.isEmpty, hex.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+            return nil
+        }
         guard hex.allSatisfy(\.isHexDigit) else { return nil }
         let expanded: String
         switch hex.count {
@@ -346,21 +351,28 @@ enum CardsBlockParser {
                 continue
             }
 
-            let indent = line.prefix(while: { $0 == " " || $0 == "\t" }).count
+            let indent = visualIndentWidth(of: line)
+            let isBulleted = hasBulletPrefix(trimmed)
+            let withoutBullet = stripBulletPrefix(trimmed)
 
             if inColorsSection {
                 if indent > colorsSectionIndent {
-                    let value = stripBulletPrefix(trimmed)
-                    if let parsedColor = CardColorSpec.parse(value) {
+                    if let parsedColor = CardColorSpec.parse(withoutBullet) {
                         colors.append(parsedColor)
                     }
+                    continue
+                } else if indent == colorsSectionIndent,
+                          isBulleted,
+                          !withoutBullet.lowercased().hasPrefix("colors:"),
+                          parseLinkLine(withoutBullet) == nil,
+                          let parsedColor = CardColorSpec.parse(withoutBullet) {
+                    colors.append(parsedColor)
                     continue
                 } else {
                     inColorsSection = false
                 }
             }
 
-            let withoutBullet = stripBulletPrefix(trimmed)
             let loweredHeader = withoutBullet.lowercased()
             if loweredHeader == "colors:" || loweredHeader.hasPrefix("colors:") {
                 let inlineRest = String(withoutBullet.dropFirst("colors:".count))
@@ -381,6 +393,24 @@ enum CardsBlockParser {
 
         guard !items.isEmpty else { return nil }
         return CardsBlockSpec(items: items, colors: colors)
+    }
+
+    private static func visualIndentWidth(of line: String) -> Int {
+        var width = 0
+        for ch in line {
+            if ch == " " {
+                width += 1
+            } else if ch == "\t" {
+                width += 4
+            } else {
+                break
+            }
+        }
+        return width
+    }
+
+    private static func hasBulletPrefix(_ trimmed: String) -> Bool {
+        trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ")
     }
 
     private static func stripBulletPrefix(_ trimmed: String) -> String {
@@ -450,7 +480,7 @@ enum CardsBlockParser {
         let subtitle = parseTrailingSubtitle(trailing)
         return CardsBlockItem(
             target: target,
-            label: alias ?? target,
+            label: alias ?? WorkspacePath.displayName(for: target),
             alias: alias,
             usesWikilink: true,
             explicitSubtitle: subtitle
@@ -459,34 +489,113 @@ enum CardsBlockParser {
 
     private static func parseMarkdownLink(_ text: String) -> CardsBlockItem? {
         guard text.hasPrefix("[") else { return nil }
-        guard let midRange = text.range(of: "](") else { return nil }
-        let label = String(text[text.index(after: text.startIndex)..<midRange.lowerBound])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Find matching closing parenthesis, supporting balanced parens in URLs.
-        var depth = 1
-        var cursor = midRange.upperBound
-        var closeIndex: String.Index?
+        // Balance `[...]` for the link label so checklist prefixes (`[ ]`),
+        // bracket tags (`[Tag]`), and linked images (`[![Logo](...)]`) are not misparsed.
+        var bracketDepth = 0
+        var cursor = text.startIndex
+        var closeBracketIndex: String.Index?
+        var escaped = false
         while cursor < text.endIndex {
             let ch = text[cursor]
-            if ch == "(" {
-                depth += 1
-            } else if ch == ")" {
-                depth -= 1
-                if depth == 0 {
-                    closeIndex = cursor
+            if escaped {
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == "[" {
+                bracketDepth += 1
+            } else if ch == "]" {
+                bracketDepth -= 1
+                if bracketDepth == 0 {
+                    closeBracketIndex = cursor
                     break
                 }
             }
             cursor = text.index(after: cursor)
         }
-        guard let endParen = closeIndex else { return nil }
+        guard let labelEnd = closeBracketIndex else { return nil }
+        let afterBracket = text.index(after: labelEnd)
+        guard afterBracket < text.endIndex, text[afterBracket] == "(" else { return nil }
 
-        var rawTarget = String(text[midRange.upperBound..<endParen])
+        let label = String(text[text.index(after: text.startIndex)..<labelEnd])
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if rawTarget.hasPrefix("<") && rawTarget.hasSuffix(">") && rawTarget.count >= 2 {
-            rawTarget = String(rawTarget.dropFirst().dropLast())
+        if label.hasPrefix("![") {
+            return nil
         }
+
+        // Parse destination inside `(...)`: supports `<...>` (including `)` inside)
+        // and optional CommonMark link titles (`"..."`, `'...'`, `(...)`).
+        var destCursor = text.index(after: afterBracket)
+        while destCursor < text.endIndex, text[destCursor].isWhitespace {
+            destCursor = text.index(after: destCursor)
+        }
+        guard destCursor < text.endIndex else { return nil }
+
+        let rawTarget: String
+        let endParen: String.Index
+
+        if text[destCursor] == "<" {
+            let contentStart = text.index(after: destCursor)
+            var scan = contentStart
+            var closeAngle: String.Index?
+            var angleEscaped = false
+            while scan < text.endIndex {
+                let ch = text[scan]
+                if angleEscaped {
+                    angleEscaped = false
+                } else if ch == "\\" {
+                    angleEscaped = true
+                } else if ch == ">" {
+                    closeAngle = scan
+                    break
+                }
+                scan = text.index(after: scan)
+            }
+            guard let angleEnd = closeAngle else { return nil }
+            rawTarget = String(text[contentStart..<angleEnd])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let closing = findClosingParenSkippingOptionalTitle(in: text, from: text.index(after: angleEnd)) else {
+                return nil
+            }
+            endParen = closing
+        } else {
+            var scan = destCursor
+            var parenDepth = 0
+            var destEnd: String.Index?
+            var destEscaped = false
+            while scan < text.endIndex {
+                let ch = text[scan]
+                if destEscaped {
+                    destEscaped = false
+                } else if ch == "\\" {
+                    destEscaped = true
+                } else if ch == "(" {
+                    parenDepth += 1
+                } else if ch == ")" {
+                    if parenDepth == 0 {
+                        destEnd = scan
+                        break
+                    }
+                    parenDepth -= 1
+                } else if ch.isWhitespace && parenDepth == 0 {
+                    destEnd = scan
+                    break
+                }
+                scan = text.index(after: scan)
+            }
+            guard let targetEnd = destEnd else { return nil }
+            rawTarget = String(text[destCursor..<targetEnd])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if text[targetEnd] == ")" {
+                endParen = targetEnd
+            } else {
+                guard let closing = findClosingParenSkippingOptionalTitle(in: text, from: targetEnd) else {
+                    return nil
+                }
+                endParen = closing
+            }
+        }
+
         guard !rawTarget.isEmpty else { return nil }
 
         let trailing = String(text[text.index(after: endParen)...])
@@ -498,6 +607,53 @@ enum CardsBlockParser {
             usesWikilink: false,
             explicitSubtitle: subtitle
         )
+    }
+
+    private static func findClosingParenSkippingOptionalTitle(
+        in text: String,
+        from start: String.Index
+    ) -> String.Index? {
+        var cursor = start
+        while cursor < text.endIndex, text[cursor].isWhitespace {
+            cursor = text.index(after: cursor)
+        }
+        guard cursor < text.endIndex else { return nil }
+        if text[cursor] == ")" {
+            return cursor
+        }
+
+        let opener = text[cursor]
+        let closer: Character
+        switch opener {
+        case "\"": closer = "\""
+        case "'": closer = "'"
+        case "(": closer = ")"
+        default: return nil
+        }
+
+        cursor = text.index(after: cursor)
+        var escaped = false
+        var foundTitleEnd = false
+        while cursor < text.endIndex {
+            let ch = text[cursor]
+            if escaped {
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == closer {
+                cursor = text.index(after: cursor)
+                foundTitleEnd = true
+                break
+            }
+            cursor = text.index(after: cursor)
+        }
+        guard foundTitleEnd else { return nil }
+
+        while cursor < text.endIndex, text[cursor].isWhitespace {
+            cursor = text.index(after: cursor)
+        }
+        guard cursor < text.endIndex, text[cursor] == ")" else { return nil }
+        return cursor
     }
 
     private static func parseTrailingSubtitle(_ trailing: String) -> String? {
@@ -529,7 +685,7 @@ struct MarkdownCardsGridView: View {
         if typeSize.isAccessibilitySize {
             return [GridItem(.flexible(), spacing: 12)]
         }
-        return [GridItem(.adaptive(minimum: 180, maximum: 280), spacing: 12)]
+        return [GridItem(.adaptive(minimum: 168), spacing: 12)]
     }
 
     var body: some View {
@@ -545,14 +701,29 @@ struct MarkdownCardsGridView: View {
                 #if targetEnvironment(macCatalyst)
                 .contextMenu {
                     if let openLinkInSplit {
-                        Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
-                            openLinkInSplit(resolved.target, .newTab)
-                        }
-                        Button("Open in Split Right", systemImage: "rectangle.split.2x1") {
-                            openLinkInSplit(resolved.target, .splitVertical)
-                        }
-                        Button("Open in Split Down", systemImage: "rectangle.split.1x2") {
-                            openLinkInSplit(resolved.target, .splitHorizontal)
+                        if let webURL = WorkspacePath.webURL(from: resolved.target) {
+                            Button("Open in Split Right", systemImage: "rectangle.split.2x1") {
+                                openLinkInSplit(webURL.absoluteString, .splitVertical)
+                            }
+                            Button("Open in Split Below", systemImage: "rectangle.split.1x2") {
+                                openLinkInSplit(webURL.absoluteString, .splitHorizontal)
+                            }
+                            Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
+                                openLinkInSplit(webURL.absoluteString, .newTab)
+                            }
+                            Button("Open in Default Browser", systemImage: "safari") {
+                                openLinkInSplit(webURL.absoluteString, .externalBrowser)
+                            }
+                        } else if !resolved.isExternal {
+                            Button("Open in Split Right", systemImage: "rectangle.split.2x1") {
+                                openLinkInSplit(resolved.target, .splitVertical)
+                            }
+                            Button("Open in Split Below", systemImage: "rectangle.split.1x2") {
+                                openLinkInSplit(resolved.target, .splitHorizontal)
+                            }
+                            Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
+                                openLinkInSplit(resolved.target, .newTab)
+                            }
                         }
                     }
                 }
@@ -568,7 +739,7 @@ struct MarkdownCardsGridView: View {
         let entry = context.resolveLinkedEntry(item.target)
         let title: String
         if item.usesWikilink {
-            title = item.alias ?? entry?.title ?? item.label
+            title = item.alias ?? entry?.title ?? WorkspacePath.displayName(for: item.target)
         } else {
             title = item.label.isEmpty
                 ? (entry?.title ?? WorkspacePath.displayName(for: item.target))
@@ -589,10 +760,7 @@ struct MarkdownCardsGridView: View {
             return icon
         }()
 
-        let lower = item.target.lowercased()
-        let isExternal = lower.hasPrefix("http://")
-            || lower.hasPrefix("https://")
-            || lower.hasPrefix("mailto:")
+        let isExternal = WorkspacePath.isExternalURL(item.target)
 
         return ResolvedMarkdownCard(
             target: item.target,

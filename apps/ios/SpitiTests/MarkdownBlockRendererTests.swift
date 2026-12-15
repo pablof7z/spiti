@@ -290,4 +290,85 @@ final class MarkdownBlockRendererTests: XCTestCase {
         let editWordBg = try XCTUnwrap(editStyled.attributedText.attribute(.backgroundColor, at: redRange.location, effectiveRange: nil) as? UIColor)
         XCTAssertEqual(editWordBg, UIColor.secondarySystemFill)
     }
+
+    func testCardsBlockParsesSameIndentAndTabIndentedColorsLists() throws {
+        let unindentedYAML = """
+        - [Ideas](ideas/README.md)
+        - [Plans](plans/README.md)
+
+        colors:
+        - hsl(210, 70%, 50%)
+        - hsl(340, 70%, 50%)
+        """
+        let spec1 = try XCTUnwrap(CardsBlockParser.parse(unindentedYAML))
+        XCTAssertEqual(spec1.colors.count, 2)
+
+        let sameIndentBulleted = """
+        - [Ideas](ideas/README.md)
+        - colors:
+        - hsl(210, 70%, 50%)
+        - hsl(340, 70%, 50%)
+        - [Plans](plans/README.md)
+        """
+        let spec2 = try XCTUnwrap(CardsBlockParser.parse(sameIndentBulleted))
+        XCTAssertEqual(spec2.colors.count, 2)
+        XCTAssertEqual(spec2.items.count, 2)
+
+        let tabUnderSpaces = """
+        - [Ideas](ideas/README.md)
+          - colors:
+        \t- hsl(210, 70%, 50%)
+        \t- hsl(340, 70%, 50%)
+        """
+        let spec3 = try XCTUnwrap(CardsBlockParser.parse(tabUnderSpaces))
+        XCTAssertEqual(spec3.colors.count, 2)
+    }
+
+    func testCardsBlockParsesMarkdownLinkTitlesAndAngleBracketParenDestinations() throws {
+        let code = """
+        - [Ideas](ideas/README.md "Exploratory ideas")
+        - [Notes](<notes/a)b.md> 'Title with single quotes')
+        """
+        let spec = try XCTUnwrap(CardsBlockParser.parse(code))
+        XCTAssertEqual(spec.items.count, 2)
+        XCTAssertEqual(spec.items[0].target, "ideas/README.md")
+        XCTAssertEqual(WorkspacePath.resolveLink(spec.items[0].target, from: "README.md"), "ideas/README.md")
+        XCTAssertEqual(spec.items[1].target, "notes/a)b.md")
+    }
+
+    func testCardsBlockRejectsChecklistPrefixesLinkedImagesAndBracketPrefixedLines() {
+        let code = """
+        - [ ] [Ideas](ideas/README.md)
+        - [x] [Plans](plans/README.md)
+        - [![Logo](logo.png)](target.md)
+        - [Tag] [Tagged](tagged.md)
+        """
+        XCTAssertNil(CardsBlockParser.parse(code))
+    }
+
+    func testCardColorSpecRejectsNaNInfinityTrailingGarbageAndSignedHex() {
+        XCTAssertNil(CardColorSpec.parse("hsl(nan, 50%, 50%)"))
+        XCTAssertNil(CardColorSpec.parse("hsl(0, nan, 50%)"))
+        XCTAssertNil(CardColorSpec.parse("hsla(0, 100%, 50%, nan)"))
+        XCTAssertNil(CardColorSpec.parse("hsl(inf, 50%, 50%)"))
+        XCTAssertNil(CardColorSpec.parse("hsl(120, 50%, 50%) garbage"))
+        XCTAssertNil(CardColorSpec.parse("rgb(nan, 0, 0)"))
+        XCTAssertNil(CardColorSpec.parse("rgb(10, 20, 30) trailing"))
+        XCTAssertNil(CardColorSpec.parse("#+00ff0"))
+        XCTAssertNil(CardColorSpec.parse("#-12345"))
+    }
+
+    func testUnresolvedWikilinkUsesDisplayNameAndExternalSchemesClassifyCorrectly() throws {
+        let code = """
+        - [[ideas/new-idea]]
+        - [Call](tel:+15551234567)
+        - [Text](sms:+15551234567)
+        - [Deep](spiti://open/note)
+        """
+        let spec = try XCTUnwrap(CardsBlockParser.parse(code))
+        XCTAssertEqual(spec.items[0].label, WorkspacePath.displayName(for: "ideas/new-idea"))
+        XCTAssertTrue(WorkspacePath.isExternalURL(spec.items[1].target))
+        XCTAssertTrue(WorkspacePath.isExternalURL(spec.items[2].target))
+        XCTAssertTrue(WorkspacePath.isExternalURL(spec.items[3].target))
+    }
 }
