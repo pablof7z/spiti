@@ -238,3 +238,579 @@ struct PathAppearanceContentView: View {
         }
     }
 }
+
+enum PageSettingsSection: Hashable {
+    case general
+    case appearance
+    case views
+}
+
+/// System-Settings-style Page Settings modal matching App Settings (`SettingsView`),
+/// with General (Lock switch + Changes), Appearance, and Views CRUD.
+struct PageSettingsSheet: View {
+    @ObservedObject var store: WorkspaceStore
+    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let path: String
+    let title: String
+    let currentDirectory: String
+    let onToggleLock: () -> Void
+    let onSaveAttachedViews: ([AttachedViewSpec]) throws -> Void
+    let onRestoredVersion: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var selection: PageSettingsSection? = .general
+    @State private var viewsErrorMessage: String?
+
+    private var useSplitLayout: Bool {
+        DevicePlatform.isMac || horizontalSizeClass == .regular
+    }
+
+    private var document: NoteDocument {
+        NoteDocument(store.text(for: path))
+    }
+
+    var body: some View {
+        Group {
+            if useSplitLayout {
+                splitBody
+            } else {
+                compactBody
+            }
+        }
+        .alert("Couldn’t update views", isPresented: Binding(
+            get: { viewsErrorMessage != nil },
+            set: { if !$0 { viewsErrorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(viewsErrorMessage ?? "")
+        }
+    }
+
+    private var splitBody: some View {
+        NavigationSplitView {
+            List(selection: $selection) {
+                Section {
+                    NavigationLink(value: PageSettingsSection.general) {
+                        Label {
+                            Text("General")
+                                .foregroundStyle(.primary)
+                        } icon: {
+                            SettingsIconBadge(systemImage: "gearshape.fill", color: .gray, size: 24)
+                        }
+                    }
+                    .accessibilityIdentifier("page-settings-general-row")
+
+                    NavigationLink(value: PageSettingsSection.appearance) {
+                        Label {
+                            Text("Appearance")
+                                .foregroundStyle(.primary)
+                        } icon: {
+                            SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 24)
+                        }
+                    }
+                    .accessibilityIdentifier("page-settings-appearance-row")
+
+                    NavigationLink(value: PageSettingsSection.views) {
+                        HStack(spacing: 10) {
+                            SettingsIconBadge(systemImage: "rectangle.stack.fill", color: .indigo, size: 24)
+                            Text("Views")
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            let count = document.attachedViews.count
+                            if count > 0 {
+                                Text("\(count)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("page-settings-views-row")
+                }
+            }
+            .listStyle(.sidebar)
+            .toolbar(removing: .sidebarToggle)
+            .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 260)
+            .navigationTitle("Page Settings")
+            .navigationBarTitleDisplayMode(.inline)
+        } detail: {
+            NavigationStack {
+                detailContent(for: selection ?? .general)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button {
+                                dismiss()
+                            } label: {
+                                Image(systemName: "xmark")
+                            }
+                            .accessibilityLabel("Close")
+                            .accessibilityIdentifier("path-settings-close")
+                        }
+                    }
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+        .frame(minWidth: 640, idealWidth: 740, minHeight: 440, idealHeight: 520)
+    }
+
+    private var compactBody: some View {
+        NavigationStack {
+            List {
+                Section {
+                    NavigationLink {
+                        generalDetail
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "gearshape.fill", color: .gray, size: 26)
+                            Text("General")
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                    .accessibilityIdentifier("page-settings-general-row")
+
+                    NavigationLink {
+                        appearanceDetail
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 26)
+                            Text("Appearance")
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                    .accessibilityIdentifier("page-settings-appearance-row")
+
+                    NavigationLink {
+                        viewsDetail
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "rectangle.stack.fill", color: .indigo, size: 26)
+                            Text("Views")
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            let count = document.attachedViews.count
+                            if count > 0 {
+                                Text("\(count)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("page-settings-views-row")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("Page Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("Close")
+                    .accessibilityIdentifier("path-settings-close")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func detailContent(for section: PageSettingsSection) -> some View {
+        switch section {
+        case .general:
+            generalDetail
+        case .appearance:
+            appearanceDetail
+        case .views:
+            viewsDetail
+        }
+    }
+
+    private var generalDetail: some View {
+        let doc = document
+        let canToggleLock = doc.canBeUnlocked(by: store.roster, displayName: store.displayName)
+        return Form {
+            Section {
+                Toggle(isOn: Binding(
+                    get: { doc.isLocked },
+                    set: { newValue in
+                        guard newValue != doc.isLocked else { return }
+                        onToggleLock()
+                    }
+                )) {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemImage: doc.isLocked ? "lock.fill" : "lock.open.fill", color: .orange, size: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Lock Page")
+                                .foregroundStyle(.primary)
+                            if doc.isLocked, let lockedBy = doc.lockedBy, !lockedBy.isEmpty {
+                                Text("Locked by \(NotePropertiesView.personLabel(lockedBy, roster: store.roster))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .toggleStyle(.switch)
+                .disabled(!canToggleLock)
+                .accessibilityIdentifier("note-lock-toggle")
+            }
+
+            if store.exists(path) && store.supportsChangeHistory {
+                Section {
+                    NavigationLink {
+                        NoteChangesView(store: store, path: path, noteTitle: title) { restored in
+                            try store.restoreVersion(of: path, markdown: restored)
+                            onRestoredVersion()
+                            dismiss()
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "clock.arrow.circlepath", color: .blue, size: 24)
+                            Text("Changes")
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                    .accessibilityIdentifier("note-changes")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("General")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var appearanceDetail: some View {
+        PathAppearanceContentView(
+            store: store,
+            sync: sync,
+            target: LayeredSettingsResolver.target(forNotePath: path, title: title),
+            defaultScope: .everyoneInGroup
+        )
+    }
+
+    private var viewsDetail: some View {
+        PageAttachedViewsManagerView(
+            store: store,
+            attachedViews: document.attachedViews,
+            defaultScopeDirectory: currentDirectory,
+            isLocked: document.isLocked,
+            onSave: { updated in
+                do {
+                    try onSaveAttachedViews(updated)
+                } catch {
+                    viewsErrorMessage = error.localizedDescription
+                }
+            }
+        )
+    }
+}
+
+private struct PageAttachedViewsManagerView: View {
+    @ObservedObject var store: WorkspaceStore
+    let attachedViews: [AttachedViewSpec]
+    let defaultScopeDirectory: String
+    let isLocked: Bool
+    let onSave: ([AttachedViewSpec]) -> Void
+
+    @State private var editingTarget: EditingTarget?
+
+    private enum EditingTarget: Identifiable {
+        case create
+        case edit(AttachedViewSpec)
+
+        var id: String {
+            switch self {
+            case .create: return "__create__"
+            case .edit(let spec): return spec.id
+            }
+        }
+    }
+
+    var body: some View {
+        List {
+            if attachedViews.isEmpty {
+                ContentUnavailableView {
+                    Label("No Attached Views", systemImage: "rectangle.stack")
+                } description: {
+                    Text("Attach a view to switch between this note and a scoped board, todo list, or calendar from the toolbar.")
+                } actions: {
+                    if !isLocked {
+                        Button("Add View") {
+                            editingTarget = .create
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color.spitiAccent)
+                    }
+                }
+                .listRowBackground(Color.clear)
+            } else {
+                Section {
+                    ForEach(attachedViews) { spec in
+                        Button {
+                            if !isLocked {
+                                editingTarget = .edit(spec)
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(systemImage: "rectangle.stack", color: .indigo, size: 24)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(spec.displayName)
+                                        .foregroundStyle(.primary)
+                                    if let subtitle = subtitle(for: spec) {
+                                        Text(subtitle)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer()
+                                if !isLocked {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .onDelete { offsets in
+                        guard !isLocked else { return }
+                        var updated = attachedViews
+                        updated.remove(atOffsets: offsets)
+                        onSave(updated)
+                    }
+                    .onMove { from, to in
+                        guard !isLocked else { return }
+                        var updated = attachedViews
+                        updated.move(fromOffsets: from, toOffset: to)
+                        onSave(updated)
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Views")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !isLocked {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        editingTarget = .create
+                    } label: {
+                        Label("Add View", systemImage: "plus")
+                    }
+                    .accessibilityIdentifier("page-settings-add-view-button")
+                }
+            }
+        }
+        .sheet(item: $editingTarget) { target in
+            PageAttachedViewEditorSheet(
+                store: store,
+                existing: {
+                    if case .edit(let spec) = target { return spec }
+                    return nil
+                }(),
+                defaultScopeDirectory: defaultScopeDirectory,
+                onSave: { newSpec in
+                    var updated = attachedViews
+                    if case .edit(let oldSpec) = target,
+                       let idx = updated.firstIndex(where: { $0.id == oldSpec.id }) {
+                        updated[idx] = newSpec
+                    } else {
+                        updated.append(newSpec)
+                    }
+                    onSave(updated)
+                },
+                onDelete: {
+                    if case .edit(let oldSpec) = target {
+                        var updated = attachedViews
+                        updated.removeAll { $0.id == oldSpec.id }
+                        onSave(updated)
+                    }
+                }
+            )
+        }
+    }
+
+    private func subtitle(for spec: AttachedViewSpec) -> String? {
+        switch spec {
+        case .viewNote(let path):
+            return path
+        case .overlay(let overlay):
+            var parts: [String] = []
+            if let base = overlay.extendsPath, !base.isEmpty {
+                let baseTitle = store.savedView(at: base)?.title ?? base
+                parts.append("Extends \(baseTitle)")
+            }
+            if !overlay.filter.children.isEmpty {
+                let ruleCount = overlay.filter.children.count
+                parts.append(ruleCount == 1 ? "1 filter" : "\(ruleCount) filters")
+            }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        }
+    }
+}
+
+private struct PageAttachedViewEditorSheet: View {
+    @ObservedObject var store: WorkspaceStore
+    let existing: AttachedViewSpec?
+    let defaultScopeDirectory: String
+    let onSave: (AttachedViewSpec) -> Void
+    let onDelete: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var selectedBasePath: String?
+    @State private var scopeToFolder: Bool
+
+    init(
+        store: WorkspaceStore,
+        existing: AttachedViewSpec?,
+        defaultScopeDirectory: String,
+        onSave: @escaping (AttachedViewSpec) -> Void,
+        onDelete: @escaping () -> Void
+    ) {
+        self.store = store
+        self.existing = existing
+        self.defaultScopeDirectory = defaultScopeDirectory
+        self.onSave = onSave
+        self.onDelete = onDelete
+
+        switch existing {
+        case .viewNote(let path):
+            _name = State(initialValue: "")
+            _selectedBasePath = State(initialValue: path)
+            _scopeToFolder = State(initialValue: false)
+        case .overlay(let overlay):
+            _name = State(initialValue: overlay.name)
+            _selectedBasePath = State(initialValue: overlay.extendsPath)
+            let hasPathRule = overlay.filter.children.contains { child in
+                if case .rule(let r) = child, r.field == .path { return true }
+                return false
+            }
+            _scopeToFolder = State(initialValue: hasPathRule)
+        case nil:
+            _name = State(initialValue: "")
+            _selectedBasePath = State(initialValue: nil)
+            _scopeToFolder = State(initialValue: !defaultScopeDirectory.isEmpty)
+        }
+    }
+
+    private var candidateBaseViews: [SavedView] {
+        store.allSavedViews.filter { $0.extendsPath == nil }
+    }
+
+    private var trimmedName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Base View") {
+                    if candidateBaseViews.isEmpty {
+                        Text("No reusable views yet. Create a view from Search first.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Picker("View", selection: $selectedBasePath) {
+                            Text("Select a view…").tag(String?.none)
+                            ForEach(candidateBaseViews) { view in
+                                Text(view.title).tag(Optional(view.id))
+                            }
+                        }
+                    }
+                }
+
+                if let basePath = selectedBasePath {
+                    Section("Options") {
+                        TextField(
+                            "Name",
+                            text: $name,
+                            prompt: Text(store.savedView(at: basePath)?.title ?? "Board")
+                        )
+                        if !defaultScopeDirectory.isEmpty {
+                            Toggle("Scope to /\(defaultScopeDirectory)", isOn: $scopeToFolder)
+                                .toggleStyle(.switch)
+                        }
+                    }
+                }
+
+                if existing != nil {
+                    Section {
+                        Button("Remove View", role: .destructive) {
+                            onDelete()
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .navigationTitle(existing == nil ? "Add View" : "Edit View")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard let basePath = selectedBasePath else { return }
+                        let baseTitle = store.savedView(at: basePath)?.title ?? WorkspacePath.displayName(for: basePath)
+                        let finalName = trimmedName.isEmpty ? baseTitle : trimmedName
+                        if !scopeToFolder && trimmedName.isEmpty {
+                            onSave(.viewNote(path: basePath))
+                        } else {
+                            var existingFilter: FilterGroup
+                            if case .overlay(let old) = existing {
+                                existingFilter = old.filter
+                                existingFilter.children.removeAll { child in
+                                    if case .rule(let r) = child, r.field == .path { return true }
+                                    return false
+                                }
+                            } else {
+                                existingFilter = FilterGroup(id: "where", match: .all, children: [])
+                            }
+                            if scopeToFolder && !defaultScopeDirectory.isEmpty {
+                                existingFilter.children.insert(
+                                    .rule(FilterRule(
+                                        id: "scope-path",
+                                        field: .path,
+                                        op: .startsWith,
+                                        value: .string(defaultScopeDirectory)
+                                    )),
+                                    at: 0
+                                )
+                            }
+                            let overlayID: String = {
+                                if case .overlay(let old) = existing { return old.id }
+                                return UUID().uuidString
+                            }()
+                            var overlay: SavedViewOverlay
+                            if case .overlay(var old) = existing {
+                                old.name = finalName
+                                old.extendsPath = basePath
+                                old.filter = existingFilter
+                                overlay = old
+                            } else {
+                                overlay = SavedViewOverlay(
+                                    id: overlayID,
+                                    name: finalName,
+                                    extendsPath: basePath,
+                                    filter: existingFilter
+                                )
+                            }
+                            onSave(.overlay(overlay))
+                        }
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.spitiAccent)
+                    .disabled(selectedBasePath == nil)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}

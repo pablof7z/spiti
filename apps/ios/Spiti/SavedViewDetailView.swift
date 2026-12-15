@@ -1,5 +1,58 @@
 import SwiftUI
 
+struct HostNoteViewSwitcher {
+    let views: [AttachedViewSpec]
+    let selectedID: String?
+    let onSelect: (String?) -> Void
+}
+
+struct HostNoteViewSwitcherMenu: View {
+    let switcher: HostNoteViewSwitcher
+
+    private var activeTitle: String {
+        if let selectedID = switcher.selectedID,
+           let spec = switcher.views.first(where: { $0.id == selectedID }) {
+            return spec.displayName
+        }
+        return "Note"
+    }
+
+    private var activeIcon: String {
+        switcher.selectedID == nil ? "doc.text" : "rectangle.stack"
+    }
+
+    var body: some View {
+        Menu {
+            Button {
+                switcher.onSelect(nil)
+            } label: {
+                if switcher.selectedID == nil {
+                    Label("Note", systemImage: "checkmark")
+                } else {
+                    Label("Note", systemImage: "doc.text")
+                }
+            }
+            Divider()
+            ForEach(switcher.views) { spec in
+                Button {
+                    switcher.onSelect(spec.id)
+                } label: {
+                    if switcher.selectedID == spec.id {
+                        Label(spec.displayName, systemImage: "checkmark")
+                    } else {
+                        Label(spec.displayName, systemImage: "rectangle.stack")
+                    }
+                }
+            }
+        } label: {
+            Label(activeTitle, systemImage: activeIcon)
+                .labelStyle(.titleAndIcon)
+        }
+        .accessibilityLabel("Active view: \(activeTitle)")
+        .accessibilityIdentifier("host-note-view-switcher-menu")
+    }
+}
+
 enum SavedViewSource: Equatable {
     case viewNote(path: String)
     case attached(hostPath: String, spec: AttachedViewSpec)
@@ -28,6 +81,7 @@ struct SavedViewDetailView: View {
     let onJumpToHome: () -> Void
     let onOpenTagSearch: (String) -> Void
     let onOpenTreeSheet: (() -> Void)?
+    let hostViewSwitcher: HostNoteViewSwitcher?
 
     @State private var draftTitle: String
     @State private var showsIconEditor = false
@@ -90,7 +144,8 @@ struct SavedViewDetailView: View {
         onOpenSubNote: ((PendingSubNote) -> Void)?,
         onJumpToHome: @escaping () -> Void,
         onOpenTagSearch: @escaping (String) -> Void,
-        onOpenTreeSheet: (() -> Void)?
+        onOpenTreeSheet: (() -> Void)?,
+        hostViewSwitcher: HostNoteViewSwitcher? = nil
     ) {
         self.init(
             store: store,
@@ -100,7 +155,8 @@ struct SavedViewDetailView: View {
             onOpenSubNote: onOpenSubNote,
             onJumpToHome: onJumpToHome,
             onOpenTagSearch: onOpenTagSearch,
-            onOpenTreeSheet: onOpenTreeSheet
+            onOpenTreeSheet: onOpenTreeSheet,
+            hostViewSwitcher: hostViewSwitcher
         )
     }
 
@@ -112,7 +168,8 @@ struct SavedViewDetailView: View {
         onOpenSubNote: ((PendingSubNote) -> Void)?,
         onJumpToHome: @escaping () -> Void,
         onOpenTagSearch: @escaping (String) -> Void,
-        onOpenTreeSheet: (() -> Void)?
+        onOpenTreeSheet: (() -> Void)?,
+        hostViewSwitcher: HostNoteViewSwitcher? = nil
     ) {
         self.store = store
         self.sync = sync
@@ -122,6 +179,7 @@ struct SavedViewDetailView: View {
         self.onJumpToHome = onJumpToHome
         self.onOpenTagSearch = onOpenTagSearch
         self.onOpenTreeSheet = onOpenTreeSheet
+        self.hostViewSwitcher = hostViewSwitcher
 
         let initial: SavedView? = {
             switch source {
@@ -445,6 +503,13 @@ struct SavedViewDetailView: View {
             .buttonStyle(.bordered)
         }
         .navigationTitle("View")
+        .toolbar {
+            if let hostViewSwitcher {
+                ToolbarItem(placement: .topBarTrailing) {
+                    HostNoteViewSwitcherMenu(switcher: hostViewSwitcher)
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -497,6 +562,9 @@ struct SavedViewDetailView: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if let hostViewSwitcher {
+                    HostNoteViewSwitcherMenu(switcher: hostViewSwitcher)
+                }
                 if draftViewAs == .calendar {
                     Button {
                         calendarNewEventTrigger += 1
