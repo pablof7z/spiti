@@ -23,6 +23,7 @@ enum AvatarInitials {
 enum SettingsDestination: Hashable {
     case profile
     case appearance
+    case hotkeys
     case groups
     case devices
     case storage // Mac Catalyst only
@@ -141,6 +142,16 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings-appearance-row")
 
+                    NavigationLink(value: SettingsDestination.hotkeys) {
+                        Label {
+                            Text("Hotkeys")
+                                .foregroundStyle(.primary)
+                        } icon: {
+                            SettingsIconBadge(systemImage: "keyboard", color: .indigo, size: 24)
+                        }
+                    }
+                    .accessibilityIdentifier("settings-hotkeys-row")
+
                     if DevicePlatform.isMac {
                         NavigationLink(value: SettingsDestination.storage) {
                             Label {
@@ -186,6 +197,8 @@ struct SettingsView: View {
             ProfileSettingsView(store: store, sync: sync)
         case .appearance:
             AppearanceSettingsView(store: store, sync: sync)
+        case .hotkeys:
+            HotkeysSettingsView(hotkeys: .shared)
         case .groups:
             GroupsListView(
                 store: store,
@@ -322,6 +335,20 @@ struct SettingsView: View {
                         }
                     }
                     .accessibilityIdentifier("settings-appearance-row")
+
+                    NavigationLink {
+                        HotkeysSettingsView(hotkeys: .shared)
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "keyboard", color: .indigo)
+                            Text("Hotkeys")
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .padding(.vertical, 2)
+                        }
+                    }
+                    .accessibilityIdentifier("settings-hotkeys-row")
                 }
             }
             .listStyle(.insetGrouped)

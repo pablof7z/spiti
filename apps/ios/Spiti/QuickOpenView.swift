@@ -11,6 +11,7 @@ struct QuickOpenView: View {
     let onDismiss: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @ObservedObject private var hotkeys = HotkeysStore.shared
     @State private var query = ""
     @State private var rankedItems: [QuickOpenItem] = []
     @State private var selectedItemID: String? = nil
@@ -177,7 +178,9 @@ struct QuickOpenView: View {
                 HStack(spacing: 10) {
                     keyHint("↑↓", label: "navigate")
                     keyHint("Tab", label: "complete")
-                    keyHint("⌘P", label: "pin")
+                    if let pinHint = hotkeys.displayString(for: .quickOpenTogglePin) {
+                        keyHint(pinHint, label: "pin")
+                    }
                     keyHint("↵", label: "open")
                 }
                 .font(.caption2)
@@ -279,7 +282,13 @@ private struct QuickOpenRowView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(item.isPinned ? "Unpin (⌘P)" : "Pin (⌘P)")
+                .help({
+                    let actionLabel = item.isPinned ? "Unpin" : "Pin"
+                    if let hint = HotkeysStore.shared.displayString(for: .quickOpenTogglePin) {
+                        return "\(actionLabel) (\(hint))"
+                    }
+                    return actionLabel
+                }())
                 .accessibilityLabel(item.isPinned ? "Unpin note" : "Pin note")
             } else if item.isCreate {
                 Image(systemName: "plus.circle")
@@ -476,11 +485,19 @@ private struct QuickOpenTextField: UIViewRepresentable {
             let ctrlP = UIKeyCommand(input: "p", modifierFlags: .control, action: #selector(handleMoveUp))
             let ctrlN = UIKeyCommand(input: "n", modifierFlags: .control, action: #selector(handleMoveDown))
             let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleTab))
-            let cmdP = UIKeyCommand(input: "p", modifierFlags: .command, action: #selector(handleTogglePin))
             let shiftReturn = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(handleShiftReturn))
             let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleCancel))
 
-            let commands = [up, down, ctrlP, ctrlN, tab, cmdP, shiftReturn, esc]
+            var commands = [up, down, ctrlP, ctrlN, tab, shiftReturn, esc]
+            let pinBinding = MainActor.assumeIsolated { HotkeysStore.shared.binding(for: .quickOpenTogglePin) }
+            if let pinBinding {
+                let pinCommand = UIKeyCommand(
+                    input: pinBinding.key.uiKeyCommandInput,
+                    modifierFlags: pinBinding.modifiers.uiKeyModifierFlags,
+                    action: #selector(handleTogglePin)
+                )
+                commands.append(pinCommand)
+            }
             for command in commands {
                 command.wantsPriorityOverSystemBehavior = true
             }

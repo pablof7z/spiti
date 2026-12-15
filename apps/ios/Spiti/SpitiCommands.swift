@@ -123,6 +123,7 @@ struct SpitiCommands: Commands {
     var openSettings: (() -> Void)? = nil
     var createNewNote: (() -> Void)? = nil
     @FocusedValue(\.workspaceActions) private var focusedActions
+    @ObservedObject private var hotkeys = HotkeysStore.shared
     #if targetEnvironment(macCatalyst)
     @ObservedObject private var commandRouter = MacWorkspaceCommandRouter.shared
     #endif
@@ -144,7 +145,7 @@ struct SpitiCommands: Commands {
                     actions?.showSettings()
                 }
             }
-            .keyboardShortcut(",", modifiers: .command)
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .settings))
             .disabled(openSettings == nil && actions == nil)
         }
 
@@ -156,7 +157,7 @@ struct SpitiCommands: Commands {
                     createNewNote?()
                 }
             }
-            .keyboardShortcut("n", modifiers: .command)
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .newNote))
             .disabled(actions == nil && createNewNote == nil)
 
             #if targetEnvironment(macCatalyst)
@@ -165,19 +166,19 @@ struct SpitiCommands: Commands {
             Button("New Tab") {
                 actions?.newTab?()
             }
-            .keyboardShortcut("t", modifiers: .command)
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .newTab))
             .disabled(actions?.newTab == nil)
 
             Button("Split Vertically") {
                 actions?.splitVertically?()
             }
-            .keyboardShortcut("d", modifiers: .command)
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .splitVertically))
             .disabled(actions?.splitVertically == nil)
 
             Button("Split Horizontally") {
                 actions?.splitHorizontally?()
             }
-            .keyboardShortcut("d", modifiers: [.command, .shift])
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .splitHorizontally))
             .disabled(actions?.splitHorizontally == nil)
             #endif
         }
@@ -187,13 +188,13 @@ struct SpitiCommands: Commands {
             Button("Search Workspace…") {
                 actions?.showSearch()
             }
-            .keyboardShortcut("k", modifiers: .command)
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .searchWorkspace))
             .disabled(actions == nil)
 
             Button("Find in All Notes…") {
                 actions?.showSearch()
             }
-            .keyboardShortcut("f", modifiers: [.command, .shift])
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .findInAllNotes))
             .disabled(actions == nil)
         }
 
@@ -201,58 +202,41 @@ struct SpitiCommands: Commands {
             Button("Quick Open…") {
                 actions?.openQuickSwitcher()
             }
-            .keyboardShortcut("o", modifiers: .command)
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .quickOpen))
             .disabled(actions == nil)
 
             Divider()
 
-            #if targetEnvironment(macCatalyst)
             Button("Home") {
                 actions?.showHome()
             }
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .goHome))
             .disabled(actions == nil)
 
             Button("Agent") {
                 actions?.showAgent?()
             }
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .goAgent))
             .disabled(actions?.showAgent == nil)
 
             Button("Search") {
                 actions?.showSearch()
             }
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .goSearch))
             .disabled(actions == nil)
-            #else
-            Button("Home") {
-                actions?.showHome()
-            }
-            .keyboardShortcut("1", modifiers: .command)
-            .disabled(actions == nil)
-
-            Button("Agent") {
-                actions?.showAgent?()
-            }
-            .keyboardShortcut("2", modifiers: .command)
-            .disabled(actions?.showAgent == nil)
-
-            Button("Search") {
-                actions?.showSearch()
-            }
-            .keyboardShortcut("3", modifiers: .command)
-            .disabled(actions == nil)
-            #endif
 
             Divider()
 
             Button("Back") {
                 actions?.goBack?()
             }
-            .keyboardShortcut("[", modifiers: .command)
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .back))
             .disabled(actions?.goBack == nil)
 
             Button("Forward") {
                 actions?.goForward?()
             }
-            .keyboardShortcut("]", modifiers: .command)
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .forward))
             .disabled(actions?.goForward == nil)
 
             #if targetEnvironment(macCatalyst)
@@ -261,7 +245,7 @@ struct SpitiCommands: Commands {
             Button("Toggle Sidebar") {
                 actions?.toggleSidebar?()
             }
-            .keyboardShortcut("b", modifiers: [.command, .shift])
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .toggleSidebar))
             .disabled(actions?.toggleSidebar == nil)
 
             Divider()
@@ -269,25 +253,25 @@ struct SpitiCommands: Commands {
             Button("Focus Pane Left") {
                 actions?.focusPane?(.left)
             }
-            .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .focusPaneLeft))
             .disabled(actions?.focusPane == nil)
 
             Button("Focus Pane Right") {
                 actions?.focusPane?(.right)
             }
-            .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .focusPaneRight))
             .disabled(actions?.focusPane == nil)
 
             Button("Focus Pane Up") {
                 actions?.focusPane?(.up)
             }
-            .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .focusPaneUp))
             .disabled(actions?.focusPane == nil)
 
             Button("Focus Pane Down") {
                 actions?.focusPane?(.down)
             }
-            .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .focusPaneDown))
             .disabled(actions?.focusPane == nil)
 
             Divider()
@@ -295,13 +279,13 @@ struct SpitiCommands: Commands {
             Button("Previous Tab") {
                 actions?.previousTab?()
             }
-            .keyboardShortcut("[", modifiers: [.command, .shift])
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .previousTab))
             .disabled(actions?.previousTab == nil)
 
             Button("Next Tab") {
                 actions?.nextTab?()
             }
-            .keyboardShortcut("]", modifiers: [.command, .shift])
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .nextTab))
             .disabled(actions?.nextTab == nil)
 
             Divider()
@@ -310,7 +294,7 @@ struct SpitiCommands: Commands {
                 Button("Tab \(index + 1)") {
                     actions?.selectTabAtIndex?(index)
                 }
-                .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                .hotkeyShortcut(HotkeyAction.selectTab(index: index).flatMap { hotkeys.activeShortcut(for: $0) })
                 .disabled(actions?.selectTabAtIndex == nil)
             }
             #endif

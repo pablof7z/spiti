@@ -15,6 +15,7 @@ struct CalendarView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var hotkeys = HotkeysStore.shared
 
     @State private var selectedDate = Calendar.current.startOfDay(for: Date())
     @State private var todayRequest = 0
@@ -89,7 +90,7 @@ struct CalendarView: View {
                     jumpToDate(Date(), calendar: calendar)
                     todayRequest += 1
                 }
-                .keyboardShortcut("t", modifiers: .command)
+                .hotkeyShortcut(hotkeys.activeShortcut(for: .calendarToday))
                 .accessibilityIdentifier("calendar-today-button")
             }
         }

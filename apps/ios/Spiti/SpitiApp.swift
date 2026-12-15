@@ -193,13 +193,23 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
     override func buildMenu(with builder: UIMenuBuilder) {
         super.buildMenu(with: builder)
         guard builder.system == .main else { return }
-        let closeCommand = UIKeyCommand(
-            title: "Close",
-            action: #selector(handleCloseCommand),
-            input: "w",
-            modifierFlags: .command
-        )
-        builder.replaceChildren(ofMenu: .close) { _ in [closeCommand] }
+        let closeMenuItem: UIMenuElement = MainActor.assumeIsolated {
+            let hotkeys = HotkeysStore.shared
+            if !hotkeys.isRecording, let binding = hotkeys.binding(for: .close) {
+                return UIKeyCommand(
+                    title: "Close",
+                    action: #selector(handleCloseCommand),
+                    input: binding.key.uiKeyCommandInput,
+                    modifierFlags: binding.modifiers.uiKeyModifierFlags
+                )
+            } else {
+                return UICommand(
+                    title: "Close",
+                    action: #selector(handleCloseCommand)
+                )
+            }
+        }
+        builder.replaceChildren(ofMenu: .close) { _ in [closeMenuItem] }
     }
 
     @objc private func handleCloseCommand() {
