@@ -859,4 +859,48 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             QuickOpenPathFormatting.normalizedFilterPath("/Projects/Kitchen.md")
         )
     }
+
+    @MainActor
+    func testSelectedSidebarCellUsesMutedNeutralFillAndLabelTint() throws {
+        let controller = WorkspaceSidebarOutlineController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 280, height: 600))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+
+        let defaultSummaries = SavedView.defaultHouseholdViews.map {
+            SavedViewSidebarSummary(view: $0, matchingCount: 5, hasUnread: false)
+        }
+        let firstViewID = try XCTUnwrap(defaultSummaries.first?.view.id)
+
+        controller.update(
+            mode: .fullSidebar,
+            tree: [],
+            savedViews: defaultSummaries,
+            pinnedItems: [],
+            rootIcon: nil,
+            selection: .savedView(id: firstViewID),
+            expandedNodeIDs: []
+        )
+        controller.view.layoutIfNeeded()
+
+        let collectionView = try XCTUnwrap(
+            controller.view.subviews.compactMap { $0 as? UICollectionView }.first
+        )
+        collectionView.layoutIfNeeded()
+
+        let selectedIndexPath = try XCTUnwrap(collectionView.indexPathsForSelectedItems?.first)
+        let cell = try XCTUnwrap(
+            collectionView.cellForItem(at: selectedIndexPath) as? UICollectionViewListCell
+        )
+        cell.setNeedsUpdateConfiguration()
+        cell.updateConfiguration(using: cell.configurationState)
+
+        let bg = try XCTUnwrap(cell.backgroundConfiguration)
+        XCTAssertEqual(bg.backgroundColor, .secondarySystemFill)
+        XCTAssertNil(bg.visualEffect)
+
+        let content = try XCTUnwrap(cell.contentConfiguration as? UIListContentConfiguration)
+        XCTAssertEqual(content.textProperties.color, .label)
+        XCTAssertEqual(content.imageProperties.tintColor, .label)
+    }
 }

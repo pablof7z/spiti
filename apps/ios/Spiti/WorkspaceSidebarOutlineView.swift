@@ -1918,8 +1918,13 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             if isPlaceholder {
                 content.textProperties.color = self.isPinnedSectionDropTargeted ? accent : .secondaryLabel
                 content.imageProperties.tintColor = self.isPinnedSectionDropTargeted ? accent : .secondaryLabel
+            } else if isSelected {
+                content.textProperties.color = .label
+                content.textProperties.colorTransformer = nil
+                content.imageProperties.tintColor = .label
+                content.imageProperties.tintColorTransformer = nil
             } else {
-                content.imageProperties.tintColor = isSelected ? content.textProperties.color : .secondaryLabel
+                content.imageProperties.tintColor = .secondaryLabel
             }
             listCell.contentConfiguration = content
 
@@ -1934,18 +1939,36 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }()
 
             if isPickerSelected {
-                bg.backgroundColor = accent.withAlphaComponent(0.12)
+                bg.visualEffect = nil
+                bg.backgroundColorTransformer = nil
+                bg.backgroundColor = .secondarySystemFill
                 bg.strokeWidth = 0
             } else if isDropTarget {
+                bg.visualEffect = nil
+                bg.backgroundColorTransformer = nil
                 bg.backgroundColor = accent.withAlphaComponent(0.18)
                 bg.strokeColor = accent
                 bg.strokeWidth = 1.5
             } else if isPlaceholder {
+                bg.visualEffect = nil
+                bg.backgroundColorTransformer = nil
                 bg.backgroundColor = accent.withAlphaComponent(0.06)
                 bg.strokeColor = accent.withAlphaComponent(0.35)
                 bg.strokeWidth = 1.0
             } else if isPinnedSectionAmbientTarget {
+                bg.visualEffect = nil
+                bg.backgroundColorTransformer = nil
                 bg.backgroundColor = accent.withAlphaComponent(0.10)
+                bg.strokeWidth = 0
+            } else if isSelected {
+                bg.visualEffect = nil
+                bg.backgroundColorTransformer = nil
+                bg.backgroundColor = .secondarySystemFill
+                bg.strokeWidth = 0
+            } else if state.isHighlighted {
+                bg.visualEffect = nil
+                bg.backgroundColorTransformer = nil
+                bg.backgroundColor = .tertiarySystemFill
                 bg.strokeWidth = 0
             }
             listCell.backgroundConfiguration = bg

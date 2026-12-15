@@ -2132,14 +2132,14 @@ private struct HierarchyTreePopover: View {
                             rowIcon(for: row.item)
                             Text(row.item.title)
                                 .font(.body.weight(row.item.isCurrent ? .semibold : .regular))
-                                .foregroundStyle(row.item.isCurrent ? HighContrastTint.accent : Color(.label))
+                                .foregroundStyle(Color(.label))
                                 .multilineTextAlignment(.leading)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
                             if row.item.isCurrent {
                                 Image(systemName: "checkmark")
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(HighContrastTint.accent)
+                                    .foregroundStyle(.secondary)
                                     .accessibilityHidden(true)
                             }
                         }
@@ -2149,7 +2149,7 @@ private struct HierarchyTreePopover: View {
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .background(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(row.item.isCurrent ? HighContrastTint.accent.opacity(0.12) : Color.clear)
+                                .fill(row.item.isCurrent ? Color(.secondarySystemFill) : Color.clear)
                         )
                         .contentShape(Rectangle())
                     }
@@ -2179,7 +2179,7 @@ private struct HierarchyTreePopover: View {
         } else {
             Image(systemName: item.systemImage)
                 .font(.subheadline)
-                .foregroundStyle(item.isCurrent ? HighContrastTint.accent : Color.spitiAccent)
+                .foregroundStyle(item.isCurrent ? Color(.label) : .secondary)
                 .frame(minWidth: iconWidth, alignment: .center)
                 .accessibilityHidden(true)
         }

@@ -88,8 +88,12 @@ struct KanbanCardView: View {
                         .font(.body)
                         .foregroundStyle(.secondary)
                         .frame(minWidth: 28, minHeight: 28)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .foregroundStyle(.secondary)
+                .tint(.secondary)
                 .accessibilityLabel("Move \(entry.title)")
                 .accessibilityIdentifier("kanban-card-move-\(entry.path)")
             }

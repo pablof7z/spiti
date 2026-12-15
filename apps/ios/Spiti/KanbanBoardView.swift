@@ -414,8 +414,11 @@ struct KanbanWideBoardView<FilterBar: View>: View {
                     Image(systemName: "arrow.right.to.line.compact")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
+                        .frame(minWidth: 24, minHeight: 24)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
+                .tint(.secondary)
                 .accessibilityLabel("Fold \(bucket.title)")
                 .accessibilityIdentifier("kanban-fold-button-\(bucket.id)")
             }

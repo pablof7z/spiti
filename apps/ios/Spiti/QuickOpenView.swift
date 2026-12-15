@@ -314,7 +314,7 @@ private struct QuickOpenRowView: View {
         #endif
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+                .fill(isSelected ? Color(.secondarySystemFill) : Color.clear)
         )
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])

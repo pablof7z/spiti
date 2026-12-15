@@ -588,7 +588,7 @@ struct ActiveFilterChip: View {
             .background(Capsule().fill(tint ?? HighContrastTint.accent))
             .foregroundStyle(Color.white)
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .frame(minHeight: 44)
         .contentShape(Capsule())
         .accessibilityLabel("Remove \(title) filter")
