@@ -1012,20 +1012,7 @@ struct WorkspaceSplitView: View {
             macBreadcrumbs(for: $0, inPane: activePane.id, controller: controller)
         }
         let containerWidth = macSplitContainerSize.width > 0 ? macSplitContainerSize.width : 900
-        let maxBreadcrumbWidth: CGFloat = controller.hasMultipleTabs
-            ? min(340, max(160, containerWidth * 0.35))
-            : min(520, max(200, containerWidth - 220))
-        let breadcrumbWidth: CGFloat = activeCrumbs.map {
-            measuredBreadcrumbWidth($0, maxWidth: maxBreadcrumbWidth)
-        } ?? 0
-        let leadingButtonsWidth: CGFloat = (columnVisibility == .detailOnly ? 44 : 0)
-            + ((controller.canGoBackInActivePane || controller.canGoForwardInActivePane) ? 76 : 0)
-        let trailingReserveWidth: CGFloat = controller.hasMultipleTabs ? 180 : 120
-        let breadcrumbTabGap: CGFloat = (activeCrumbs != nil && controller.hasMultipleTabs) ? 17 : 0
-        let availableForTabs = max(188, containerWidth - breadcrumbWidth - leadingButtonsWidth - trailingReserveWidth - breadcrumbTabGap)
-        let desiredTabsWidth = CGFloat(tabs.count) * 180 + 12
-        let stripWidth = controller.hasMultipleTabs ? min(desiredTabsWidth, availableForTabs) : 0
-        let totalLeadingWidth = breadcrumbWidth + breadcrumbTabGap + stripWidth
+        let maxBreadcrumbWidth: CGFloat = min(520, max(200, containerWidth - 220))
 
         Group {
             if controller.isSingleTabSinglePane {
@@ -1045,8 +1032,9 @@ struct WorkspaceSplitView: View {
                         handleMacOpenWebLink(url: url, mode: mode, sourcePaneID: controller.activePaneID)
                     }
             } else {
-                // Enclosing NavigationStack owns the macOS window chrome (NSToolbar):
-                // [Sidebar Toggle] [Back/Forward] [Active Breadcrumbs + Tabs...] ... [+] [View Actions]
+                // Row 1 (NSToolbar): always strictly the current view's controls —
+                // [Sidebar Toggle] [Back/Forward] [Active Breadcrumbs] ... [View Actions].
+                // Row 2 (.safeAreaBar(edge: .top)): tab strip + [+] only when 2+ tabs exist.
                 NavigationStack {
                     Group {
                         if controller.hasMultiplePanesInActiveTab {
@@ -1073,6 +1061,41 @@ struct WorkspaceSplitView: View {
                             }
                         } else {
                             macSinglePaneInMultiTabContent(pane: activePane, controller: controller)
+                        }
+                    }
+                    .safeAreaBar(edge: .top, spacing: 0) {
+                        if controller.hasMultipleTabs {
+                            VStack(spacing: 0) {
+                                HStack(spacing: 0) {
+                                    WorkspaceTabStripView(
+                                        items: tabItems,
+                                        onSelectTab: { controller.selectTab(id: $0) },
+                                        onCloseTab: { _ = controller.closeTab(id: $0) },
+                                        onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) }
+                                    )
+                                    .padding(.leading, 6)
+                                    .padding(.vertical, 2)
+
+                                    Divider()
+                                        .frame(height: 16)
+                                        .padding(.horizontal, 4)
+
+                                    Button {
+                                        controller.createTab(opening: .home)
+                                    } label: {
+                                        Image(systemName: "plus")
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 28, height: 28)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.trailing, 6)
+                                    .help("New Tab (⌘T)")
+                                    .accessibilityLabel("New Tab")
+                                    .accessibilityIdentifier("workspace-new-tab-button")
+                                }
+                                Divider()
+                            }
                         }
                     }
                     .toolbar(removing: .sidebarToggle)
@@ -1116,45 +1139,14 @@ struct WorkspaceSplitView: View {
                             }
                         }
 
-                        if activeCrumbs != nil || controller.hasMultipleTabs {
+                        if let activeCrumbs {
                             if columnVisibility == .detailOnly || controller.canGoBackInActivePane || controller.canGoForwardInActivePane {
                                 ToolbarSpacer(.fixed, placement: .topBarLeading)
                             }
                             ToolbarItem(placement: .topBarLeading) {
-                                HStack(spacing: 8) {
-                                    if let activeCrumbs {
-                                        macBreadcrumbTitle(activeCrumbs, maxWidth: maxBreadcrumbWidth)
-                                    }
-                                    if activeCrumbs != nil && controller.hasMultipleTabs {
-                                        Rectangle()
-                                            .fill(Color(.separator).opacity(0.6))
-                                            .frame(width: 1, height: 16)
-                                    }
-                                    if controller.hasMultipleTabs {
-                                        WorkspaceTabStripView(
-                                            items: tabItems,
-                                            onSelectTab: { controller.selectTab(id: $0) },
-                                            onCloseTab: { _ = controller.closeTab(id: $0) },
-                                            onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) }
-                                        )
-                                        .frame(width: stripWidth, height: 32)
-                                    }
-                                }
-                                .frame(width: totalLeadingWidth, height: 32, alignment: .leading)
+                                macBreadcrumbTitle(activeCrumbs, maxWidth: maxBreadcrumbWidth)
                             }
                             .sharedBackgroundVisibility(.hidden)
-                        }
-
-                        if controller.hasMultipleTabs {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button {
-                                    controller.createTab(opening: .home)
-                                } label: {
-                                    Label("New Tab", systemImage: "plus")
-                                }
-                                .help("New Tab (⌘T)")
-                                .accessibilityIdentifier("workspace-new-tab-button")
-                            }
                         }
                     }
                 }
