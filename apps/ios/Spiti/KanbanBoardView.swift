@@ -19,7 +19,6 @@ struct KanbanBoardView<FilterBar: View>: View {
     var supportsSplitOpen: Bool = false
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
     let onEditColumns: (() -> Void)?
-    let onEnableMaybeColumn: (() -> Void)?
     let onEditFilters: (() -> Void)?
     @ViewBuilder let filterBar: () -> FilterBar
 
@@ -89,15 +88,11 @@ struct KanbanBoardView<FilterBar: View>: View {
         ContentUnavailableView {
             Label("No Columns Configured", systemImage: "rectangle.split.3x1")
         } description: {
-            Text("Add a column or show the \"Maybe?\" catch-all column to display cards on this board.")
+            Text("Add a column to display cards on this board.")
         } actions: {
             if let onEditColumns {
                 Button("Add Column", action: onEditColumns)
                     .buttonStyle(.borderedProminent)
-            }
-            if let onEnableMaybeColumn {
-                Button("Show \"Maybe?\" Column", action: onEnableMaybeColumn)
-                    .buttonStyle(.bordered)
             }
         }
         .accessibilityIdentifier("kanban-empty-no-columns")

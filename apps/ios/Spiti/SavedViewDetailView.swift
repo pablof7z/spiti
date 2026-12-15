@@ -824,16 +824,6 @@ struct SavedViewDetailView: View {
                 }
             )
         }()
-        let showMaybeBinding: Binding<Bool>? = activeView.viewAs == .kanban
-            ? Binding(
-                get: { draftKanbanConfig.showMaybeColumn },
-                set: { newValue in
-                    var updated = draftKanbanConfig
-                    updated.showMaybeColumn = newValue
-                    applyAndPersistKanbanConfig(updated, original: original)
-                }
-            )
-            : nil
         let editKanbanColumns: (() -> Void)? = activeView.viewAs == .kanban
             ? { showingKanbanColumnsEditor = true }
             : nil
@@ -875,7 +865,6 @@ struct SavedViewDetailView: View {
                 }
             } : nil,
             icsExportItem: exportItem,
-            kanbanShowMaybeColumn: showMaybeBinding,
             onEditKanbanColumns: editKanbanColumns
         )
     }
@@ -935,11 +924,6 @@ struct SavedViewDetailView: View {
                 applyAndPersistKanbanConfig(updated, original: original)
             },
             onEditKanbanColumns: { showingKanbanColumnsEditor = true },
-            onEnableKanbanMaybeColumn: {
-                var updated = draftKanbanConfig
-                updated.showMaybeColumn = true
-                applyAndPersistKanbanConfig(updated, original: original)
-            },
             onEditKanbanFilters: {
                 if horizontalSizeClass == .compact {
                     compactFilterEditor = .builder
@@ -1193,7 +1177,6 @@ struct SavedViewResultsView<FilterBar: View>: View {
     var supportsKanbanSplitOpen: Bool = false
     var onToggleKanbanColumnFolded: ((String, Bool) -> Void)? = nil
     var onEditKanbanColumns: (() -> Void)? = nil
-    var onEnableKanbanMaybeColumn: (() -> Void)? = nil
     var onEditKanbanFilters: (() -> Void)? = nil
     var showsFilterBar: Bool = false
     @ViewBuilder let filterBar: () -> FilterBar
@@ -1272,7 +1255,7 @@ struct SavedViewResultsView<FilterBar: View>: View {
         case .kanban:
             KanbanBoardView(
                 board: evaluation.kanbanBoard ?? .empty,
-                explicitColumns: activeView.effectiveKanbanConfig.columns,
+                explicitColumns: activeView.effectiveKanbanConfig.columns.filter { !$0.isFallback },
                 editableTitle: editableTitle,
                 showsFilterBar: showsFilterBar,
                 hasActiveFilters: hasActiveFilters,
@@ -1294,7 +1277,6 @@ struct SavedViewResultsView<FilterBar: View>: View {
                 supportsSplitOpen: supportsKanbanSplitOpen,
                 onToggleColumnFolded: onToggleKanbanColumnFolded,
                 onEditColumns: onEditKanbanColumns,
-                onEnableMaybeColumn: onEnableKanbanMaybeColumn,
                 onEditFilters: onEditKanbanFilters,
                 filterBar: filterBar
             )

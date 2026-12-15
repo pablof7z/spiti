@@ -59,9 +59,9 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(boardOn.buckets[2].entries.map(\.path), ["c.md"])
         XCTAssertEqual(resOn.matchingCount, 3)
 
-        // Toggle Maybe? off: unmatched note is omitted from board without modifying disk.
+        // Removing the fallback column omits unmatched notes from board without modifying disk.
         var config = view.effectiveKanbanConfig
-        config.showMaybeColumn = false
+        config.columns.removeAll { $0.isFallback }
         view.kanbanConfig = config
         let resOff = store.evaluateSavedView(view)
         let boardOff = try XCTUnwrap(resOff.kanbanBoard)
@@ -145,7 +145,7 @@ final class KanbanTests: XCTestCase {
             title: "Spiti Dev",
             filter: filter,
             viewAs: .kanban,
-            kanbanConfig: KanbanBoardConfig(columns: [col1, col2, col3], showMaybeColumn: true)
+            kanbanConfig: KanbanBoardConfig(columns: [col1, col2, col3, .defaultFallback()])
         )
 
         let initial = try XCTUnwrap(store.evaluateSavedView(view).kanbanBoard)
@@ -209,7 +209,7 @@ final class KanbanTests: XCTestCase {
         let view = SavedView(
             title: "Overlap",
             viewAs: .kanban,
-            kanbanConfig: KanbanBoardConfig(columns: [col1, col2], showMaybeColumn: false)
+            kanbanConfig: KanbanBoardConfig(columns: [col1, col2])
         )
 
         let outcome = store.applyKanbanMove(path: "overlap.md", to: col2, in: view)
@@ -230,8 +230,7 @@ final class KanbanTests: XCTestCase {
                         KanbanPropertyRule(id: "r2", key: "status", target: .value("triage"))
                     ]
                 )
-            ],
-            showMaybeColumn: false
+            ]
         )
         let view = SavedView(id: "v-kanban", title: "Dev Board", viewAs: .kanban, kanbanConfig: customConfig)
         let data = try JSONEncoder().encode(view)
@@ -247,41 +246,54 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(legacyDecoded.effectiveKanbanConfig, .fizzyDefaults)
     }
 
-    func testKanbanBoardConfigFoldMutationAndMaybeFoldedPersistence() throws {
+    func testKanbanBoardConfigFoldMutationAndFallbackColumnMigration() throws {
         var config = KanbanBoardConfig.fizzyDefaults
-        XCTAssertFalse(config.maybeStartsFolded)
+        XCTAssertEqual(config.columns.count, 3)
         XCTAssertTrue(config.columns[0].startsFolded)
-        XCTAssertTrue(config.columns[1].startsFolded)
+        XCTAssertTrue(config.columns[1].isFallback)
+        XCTAssertFalse(config.columns[1].startsFolded)
+        XCTAssertTrue(config.columns[1].isValid)
+        XCTAssertTrue(config.columns[2].startsFolded)
 
         // Folding Maybe? and unfolding Not Now updates config cleanly.
         config.setColumnFolded(true, forBucketID: KanbanBoardConfig.maybeColumnID)
         config.setColumnFolded(false, forBucketID: KanbanBoardConfig.defaultNotNowID)
-        XCTAssertTrue(config.maybeStartsFolded)
         XCTAssertFalse(config.columns[0].startsFolded)
         XCTAssertTrue(config.columns[1].startsFolded)
+        XCTAssertTrue(config.columns[2].startsFolded)
 
-        // Codable round-trip preserves maybeStartsFolded == true.
+        // Codable round-trip preserves fallback column and fold state.
         let encoded = try JSONEncoder().encode(config)
         let decoded = try JSONDecoder().decode(KanbanBoardConfig.self, from: encoded)
         XCTAssertEqual(decoded, config)
-        XCTAssertTrue(decoded.maybeStartsFolded)
+        XCTAssertTrue(decoded.columns[1].isFallback)
+        XCTAssertTrue(decoded.columns[1].startsFolded)
 
-        // Legacy KanbanBoardConfig JSON without maybeStartsFolded decodes as false.
-        let legacyJSON = #"{"columns":[],"showMaybeColumn":true}"#.data(using: .utf8)!
+        // Legacy KanbanBoardConfig JSON with showMaybeColumn: true migrates into a fallback column.
+        let legacyJSON = #"{"columns":[],"showMaybeColumn":true,"maybeStartsFolded":true}"#.data(using: .utf8)!
         let legacyDecoded = try JSONDecoder().decode(KanbanBoardConfig.self, from: legacyJSON)
-        XCTAssertFalse(legacyDecoded.maybeStartsFolded)
+        XCTAssertEqual(legacyDecoded.columns.count, 1)
+        XCTAssertTrue(legacyDecoded.columns[0].isFallback)
+        XCTAssertEqual(legacyDecoded.columns[0].title, "Maybe?")
+        XCTAssertTrue(legacyDecoded.columns[0].startsFolded)
 
-        // Evaluator passes maybeStartsFolded through to the Maybe? bucket.
+        // Custom-named, reordered fallback column captures unmatched notes in its chosen position.
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
         store.edit("idea.md", text: "# Untriaged\n")
-        let view = SavedView(title: "Board", viewAs: .kanban, kanbanConfig: config)
+        store.edit("done.md", text: "---\nstatus: done\n---\n# Shipped\n")
+        let customFallback = KanbanColumn(id: "inbox", title: "Inbox", color: .purple, startsFolded: true, isFallback: true)
+        let doneCol = KanbanColumn(id: "done", title: "Done", color: .green, startsFolded: false, rules: [
+            KanbanPropertyRule(key: "status", target: .value("done"))
+        ])
+        let view = SavedView(title: "Board", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [doneCol, customFallback]))
         let board = try XCTUnwrap(store.evaluateSavedView(view).kanbanBoard)
-        let maybeBucket = try XCTUnwrap(board.buckets.first(where: { $0.id == KanbanBoardConfig.maybeColumnID }))
-        XCTAssertTrue(maybeBucket.startsFolded)
-        let notNowBucket = try XCTUnwrap(board.buckets.first(where: { $0.id == KanbanBoardConfig.defaultNotNowID }))
-        XCTAssertFalse(notNowBucket.startsFolded)
+        XCTAssertEqual(board.buckets.map(\.title), ["Done", "Inbox"])
+        XCTAssertEqual(board.buckets[1].entries.map(\.path), ["idea.md"])
+        XCTAssertTrue(board.buckets[1].isCatchAll)
+        XCTAssertTrue(board.buckets[1].startsFolded)
+        XCTAssertNil(board.buckets[1].column)
     }
 
     func testPersistKanbanConfigSurvivesReloadForViewNoteAndAttachedOverlay() throws {
@@ -299,7 +311,6 @@ final class KanbanTests: XCTestCase {
         var updatedConfig = KanbanBoardConfig.fizzyDefaults
         updatedConfig.setColumnFolded(false, forBucketID: KanbanBoardConfig.defaultDoneID)
         updatedConfig.setColumnFolded(true, forBucketID: KanbanBoardConfig.maybeColumnID)
-        updatedConfig.showMaybeColumn = true
 
         try SavedViewDetailView.persistKanbanConfig(
             updatedConfig,
@@ -310,8 +321,8 @@ final class KanbanTests: XCTestCase {
 
         let reloadedView = try XCTUnwrap(store.savedView(at: viewPath))
         XCTAssertEqual(reloadedView.effectiveKanbanConfig, updatedConfig)
-        XCTAssertFalse(reloadedView.effectiveKanbanConfig.columns[1].startsFolded)
-        XCTAssertTrue(reloadedView.effectiveKanbanConfig.maybeStartsFolded)
+        XCTAssertTrue(reloadedView.effectiveKanbanConfig.columns[1].startsFolded)
+        XCTAssertFalse(reloadedView.effectiveKanbanConfig.columns[2].startsFolded)
 
         // 2. Attached overlay extending the base view preserves its own filter without duplicating base filter.
         let hostPath = "projects/spiti/README.md"
@@ -328,7 +339,7 @@ final class KanbanTests: XCTestCase {
         store.edit(hostPath, text: hostDoc)
 
         var overlayConfig = KanbanBoardConfig.fizzyDefaults
-        overlayConfig.showMaybeColumn = false
+        overlayConfig.columns.removeAll { $0.isFallback }
         overlayConfig.setColumnFolded(false, forBucketID: KanbanBoardConfig.defaultNotNowID)
 
         try SavedViewDetailView.persistKanbanConfig(
@@ -393,7 +404,7 @@ final class KanbanTests: XCTestCase {
         let view = SavedView(
             title: "Mentions Isolation",
             viewAs: .kanban,
-            kanbanConfig: KanbanBoardConfig(columns: [colPablo, colResearch], showMaybeColumn: true)
+            kanbanConfig: KanbanBoardConfig(columns: [colPablo, colResearch, .defaultFallback()])
         )
         let board = try XCTUnwrap(SavedViewEvaluator.evaluate(view: view, context: context).kanbanBoard)
         XCTAssertEqual(board.buckets.first(where: { $0.id == "pablo" })?.entries.map(\.path).sorted(), ["snake_uuid.md", "wrong_reviewer.md"])
@@ -424,7 +435,7 @@ final class KanbanTests: XCTestCase {
                 KanbanPropertyRule(key: "status", target: .value("implement"))
             ]
         )
-        let view = SavedView(title: "Dup", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colPablo, colImpl], showMaybeColumn: true))
+        let view = SavedView(title: "Dup", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colPablo, colImpl, .defaultFallback()]))
         XCTAssertEqual(store.applyKanbanMove(path: "dup.md", to: colImpl, in: view), .moved)
         let updatedDup = NoteDocument(store.text(for: "dup.md"))
         XCTAssertEqual(updatedDup.assignedTo, "dev-agent")
@@ -432,7 +443,7 @@ final class KanbanTests: XCTestCase {
 
         // Clearing built-in due date succeeds cleanly.
         let colNoDue = KanbanColumn(id: "no-due", title: "No Due", rules: [KanbanPropertyRule(key: "due", target: .empty)])
-        let dueView = SavedView(title: "Due", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colNoDue], showMaybeColumn: true))
+        let dueView = SavedView(title: "Due", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colNoDue, .defaultFallback()]))
         XCTAssertEqual(store.applyKanbanMove(path: "due_note.md", to: colNoDue, in: dueView), .moved)
         XCTAssertNil(NoteDocument(store.text(for: "due_note.md")).dueDateString)
 
@@ -461,7 +472,7 @@ final class KanbanTests: XCTestCase {
             id: "views/mine.md",
             title: "Mine",
             viewAs: .kanban,
-            kanbanConfig: KanbanBoardConfig(columns: [colMine], showMaybeColumn: false)
+            kanbanConfig: KanbanBoardConfig(columns: [colMine])
         )
         try store.saveViewNote(view, at: view.id)
         try store.setPinned(true, path: view.id)
@@ -470,15 +481,15 @@ final class KanbanTests: XCTestCase {
         try store.setProfile(displayName: "Pablo", avatarData: nil)
         XCTAssertEqual(store.pinnedViewSummariesByPath[view.id.lowercased()]?.matchingCount, 1)
 
-        // Sticky retention resets when showMaybeColumn toggles off.
-        var retention = SavedViewStickyRetention()
-        let withMaybe = SavedView(id: "v-maybe", title: "Maybe", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colMine], showMaybeColumn: true))
+        // Sticky retention resets when fallback column is removed.
+        let retention = SavedViewStickyRetention()
+        let withMaybe = SavedView(id: "v-maybe", title: "Maybe", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colMine, .defaultFallback()]))
         let evalOn = store.evaluateSavedView(withMaybe)
         let keyOn = SavedViewStickyRetention.ResetKey(viewID: withMaybe.id, filter: withMaybe.filter, viewAs: .kanban, kanbanConfig: withMaybe.effectiveKanbanConfig)
         _ = retention.resolved(against: evalOn, key: keyOn, view: withMaybe, index: store.index)
 
         var withoutMaybe = withMaybe
-        withoutMaybe.kanbanConfig = KanbanBoardConfig(columns: [], showMaybeColumn: false)
+        withoutMaybe.kanbanConfig = KanbanBoardConfig(columns: [])
         let evalOff = store.evaluateSavedView(withoutMaybe)
         let keyOff = SavedViewStickyRetention.ResetKey(viewID: withoutMaybe.id, filter: withoutMaybe.filter, viewAs: .kanban, kanbanConfig: withoutMaybe.effectiveKanbanConfig)
         let resolvedOff = retention.resolved(against: evalOff, key: keyOff, view: withoutMaybe, index: store.index)
@@ -545,7 +556,7 @@ final class KanbanTests: XCTestCase {
             icon: nil,
             isPinned: false
         )
-        let columns = KanbanBoardConfig.fizzyDefaults.columns
+        let columns = KanbanBoardConfig.fizzyDefaults.columns.filter { !$0.isFallback }
         let buckets = [
             KanbanColumnBucket(id: "not-now", column: columns[0], title: "Not Now", color: .slate, isCatchAll: false, startsFolded: true, entries: []),
             KanbanColumnBucket(id: KanbanBoardConfig.maybeColumnID, column: nil, title: "Maybe?", color: .indigo, isCatchAll: true, startsFolded: false, entries: [entry]),
@@ -688,7 +699,6 @@ final class KanbanTests: XCTestCase {
             onOpenPage: { _ in },
             onMoveCard: { _, _ in },
             onEditColumns: {},
-            onEnableMaybeColumn: {},
             onEditFilters: {},
             filterBar: { TextField("Filter", text: .constant("dev")) }
         )
@@ -713,7 +723,6 @@ final class KanbanTests: XCTestCase {
             onOpenPage: { _ in },
             onMoveCard: { _, _ in },
             onEditColumns: {},
-            onEnableMaybeColumn: {},
             onEditFilters: {},
             filterBar: { TextField("Filter", text: .constant("dev")) }
         )

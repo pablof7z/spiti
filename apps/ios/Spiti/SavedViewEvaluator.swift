@@ -227,35 +227,28 @@ enum SavedViewEvaluator {
             }
         }
 
-        var buckets: [KanbanColumnBucket] = config.columns.map { column in
-            KanbanColumnBucket(
+        var assignedUnmatched = false
+        let buckets: [KanbanColumnBucket] = config.columns.map { column in
+            let bucketEntries: [WorkspaceEntrySummary]
+            if column.isFallback {
+                if !assignedUnmatched {
+                    bucketEntries = unmatched
+                    assignedUnmatched = true
+                } else {
+                    bucketEntries = []
+                }
+            } else {
+                bucketEntries = entriesByColumnID[column.id] ?? []
+            }
+            return KanbanColumnBucket(
                 id: column.id,
-                column: column,
+                column: column.isFallback ? nil : column,
                 title: column.trimmedTitle.isEmpty ? column.title : column.trimmedTitle,
                 color: column.color,
-                isCatchAll: false,
+                isCatchAll: column.isFallback,
                 startsFolded: column.startsFolded,
-                entries: entriesByColumnID[column.id] ?? []
+                entries: bucketEntries
             )
-        }
-
-        if config.showMaybeColumn {
-            let maybeBucket = KanbanColumnBucket(
-                id: KanbanBoardConfig.maybeColumnID,
-                column: nil,
-                title: "Maybe?",
-                color: .indigo,
-                isCatchAll: true,
-                startsFolded: config.maybeStartsFolded,
-                entries: unmatched
-            )
-            // Fizzy layout: place Maybe? right after a leading Not Now column if present, else at start.
-            if let first = buckets.first,
-               first.id == KanbanBoardConfig.defaultNotNowID || first.title.caseInsensitiveCompare("Not Now") == .orderedSame {
-                buckets.insert(maybeBucket, at: 1)
-            } else {
-                buckets.insert(maybeBucket, at: 0)
-            }
         }
 
         let total = buckets.reduce(0) { $0 + $1.entries.count }
@@ -269,7 +262,7 @@ enum SavedViewEvaluator {
         currentMemberNames: Set<String> = []
     ) -> KanbanColumn? {
         for column in columns {
-            guard !column.rules.isEmpty else { continue }
+            guard !column.isFallback, !column.rules.isEmpty else { continue }
             if column.rules.allSatisfy({
                 matchesKanbanRule(
                     $0,

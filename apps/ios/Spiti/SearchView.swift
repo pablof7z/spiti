@@ -179,12 +179,6 @@ struct WorkspaceSearchView: View {
                     todoLayout: $todoLayout,
                     calendarLayout: $calendarLayout,
                     showSidebarToggles: false,
-                    kanbanShowMaybeColumn: viewAs == .kanban
-                        ? Binding(
-                            get: { kanbanConfig.showMaybeColumn },
-                            set: { kanbanConfig.showMaybeColumn = $0 }
-                        )
-                        : nil,
                     onEditKanbanColumns: viewAs == .kanban
                         ? { showingKanbanColumnsEditor = true }
                         : nil
@@ -455,7 +449,6 @@ struct WorkspaceSearchView: View {
                     kanbanConfig.setColumnFolded(isFolded, forBucketID: bucketID)
                 },
                 onEditKanbanColumns: { showingKanbanColumnsEditor = true },
-                onEnableKanbanMaybeColumn: { kanbanConfig.showMaybeColumn = true },
                 onEditKanbanFilters: {
                     if horizontalSizeClass == .compact {
                         compactFilterEditor = .builder

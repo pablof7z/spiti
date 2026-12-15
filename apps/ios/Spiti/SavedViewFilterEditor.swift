@@ -529,7 +529,6 @@ struct ViewDisplayToolbarControls: View {
     var appleCalendarStatus: String? = nil
     var onToggleAppleCalendarMirror: (() -> Void)? = nil
     var icsExportItem: ICalendarExportItem? = nil
-    var kanbanShowMaybeColumn: Binding<Bool>? = nil
     var onEditKanbanColumns: (() -> Void)? = nil
 
     init(
@@ -551,7 +550,6 @@ struct ViewDisplayToolbarControls: View {
         appleCalendarStatus: String? = nil,
         onToggleAppleCalendarMirror: (() -> Void)? = nil,
         icsExportItem: ICalendarExportItem? = nil,
-        kanbanShowMaybeColumn: Binding<Bool>? = nil,
         onEditKanbanColumns: (() -> Void)? = nil
     ) {
         self._sort = sort
@@ -572,7 +570,6 @@ struct ViewDisplayToolbarControls: View {
         self.appleCalendarStatus = appleCalendarStatus
         self.onToggleAppleCalendarMirror = onToggleAppleCalendarMirror
         self.icsExportItem = icsExportItem
-        self.kanbanShowMaybeColumn = kanbanShowMaybeColumn
         self.onEditKanbanColumns = onEditKanbanColumns
     }
 
@@ -719,12 +716,6 @@ struct ViewDisplayToolbarControls: View {
                         Label("Columns…", systemImage: "rectangle.split.3x1")
                     }
                     .accessibilityIdentifier("kanban-edit-columns-button")
-                }
-                if let kanbanShowMaybeColumn {
-                    Toggle(isOn: kanbanShowMaybeColumn) {
-                        Label("Show \"Maybe?\" Column", systemImage: "questionmark.square.dashed")
-                    }
-                    .accessibilityIdentifier("kanban-toggle-maybe-menu")
                 }
             }
 

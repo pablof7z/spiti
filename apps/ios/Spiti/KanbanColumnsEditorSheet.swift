@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Native sheet editor for configuring Kanban columns, matching rules, colors, folded defaults,
-/// column order (left-to-right first-match-wins), and the view-level "Maybe?" catch-all toggle.
+/// fallback catch-all behavior, and column order (left-to-right first-match-wins).
 struct KanbanColumnsEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -21,22 +21,17 @@ struct KanbanColumnsEditorSheet: View {
         NavigationStack {
             List {
                 Section {
-                    Toggle("Show \"Maybe?\" Column", isOn: $draft.showMaybeColumn)
-                        .accessibilityIdentifier("kanban-editor-show-maybe-toggle")
-                    if draft.showMaybeColumn {
-                        Toggle("Start \"Maybe?\" Folded", isOn: $draft.maybeStartsFolded)
-                            .accessibilityIdentifier("kanban-editor-maybe-folded-toggle")
-                    }
-                } header: {
-                    Text("Board Options")
-                } footer: {
-                    Text("When enabled, notes matching this view's filter that do not match any explicit column appear in \"Maybe?\".")
-                }
-
-                Section {
                     ForEach($draft.columns) { $column in
                         NavigationLink {
-                            KanbanColumnRuleEditorView(column: $column)
+                            KanbanColumnRuleEditorView(
+                                column: $column,
+                                onToggleFallback: { enabled in
+                                    guard enabled else { return }
+                                    for idx in draft.columns.indices where draft.columns[idx].id != column.id {
+                                        draft.columns[idx].isFallback = false
+                                    }
+                                }
+                            )
                         } label: {
                             HStack(spacing: 10) {
                                 Circle()
@@ -59,7 +54,11 @@ struct KanbanColumnsEditorSheet: View {
                                         }
                                     }
 
-                                    if column.rules.isEmpty {
+                                    if column.isFallback {
+                                        Text("Fallback (unmatched notes)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    } else if column.rules.isEmpty {
                                         Text("Add at least one property rule")
                                             .font(.caption)
                                             .foregroundStyle(.red)
@@ -111,7 +110,11 @@ struct KanbanColumnsEditorSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        onSave(draft)
+                        var normalized = draft
+                        for idx in normalized.columns.indices where normalized.columns[idx].isFallback {
+                            normalized.columns[idx].rules = []
+                        }
+                        onSave(normalized)
                         dismiss()
                     }
                     .fontWeight(.semibold)
@@ -125,6 +128,7 @@ struct KanbanColumnsEditorSheet: View {
 
 struct KanbanColumnRuleEditorView: View {
     @Binding var column: KanbanColumn
+    var onToggleFallback: ((Bool) -> Void)? = nil
 
     var body: some View {
         Form {
@@ -148,29 +152,47 @@ struct KanbanColumnRuleEditorView: View {
             }
 
             Section {
-                ForEach($column.rules) { $rule in
-                    KanbanRuleRowEditor(rule: $rule)
-                }
-                .onDelete { offsets in
-                    column.rules.remove(atOffsets: offsets)
-                }
-
-                Button {
-                    column.rules.append(
-                        KanbanPropertyRule(key: "status", target: .value(""))
+                Toggle(
+                    "Use as Fallback",
+                    isOn: Binding(
+                        get: { column.isFallback },
+                        set: { newValue in
+                            column.isFallback = newValue
+                            onToggleFallback?(newValue)
+                        }
                     )
-                } label: {
-                    Label("Add Rule", systemImage: "plus.circle")
-                }
-                .accessibilityIdentifier("kanban-column-add-rule")
-            } header: {
-                Text("Matching Rules (All Must Match)")
+                )
+                .accessibilityIdentifier("kanban-column-fallback-toggle")
             } footer: {
-                if column.rules.isEmpty {
-                    Text("Each explicit column requires at least one property rule.")
-                        .foregroundStyle(.red)
-                } else {
-                    Text("Use Empty to match notes without that property and remove it when moving a card here. Use Current user with assigned_to for dynamic member boards.")
+                Text("Shows notes that match this board's filters but don't match any other column. Fallback columns don't take matching rules.")
+            }
+
+            if !column.isFallback {
+                Section {
+                    ForEach($column.rules) { $rule in
+                        KanbanRuleRowEditor(rule: $rule)
+                    }
+                    .onDelete { offsets in
+                        column.rules.remove(atOffsets: offsets)
+                    }
+
+                    Button {
+                        column.rules.append(
+                            KanbanPropertyRule(key: "status", target: .value(""))
+                        )
+                    } label: {
+                        Label("Add Rule", systemImage: "plus.circle")
+                    }
+                    .accessibilityIdentifier("kanban-column-add-rule")
+                } header: {
+                    Text("Matching Rules (All Must Match)")
+                } footer: {
+                    if column.rules.isEmpty {
+                        Text("Each column requires at least one property rule unless it is used as a fallback.")
+                            .foregroundStyle(.red)
+                    } else {
+                        Text("Use Empty to match notes without that property and remove it when moving a card here. Use Current user with assigned_to for dynamic member boards.")
+                    }
                 }
             }
         }

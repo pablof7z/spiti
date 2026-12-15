@@ -493,7 +493,7 @@ final class WorkspaceLayoutTests: XCTestCase {
             filter: FilterGroup(),
             sort: .defaultRecent,
             viewAs: .kanban,
-            kanbanConfig: KanbanBoardConfig(columns: [column], showMaybeColumn: false)
+            kanbanConfig: KanbanBoardConfig(columns: [column])
         )
 
         let path = try store.createKanbanCard(

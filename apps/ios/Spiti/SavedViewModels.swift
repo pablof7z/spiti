@@ -181,6 +181,7 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
     var title: String
     var color: KanbanColumnColor
     var startsFolded: Bool
+    var isFallback: Bool
     var rules: [KanbanPropertyRule]
 
     init(
@@ -188,13 +189,47 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
         title: String,
         color: KanbanColumnColor = .blue,
         startsFolded: Bool = false,
-        rules: [KanbanPropertyRule]
+        isFallback: Bool = false,
+        rules: [KanbanPropertyRule] = []
     ) {
         self.id = id
         self.title = title
         self.color = color
         self.startsFolded = startsFolded
-        self.rules = rules
+        self.isFallback = isFallback
+        self.rules = isFallback ? [] : rules
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case color
+        case startsFolded
+        case isFallback
+        case rules
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        color = try c.decode(KanbanColumnColor.self, forKey: .color)
+        startsFolded = try c.decodeIfPresent(Bool.self, forKey: .startsFolded) ?? false
+        isFallback = try c.decodeIfPresent(Bool.self, forKey: .isFallback) ?? false
+        let decodedRules = try c.decodeIfPresent([KanbanPropertyRule].self, forKey: .rules) ?? []
+        rules = isFallback ? [] : decodedRules
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encode(color, forKey: .color)
+        try c.encode(startsFolded, forKey: .startsFolded)
+        if isFallback {
+            try c.encode(true, forKey: .isFallback)
+        }
+        try c.encode(isFallback ? [] : rules, forKey: .rules)
     }
 
     var trimmedTitle: String {
@@ -202,7 +237,20 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 
     var isValid: Bool {
-        !trimmedTitle.isEmpty && !rules.isEmpty && rules.allSatisfy(\.isValid)
+        guard !trimmedTitle.isEmpty else { return false }
+        if isFallback { return true }
+        return !rules.isEmpty && rules.allSatisfy(\.isValid)
+    }
+
+    static func defaultFallback(startsFolded: Bool = false) -> KanbanColumn {
+        KanbanColumn(
+            id: KanbanBoardConfig.maybeColumnID,
+            title: "Maybe?",
+            color: .indigo,
+            startsFolded: startsFolded,
+            isFallback: true,
+            rules: []
+        )
     }
 }
 
@@ -212,17 +260,9 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
     static let defaultDoneID = "done"
 
     var columns: [KanbanColumn]
-    var showMaybeColumn: Bool
-    var maybeStartsFolded: Bool
 
-    init(
-        columns: [KanbanColumn],
-        showMaybeColumn: Bool = true,
-        maybeStartsFolded: Bool = false
-    ) {
+    init(columns: [KanbanColumn]) {
         self.columns = columns
-        self.showMaybeColumn = showMaybeColumn
-        self.maybeStartsFolded = maybeStartsFolded
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -233,24 +273,28 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        columns = try c.decode([KanbanColumn].self, forKey: .columns)
-        showMaybeColumn = try c.decode(Bool.self, forKey: .showMaybeColumn)
-        maybeStartsFolded = try c.decodeIfPresent(Bool.self, forKey: .maybeStartsFolded) ?? false
+        var decodedColumns = try c.decode([KanbanColumn].self, forKey: .columns)
+        let legacyShowMaybe = try c.decodeIfPresent(Bool.self, forKey: .showMaybeColumn)
+        let legacyMaybeFolded = try c.decodeIfPresent(Bool.self, forKey: .maybeStartsFolded) ?? false
+        if legacyShowMaybe == true, !decodedColumns.contains(where: \.isFallback) {
+            let fallback = KanbanColumn.defaultFallback(startsFolded: legacyMaybeFolded)
+            if let first = decodedColumns.first,
+               first.id == Self.defaultNotNowID || first.trimmedTitle.caseInsensitiveCompare("Not Now") == .orderedSame {
+                decodedColumns.insert(fallback, at: 1)
+            } else {
+                decodedColumns.insert(fallback, at: 0)
+            }
+        }
+        columns = decodedColumns
     }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(columns, forKey: .columns)
-        try c.encode(showMaybeColumn, forKey: .showMaybeColumn)
-        if maybeStartsFolded {
-            try c.encode(true, forKey: .maybeStartsFolded)
-        }
     }
 
     mutating func setColumnFolded(_ folded: Bool, forBucketID bucketID: String) {
-        if bucketID == Self.maybeColumnID {
-            maybeStartsFolded = folded
-        } else if let idx = columns.firstIndex(where: { $0.id == bucketID }) {
+        if let idx = columns.firstIndex(where: { $0.id == bucketID }) {
             columns[idx].startsFolded = folded
         }
     }
@@ -267,6 +311,7 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
                         KanbanPropertyRule(id: "not-now-status", key: "status", target: .value("not-now"))
                     ]
                 ),
+                .defaultFallback(startsFolded: false),
                 KanbanColumn(
                     id: defaultDoneID,
                     title: "Done",
@@ -276,8 +321,7 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
                         KanbanPropertyRule(id: "done-status", key: "status", target: .value("done"))
                     ]
                 )
-            ],
-            showMaybeColumn: true
+            ]
         )
     }
 }

@@ -221,7 +221,7 @@ final class SavedViewsTests: XCTestCase {
                 .rule(FilterRule(field: .property("status"), op: .notEquals, value: .string("archived")))
             ]),
             viewAs: .kanban,
-            kanbanConfig: KanbanBoardConfig(columns: [colBacklog], showMaybeColumn: true)
+            kanbanConfig: KanbanBoardConfig(columns: [colBacklog, .defaultFallback()])
         )
         try store.saveViewNote(baseBoard, at: baseBoard.id)
 
