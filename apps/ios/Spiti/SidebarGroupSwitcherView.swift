@@ -86,7 +86,7 @@ struct SidebarGroupSwitcherView: View {
                 if hasUnreadRoot {
                     Circle()
                         .fill(Color.spitiAccent)
-                        .frame(width: 7, height: 7)
+                        .frame(width: 9, height: 9)
                         .accessibilityHidden(true)
                 }
                 Image(systemName: "chevron.down")
@@ -115,7 +115,7 @@ struct SidebarGroupSwitcherView: View {
                 if hasUnreadRoot {
                     Circle()
                         .fill(Color.spitiAccent)
-                        .frame(width: 6, height: 6)
+                        .frame(width: 8, height: 8)
                         .accessibilityHidden(true)
                 }
                 Image(systemName: "chevron.down")

@@ -237,7 +237,7 @@ struct SidebarTreeGuideMetrics: Equatable {
     func unreadDotLeading(
         forDepth depth: Int,
         dotDiameter: CGFloat,
-        gapToIcon: CGFloat = 3.5
+        gapToIcon: CGFloat = 5.5
     ) -> CGFloat {
         max(2, baseLeading + CGFloat(max(depth, 0)) * indentStep - gapToIcon - dotDiameter)
     }
@@ -466,7 +466,11 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
     var disclosureButtonForTesting: UIButton? { hasDisclosureAccessory ? disclosureButton : nil }
     var unreadDotFrameForTesting: CGRect? { unreadDot.isHidden ? nil : unreadDot.frame }
 
-    static let unreadDotDiameter: CGFloat = 6
+    #if targetEnvironment(macCatalyst)
+    static let unreadDotDiameter: CGFloat = 8
+    #else
+    static let unreadDotDiameter: CGFloat = 9
+    #endif
 
     private let unreadDot = UIView()
     private var unreadDotLeadingConstraint: NSLayoutConstraint?
@@ -485,7 +489,7 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         unreadDot.translatesAutoresizingMaskIntoConstraints = false
         // UIKit replaces the configured content view. Keep the dot in the cell's leading gutter for its nested level.
         addSubview(unreadDot)
-        let leadingConstraint = unreadDot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6.5)
+        let leadingConstraint = unreadDot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5.5)
         unreadDotLeadingConstraint = leadingConstraint
         NSLayoutConstraint.activate([
             leadingConstraint,
@@ -1458,17 +1462,17 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         #if targetEnvironment(macCatalyst)
         if !isAccessibility {
             return SidebarTreeGuideMetrics(
-                baseLeading: showsUnreadColumn ? 16 : 6,
+                baseLeading: showsUnreadColumn ? 18 : 6,
                 firstGuideOffsetFromLeading: 8.5,
-                indentStep: showsUnreadColumn ? 22 : 18,
+                indentStep: showsUnreadColumn ? 26 : 18,
                 capInset: 2,
                 selectedCornerRadius: 6
             )
         } else {
             return SidebarTreeGuideMetrics(
-                baseLeading: showsUnreadColumn ? max(16, fallbackBaseLeading) : fallbackBaseLeading,
+                baseLeading: showsUnreadColumn ? max(18, fallbackBaseLeading) : fallbackBaseLeading,
                 firstGuideOffsetFromLeading: 11.5,
-                indentStep: showsUnreadColumn ? 26 : 22,
+                indentStep: showsUnreadColumn ? 30 : 22,
                 capInset: 3,
                 selectedCornerRadius: 6
             )
@@ -1476,17 +1480,17 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         #else
         if !isAccessibility {
             return SidebarTreeGuideMetrics(
-                baseLeading: showsUnreadColumn ? 18 : 16,
+                baseLeading: showsUnreadColumn ? 20 : 16,
                 firstGuideOffsetFromLeading: 10.5,
-                indentStep: showsUnreadColumn ? 24 : 20,
+                indentStep: showsUnreadColumn ? 28 : 20,
                 capInset: 4,
                 selectedCornerRadius: 10
             )
         } else {
             return SidebarTreeGuideMetrics(
-                baseLeading: showsUnreadColumn ? 18 : 16,
+                baseLeading: showsUnreadColumn ? 20 : 16,
                 firstGuideOffsetFromLeading: 10.5,
-                indentStep: showsUnreadColumn ? 26 : 22,
+                indentStep: showsUnreadColumn ? 30 : 22,
                 capInset: 4,
                 selectedCornerRadius: 10
             )
