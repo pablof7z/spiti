@@ -25,6 +25,7 @@ struct QuickOpenView: View {
     }
 
     var body: some View {
+        let _ = store.assetRevisionTick
         let activeItem = selectedItem
 
         VStack(spacing: 0) {
@@ -124,6 +125,7 @@ struct QuickOpenView: View {
                         ForEach(items) { item in
                             QuickOpenRowView(
                                 item: item,
+                                icon: resolvedIcon(for: item),
                                 isSelected: item.id == activeItemID,
                                 onSelect: {
                                     selectedItemID = item.id
@@ -155,19 +157,23 @@ struct QuickOpenView: View {
     private func targetFooter(activeItem: QuickOpenItem?) -> some View {
         HStack(spacing: 12) {
             if let activeItem {
-                HStack(spacing: 0) {
-                    Text("Press ↵ to \(activeItem.footerVerb) ")
+                let footerIcon = resolvedIcon(for: activeItem)
+                HStack(spacing: 4) {
+                    Text("Press ↵ to \(activeItem.footerVerb)")
                         .foregroundStyle(.secondary)
-                    Text(activeItem.footerTargetPath)
+                    if let footerIcon, !activeItem.isCreate {
+                        QuickOpenIconView(icon: footerIcon, size: 14)
+                    }
+                    Text(activeItem.notePath != nil ? activeItem.displayTitle : activeItem.footerTargetPath)
                         .foregroundStyle(Color.accentColor)
                         .fontWeight(.medium)
                         .lineLimit(1)
-                        .truncationMode(.middle)
+                        .truncationMode(activeItem.notePath != nil ? .tail : .middle)
                 }
                 .font(.caption)
                 .accessibilityIdentifier("quick-open-footer-target")
             } else {
-                Text("Type a note name or path")
+                Text("Type a note title or path")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -235,9 +241,42 @@ struct QuickOpenView: View {
         onTogglePin(path, !item.isPinned)
     }
 
+    private func resolvedIcon(for item: QuickOpenItem) -> QuickOpenResolvedIcon? {
+        switch item.kind {
+        case .note(let path, _, let rawIcon, _, _):
+            if let view = store.savedView(at: path) {
+                if let emoji = view.emojiIcon {
+                    return .emoji(emoji)
+                }
+                return .system(view.systemIcon)
+            }
+            if let image = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon) {
+                return .image(image)
+            }
+            if let rawIcon, !rawIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rawIcon) {
+                return .emoji(rawIcon)
+            }
+            return nil
+        case .folder(let path):
+            let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if let image = store.folderIconImage(forDirectory: dir) {
+                return .image(image)
+            }
+            let readmePath = dir.isEmpty ? WorkspacePath.rootReadme : "\(dir)/README.md"
+            if let readmeIcon = store.index.entry(forPath: readmePath)?.icon,
+               !readmeIcon.isEmpty,
+               !WorkspacePath.isSupportedImagePath(readmeIcon) {
+                return .emoji(readmeIcon)
+            }
+            return nil
+        case .create:
+            return nil
+        }
+    }
+
     private func activate(_ item: QuickOpenItem) {
         switch item.kind {
-        case .note(let path, _, _, _):
+        case .note(let path, _, _, _, _):
             onOpenNote(path)
         case .folder(let path):
             let dir = path.hasSuffix("/") ? path : path + "/"
@@ -253,8 +292,42 @@ struct QuickOpenView: View {
     }
 }
 
+private enum QuickOpenResolvedIcon {
+    case image(UIImage)
+    case emoji(String)
+    case system(String)
+}
+
+private struct QuickOpenIconView: View {
+    let icon: QuickOpenResolvedIcon
+    let size: CGFloat
+
+    var body: some View {
+        switch icon {
+        case .image(let uiImage):
+            Image(uiImage: uiImage)
+                .resizable()
+                .scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: max(3, size * 0.22), style: .continuous))
+                .accessibilityHidden(true)
+        case .emoji(let emoji):
+            Text(emoji)
+                .font(.system(size: size * 0.85))
+                .accessibilityHidden(true)
+        case .system(let symbol):
+            Image(systemName: symbol)
+                .font(.system(size: size * 0.78, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 private struct QuickOpenRowView: View {
     let item: QuickOpenItem
+    let icon: QuickOpenResolvedIcon?
     let isSelected: Bool
     let onSelect: () -> Void
     let onTogglePin: () -> Void
@@ -262,13 +335,25 @@ private struct QuickOpenRowView: View {
     var body: some View {
         HStack(spacing: 12) {
             Button(action: onSelect) {
-                HStack(spacing: 12) {
-                    leftPathView
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        if let icon {
+                            QuickOpenIconView(icon: icon, size: 18)
+                        }
+                        titleView
+                    }
 
-                    rightFilenameView
-                        .frame(maxWidth: 220, alignment: .trailing)
+                    HStack(spacing: 6) {
+                        pathView
+                        if item.isFolder {
+                            Text("· Tab to enter")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -306,11 +391,11 @@ private struct QuickOpenRowView: View {
         }
         .padding(.horizontal, 12)
         #if targetEnvironment(macCatalyst)
-        .padding(.vertical, 5)
-        .frame(minHeight: 36)
+        .padding(.vertical, 6)
+        .frame(minHeight: 44)
         #else
         .padding(.vertical, 8)
-        .frame(minHeight: 44)
+        .frame(minHeight: 48)
         #endif
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -320,14 +405,28 @@ private struct QuickOpenRowView: View {
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 
-    private var leftPathView: some View {
+    private var titleView: some View {
+        let titleText = attributedSegment(
+            item.displayTitle,
+            baseOffset: 0,
+            color: .primary,
+            matches: item.matchedTitleIndices
+        )
+        return Text(titleText)
+            .font(.body)
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
+
+    private var pathView: some View {
         let split = item.splitPath
-        let parentLen = split.leafFolder.isEmpty && split.parentPrefix == "/" ? 0 : split.parentPrefix.count
+        let isRootOnly = split.leafFolder.isEmpty && split.parentPrefix == "/"
+        let parentLen = isRootOnly ? 0 : split.parentPrefix.count
         let parentText = attributedSegment(
             split.parentPrefix,
             baseOffset: 0,
             color: .secondary,
-            matches: split.leafFolder.isEmpty && split.parentPrefix == "/" ? [] : item.matchedPathIndices
+            matches: isRootOnly ? [] : item.matchedPathIndices
         )
         let leafText = attributedSegment(
             split.leafFolder,
@@ -335,34 +434,19 @@ private struct QuickOpenRowView: View {
             color: Color.accentColor,
             matches: item.matchedPathIndices
         )
-        return (Text(parentText) + Text(leafText))
-            .font(.subheadline)
+        let filenameText = attributedSegment(
+            split.filename,
+            baseOffset: parentLen + split.leafFolder.count,
+            color: .secondary,
+            matches: item.matchedPathIndices
+        )
+        let prefix: Text = item.isCreate
+            ? Text("Create · ").foregroundStyle(.secondary)
+            : Text("")
+        return (prefix + Text(parentText) + Text(leafText) + Text(filenameText))
+            .font(.caption)
             .lineLimit(1)
             .truncationMode(.head)
-    }
-
-    @ViewBuilder
-    private var rightFilenameView: some View {
-        let split = item.splitPath
-        if !split.filename.isEmpty {
-            let prefixLen = (split.leafFolder.isEmpty && split.parentPrefix == "/" ? 0 : split.parentPrefix.count)
-                + split.leafFolder.count
-            let filenameText = attributedSegment(
-                split.filename,
-                baseOffset: prefixLen,
-                color: .primary,
-                matches: item.matchedPathIndices
-            )
-            Text(filenameText)
-                .font(.body)
-                .lineLimit(1)
-                .truncationMode(.tail)
-        } else {
-            Text("Tab to enter")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-        }
     }
 
     private func attributedSegment(

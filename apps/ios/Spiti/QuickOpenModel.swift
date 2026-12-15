@@ -113,8 +113,10 @@ enum QuickOpenFuzzyMatcher {
             }
         }
 
-        // Also try matching starting at each path segment boundary to catch strong filename matches.
-        for start in candidate.indices where start > 0 && candidate[start - 1] == "/" {
+        // Also try matching starting at each path or word boundary to catch strong filename and title word matches.
+        for start in candidate.indices where start > 0 {
+            let prev = candidate[start - 1]
+            guard prev == "/" || prev == " " || prev == "-" || prev == "_" else { continue }
             var segPositions: [Int] = []
             segPositions.reserveCapacity(query.count)
             var idx = start
@@ -317,7 +319,7 @@ enum QuickOpenPathFormatting {
 
 struct QuickOpenItem: Identifiable, Equatable {
     enum Kind: Equatable {
-        case note(path: String, title: String, isPinned: Bool, openCount: Int)
+        case note(path: String, title: String, icon: String?, isPinned: Bool, openCount: Int)
         case folder(path: String)
         case create(path: String)
     }
@@ -325,22 +327,56 @@ struct QuickOpenItem: Identifiable, Equatable {
     let kind: Kind
     let splitPath: QuickOpenPathFormatting.SplitPath
     let matchedPathIndices: Set<Int>
+    let matchedTitleIndices: Set<Int>
+
+    init(
+        kind: Kind,
+        splitPath: QuickOpenPathFormatting.SplitPath,
+        matchedPathIndices: Set<Int>,
+        matchedTitleIndices: Set<Int> = []
+    ) {
+        self.kind = kind
+        self.splitPath = splitPath
+        self.matchedPathIndices = matchedPathIndices
+        self.matchedTitleIndices = matchedTitleIndices
+    }
 
     var id: String {
         switch kind {
-        case .note(let path, _, _, _): return "note:\(path)"
+        case .note(let path, _, _, _, _): return "note:\(path)"
         case .folder(let path): return "folder:\(path)"
         case .create(let path): return "create:\(path)"
         }
     }
 
     var notePath: String? {
-        if case .note(let path, _, _, _) = kind { return path }
+        if case .note(let path, _, _, _, _) = kind { return path }
+        return nil
+    }
+
+    var displayTitle: String {
+        switch kind {
+        case .note(let path, let title, _, _, _):
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? WorkspacePath.displayName(for: path) : trimmed
+        case .folder(let path):
+            let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if let last = trimmed.split(separator: "/").last {
+                return String(last)
+            }
+            return trimmed.isEmpty ? "/" : trimmed
+        case .create(let path):
+            return QuickOpenPathFormatting.initialTitle(forNotePath: path)
+        }
+    }
+
+    var icon: String? {
+        if case .note(_, _, let icon, _, _) = kind { return icon }
         return nil
     }
 
     var isPinned: Bool {
-        if case .note(_, _, let isPinned, _) = kind { return isPinned }
+        if case .note(_, _, _, let isPinned, _) = kind { return isPinned }
         return false
     }
 
@@ -357,7 +393,7 @@ struct QuickOpenItem: Identifiable, Equatable {
     /// Text inserted into the input field when pressing `Tab`.
     var completionText: String {
         switch kind {
-        case .note(let path, _, _, _):
+        case .note(let path, _, _, _, _):
             return QuickOpenPathFormatting.stripMarkdownExtension(path)
         case .folder(let path):
             return path.hasSuffix("/") ? path : path + "/"
@@ -369,7 +405,7 @@ struct QuickOpenItem: Identifiable, Equatable {
     /// Target path displayed in the bottom footer (`Press ↵ to open/create <path>`).
     var footerTargetPath: String {
         switch kind {
-        case .note(let path, _, _, _):
+        case .note(let path, _, _, _, _):
             return QuickOpenPathFormatting.stripMarkdownExtension(path)
         case .folder(let path):
             let dir = path.hasSuffix("/") ? path : path + "/"
@@ -547,6 +583,22 @@ enum QuickOpenRanker {
                 }
             }
 
+            let titleMatchIndices: Set<Int> = {
+                guard !entry.title.isEmpty else { return [] }
+                if foldedTitle == foldedQuery {
+                    return Set(0..<entry.title.count)
+                }
+                if let range = entry.title.range(of: query, options: .caseInsensitive) {
+                    let start = entry.title.distance(from: entry.title.startIndex, to: range.lowerBound)
+                    let length = entry.title.distance(from: range.lowerBound, to: range.upperBound)
+                    return Set(start..<(start + length))
+                }
+                if let titleMatch {
+                    return Set(titleMatch.matchedIndices)
+                }
+                return []
+            }()
+
             let hist = history[entry.path.lowercased()]
             let entryFolder = WorkspacePath.parentDirectory(of: entry.path).lowercased()
             let inActive = !normalizedActiveFolder.isEmpty && entryFolder == normalizedActiveFolder
@@ -554,11 +606,13 @@ enum QuickOpenRanker {
                 kind: .note(
                     path: entry.path,
                     title: entry.title,
+                    icon: entry.icon,
                     isPinned: entry.isPinned,
                     openCount: hist?.openCount ?? 0
                 ),
                 splitPath: split,
-                matchedPathIndices: matchedIndices
+                matchedPathIndices: matchedIndices,
+                matchedTitleIndices: titleMatchIndices
             )
             scored.append(ScoredCandidate(
                 item: item,
@@ -630,10 +684,22 @@ enum QuickOpenRanker {
                 score = match.score - 20
                 matchedIndices = Set(match.matchedIndices)
             }
+            let folderTitleIndices: Set<Int> = {
+                if let range = leafName.range(of: strippedQuery, options: .caseInsensitive) {
+                    let start = leafName.distance(from: leafName.startIndex, to: range.lowerBound)
+                    let length = leafName.distance(from: range.lowerBound, to: range.upperBound)
+                    return Set(start..<(start + length))
+                }
+                if let leafMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: leafName) {
+                    return Set(leafMatch.matchedIndices)
+                }
+                return []
+            }()
             let item = QuickOpenItem(
                 kind: .folder(path: folder),
                 splitPath: split,
-                matchedPathIndices: matchedIndices
+                matchedPathIndices: matchedIndices,
+                matchedTitleIndices: folderTitleIndices
             )
             scored.append(ScoredCandidate(
                 item: item,
@@ -714,6 +780,7 @@ enum QuickOpenRanker {
                 kind: .note(
                     path: entry.path,
                     title: entry.title,
+                    icon: entry.icon,
                     isPinned: entry.isPinned,
                     openCount: history[entry.path.lowercased()]?.openCount ?? 0
                 ),
