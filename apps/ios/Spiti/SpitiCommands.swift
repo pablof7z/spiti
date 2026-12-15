@@ -22,6 +22,7 @@ struct WorkspaceCommandActions {
     var nextTab: (() -> Void)? = nil
     var selectTabAtIndex: ((Int) -> Void)? = nil
     var toggleSidebar: (() -> Void)? = nil
+    var focusLocationBar: (() -> Void)? = nil
 }
 
 #if targetEnvironment(macCatalyst)
@@ -312,6 +313,12 @@ struct SpitiCommands: Commands {
             .disabled(actions?.goForward == nil)
 
             #if targetEnvironment(macCatalyst)
+            Button("Focus Location Bar") {
+                actions?.focusLocationBar?()
+            }
+            .keyboardShortcut("l", modifiers: .command)
+            .disabled(actions?.focusLocationBar == nil)
+
             Divider()
 
             Button("Toggle Sidebar") {

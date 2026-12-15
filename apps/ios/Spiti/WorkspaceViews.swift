@@ -218,7 +218,8 @@ struct WorkspaceRootView: View {
             previousTab: macPreviousTabAction,
             nextTab: macNextTabAction,
             selectTabAtIndex: macSelectTabAtIndexAction,
-            toggleSidebar: macToggleSidebarAction
+            toggleSidebar: macToggleSidebarAction,
+            focusLocationBar: macFocusLocationBarAction
         )
         #if targetEnvironment(macCatalyst)
         let resolvedSceneID = windowSceneID ?? "default"
@@ -900,6 +901,20 @@ struct WorkspaceRootView: View {
         #if targetEnvironment(macCatalyst)
         {
             NotificationCenter.default.post(name: .spitiToggleSidebar, object: nil)
+        }
+        #else
+        nil
+        #endif
+    }
+
+    private var macFocusLocationBarAction: (() -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        guard layoutController.activeSelection.isWeb,
+              let session = webViewPool.existingSession(for: layoutController.activePaneID) else {
+            return nil
+        }
+        return {
+            session.requestFocusLocationBar()
         }
         #else
         nil

@@ -55,6 +55,46 @@ final class WorkspaceWebLinkTests: XCTestCase {
         XCTAssertEqual(WorkspacePath.displayHost(for: plain), "docs.apple.com")
     }
 
+    func testNavigableWebURLNormalizesHostAndLocalhostAndRejectsUnsafeSchemes() {
+        XCTAssertEqual(
+            WorkspacePath.navigableWebURL(from: "https://example.com/a?b=1")?.absoluteString,
+            "https://example.com/a?b=1"
+        )
+        XCTAssertEqual(
+            WorkspacePath.navigableWebURL(from: "  example.com/path  ")?.absoluteString,
+            "https://example.com/path"
+        )
+        XCTAssertEqual(
+            WorkspacePath.navigableWebURL(from: "localhost:3000/dashboard")?.absoluteString,
+            "http://localhost:3000/dashboard"
+        )
+        XCTAssertEqual(
+            WorkspacePath.navigableWebURL(from: "127.0.0.1:8080")?.absoluteString,
+            "http://127.0.0.1:8080"
+        )
+        XCTAssertEqual(
+            WorkspacePath.navigableWebURL(from: "mybox.local/status")?.absoluteString,
+            "http://mybox.local/status"
+        )
+
+        let rejected = [
+            "",
+            "   ",
+            "hello world",
+            "justaword",
+            "file:///etc/passwd",
+            "file:/etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<h1>hi</h1>",
+            "mailto:family@example.com",
+            "spiti://open/README.md",
+            "ftp://example.com/file",
+        ]
+        for candidate in rejected {
+            XCTAssertNil(WorkspacePath.navigableWebURL(from: candidate), "Expected nil for \(candidate)")
+        }
+    }
+
     // MARK: - Mac Catalyst Web Pane, Navigation Policy, Pool, and Runtime UIKit Hierarchy Tests
 
     #if targetEnvironment(macCatalyst)
@@ -232,10 +272,13 @@ final class WorkspaceWebLinkTests: XCTestCase {
         let webViews = descendants(of: host.view, matching: WKWebView.self)
         XCTAssertEqual(webViews.count, 1, "WorkspaceWebPaneView must host a live native WKWebView")
 
-        // 2. Positive runtime proof: native UIToolbar with UIBarButtonItems
+        // 2. Positive runtime proof: native UIToolbar with UIBarButtonItems and editable location UITextField
         let toolbars = descendants(of: host.view, matching: UIToolbar.self)
         XCTAssertEqual(toolbars.count, 1, "WorkspaceWebPaneView must host a live native UIToolbar")
         XCTAssertGreaterThanOrEqual(toolbars.first?.items?.count ?? 0, 8)
+        let locationFields = descendants(of: host.view, matching: WebLocationTextField.self)
+        XCTAssertEqual(locationFields.count, 1, "Multi-pane web toolbar must host a live editable WebLocationTextField")
+        XCTAssertEqual(locationFields.first?.text, session.effectiveURL.absoluteString)
 
         // 3. Positive runtime proof: native UIProgressView while loading
         session.webView.stopLoading()
@@ -375,6 +418,87 @@ final class WorkspaceWebLinkTests: XCTestCase {
             point: .zero
         )
         XCTAssertNil(mailMenuConfig, "mailto: link list item must not return split/tab context menu")
+    }
+
+    func testRuntimeHierarchyWebLocationBarMountsNativeUITextFieldAndNavigatesOnReturn() {
+        let initialURL = URL(string: "https://example.com")!
+        let session = WebPaneSession(paneID: UUID(), initialURL: initialURL)
+        var metadataUpdates: [(URL, String?)] = []
+        session.onMetadataChange = { url, title in
+            metadataUpdates.append((url, title))
+        }
+        var submittedURLs: [URL] = []
+
+        let bar = WorkspaceWebLocationBar(
+            session: session,
+            width: 360,
+            onFocusPane: {},
+            onSubmitURL: { nextURL in
+                submittedURLs.append(nextURL)
+                session.navigateToUserInput(nextURL)
+            }
+        )
+        let host = mountInLiveWindow(bar)
+        guard let field = descendants(of: host.view, matching: WebLocationTextField.self).first else {
+            return XCTFail("Expected live native WebLocationTextField in WorkspaceWebLocationBar")
+        }
+        XCTAssertEqual(field.accessibilityIdentifier, "web-pane-location-bar")
+        XCTAssertEqual(field.text, initialURL.absoluteString)
+
+        // Invalid input is rejected without navigating
+        field.text = "javascript:alert(1)"
+        XCTAssertFalse(field.textFieldShouldReturn(field))
+        XCTAssertTrue(submittedURLs.isEmpty)
+        XCTAssertEqual(session.currentURL, initialURL)
+
+        // Valid bare host is normalized to https:// and navigates the session
+        field.text = "docs.apple.com/swift"
+        XCTAssertTrue(field.textFieldShouldReturn(field))
+        XCTAssertEqual(submittedURLs.last?.absoluteString, "https://docs.apple.com/swift")
+        XCTAssertEqual(session.currentURL.absoluteString, "https://docs.apple.com/swift")
+        XCTAssertEqual(metadataUpdates.last?.0.absoluteString, "https://docs.apple.com/swift")
+        session.stopAndRelease()
+    }
+
+    func testRuntimeHierarchySinglePaneWebViewOmitsDuplicateEmbeddedToolbar() {
+        let paneID = UUID()
+        let url = URL(string: "https://example.com")!
+        let session = WebPaneSession(paneID: paneID, initialURL: url, initialTitle: "Example")
+
+        let view = WorkspaceWebPaneView(
+            paneID: paneID,
+            url: url,
+            initialTitle: "Example",
+            isActive: true,
+            isMultiPane: false,
+            canGoBackInPaneHistory: false,
+            canGoForwardInPaneHistory: false,
+            session: session,
+            onGoBackPaneHistory: {},
+            onGoForwardPaneHistory: {},
+            onOpenExternalBrowser: { _ in },
+            onOpenWebLink: { _, _ in },
+            onClosePane: nil,
+            onFocusPane: {},
+            onMetadataChange: { _, _ in }
+        )
+
+        let host = mountInLiveWindow(view)
+        XCTAssertEqual(descendants(of: host.view, matching: WKWebView.self).count, 1)
+        XCTAssertTrue(
+            descendants(of: host.view, matching: WebPaneToolbarContainerView.self).isEmpty,
+            "Single-pane browser mode should not render a duplicate embedded pane toolbar"
+        )
+
+        session.webView.stopLoading()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        session.isLoading = true
+        session.estimatedProgress = 0.5
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(descendants(of: host.view, matching: UIProgressView.self).count, 1)
+        session.stopAndRelease()
     }
 
     // MARK: - Live Window Helpers

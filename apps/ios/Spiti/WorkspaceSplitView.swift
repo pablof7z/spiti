@@ -1061,7 +1061,10 @@ struct WorkspaceSplitView: View {
         Group {
             if controller.isSingleTabSinglePane {
                 detailPane
-                    .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: rootBreadcrumbDestination))
+                    .environment(
+                        \.workspaceBreadcrumbTitle,
+                        macLeadingToolbarView(for: activePane, controller: controller, maxWidth: maxBreadcrumbWidth)
+                    )
                     .environment(\.workspaceOpenLinkInSplit) { target, mode in
                         let fromPath = selection?.activeNotePath ?? WorkspacePath.rootReadme
                         handleMacLinkOpen(
@@ -1164,8 +1167,21 @@ struct WorkspaceSplitView: View {
                             }
                         }
 
-                        if let activeCrumbs {
-                            if controller.canGoBackInActivePane || controller.canGoForwardInActivePane {
+                        if let activeWebURL = activePane.selection.webURLString.flatMap({ WorkspacePath.webURL(from: $0) }) {
+                            if canGoBack || canGoForward {
+                                ToolbarSpacer(.fixed, placement: .topBarLeading)
+                            }
+                            ToolbarItem(placement: .topBarLeading) {
+                                macWebLocationBar(
+                                    for: activePane,
+                                    url: activeWebURL,
+                                    controller: controller,
+                                    maxWidth: maxBreadcrumbWidth
+                                )
+                            }
+                            .sharedBackgroundVisibility(.hidden)
+                        } else if let activeCrumbs {
+                            if canGoBack || canGoForward {
                                 ToolbarSpacer(.fixed, placement: .topBarLeading)
                             }
                             ToolbarItem(placement: .topBarLeading) {
@@ -1712,6 +1728,51 @@ struct WorkspaceSplitView: View {
                 EmptyView()
             }
         }
+    }
+
+    private func macLeadingToolbarView(
+        for pane: WorkspacePaneState,
+        controller: WorkspaceLayoutController,
+        maxWidth: CGFloat
+    ) -> AnyView? {
+        if let webURL = pane.selection.webURLString.flatMap({ WorkspacePath.webURL(from: $0) }) {
+            return AnyView(
+                macWebLocationBar(
+                    for: pane,
+                    url: webURL,
+                    controller: controller,
+                    maxWidth: maxWidth
+                )
+            )
+        }
+        return macBreadcrumbView(for: rootBreadcrumbDestination)
+    }
+
+    private func macWebLocationBar(
+        for pane: WorkspacePaneState,
+        url: URL,
+        controller: WorkspaceLayoutController,
+        maxWidth: CGFloat
+    ) -> some View {
+        let protectedIDs = Set(controller.activeTab.root.allLeaves.map(\.id))
+        let session = (webViewPool ?? WorkspaceWebViewPool()).session(
+            for: pane.id,
+            initialURL: url,
+            initialTitle: pane.webTitle,
+            protectedPaneIDs: protectedIDs
+        )
+        let width = min(max(240, maxWidth - 120), 540)
+        return WorkspaceWebLocationBar(
+            session: session,
+            width: width,
+            onFocusPane: {
+                controller.focusPane(id: pane.id)
+            },
+            onSubmitURL: { nextURL in
+                controller.focusPane(id: pane.id)
+                session.navigateToUserInput(nextURL)
+            }
+        )
     }
 
     @ViewBuilder

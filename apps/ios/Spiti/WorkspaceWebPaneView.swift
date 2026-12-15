@@ -88,6 +88,7 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
     @Published var isLoading: Bool = false
     @Published var estimatedProgress: Double = 0
     @Published var loadError: WebPaneLoadError?
+    @Published private(set) var focusLocationBarToken: Int = 0
 
     var onMetadataChange: ((URL, String?) -> Void)?
     var onNavigationStateChange: (() -> Void)?
@@ -191,6 +192,23 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         title = nil
         loadError = nil
         webView.load(URLRequest(url: url))
+    }
+
+    func navigateToUserInput(_ url: URL) {
+        loadError = nil
+        hasStartedInitialLoad = true
+        if currentURL == url {
+            webView.load(URLRequest(url: url))
+            return
+        }
+        currentURL = url
+        title = nil
+        onMetadataChange?(url, nil)
+        webView.load(URLRequest(url: url))
+    }
+
+    func requestFocusLocationBar() {
+        focusLocationBarToken &+= 1
     }
 
     var effectiveURL: URL {
@@ -510,17 +528,230 @@ struct WorkspaceWebErrorViewRepresentable: UIViewRepresentable {
     }
 }
 
+final class WebLocationTextField: UITextField, UITextFieldDelegate {
+    var onFocusPane: (() -> Void)?
+    var onSubmitURL: ((URL) -> Void)?
+
+    private var displayedURLString: String = ""
+    private var lastHandledFocusToken: Int = 0
+    private var showingInvalidFeedback = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = self
+        font = UIFont.systemFont(ofSize: 13)
+        textColor = .label
+        placeholder = "Enter URL"
+        borderStyle = .none
+        backgroundColor = .tertiarySystemFill
+        layer.cornerRadius = 7
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        autocorrectionType = .no
+        autocapitalizationType = .none
+        spellCheckingType = .no
+        smartQuotesType = .no
+        smartDashesType = .no
+        keyboardType = .URL
+        returnKeyType = .go
+        textContentType = .URL
+        clearButtonMode = .whileEditing
+        enablesReturnKeyAutomatically = true
+        accessibilityLabel = "Address"
+        accessibilityIdentifier = "web-pane-location-bar"
+
+        let iconContainer = UIView(frame: CGRect(x: 0, y: 0, width: 26, height: 26))
+        let globeView = UIImageView(image: UIImage(systemName: "globe"))
+        globeView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+        globeView.tintColor = .secondaryLabel
+        globeView.contentMode = .center
+        globeView.frame = CGRect(x: 6, y: 0, width: 16, height: 26)
+        iconContainer.addSubview(globeView)
+        leftView = iconContainer
+        leftViewMode = .always
+
+        updateBorderAppearance()
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: WebLocationTextField, _) in
+            self.updateBorderAppearance()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func textRect(forBounds bounds: CGRect) -> CGRect {
+        let base = super.textRect(forBounds: bounds)
+        return base.inset(by: UIEdgeInsets(top: 0, left: 2, bottom: 0, right: 6))
+    }
+
+    override func editingRect(forBounds bounds: CGRect) -> CGRect {
+        let base = super.editingRect(forBounds: bounds)
+        return base.inset(by: UIEdgeInsets(top: 0, left: 2, bottom: 0, right: 4))
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape))
+        escape.wantsPriorityOverSystemBehavior = true
+        return [escape]
+    }
+
+    func setDisplayedURL(_ urlString: String) {
+        displayedURLString = urlString
+        if toolTip != urlString {
+            toolTip = urlString
+        }
+        if !isFirstResponder && text != urlString {
+            text = urlString
+        }
+    }
+
+    func applyFocusTokenIfNeeded(_ token: Int) {
+        guard token != lastHandledFocusToken else { return }
+        lastHandledFocusToken = token
+        guard token > 0 else { return }
+        focusAndSelectAll()
+    }
+
+    func focusAndSelectAll() {
+        becomeFirstResponder()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isFirstResponder else { return }
+            self.selectAll(nil)
+        }
+    }
+
+    @objc private func handleEscape() {
+        showingInvalidFeedback = false
+        text = displayedURLString
+        resignFirstResponder()
+        updateBorderAppearance()
+    }
+
+    private func updateBorderAppearance() {
+        if showingInvalidFeedback {
+            layer.borderColor = UIColor.systemRed.withAlphaComponent(0.85).cgColor
+        } else if isFirstResponder {
+            layer.borderColor = tintColor.withAlphaComponent(0.75).cgColor
+        } else {
+            layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+        }
+    }
+
+    // MARK: - UITextFieldDelegate
+
+    func textFieldDidBeginEditing(_ textField: UITextField) {
+        showingInvalidFeedback = false
+        onFocusPane?()
+        updateBorderAppearance()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isFirstResponder else { return }
+            self.selectAll(nil)
+        }
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) {
+        showingInvalidFeedback = false
+        if text != displayedURLString {
+            text = displayedURLString
+        }
+        updateBorderAppearance()
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        let raw = textField.text ?? ""
+        guard let url = WorkspacePath.navigableWebURL(from: raw) else {
+            showingInvalidFeedback = true
+            updateBorderAppearance()
+            textField.selectAll(nil)
+            return false
+        }
+        showingInvalidFeedback = false
+        displayedURLString = url.absoluteString
+        textField.text = url.absoluteString
+        textField.resignFirstResponder()
+        updateBorderAppearance()
+        onSubmitURL?(url)
+        return true
+    }
+}
+
+struct WorkspaceWebLocationFieldRepresentable: UIViewRepresentable {
+    let urlString: String
+    let focusToken: Int
+    let onFocusPane: () -> Void
+    let onSubmitURL: (URL) -> Void
+
+    func makeUIView(context: Context) -> WebLocationTextField {
+        let field = WebLocationTextField()
+        field.setDisplayedURL(urlString)
+        return field
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: WebLocationTextField, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 320, height: proposal.height ?? 28)
+    }
+
+    func updateUIView(_ uiView: WebLocationTextField, context: Context) {
+        uiView.onFocusPane = onFocusPane
+        uiView.onSubmitURL = onSubmitURL
+        uiView.setDisplayedURL(urlString)
+        uiView.applyFocusTokenIfNeeded(focusToken)
+    }
+}
+
+struct WorkspaceWebLocationBar: View {
+    @ObservedObject var session: WebPaneSession
+    let width: CGFloat
+    let onFocusPane: () -> Void
+    let onSubmitURL: (URL) -> Void
+
+    var body: some View {
+        WorkspaceWebLocationFieldRepresentable(
+            urlString: session.effectiveURL.absoluteString,
+            focusToken: session.focusLocationBarToken,
+            onFocusPane: onFocusPane,
+            onSubmitURL: onSubmitURL
+        )
+        .frame(width: width, height: 28)
+        .frame(height: 32, alignment: .center)
+    }
+}
+
+struct WorkspaceWebProgressBarRepresentable: UIViewRepresentable {
+    let isLoading: Bool
+    let progress: Double
+
+    func makeUIView(context: Context) -> UIProgressView {
+        let progressView = UIProgressView(progressViewStyle: .bar)
+        progressView.accessibilityIdentifier = "web-pane-progress"
+        return progressView
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIProgressView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 320, height: 2)
+    }
+
+    func updateUIView(_ uiView: UIProgressView, context: Context) {
+        uiView.isHidden = !isLoading
+        if isLoading {
+            uiView.setProgress(Float(max(0.05, min(1.0, progress))), animated: false)
+        }
+    }
+}
+
 final class WebPaneToolbarContainerView: UIView {
     let toolbar = UIToolbar()
     let progressView = UIProgressView(progressViewStyle: .bar)
-    private let titleLabel = UILabel()
-    private let titleContainer = UIStackView()
-    private let titleToolTipInteraction = UIToolTipInteraction()
+    let locationField = WebLocationTextField()
+    private var locationFieldWidthConstraint: NSLayoutConstraint!
 
     private var backItem: UIBarButtonItem!
     private var forwardItem: UIBarButtonItem!
     private var reloadItem: UIBarButtonItem!
-    private var titleItem: UIBarButtonItem!
+    private var locationItem: UIBarButtonItem!
     private var copyItem: UIBarButtonItem!
     private var openBrowserItem: UIBarButtonItem!
     private var moreItem: UIBarButtonItem!
@@ -529,6 +760,8 @@ final class WebPaneToolbarContainerView: UIView {
     var onBack: (() -> Void)?
     var onForward: (() -> Void)?
     var onReloadOrStop: (() -> Void)?
+    var onSubmitURL: ((URL) -> Void)?
+    var onFocusPane: (() -> Void)?
     var onCopyLink: (() -> Void)?
     var onOpenExternalBrowser: (() -> Void)?
     var onOpenWebLink: ((WorkspaceLinkOpenMode) -> Void)?
@@ -568,22 +801,18 @@ final class WebPaneToolbarContainerView: UIView {
         progressView.accessibilityIdentifier = "web-pane-progress"
         addSubview(progressView)
 
-        let globeView = UIImageView(image: UIImage(systemName: "globe"))
-        globeView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)
-        globeView.tintColor = .secondaryLabel
-        globeView.setContentHuggingPriority(.required, for: .horizontal)
-
-        titleLabel.font = UIFont.preferredFont(forTextStyle: .footnote)
-        titleLabel.textColor = .label
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        titleContainer.axis = .horizontal
-        titleContainer.alignment = .center
-        titleContainer.spacing = 5
-        titleContainer.addArrangedSubview(globeView)
-        titleContainer.addArrangedSubview(titleLabel)
-        titleContainer.addInteraction(titleToolTipInteraction)
+        locationField.translatesAutoresizingMaskIntoConstraints = false
+        locationFieldWidthConstraint = locationField.widthAnchor.constraint(equalToConstant: 200)
+        NSLayoutConstraint.activate([
+            locationFieldWidthConstraint,
+            locationField.heightAnchor.constraint(equalToConstant: 26),
+        ])
+        locationField.onFocusPane = { [weak self] in
+            self?.onFocusPane?()
+        }
+        locationField.onSubmitURL = { [weak self] url in
+            self?.onSubmitURL?(url)
+        }
 
         backItem = UIBarButtonItem(
             image: UIImage(systemName: "chevron.backward"),
@@ -612,7 +841,7 @@ final class WebPaneToolbarContainerView: UIView {
         reloadItem.accessibilityLabel = "Reload"
         reloadItem.accessibilityIdentifier = "web-pane-reload"
 
-        titleItem = UIBarButtonItem(customView: titleContainer)
+        locationItem = UIBarButtonItem(customView: locationField)
 
         copyItem = UIBarButtonItem(
             image: UIImage(systemName: "link"),
@@ -668,12 +897,20 @@ final class WebPaneToolbarContainerView: UIView {
         CGSize(width: UIView.noIntrinsicMetric, height: 38)
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let reservedWidth: CGFloat = (lastIsMultiPane == true) ? 276 : 242
+        let targetWidth = max(110, bounds.width - reservedWidth)
+        if abs(locationFieldWidthConstraint.constant - targetWidth) > 1 {
+            locationFieldWidthConstraint.constant = targetWidth
+        }
+    }
+
     func configure(_ config: Config) {
         guard lastConfig != config else { return }
         lastConfig = config
 
         let paneID = config.paneID
-        let title = config.title
         let urlString = config.urlString
         let isActive = config.isActive
         let isMultiPane = config.isMultiPane
@@ -704,12 +941,7 @@ final class WebPaneToolbarContainerView: UIView {
             reloadItem.accessibilityLabel = expectedReloadLabel
         }
 
-        if titleLabel.text != title {
-            titleLabel.text = title
-        }
-        if titleToolTipInteraction.defaultToolTip != urlString {
-            titleToolTipInteraction.defaultToolTip = urlString
-        }
+        locationField.setDisplayedURL(urlString)
 
         let expectedCopyImage = copiedLink ? "checkmark" : "link"
         if copyItem.accessibilityValue != expectedCopyImage {
@@ -724,7 +956,7 @@ final class WebPaneToolbarContainerView: UIView {
                 backItem,
                 forwardItem,
                 reloadItem,
-                titleItem,
+                locationItem,
                 UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
                 copyItem,
                 openBrowserItem,
@@ -734,6 +966,7 @@ final class WebPaneToolbarContainerView: UIView {
                 items.append(closeItem)
             }
             toolbar.setItems(items, animated: false)
+            setNeedsLayout()
         }
 
         if progressView.isHidden != !isLoading {
@@ -792,6 +1025,8 @@ struct WorkspaceWebPaneToolbarRepresentable: UIViewRepresentable {
     let onBack: () -> Void
     let onForward: () -> Void
     let onReloadOrStop: () -> Void
+    let onSubmitURL: (URL) -> Void
+    let onFocusPane: () -> Void
     let onCopyLink: () -> Void
     let onOpenExternalBrowser: () -> Void
     let onOpenWebLink: (WorkspaceLinkOpenMode) -> Void
@@ -809,6 +1044,8 @@ struct WorkspaceWebPaneToolbarRepresentable: UIViewRepresentable {
         uiView.onBack = onBack
         uiView.onForward = onForward
         uiView.onReloadOrStop = onReloadOrStop
+        uiView.onSubmitURL = onSubmitURL
+        uiView.onFocusPane = onFocusPane
         uiView.onCopyLink = onCopyLink
         uiView.onOpenExternalBrowser = onOpenExternalBrowser
         uiView.onOpenWebLink = onOpenWebLink
@@ -870,53 +1107,68 @@ struct WorkspaceWebPaneView: View {
         return WorkspacePath.displayHost(for: session.effectiveURL)
     }
 
+    private func performCopyLink() {
+        UIPasteboard.general.string = session.effectiveURL.absoluteString
+        copiedLink = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            copiedLink = false
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            WorkspaceWebPaneToolbarRepresentable(
-                paneID: paneID,
-                title: headerTitle,
-                urlString: session.effectiveURL.absoluteString,
-                isActive: isActive,
-                isMultiPane: isMultiPane,
-                canGoBack: effectiveCanGoBack,
-                canGoForward: effectiveCanGoForward,
-                isLoading: session.isLoading,
-                progress: session.estimatedProgress,
-                copiedLink: copiedLink,
-                onBack: {
-                    onFocusPane()
-                    if !session.goBack() {
-                        onGoBackPaneHistory()
-                    }
-                },
-                onForward: {
-                    onFocusPane()
-                    if !session.goForward() {
-                        onGoForwardPaneHistory()
-                    }
-                },
-                onReloadOrStop: {
-                    onFocusPane()
-                    session.reloadOrStop()
-                },
-                onCopyLink: {
-                    UIPasteboard.general.string = session.effectiveURL.absoluteString
-                    copiedLink = true
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 1_200_000_000)
-                        copiedLink = false
-                    }
-                },
-                onOpenExternalBrowser: {
-                    onOpenExternalBrowser(session.effectiveURL)
-                },
-                onOpenWebLink: { mode in
-                    onOpenWebLink(session.effectiveURL, mode)
-                },
-                onClosePane: onClosePane
-            )
-            .frame(height: 38)
-            .draggable(paneID.uuidString)
+            if isMultiPane {
+                WorkspaceWebPaneToolbarRepresentable(
+                    paneID: paneID,
+                    title: headerTitle,
+                    urlString: session.effectiveURL.absoluteString,
+                    isActive: isActive,
+                    isMultiPane: isMultiPane,
+                    canGoBack: effectiveCanGoBack,
+                    canGoForward: effectiveCanGoForward,
+                    isLoading: session.isLoading,
+                    progress: session.estimatedProgress,
+                    copiedLink: copiedLink,
+                    onBack: {
+                        onFocusPane()
+                        if !session.goBack() {
+                            onGoBackPaneHistory()
+                        }
+                    },
+                    onForward: {
+                        onFocusPane()
+                        if !session.goForward() {
+                            onGoForwardPaneHistory()
+                        }
+                    },
+                    onReloadOrStop: {
+                        onFocusPane()
+                        session.reloadOrStop()
+                    },
+                    onSubmitURL: { nextURL in
+                        onFocusPane()
+                        session.navigateToUserInput(nextURL)
+                    },
+                    onFocusPane: onFocusPane,
+                    onCopyLink: performCopyLink,
+                    onOpenExternalBrowser: {
+                        onOpenExternalBrowser(session.effectiveURL)
+                    },
+                    onOpenWebLink: { mode in
+                        onOpenWebLink(session.effectiveURL, mode)
+                    },
+                    onClosePane: onClosePane
+                )
+                .frame(height: 38)
+                .draggable(paneID.uuidString)
+            } else if session.isLoading {
+                WorkspaceWebProgressBarRepresentable(
+                    isLoading: session.isLoading,
+                    progress: session.estimatedProgress
+                )
+                .frame(height: 2)
+            }
 
             if let error = session.loadError {
                 WorkspaceWebErrorViewRepresentable(
@@ -928,6 +1180,75 @@ struct WorkspaceWebPaneView: View {
             } else {
                 WorkspaceWebViewRepresentable(webView: session.webView)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .toolbar {
+            if !isMultiPane {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        onFocusPane()
+                        session.reloadOrStop()
+                    } label: {
+                        Label(
+                            session.isLoading ? "Stop Loading" : "Reload",
+                            systemImage: session.isLoading ? "xmark" : "arrow.clockwise"
+                        )
+                    }
+                    .help(session.isLoading ? "Stop Loading" : "Reload")
+                    .accessibilityIdentifier("web-pane-reload")
+
+                    Button {
+                        performCopyLink()
+                    } label: {
+                        Label("Copy Link", systemImage: copiedLink ? "checkmark" : "link")
+                    }
+                    .help("Copy Link")
+                    .accessibilityIdentifier("web-pane-copy-link")
+
+                    Button {
+                        onOpenExternalBrowser(session.effectiveURL)
+                    } label: {
+                        Label("Open in Default Browser", systemImage: "arrow.up.right.square")
+                    }
+                    .help("Open in Default Browser")
+                    .accessibilityIdentifier("web-pane-open-browser")
+
+                    Menu {
+                        Section {
+                            Button {
+                                onOpenWebLink(session.effectiveURL, .splitVertical)
+                            } label: {
+                                Label("Open in Split Right", systemImage: "rectangle.split.2x1")
+                            }
+                            Button {
+                                onOpenWebLink(session.effectiveURL, .splitHorizontal)
+                            } label: {
+                                Label("Open in Split Below", systemImage: "rectangle.split.1x2")
+                            }
+                            Button {
+                                onOpenWebLink(session.effectiveURL, .newTab)
+                            } label: {
+                                Label("Open in New Tab", systemImage: "plus.rectangle.on.rectangle")
+                            }
+                        }
+                        Section {
+                            Button {
+                                performCopyLink()
+                            } label: {
+                                Label("Copy Link", systemImage: "link")
+                            }
+                            Button {
+                                onOpenExternalBrowser(session.effectiveURL)
+                            } label: {
+                                Label("Open in Default Browser", systemImage: "safari")
+                            }
+                        }
+                    } label: {
+                        Label("Web Pane Actions", systemImage: "ellipsis.circle")
+                    }
+                    .help("Web Pane Actions")
+                    .accessibilityIdentifier("web-pane-more-menu")
+                }
             }
         }
         .onAppear {
