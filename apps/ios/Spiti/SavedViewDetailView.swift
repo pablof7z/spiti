@@ -185,197 +185,26 @@ struct SavedViewDetailView: View {
             )
             let dirty = isDirty(comparedTo: original)
 
-            VStack(spacing: 0) {
-                if isShowingFilterPills && !draftFilter.isEmpty && activeView.viewAs != .notes && activeView.viewAs != .kanban {
-                    HStack(alignment: .top, spacing: 8) {
-                        ActiveFilterPillsBar(
-                            store: store,
-                            filter: $draftFilter,
-                            openCompactCriterion: { compactFilterEditor = .criterion($0) },
-                            openCompactGroup: { compactFilterEditor = .group($0) }
-                        )
-                        Spacer(minLength: 4)
-                        Button("Done") {
-                            isShowingFilterPills = false
-                        }
-                        .font(.subheadline)
-                        .buttonStyle(.glassProminent)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    Divider()
-                }
-                resultsContent(activeView: activeView, evaluation: evaluation, resolved: resolved)
-            }
-            .navigationTitle(activeView.viewAs == .calendar
-                ? [activeView.emojiIcon, activeView.title].compactMap { $0 }.joined(separator: " ")
-                : "")
-            #if targetEnvironment(macCatalyst)
-            .navigationBarTitleDisplayMode(.inline)
-            #else
-            .navigationBarTitleDisplayMode(activeView.viewAs == .calendar ? .large : .inline)
-            #endif
-            #if targetEnvironment(macCatalyst)
-            .searchable(text: $inlineSearchQuery, placement: .toolbar, prompt: "Search")
-            .searchToolbarBehavior(.minimize)
-            #endif
-                .toolbar {
-                    if let onOpenTreeSheet {
-                        ToolbarItem(placement: .topBarLeading) {
-                            WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
-                        }
-                    }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        if draftViewAs == .calendar {
-                            Button {
-                                calendarNewEventTrigger += 1
-                            } label: {
-                                Label("New Event", systemImage: "plus")
-                            }
-                            .disabled(store.folderUnavailable)
-                            .accessibilityIdentifier("calendar-new-event-button")
-                        }
-
-                        Button {
-                            if horizontalSizeClass == .compact {
-                                compactFilterEditor = .builder
-                            } else {
-                                showingFilterPopover = true
-                            }
-                        } label: {
-                            Label(
-                                "Filters",
-                                systemImage: draftFilter.isEmpty
-                                    ? "line.3.horizontal.decrease.circle"
-                                    : "line.3.horizontal.decrease.circle.fill"
-                            )
-                        }
-                        .tint(draftFilter.isEmpty ? nil : Color.spitiAccent)
-                        .accessibilityIdentifier("saved-view-filter-button")
-                        .popover(isPresented: $showingFilterPopover) {
-                            FilterBuilderPopover(
-                                store: store,
-                                filter: $draftFilter,
-                                onFilterChanged: showFilterPillsIfNeeded
-                            )
-                        }
-
-                        let isMirrored = store.appleCalendarMirror.isEnabled(for: activeView.id)
-                        let mirrorStatus = store.appleCalendarMirror.statusSubtitle(for: activeView.id)
-                        let exportItem: ICalendarExportItem? = {
-                            guard activeView.viewAs == .calendar else { return nil }
-                            let items = evaluation.calendarItems
-                            let title = activeView.title
-                            let gid = store.groupID
-                            return ICalendarExportItem(
-                                filename: ICalendarExporter.suggestedFilename(for: title),
-                                makeData: {
-                                    ICalendarExporter.export(
-                                        items: items,
-                                        viewTitle: title,
-                                        groupID: gid
-                                    ) ?? Data()
-                                }
-                            )
-                        }()
-                        ViewDisplayToolbarControls(
-                            sort: $draftSort,
-                            viewAs: $draftViewAs,
-                            notesLayout: $draftNotesLayout,
-                            todoLayout: $draftTodoLayout,
-                            calendarLayout: $draftCalendarLayout,
-                            showSidebarToggles: true,
-                            showMatchingCount: $draftShowCount,
-                            showUnreadIndicator: $draftShowUnread,
-                            showFilterPillsToggle: !draftFilter.isEmpty,
-                            isShowingFilterPills: $isShowingFilterPills,
-                            viewScope: original.scope,
-                            canToggleViewScope: canToggleScope,
-                            onToggleViewScope: {
-                                do {
-                                    let converted = try Self.convertScope(
-                                        of: activeView,
-                                        to: original.scope.toggled,
-                                        store: store,
-                                        sync: sync
-                                    )
-                                    lastSyncedView = converted
-                                } catch {
-                                    saveErrorMessage = error.localizedDescription
-                                }
-                            },
-                            onRenameCalendar: activeView.viewAs == .calendar ? {
-                                calendarRenameTitle = activeView.title
-                                isRenamingCalendar = true
-                            } : nil,
-                            onEditCalendarIcon: activeView.viewAs == .calendar ? { showsIconEditor = true } : nil,
-                            isAppleCalendarMirrored: isMirrored,
-                            appleCalendarStatus: mirrorStatus,
-                            onToggleAppleCalendarMirror: activeView.viewAs == .calendar ? {
-                                if isMirrored {
-                                    showingDisableAppleCalendarDialog = true
-                                } else {
-                                    let savedItems = store.evaluateSavedView(original).calendarItems
-                                    enableAppleCalendarMirror(view: original, items: savedItems)
-                                }
-                            } : nil,
-                            icsExportItem: exportItem,
-                            kanbanShowMaybeColumn: activeView.viewAs == .kanban
-                                ? Binding(
-                                    get: { draftKanbanConfig.showMaybeColumn },
-                                    set: { draftKanbanConfig.showMaybeColumn = $0 }
-                                )
-                                : nil,
-                            onEditKanbanColumns: activeView.viewAs == .kanban
-                                ? { showingKanbanColumnsEditor = true }
-                                : nil
-                        )
-                    }
-                    if dirty {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button {
-                                guard let updated = liveDraftView else { return }
-                                do {
-                                    try save(updated)
-                                    lastSyncedView = updated
-                                } catch {
-                                    saveErrorMessage = error.localizedDescription
-                                }
-                            } label: {
-                                if activeView.viewAs == .calendar && horizontalSizeClass == .compact {
-                                    Image(systemName: "checkmark")
-                                } else {
-                                    Text("Save")
-                                }
-                            }
-                            .accessibilityLabel("Save")
-                            .buttonStyle(.borderedProminent)
-                            .tint(Color.spitiAccent)
-                            .fontWeight(.semibold)
-                            .accessibilityIdentifier("saved-view-save-button")
-                        }
-                    }
-                }
-                .sheet(isPresented: $showsIconEditor) {
+            baseContentView(
+                original: original,
+                activeView: activeView,
+                evaluation: evaluation,
+                resolved: resolved,
+                dirty: dirty
+            )
+            .sheet(isPresented: $showsIconEditor) {
                     NoteIconEditor(icon: original.emojiIcon) { icon in
                         guard var current = store.savedView(id: original.id), current.emojiIcon != icon else { return }
                         current.icon = icon
                         try save(current)
                     }
                 }
-                .sheet(isPresented: $showingKanbanColumnsEditor) {
-                    KanbanColumnsEditorSheet(config: draftKanbanConfig) { updatedConfig in
-                        draftKanbanConfig = updatedConfig
-                    }
-                }
-                .alert(kanbanAlertTitle, isPresented: Binding(
-                    get: { kanbanAlertMessage != nil },
-                    set: { if !$0 { kanbanAlertMessage = nil } }
-                )) {
-                    Button("OK", role: .cancel) { kanbanAlertMessage = nil }
-                } message: {
-                    Text(kanbanAlertMessage ?? "")
-                }
+                .modifier(SavedViewKanbanPresentationModifier(
+                    showingColumnsEditor: $showingKanbanColumnsEditor,
+                    draftKanbanConfig: $draftKanbanConfig,
+                    alertTitle: kanbanAlertTitle,
+                    alertMessage: $kanbanAlertMessage
+                ))
                 .compactFilterSheet(
                     item: $compactFilterEditor,
                     store: store,
@@ -501,6 +330,203 @@ struct SavedViewDetailView: View {
             }
             .navigationTitle("View")
         }
+    }
+
+    @ViewBuilder
+    private func baseContentView(
+        original: SavedView,
+        activeView: SavedView,
+        evaluation: SavedViewEvaluationResult,
+        resolved: SavedViewStickyRetention.Resolved,
+        dirty: Bool
+    ) -> some View {
+        VStack(spacing: 0) {
+            if isShowingFilterPills && !draftFilter.isEmpty && activeView.viewAs != .notes && activeView.viewAs != .kanban {
+                HStack(alignment: .top, spacing: 8) {
+                    ActiveFilterPillsBar(
+                        store: store,
+                        filter: $draftFilter,
+                        openCompactCriterion: { compactFilterEditor = .criterion($0) },
+                        openCompactGroup: { compactFilterEditor = .group($0) }
+                    )
+                    Spacer(minLength: 4)
+                    Button("Done") {
+                        isShowingFilterPills = false
+                    }
+                    .font(.subheadline)
+                    .buttonStyle(.glassProminent)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                Divider()
+            }
+            resultsContent(activeView: activeView, evaluation: evaluation, resolved: resolved)
+        }
+        .navigationTitle(activeView.viewAs == .calendar
+            ? [activeView.emojiIcon, activeView.title].compactMap { $0 }.joined(separator: " ")
+            : "")
+        #if targetEnvironment(macCatalyst)
+        .navigationBarTitleDisplayMode(.inline)
+        #else
+        .navigationBarTitleDisplayMode(activeView.viewAs == .calendar ? .large : .inline)
+        #endif
+        #if targetEnvironment(macCatalyst)
+        .searchable(text: $inlineSearchQuery, placement: .toolbar, prompt: "Search")
+        .searchToolbarBehavior(.minimize)
+        #endif
+        .toolbar {
+            if let onOpenTreeSheet {
+                ToolbarItem(placement: .topBarLeading) {
+                    WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
+                }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if draftViewAs == .calendar {
+                    Button {
+                        calendarNewEventTrigger += 1
+                    } label: {
+                        Label("New Event", systemImage: "plus")
+                    }
+                    .disabled(store.folderUnavailable)
+                    .accessibilityIdentifier("calendar-new-event-button")
+                }
+
+                Button {
+                    if horizontalSizeClass == .compact {
+                        compactFilterEditor = .builder
+                    } else {
+                        showingFilterPopover = true
+                    }
+                } label: {
+                    Label(
+                        "Filters",
+                        systemImage: draftFilter.isEmpty
+                            ? "line.3.horizontal.decrease.circle"
+                            : "line.3.horizontal.decrease.circle.fill"
+                    )
+                }
+                .tint(draftFilter.isEmpty ? nil : Color.spitiAccent)
+                .accessibilityIdentifier("saved-view-filter-button")
+                .popover(isPresented: $showingFilterPopover) {
+                    FilterBuilderPopover(
+                        store: store,
+                        filter: $draftFilter,
+                        onFilterChanged: showFilterPillsIfNeeded
+                    )
+                }
+
+                displayToolbarControls(
+                    original: original,
+                    activeView: activeView,
+                    evaluation: evaluation
+                )
+            }
+            if dirty {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        guard let updated = liveDraftView else { return }
+                        do {
+                            try save(updated)
+                            lastSyncedView = updated
+                        } catch {
+                            saveErrorMessage = error.localizedDescription
+                        }
+                    } label: {
+                        if activeView.viewAs == .calendar && horizontalSizeClass == .compact {
+                            Image(systemName: "checkmark")
+                        } else {
+                            Text("Save")
+                        }
+                    }
+                    .accessibilityLabel("Save")
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.spitiAccent)
+                    .fontWeight(.semibold)
+                    .accessibilityIdentifier("saved-view-save-button")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func displayToolbarControls(
+        original: SavedView,
+        activeView: SavedView,
+        evaluation: SavedViewEvaluationResult
+    ) -> some View {
+        let isMirrored = store.appleCalendarMirror.isEnabled(for: activeView.id)
+        let mirrorStatus = store.appleCalendarMirror.statusSubtitle(for: activeView.id)
+        let exportItem: ICalendarExportItem? = {
+            guard activeView.viewAs == .calendar else { return nil }
+            let items = evaluation.calendarItems
+            let title = activeView.title
+            let gid = store.groupID
+            return ICalendarExportItem(
+                filename: ICalendarExporter.suggestedFilename(for: title),
+                makeData: {
+                    ICalendarExporter.export(
+                        items: items,
+                        viewTitle: title,
+                        groupID: gid
+                    ) ?? Data()
+                }
+            )
+        }()
+        let showMaybeBinding: Binding<Bool>? = activeView.viewAs == .kanban
+            ? Binding(
+                get: { draftKanbanConfig.showMaybeColumn },
+                set: { draftKanbanConfig.showMaybeColumn = $0 }
+            )
+            : nil
+        let editKanbanColumns: (() -> Void)? = activeView.viewAs == .kanban
+            ? { showingKanbanColumnsEditor = true }
+            : nil
+
+        ViewDisplayToolbarControls(
+            sort: $draftSort,
+            viewAs: $draftViewAs,
+            notesLayout: $draftNotesLayout,
+            todoLayout: $draftTodoLayout,
+            calendarLayout: $draftCalendarLayout,
+            showSidebarToggles: true,
+            showMatchingCount: $draftShowCount,
+            showUnreadIndicator: $draftShowUnread,
+            showFilterPillsToggle: !draftFilter.isEmpty,
+            isShowingFilterPills: $isShowingFilterPills,
+            viewScope: original.scope,
+            canToggleViewScope: canToggleScope,
+            onToggleViewScope: {
+                do {
+                    let converted = try Self.convertScope(
+                        of: activeView,
+                        to: original.scope.toggled,
+                        store: store,
+                        sync: sync
+                    )
+                    lastSyncedView = converted
+                } catch {
+                    saveErrorMessage = error.localizedDescription
+                }
+            },
+            onRenameCalendar: activeView.viewAs == .calendar ? {
+                calendarRenameTitle = activeView.title
+                isRenamingCalendar = true
+            } : nil,
+            onEditCalendarIcon: activeView.viewAs == .calendar ? { showsIconEditor = true } : nil,
+            isAppleCalendarMirrored: isMirrored,
+            appleCalendarStatus: mirrorStatus,
+            onToggleAppleCalendarMirror: activeView.viewAs == .calendar ? {
+                if isMirrored {
+                    showingDisableAppleCalendarDialog = true
+                } else {
+                    let savedItems = store.evaluateSavedView(original).calendarItems
+                    enableAppleCalendarMirror(view: original, items: savedItems)
+                }
+            } : nil,
+            icsExportItem: exportItem,
+            kanbanShowMaybeColumn: showMaybeBinding,
+            onEditKanbanColumns: editKanbanColumns
+        )
     }
 
     @ViewBuilder
@@ -1005,5 +1031,29 @@ struct SavedViewInlineTitle: View {
                 .submitLabel(.done)
                 .accessibilityIdentifier("saved-view-title-field")
         }
+    }
+}
+
+private struct SavedViewKanbanPresentationModifier: ViewModifier {
+    @Binding var showingColumnsEditor: Bool
+    @Binding var draftKanbanConfig: KanbanBoardConfig
+    let alertTitle: String
+    @Binding var alertMessage: String?
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $showingColumnsEditor) {
+                KanbanColumnsEditorSheet(config: draftKanbanConfig) { updatedConfig in
+                    draftKanbanConfig = updatedConfig
+                }
+            }
+            .alert(alertTitle, isPresented: Binding(
+                get: { alertMessage != nil },
+                set: { if !$0 { alertMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) { alertMessage = nil }
+            } message: {
+                Text(alertMessage ?? "")
+            }
     }
 }
