@@ -69,6 +69,11 @@ struct CardColorSpec: Equatable {
     let green: Double
     let blue: Double
     let alpha: Double
+    var rawText: String = ""
+
+    static func == (lhs: CardColorSpec, rhs: CardColorSpec) -> Bool {
+        lhs.red == rhs.red && lhs.green == rhs.green && lhs.blue == rhs.blue && lhs.alpha == rhs.alpha
+    }
 
     var swiftUIColor: Color {
         Color(red: red, green: green, blue: blue, opacity: alpha)
@@ -111,16 +116,19 @@ struct CardColorSpec: Equatable {
         guard !trimmed.isEmpty else { return nil }
         let lower = trimmed.lowercased()
 
+        let parsed: CardColorSpec?
         if lower.hasPrefix("hsl(") || lower.hasPrefix("hsla(") {
-            return parseHSL(lower)
+            parsed = parseHSL(lower)
+        } else if lower.hasPrefix("rgb(") || lower.hasPrefix("rgba(") {
+            parsed = parseRGB(lower)
+        } else if lower.hasPrefix("#") {
+            parsed = parseHex(lower)
+        } else {
+            parsed = parseNamedColor(lower)
         }
-        if lower.hasPrefix("rgb(") || lower.hasPrefix("rgba(") {
-            return parseRGB(lower)
-        }
-        if lower.hasPrefix("#") {
-            return parseHex(lower)
-        }
-        return parseNamedColor(lower)
+        guard var spec = parsed else { return nil }
+        spec.rawText = trimmed
+        return spec
     }
 
     /// Parses explicit color literals inside inline Markdown code spans

@@ -148,7 +148,7 @@ struct CardsBlockEditorSheet: View {
                 explicitSubtitle: item.explicitSubtitle ?? ""
             )
         })
-        _colors = State(initialValue: Self.extractRawColors(from: initialRawCode))
+        _colors = State(initialValue: (parsed?.colors ?? []).map(\.rawText).filter { !$0.isEmpty })
     }
 
     var body: some View {
@@ -239,16 +239,15 @@ struct CardsBlockEditorSheet: View {
                 }
             }
             .sheet(isPresented: $isAddingCard) {
-                LinkListItemEditorSheet(
+                CardLinkPickerSheet(
                     store: store,
-                    parentPath: parentPath,
-                    existingItem: nil
-                ) { created in
+                    parentPath: parentPath
+                ) { target, label, alias, usesWikilink in
                     items.append(EditableCardItem(
-                        target: created.target,
-                        label: created.label,
-                        alias: created.alias ?? "",
-                        usesWikilink: created.usesWikilink,
+                        target: target,
+                        label: label,
+                        alias: alias ?? "",
+                        usesWikilink: usesWikilink,
                         explicitSubtitle: ""
                     ))
                 }
@@ -271,64 +270,95 @@ struct CardsBlockEditorSheet: View {
         }
         return lines.joined(separator: "\n")
     }
+}
 
-    private static func splitInlineColorTokens(_ raw: String) -> [String] {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
-            trimmed = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+private struct CardLinkPickerSheet: View {
+    let store: WorkspaceStore
+    let parentPath: String
+    let onPick: (_ target: String, _ label: String, _ alias: String?, _ usesWikilink: Bool) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var targetText = ""
+    @State private var aliasText = ""
+    @State private var searchQuery = ""
+
+    private var matchingEntries: [WorkspaceEntrySummary] {
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let candidates = store.index.entries.filter { $0.path != parentPath && !$0.isView && !$0.isArchived }
+        if query.isEmpty {
+            return Array(candidates.sorted { $0.updatedAt > $1.updatedAt }.prefix(25))
         }
-        var tokens: [String] = []
-        var current = ""
-        var depth = 0
-        for ch in trimmed {
-            if ch == "(" {
-                depth += 1
-                current.append(ch)
-            } else if ch == ")" {
-                depth = max(0, depth - 1)
-                current.append(ch)
-            } else if ch == "," && depth == 0 {
-                let piece = current.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !piece.isEmpty { tokens.append(piece) }
-                current = ""
-            } else {
-                current.append(ch)
-            }
-        }
-        let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !tail.isEmpty { tokens.append(tail) }
-        return tokens
+        return Array(candidates.filter {
+            $0.title.localizedCaseInsensitiveContains(query) || $0.path.localizedCaseInsensitiveContains(query)
+        }.prefix(25))
     }
 
-    private static func extractRawColors(from code: String) -> [String] {
-        var result: [String] = []
-        var inColors = false
-        for line in code.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty { continue }
-            let withoutBullet: String
-            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") {
-                withoutBullet = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-            } else {
-                withoutBullet = trimmed
-            }
-            if withoutBullet.lowercased().hasPrefix("colors:") {
-                let inline = String(withoutBullet.dropFirst("colors:".count)).trimmingCharacters(in: .whitespaces)
-                if !inline.isEmpty {
-                    result.append(contentsOf: splitInlineColorTokens(inline))
-                } else {
-                    inColors = true
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Link") {
+                    TextField("Note path or URL", text: $targetText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Custom label (optional)", text: $aliasText)
                 }
-                continue
+
+                Section("Pick a Note") {
+                    TextField("Search notes…", text: $searchQuery)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    ForEach(matchingEntries) { entry in
+                        Button {
+                            let relative = WorkspacePath.relativeLink(from: parentPath, to: entry.path)
+                            let trimmedAlias = aliasText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            onPick(relative, entry.title, trimmedAlias.isEmpty ? nil : trimmedAlias, true)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 10) {
+                                if let icon = entry.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
+                                    Text(icon)
+                                } else {
+                                    Image(systemName: "doc.text")
+                                        .foregroundStyle(.secondary)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.title)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    if let dir = entry.directoryLabel, !dir.isEmpty {
+                                        Text(dir)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
-            if inColors {
-                if CardColorSpec.parse(withoutBullet) != nil {
-                    result.append(withoutBullet)
-                } else {
-                    inColors = false
+            .navigationTitle("Add Card")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") {
+                        let trimmedTarget = targetText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmedTarget.isEmpty else { return }
+                        let trimmedAlias = aliasText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let isExternal = WorkspacePath.isExternalURL(trimmedTarget)
+                        let label = trimmedAlias.isEmpty ? WorkspacePath.displayName(for: trimmedTarget) : trimmedAlias
+                        onPick(trimmedTarget, label, isExternal ? nil : (trimmedAlias.isEmpty ? nil : trimmedAlias), !isExternal)
+                        dismiss()
+                    }
+                    .disabled(targetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
-        return result
     }
 }

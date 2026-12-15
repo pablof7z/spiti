@@ -27,6 +27,41 @@ final class SegmentedEditorSession {
         let text: String
     }
 
+    enum FocusTarget: Equatable {
+        case title
+        case prose(UUID)
+        case checklistItem(UUID)
+        case table(UUID)
+        case linkList(UUID)
+    }
+
+    var activeFocus: FocusTarget? = nil
+
+    var isAnyBlockFocused: Bool {
+        activeFocus != nil || focusedProseID != nil || focusedItemID != nil
+    }
+
+    func setWidgetFocus(_ target: FocusTarget?) {
+        activeFocus = target
+        switch target {
+        case .table, .linkList:
+            focusedProseID = nil
+            focusedItemID = nil
+            onRequestActiveField?(nil)
+        case .title:
+            focusedProseID = nil
+            focusedItemID = nil
+        case .prose(let id):
+            focusedProseID = id
+            focusedItemID = nil
+        case .checklistItem(let id):
+            focusedProseID = nil
+            focusedItemID = id
+        case nil:
+            break
+        }
+    }
+
     var parsed = SegmentedDocument(title: "", hasLeadingTitle: true, blocks: [])
     var persistedBody = ""
     var persistedDocument = SegmentedDocument(title: "", hasLeadingTitle: false, blocks: [])
@@ -219,6 +254,7 @@ final class SegmentedEditorSession {
         commitQuickNoteIfNeeded()
         pruneEmptyChecklistItems(keeping: nil)
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            activeFocus = nil
             focusedItemID = nil
             focusedProseID = nil
             duePickerItemID = nil
@@ -1297,17 +1333,13 @@ final class SegmentedEditorSession {
     func convertBlockToRawProse(blockID: UUID) {
         guard interactionMode.allowsDocumentEditing,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return }
-        let rawMarkdown: String
         switch parsed.blocks[blockIndex] {
-        case .table(_, let table):
-            rawMarkdown = table.toMarkdown()
-        case .cards(_, let rawCode, let fence):
-            rawMarkdown = "\(fence)cards\n\(rawCode.trimmingCharacters(in: .newlines))\n\(fence)"
-        case .linkList(_, let items):
-            rawMarkdown = items.map { $0.toMarkdownLine() }.joined(separator: "\n")
+        case .table, .cards, .linkList:
+            break
         default:
             return
         }
+        let rawMarkdown = SegmentedDocumentCodec.markdown(for: parsed.blocks[blockIndex])
         let proseID = UUID()
         parsed.blocks[blockIndex] = .prose(id: proseID, text: rawMarkdown)
         focusProseBlock(proseID, at: 0)

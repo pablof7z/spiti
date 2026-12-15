@@ -139,8 +139,10 @@ struct SegmentedLinkListSection: View {
                 if isComposingNew {
                     inlineAddRow
                 } else {
-                    Divider()
-                        .padding(.leading, hasAnyIcon ? 56 : 20)
+                    if !visibleItems.isEmpty {
+                        Divider()
+                            .padding(.leading, hasAnyIcon ? 56 : 20)
+                    }
                     Button {
                         commitInlineEditIfNeeded()
                         revealedSwipeRow = nil
@@ -744,140 +746,5 @@ struct SegmentedLinkListSection: View {
             }
         }
         .frame(width: 24, height: 24)
-    }
-}
-
-/// Reusable sheet for adding/picking a link item (used by `CardsBlockEditorSheet`).
-struct LinkListItemEditorSheet: View {
-    let store: WorkspaceStore
-    let parentPath: String
-    let existingItem: SegmentedLinkListItem?
-    let onSave: (SegmentedLinkListItem) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var targetText: String
-    @State private var aliasText: String
-    @State private var usesWikilink: Bool
-    @State private var searchQuery: String = ""
-
-    init(
-        store: WorkspaceStore,
-        parentPath: String,
-        existingItem: SegmentedLinkListItem?,
-        onSave: @escaping (SegmentedLinkListItem) -> Void
-    ) {
-        self.store = store
-        self.parentPath = parentPath
-        self.existingItem = existingItem
-        self.onSave = onSave
-        _targetText = State(initialValue: existingItem?.target ?? "")
-        _aliasText = State(initialValue: existingItem.map { $0.usesWikilink ? ($0.alias ?? "") : $0.label } ?? "")
-        _usesWikilink = State(initialValue: existingItem?.usesWikilink ?? true)
-    }
-
-    private var matchingEntries: [WorkspaceEntrySummary] {
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let candidates = store.index.entries.filter { $0.path != parentPath && !$0.isView }
-        if query.isEmpty {
-            return Array(candidates.sorted { $0.updatedAt > $1.updatedAt }.prefix(25))
-        }
-        return Array(candidates.filter {
-            $0.title.localizedCaseInsensitiveContains(query) || $0.path.localizedCaseInsensitiveContains(query)
-        }.prefix(25))
-    }
-
-    private var canSave: Bool {
-        !targetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Link") {
-                    TextField("Note path or URL", text: $targetText)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("Custom label (optional)", text: $aliasText)
-                }
-
-                Section("Pick a Note") {
-                    TextField("Search notes…", text: $searchQuery)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    ForEach(matchingEntries) { entry in
-                        Button {
-                            let relative = WorkspacePath.relativeLink(from: parentPath, to: entry.path)
-                            targetText = relative
-                            usesWikilink = true
-                            if existingItem == nil {
-                                saveAndDismiss(target: relative, alias: aliasText, wikilink: true)
-                            }
-                        } label: {
-                            HStack(spacing: 10) {
-                                if let icon = entry.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
-                                    Text(icon)
-                                } else {
-                                    Image(systemName: "doc.text")
-                                        .foregroundStyle(.secondary)
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(entry.title)
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    if let dir = entry.directoryLabel, !dir.isEmpty {
-                                        Text(dir)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                                if targetText == entry.path || targetText == WorkspacePath.relativeLink(from: parentPath, to: entry.path) {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            .navigationTitle(existingItem == nil ? "Add Link" : "Edit Link")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        let trimmedTarget = targetText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let isExternal = WorkspacePath.isExternalURL(trimmedTarget)
-                        saveAndDismiss(
-                            target: trimmedTarget,
-                            alias: aliasText,
-                            wikilink: isExternal ? false : usesWikilink
-                        )
-                    }
-                    .disabled(!canSave)
-                }
-            }
-        }
-    }
-
-    private func saveAndDismiss(target: String, alias: String, wikilink: Bool) {
-        let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTarget.isEmpty else { return }
-        let trimmedAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
-        let item = SegmentedLinkListItem(
-            id: existingItem?.id ?? UUID(),
-            bulletMarker: existingItem?.bulletMarker ?? "-",
-            target: trimmedTarget,
-            label: trimmedAlias.isEmpty ? WorkspacePath.displayName(for: trimmedTarget) : trimmedAlias,
-            alias: wikilink ? (trimmedAlias.isEmpty ? nil : trimmedAlias) : nil,
-            usesWikilink: wikilink
-        )
-        onSave(item)
-        dismiss()
     }
 }

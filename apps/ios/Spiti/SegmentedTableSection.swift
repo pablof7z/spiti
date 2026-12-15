@@ -279,12 +279,27 @@ struct SegmentedTableSection: View {
         return table.rows[row][col]
     }
 
+    private func focusCell(_ cell: CellID?) {
+        editingCell = cell
+        if let cell {
+            DispatchQueue.main.async {
+                focusedCell = cell
+            }
+        } else {
+            focusedCell = nil
+        }
+    }
+
     private func updateCell(row: Int, col: Int, value: String) {
         var next = normalizedTable()
         if row < 0 {
+            guard col >= 0, col < next.header.count else { return }
             next.header[col] = value
         } else if row < next.rows.count {
+            guard col >= 0, col < next.rows[row].count else { return }
             next.rows[row][col] = value
+        } else {
+            return
         }
         onUpdate(next, true)
     }
@@ -294,14 +309,14 @@ struct SegmentedTableSection: View {
         let insertIndex = max(0, min(row + 1, next.rows.count))
         next.rows.insert(Array(repeating: "", count: next.header.count), at: insertIndex)
         onUpdate(next, false)
-        focusedCell = CellID(row: insertIndex, col: 0)
+        focusCell(CellID(row: insertIndex, col: 0))
     }
 
     private func deleteRow(_ row: Int) {
         var next = normalizedTable()
         guard next.rows.indices.contains(row) else { return }
         next.rows.remove(at: row)
-        focusedCell = nil
+        focusCell(nil)
         onUpdate(next, false)
     }
 
@@ -314,7 +329,7 @@ struct SegmentedTableSection: View {
             next.rows[idx].insert("", at: insertIndex)
         }
         onUpdate(next, false)
-        focusedCell = CellID(row: -1, col: insertIndex)
+        focusCell(CellID(row: -1, col: insertIndex))
     }
 
     private func deleteColumn(_ col: Int) {
@@ -327,7 +342,7 @@ struct SegmentedTableSection: View {
         for idx in next.rows.indices where next.rows[idx].indices.contains(col) {
             next.rows[idx].remove(at: col)
         }
-        focusedCell = nil
+        focusCell(nil)
         onUpdate(next, false)
     }
 

@@ -268,6 +268,7 @@ final class MarkdownInputTextView: UITextView {
     var onAppearanceChanged: (() -> Void)?
     var onCompositionEnded: (() -> Void)?
     var lastTouchPoint: CGPoint?
+    var lastTouchTime: CFTimeInterval = 0
     private let sourceUndoManager = UndoManager()
     private var settingMarkedText = false
     private var hasOpenComposition = false
@@ -403,7 +404,8 @@ final class MarkdownInputTextView: UITextView {
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if presses.count == 1,
+        if isEditable,
+           presses.count == 1,
            !isComposing,
            selectedRange.length == 0,
            let key = presses.first?.key,
@@ -450,8 +452,9 @@ final class MarkdownInputTextView: UITextView {
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        if event == nil || event?.type == .touches {
+        if event?.type == .touches, self.point(inside: point, with: event) {
             lastTouchPoint = point
+            lastTouchTime = CACurrentMediaTime()
         }
         return super.hitTest(point, with: event)
     }
@@ -459,8 +462,14 @@ final class MarkdownInputTextView: UITextView {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let touch = touches.first {
             lastTouchPoint = touch.location(in: self)
+            lastTouchTime = CACurrentMediaTime()
         }
         super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        lastTouchPoint = nil
+        super.touchesCancelled(touches, with: event)
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -1446,10 +1455,12 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         func textViewShouldBeginEditing(_ textView: UITextView) -> Bool {
             if let inputView = textView as? MarkdownInputTextView,
-               let pt = inputView.lastTouchPoint,
-               interactiveHit(at: pt, in: textView) != nil {
+               let pt = inputView.lastTouchPoint {
+                let isFresh = inputView.lastTouchTime == 0 || (CACurrentMediaTime() - inputView.lastTouchTime) < 0.2
                 inputView.lastTouchPoint = nil
-                return false
+                if isFresh, interactiveHit(at: pt, in: textView) != nil {
+                    return false
+                }
             }
             return parent.isEditable
         }
@@ -2858,7 +2869,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         // MARK: - Programmatic Toolbar Actions
 
         func perform(action: SegmentedProseAction) {
-            guard let tv = textView, !tv.isComposing else { return }
+            guard parent.isEditable, let tv = textView, !tv.isComposing else { return }
             let current = projection.source
             let ns = current as NSString
             let sel = sourceSelection

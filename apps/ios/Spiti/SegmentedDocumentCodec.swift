@@ -44,16 +44,37 @@ struct SegmentedLinkListItem: Identifiable, Equatable, Hashable {
 
     func toMarkdownLine() -> String {
         let marker = bulletMarker.isEmpty ? "-" : bulletMarker
+        let cleanTarget = target
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if usesWikilink {
+            let safeTarget = cleanTarget
+                .replacingOccurrences(of: "|", with: "")
+                .replacingOccurrences(of: "]]", with: "")
+                .replacingOccurrences(of: "[[", with: "")
             if let alias = alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
-                return "\(marker) [[\(target)|\(alias)]]"
+                let safeAlias = alias
+                    .replacingOccurrences(of: "|", with: "")
+                    .replacingOccurrences(of: "]]", with: "")
+                    .replacingOccurrences(of: "[[", with: "")
+                if !safeAlias.isEmpty {
+                    return "\(marker) [[\(safeTarget)|\(safeAlias)]]"
+                }
             }
-            return "\(marker) [[\(target)]]"
+            return "\(marker) [[\(safeTarget)]]"
         }
-        let safeLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? WorkspacePath.displayName(for: target)
+        let rawLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? WorkspacePath.displayName(for: cleanTarget)
             : label
-        return "\(marker) [\(safeLabel)](\(target))"
+        let safeLabel = rawLabel
+            .replacingOccurrences(of: "[", with: "(")
+            .replacingOccurrences(of: "]", with: ")")
+            .replacingOccurrences(of: "\n", with: " ")
+        let safeURL = cleanTarget
+            .replacingOccurrences(of: "(", with: "%28")
+            .replacingOccurrences(of: ")", with: "%29")
+        return "\(marker) [\(safeLabel)](\(safeURL))"
     }
 }
 
@@ -455,7 +476,7 @@ enum SegmentedDocumentCodec {
         return updatingLeadingTitle(inBody: updated, to: edited.title)
     }
 
-    private static func markdown(for block: SegmentedBlock) -> String {
+    static func markdown(for block: SegmentedBlock) -> String {
         switch block {
         case .prose(_, let text): return text
         case .checklist(_, let items): return items.map { $0.toMarkdownLine() }.joined(separator: "\n")
@@ -669,26 +690,9 @@ enum SegmentedDocumentCodec {
         }
 
         for block in document.blocks {
-            switch block {
-            case .prose(_, let text):
-                let trimmed = text.trimmingCharacters(in: .newlines)
-                if !trimmed.isEmpty {
-                    sections.append(trimmed)
-                }
-            case .checklist(_, let items):
-                if !items.isEmpty {
-                    sections.append(items.map { $0.toMarkdownLine() }.joined(separator: "\n"))
-                }
-            case .linkList(_, let items):
-                if !items.isEmpty {
-                    sections.append(items.map { $0.toMarkdownLine() }.joined(separator: "\n"))
-                }
-            case .table(_, let table):
-                sections.append(table.toMarkdown())
-            case .cards(_, let rawCode, let fence):
-                sections.append(Self.formatCardsFence(rawCode: rawCode, preferredFence: fence))
-            case .image(_, let alt, let target):
-                sections.append("![\(alt)](\(target))")
+            let rendered = markdown(for: block).trimmingCharacters(in: .newlines)
+            if !rendered.isEmpty {
+                sections.append(rendered)
             }
         }
 

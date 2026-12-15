@@ -72,8 +72,6 @@ struct SegmentedNoteEditor: View {
     @State private var lastInsertToken: Int = 0
     @State private var lastFocusTitleTrigger: Int = 0
     @State private var pendingTapTitle = false
-    @State private var isTableFocused = false
-    @State private var isLinkListFocused = false
     @FocusState private var activeField: ActiveField?
 
     enum ActiveField: Hashable {
@@ -120,8 +118,6 @@ struct SegmentedNoteEditor: View {
             session?.flushPendingPersist()
             session?.dismissEditing()
             activeField = nil
-            isTableFocused = false
-            isLinkListFocused = false
             onFocusChange(false)
         }
     }
@@ -267,13 +263,15 @@ struct SegmentedNoteEditor: View {
                                                     onHideProperties()
                                                 }
                                             }
-                                            session.focusedProseID = blockID
-                                            session.focusedItemID = nil
+                                            session.setWidgetFocus(.prose(blockID))
                                             onFocusChange(true)
                                         } else if session.focusedProseID == blockID {
                                             session.resegmentAfterProseBlur(blockID: blockID)
                                             session.focusedProseID = nil
-                                            if activeField == nil && session.focusedItemID == nil && !isTableFocused && !isLinkListFocused {
+                                            if session.activeFocus == .prose(blockID) {
+                                                session.activeFocus = nil
+                                            }
+                                            if !session.isAnyBlockFocused && activeField == nil {
                                                 onFocusChange(false)
                                             }
                                         }
@@ -366,16 +364,19 @@ struct SegmentedNoteEditor: View {
                                         onFocusChange(true)
                                     },
                                     onFocusChange: { focused in
-                                        isLinkListFocused = focused
                                         if focused {
                                             session.flushPendingPersist()
-                                            session.focusedProseID = nil
-                                            session.focusedItemID = nil
+                                            session.setWidgetFocus(.linkList(blockID))
                                             activeField = nil
                                             onFocusChange(true)
-                                        } else if activeField == nil && session.focusedItemID == nil && session.focusedProseID == nil && !isTableFocused {
+                                        } else {
+                                            if session.activeFocus == .linkList(blockID) {
+                                                session.activeFocus = nil
+                                            }
                                             session.flushPendingPersist()
-                                            onFocusChange(false)
+                                            if !session.isAnyBlockFocused && activeField == nil {
+                                                onFocusChange(false)
+                                            }
                                         }
                                     },
                                     onRequestScrollTo: { targetID in
@@ -413,20 +414,24 @@ struct SegmentedNoteEditor: View {
                                         session.deleteTable(blockID: blockID)
                                     },
                                     onFocusChange: { focused in
-                                        isTableFocused = focused
                                         if focused {
                                             session.flushPendingPersist()
-                                            session.focusedProseID = nil
-                                            session.focusedItemID = nil
+                                            session.setWidgetFocus(.table(blockID))
+                                            activeField = nil
                                             onFocusChange(true)
                                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
                                                 withAnimation(.easeOut(duration: 0.25)) {
                                                     proxy.scrollTo(blockID, anchor: UnitPoint(x: 0.5, y: 0.35))
                                                 }
                                             }
-                                        } else if activeField == nil && session.focusedItemID == nil && session.focusedProseID == nil {
+                                        } else {
+                                            if session.activeFocus == .table(blockID) {
+                                                session.activeFocus = nil
+                                            }
                                             session.flushPendingPersist()
-                                            onFocusChange(false)
+                                            if !session.isAnyBlockFocused && activeField == nil {
+                                                onFocusChange(false)
+                                            }
                                         }
                                     }
                                 )
@@ -597,8 +602,7 @@ struct SegmentedNoteEditor: View {
                     case .title:
                         session.commitQuickNoteIfNeeded()
                         session.pruneEmptyChecklistItems(keeping: nil)
-                        session.focusedItemID = nil
-                        session.focusedProseID = nil
+                        session.setWidgetFocus(.title)
                         if canShowProperties && !showsProperties {
                             withAnimation(.easeOut(duration: 0.2)) {
                                 onShowProperties()
@@ -607,7 +611,10 @@ struct SegmentedNoteEditor: View {
                         onFocusChange(true)
                     case nil:
                         session.flushPendingPersist()
-                        if session.focusedProseID == nil {
+                        if session.activeFocus == .title {
+                            session.activeFocus = nil
+                        }
+                        if !session.isAnyBlockFocused {
                             session.commitQuickNoteIfNeeded()
                             session.pruneEmptyChecklistItems(keeping: nil)
                             onFocusChange(false)
