@@ -1875,7 +1875,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 content.image = nil
             }
             let hasImage = (content.image != nil)
-            content.textProperties.numberOfLines = 1
+            let allowsMultilineTitle = self.mode == .pathMultiPicker && isAccessibility
+            content.textProperties.numberOfLines = allowsMultilineTitle ? 3 : 1
             content.textProperties.lineBreakMode = .byTruncatingTail
 
             #if targetEnvironment(macCatalyst)
