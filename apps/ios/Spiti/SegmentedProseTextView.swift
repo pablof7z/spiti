@@ -67,17 +67,49 @@ private final class SegmentedPillLayoutManager: NSLayoutManager {
         let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
         guard visibleCharRange.location != NSNotFound, visibleCharRange.length > 0 else { return }
 
-        // Group full contiguous runs by blockID across the whole storage so top/bottom corners
-        // and badges render identically even during partial redraws.
+        // Group full contiguous runs by blockID for code blocks intersecting visibleCharRange,
+        // expanding only to contiguous .codeBlockSurface neighbors so top/bottom corners
+        // and badges render identically even during partial redraws without scanning 0..<storage.length.
         var blocks: [(info: CodeBlockSurfaceInfo, range: NSRange)] = []
-        storage.enumerateAttribute(.codeBlockSurface, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+        storage.enumerateAttribute(.codeBlockSurface, in: visibleCharRange) { value, range, _ in
             guard let info = value as? CodeBlockSurfaceInfo else { return }
+            if let last = blocks.last,
+               last.info.blockID == info.blockID,
+               NSMaxRange(last.range) >= NSMaxRange(range) {
+                return
+            }
+            var start = range.location
+            while start > 0 {
+                var effective = NSRange(location: 0, length: 0)
+                let prev = storage.attribute(
+                    .codeBlockSurface,
+                    at: start - 1,
+                    longestEffectiveRange: &effective,
+                    in: NSRange(location: 0, length: start)
+                )
+                guard let prevInfo = prev as? CodeBlockSurfaceInfo,
+                      prevInfo.blockID == info.blockID else { break }
+                start = effective.location
+            }
+            var end = NSMaxRange(range)
+            while end < storage.length {
+                var effective = NSRange(location: 0, length: 0)
+                let next = storage.attribute(
+                    .codeBlockSurface,
+                    at: end,
+                    longestEffectiveRange: &effective,
+                    in: NSRange(location: end, length: storage.length - end)
+                )
+                guard let nextInfo = next as? CodeBlockSurfaceInfo,
+                      nextInfo.blockID == info.blockID else { break }
+                end = NSMaxRange(effective)
+            }
+            let fullRange = NSRange(location: start, length: end - start)
             if let lastIdx = blocks.indices.last,
-               blocks[lastIdx].info.blockID == info.blockID,
-               NSMaxRange(blocks[lastIdx].range) == range.location {
-                blocks[lastIdx].range = NSUnionRange(blocks[lastIdx].range, range)
+               blocks[lastIdx].info.blockID == info.blockID {
+                blocks[lastIdx].range = NSUnionRange(blocks[lastIdx].range, fullRange)
             } else {
-                blocks.append((info, range))
+                blocks.append((info, fullRange))
             }
         }
 
@@ -541,6 +573,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let priorSelection: NSRange
             let expectedDisplayText: String
             let updatedSource: String
+            let codeBlockIndex: Int?
         }
 
         struct DebugMetadataSnapshot {
@@ -549,6 +582,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let hashtags: [(range: NSRange, tag: String)]
             let headings: [(range: NSRange, level: Int, delimiters: [NSRange])]
             let strongDelimiters: [MarkdownEditingProjection.Delimiters]
+            let fencedCodeBlocks: [SegmentedDocumentCodec.FencedCodeBlockDescriptor]
         }
 
         func debugMetadataSnapshot() -> DebugMetadataSnapshot {
@@ -557,7 +591,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 links: styledLinks,
                 hashtags: styledHashtags,
                 headings: headings,
-                strongDelimiters: strongDelimiters
+                strongDelimiters: strongDelimiters,
+                fencedCodeBlocks: fencedCodeBlocks
             )
         }
         #if !targetEnvironment(macCatalyst)
@@ -1385,13 +1420,24 @@ struct SegmentedProseTextView: UIViewRepresentable {
                autocompletePopover.acceptCurrentSelection() { return false }
 
             let mapped = projection.sourceRange(forDisplayRange: range)
-            if let tv = self.textView,
-               activeCodeBlockIndex == nil,
-               !fencedCodeBlocks.contains(where: { $0.contains(offset: mapped.location) }),
-               let fastEdit = prepareNativeFastEdit(in: range, replacement: text, textView: tv) {
-                pendingNativeFastEdit = fastEdit
-                tv.beginSuppressingNativeUndo()
-                return true
+            if let tv = self.textView {
+                if let codeIdx = activeCodeBlockIndex {
+                    if let fastEdit = prepareCodeBlockFastEdit(
+                        blockIndex: codeIdx,
+                        in: range,
+                        replacement: text,
+                        textView: tv
+                    ) {
+                        pendingNativeFastEdit = fastEdit
+                        tv.beginSuppressingNativeUndo()
+                        return true
+                    }
+                } else if !fencedCodeBlocks.contains(where: { $0.contains(offset: mapped.location) }),
+                          let fastEdit = prepareNativeFastEdit(in: range, replacement: text, textView: tv) {
+                    pendingNativeFastEdit = fastEdit
+                    tv.beginSuppressingNativeUndo()
+                    return true
+                }
             }
 
             if text == "\n" {
@@ -1559,7 +1605,126 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 priorSource: projection.source,
                 priorSelection: priorSel,
                 expectedDisplayText: expectedDisplayText,
-                updatedSource: updatedSource
+                updatedSource: updatedSource,
+                codeBlockIndex: nil
+            )
+        }
+
+        private func prepareCodeBlockFastEdit(
+            blockIndex: Int,
+            in range: NSRange,
+            replacement text: String,
+            textView: UITextView,
+            alreadyAppliedDisplayText: String? = nil
+        ) -> PendingNativeFastEdit? {
+            let alreadyAppliedInStorage = alreadyAppliedDisplayText != nil
+            guard blockIndex >= 0, blockIndex < fencedCodeBlocks.count,
+                  activeAutocompleteTrigger == nil, !isAutocompleteVisible, !needsRefreshAfterComposition else {
+                return nil
+            }
+            let block = fencedCodeBlocks[blockIndex]
+            guard block.containerPrefix == nil, block.bodyRange.length > 0 else { return nil }
+
+            let isPlainInsert = range.length == 0 && !text.isEmpty && text.utf16.count <= 8
+            let isSingleDelete = range.length == 1 && text.isEmpty
+            guard isPlainInsert || isSingleDelete else { return nil }
+
+            // Reject newlines, tabs, and fence characters (` or ~).
+            if isPlainInsert {
+                for u in text.utf16 {
+                    if u == 10 || u == 13 || u == 9 || u == 96 || u == 126 {
+                        return nil
+                    }
+                }
+            }
+
+            let displayNS = projection.displayText as NSString
+            guard range.location >= 0, NSMaxRange(range) <= displayNS.length else { return nil }
+            guard projection.isOutsideAllSpans(displayRange: range) else { return nil }
+
+            let sourceRange = projection.sourceRange(forDisplayRange: range)
+            let sourceNS = projection.source as NSString
+            guard sourceRange.length == range.length,
+                  NSMaxRange(sourceRange) <= sourceNS.length else {
+                return nil
+            }
+
+            // Must stay strictly inside block.bodyRange (never touching opening/closing fences)
+            // and must not empty the body (which can change canCollapseFences / paragraph spacing).
+            let bodyStart = block.bodyRange.location
+            let bodyEnd = NSMaxRange(block.bodyRange)
+            guard sourceRange.location >= bodyStart,
+                  NSMaxRange(sourceRange) <= bodyEnd,
+                  sourceRange.length < block.bodyRange.length else {
+                return nil
+            }
+
+            if isSingleDelete {
+                let deletedChar = sourceNS.character(at: sourceRange.location)
+                if deletedChar == 10 || deletedChar == 13 || deletedChar == 96 || deletedChar == 126 {
+                    return nil
+                }
+                // Guard against deleting a non-fence char on a line that could become a closing fence (e.g. ```a -> ```).
+                var lineStart = sourceRange.location
+                while lineStart > bodyStart {
+                    let ch = sourceNS.character(at: lineStart - 1)
+                    if ch == 10 || ch == 13 { break }
+                    lineStart -= 1
+                }
+                var firstNonSpace = lineStart
+                while firstNonSpace < bodyEnd && sourceNS.character(at: firstNonSpace) == 32 {
+                    firstNonSpace += 1
+                }
+                if firstNonSpace < bodyEnd {
+                    let fenceUnit: UInt16 = block.fenceCharacter == "~" ? 126 : 96
+                    if sourceNS.character(at: firstNonSpace) == fenceUnit {
+                        return nil
+                    }
+                }
+            }
+
+            // Guard against closing-delimiter outdent (`}`, `]`, `)`) when the current line prefix is purely whitespace.
+            if isPlainInsert && text.utf16.count == 1 {
+                let u = text.utf16.first!
+                if u == 125 || u == 93 || u == 41 {
+                    var lineStart = sourceRange.location
+                    while lineStart > bodyStart {
+                        let ch = sourceNS.character(at: lineStart - 1)
+                        if ch == 10 || ch == 13 { break }
+                        lineStart -= 1
+                    }
+                    if sourceRange.location > lineStart {
+                        var allWhitespace = true
+                        var idx = lineStart
+                        while idx < sourceRange.location {
+                            let ch = sourceNS.character(at: idx)
+                            if ch != 32 && ch != 9 {
+                                allWhitespace = false
+                                break
+                            }
+                            idx += 1
+                        }
+                        if allWhitespace {
+                            return nil
+                        }
+                    }
+                }
+            }
+
+            let updatedSource = sourceNS.replacingCharacters(in: sourceRange, with: text)
+            let expectedDisplayText = alreadyAppliedDisplayText ?? displayNS.replacingCharacters(in: range, with: text)
+            let priorSel = alreadyAppliedInStorage
+                ? NSRange(location: isSingleDelete ? NSMaxRange(sourceRange) : sourceRange.location, length: 0)
+                : sourceSelection
+            return PendingNativeFastEdit(
+                displayRange: range,
+                sourceRange: sourceRange,
+                replacement: text,
+                priorSource: projection.source,
+                priorSelection: priorSel,
+                expectedDisplayText: expectedDisplayText,
+                updatedSource: updatedSource,
+                codeBlockIndex: blockIndex
             )
         }
 
@@ -1601,6 +1766,13 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 updatedDisplay: fastEdit.expectedDisplayText
             )
             shiftMetadata(afterDisplayRange: fastEdit.displayRange, sourceRange: fastEdit.sourceRange, delta: delta)
+            if let codeBlockIndex = fastEdit.codeBlockIndex {
+                rehighlightCodeBlock(
+                    at: codeBlockIndex,
+                    insertedDisplayRange: NSRange(location: fastEdit.displayRange.location, length: fastEdit.replacement.utf16.count),
+                    in: tv
+                )
+            }
             sourceCaret = fastEdit.sourceRange.location + fastEdit.replacement.utf16.count
             nativeFastPathEditCount &+= 1
             layoutGeneration &+= 1
@@ -1654,8 +1826,23 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
             if !fencedCodeBlocks.isEmpty {
                 for i in fencedCodeBlocks.indices {
-                    if fencedCodeBlocks[i].fullRange.location >= sourceEnd {
-                        fencedCodeBlocks[i] = fencedCodeBlocks[i].shifted(by: delta)
+                    let block = fencedCodeBlocks[i]
+                    if block.fullRange.location >= sourceEnd {
+                        fencedCodeBlocks[i] = block.shifted(by: delta)
+                    } else if block.bodyRange.location <= sourceStart && sourceEnd <= NSMaxRange(block.bodyRange) {
+                        fencedCodeBlocks[i] = SegmentedDocumentCodec.FencedCodeBlockDescriptor(
+                            fullRange: NSRange(location: block.fullRange.location, length: block.fullRange.length + delta),
+                            openingFenceRange: block.openingFenceRange,
+                            openingLineEndRange: block.openingLineEndRange,
+                            bodyRange: NSRange(location: block.bodyRange.location, length: block.bodyRange.length + delta),
+                            closingFenceRange: block.closingFenceRange.map { NSRange(location: $0.location + delta, length: $0.length) },
+                            closingCollapseRange: block.closingCollapseRange.map { NSRange(location: $0.location + delta, length: $0.length) },
+                            fenceCharacter: block.fenceCharacter,
+                            fenceLength: block.fenceLength,
+                            leadingIndent: block.leadingIndent,
+                            containerPrefix: block.containerPrefix,
+                            language: block.language
+                        )
                     }
                 }
             }
@@ -1694,6 +1881,104 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         )
                     }
                 }
+            }
+        }
+
+        private func rehighlightCodeBlock(
+            at blockIndex: Int,
+            insertedDisplayRange: NSRange,
+            in tv: MarkdownInputTextView
+        ) {
+            guard blockIndex >= 0, blockIndex < fencedCodeBlocks.count else { return }
+            let block = fencedCodeBlocks[blockIndex]
+            let displayBodyRange = projection.displayRange(forSourceRange: block.bodyRange)
+            let storage = tv.textStorage
+            guard displayBodyRange.length == block.bodyRange.length,
+                  displayBodyRange.length > 0,
+                  NSMaxRange(displayBodyRange) <= storage.length else { return }
+
+            var isEditing = false
+            func ensureEditing() {
+                if !isEditing {
+                    storage.beginEditing()
+                    isEditing = true
+                }
+            }
+
+            if insertedDisplayRange.length > 0,
+               insertedDisplayRange.location >= displayBodyRange.location,
+               NSMaxRange(insertedDisplayRange) <= NSMaxRange(displayBodyRange) {
+                let sampleIndex: Int?
+                if NSMaxRange(insertedDisplayRange) < NSMaxRange(displayBodyRange) {
+                    sampleIndex = NSMaxRange(insertedDisplayRange)
+                } else if insertedDisplayRange.location > displayBodyRange.location {
+                    sampleIndex = insertedDisplayRange.location - 1
+                } else {
+                    sampleIndex = nil
+                }
+                if let sampleIndex {
+                    let sampleAttrs = storage.attributes(at: sampleIndex, effectiveRange: nil)
+                    let currentAttrs = storage.attributes(at: insertedDisplayRange.location, effectiveRange: nil)
+                    var patch: [NSAttributedString.Key: Any] = [:]
+                    if let expectedSurface = sampleAttrs[.codeBlockSurface],
+                       !Self.surfaceInfoEqual(currentAttrs[.codeBlockSurface], expectedSurface) {
+                        patch[.codeBlockSurface] = expectedSurface
+                    }
+                    if let expectedFont = sampleAttrs[.font] as? UIFont,
+                       (currentAttrs[.font] as? UIFont)?.isEqual(expectedFont) != true {
+                        patch[.font] = expectedFont
+                    }
+                    if insertedDisplayRange.location == displayBodyRange.location,
+                       let expectedPara = sampleAttrs[.paragraphStyle] as? NSParagraphStyle,
+                       (currentAttrs[.paragraphStyle] as? NSParagraphStyle)?.isEqual(expectedPara) != true {
+                        patch[.paragraphStyle] = expectedPara
+                    }
+                    if !patch.isEmpty {
+                        ensureEditing()
+                        storage.addAttributes(patch, range: insertedDisplayRange)
+                    }
+                }
+            }
+
+            let bodyText = (projection.source as NSString).substring(with: block.bodyRange)
+            let tokens = CodeSyntaxHighlighter.tokens(in: bodyText, language: block.language)
+            let baseOffset = displayBodyRange.location
+            let bodyLength = displayBodyRange.length
+
+            func applyForegroundColor(_ color: UIColor, to range: NSRange) {
+                guard range.length > 0 else { return }
+                var pos = range.location
+                let end = NSMaxRange(range)
+                while pos < end {
+                    var eff = NSRange(location: 0, length: 0)
+                    let existing = storage.attribute(.foregroundColor, at: pos, effectiveRange: &eff) as? UIColor
+                    let stepEnd = min(end, NSMaxRange(eff))
+                    if existing !== color && existing?.isEqual(color) != true {
+                        ensureEditing()
+                        storage.addAttribute(.foregroundColor, value: color, range: NSRange(location: pos, length: stepEnd - pos))
+                    }
+                    pos = stepEnd
+                }
+            }
+
+            var cursor = 0
+            for token in tokens {
+                let tokStart = max(cursor, min(token.range.location, bodyLength))
+                let tokEnd = max(tokStart, min(NSMaxRange(token.range), bodyLength))
+                if tokStart > cursor {
+                    applyForegroundColor(.label, to: NSRange(location: baseOffset + cursor, length: tokStart - cursor))
+                }
+                if tokEnd > tokStart {
+                    applyForegroundColor(token.kind.color, to: NSRange(location: baseOffset + tokStart, length: tokEnd - tokStart))
+                }
+                cursor = tokEnd
+            }
+            if cursor < bodyLength {
+                applyForegroundColor(.label, to: NSRange(location: baseOffset + cursor, length: bodyLength - cursor))
+            }
+
+            if isEditing {
+                storage.endEditing()
             }
         }
 
@@ -1814,15 +2099,33 @@ struct SegmentedProseTextView: UIViewRepresentable {
                    oldDisplay: projection.displayText,
                    newDisplayNS: currentText as NSString,
                    caretLocation: tv.selectedRange.location
-               ),
-               let fastEdit = prepareNativeFastEdit(
-                   in: fastDiff.range,
-                   replacement: fastDiff.replacement,
-                   textView: tv,
-                   alreadyAppliedDisplayText: currentText
                ) {
-                finalizeNativeFastEdit(fastEdit, in: tv)
-                return
+                let fastEdit: PendingNativeFastEdit?
+                if let codeIdx = activeCodeBlockIndex {
+                    fastEdit = prepareCodeBlockFastEdit(
+                        blockIndex: codeIdx,
+                        in: fastDiff.range,
+                        replacement: fastDiff.replacement,
+                        textView: tv,
+                        alreadyAppliedDisplayText: currentText
+                    )
+                } else {
+                    let mappedFast = projection.sourceRange(forDisplayRange: fastDiff.range)
+                    if !fencedCodeBlocks.contains(where: { $0.contains(offset: mappedFast.location) }) {
+                        fastEdit = prepareNativeFastEdit(
+                            in: fastDiff.range,
+                            replacement: fastDiff.replacement,
+                            textView: tv,
+                            alreadyAppliedDisplayText: currentText
+                        )
+                    } else {
+                        fastEdit = nil
+                    }
+                }
+                if let fastEdit {
+                    finalizeNativeFastEdit(fastEdit, in: tv)
+                    return
+                }
             }
             let change = SourceDifference(from: projection.displayText, to: currentText)
             if change.isEmpty {

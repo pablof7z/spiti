@@ -55,9 +55,9 @@ enum CodeSyntaxHighlighter {
     private struct LanguageSpec {
         let keywords: Set<String>
         let constants: Set<String>
-        let lineComments: [String]
-        let blockCommentStart: String?
-        let blockCommentEnd: String?
+        let lineComments: [[UInt16]]
+        let blockCommentStart: [UInt16]?
+        let blockCommentEnd: [UInt16]?
         let supportsSingleQuoteString: Bool
         let supportsBacktickString: Bool
         let supportsTripleQuotes: Bool
@@ -65,6 +65,34 @@ enum CodeSyntaxHighlighter {
         let supportsHashAttribute: Bool
         let caseInsensitiveKeywords: Bool
         let highlightCapitalizedTypes: Bool
+
+        init(
+            keywords: Set<String>,
+            constants: Set<String>,
+            lineComments: [String],
+            blockCommentStart: String?,
+            blockCommentEnd: String?,
+            supportsSingleQuoteString: Bool,
+            supportsBacktickString: Bool,
+            supportsTripleQuotes: Bool,
+            supportsAtAttribute: Bool,
+            supportsHashAttribute: Bool,
+            caseInsensitiveKeywords: Bool,
+            highlightCapitalizedTypes: Bool
+        ) {
+            self.keywords = keywords
+            self.constants = constants
+            self.lineComments = lineComments.map { Array($0.utf16) }
+            self.blockCommentStart = blockCommentStart.map { Array($0.utf16) }
+            self.blockCommentEnd = blockCommentEnd.map { Array($0.utf16) }
+            self.supportsSingleQuoteString = supportsSingleQuoteString
+            self.supportsBacktickString = supportsBacktickString
+            self.supportsTripleQuotes = supportsTripleQuotes
+            self.supportsAtAttribute = supportsAtAttribute
+            self.supportsHashAttribute = supportsHashAttribute
+            self.caseInsensitiveKeywords = caseInsensitiveKeywords
+            self.highlightCapitalizedTypes = highlightCapitalizedTypes
+        }
     }
 
     private final class CacheBox: NSObject {
@@ -77,6 +105,11 @@ enum CodeSyntaxHighlighter {
         c.countLimit = 128
         return c
     }()
+
+    /// Clears the syntax token cache (primarily for deterministic benchmarks and tests).
+    static func clearCache() {
+        cache.removeAllObjects()
+    }
 
     /// Normalizes a fenced code block info string to its lowercase first token (e.g. `"Swift title=Demo"` -> `"swift"`).
     static func normalizedLanguage(_ raw: String?) -> String? {
@@ -92,18 +125,15 @@ enum CodeSyntaxHighlighter {
         guard !code.isEmpty, let lang = normalizedLanguage(language),
               let family = resolveFamily(for: lang) else { return [] }
 
-        let cacheKey = "\(lang):\(code.utf16.count):\(code.hashValue)" as NSString
-        if let cached = cache.object(forKey: cacheKey),
-           cached.tokens.last.map({ NSMaxRange($0.range) <= code.utf16.count }) ?? true {
-            // Verify key collision safety for short strings or fast hash match by storing exact key for <= 4KB
-            if code.utf16.count <= 4096 {
-                let exactKey = "\(lang)\u{0}\(code)" as NSString
-                if let exact = cache.object(forKey: exactKey) {
-                    return exact.tokens
-                }
-            } else {
-                return cached.tokens
-            }
+        let utf16Count = code.utf16.count
+        let isExactKey = utf16Count <= 4096
+        let lookupKey: NSString = isExactKey
+            ? ("\(lang)\u{0}\(code)" as NSString)
+            : ("\(lang):\(utf16Count):\(code.hashValue)" as NSString)
+
+        if let cached = cache.object(forKey: lookupKey),
+           isExactKey || (cached.tokens.last.map({ NSMaxRange($0.range) <= utf16Count }) ?? true) {
+            return cached.tokens
         }
 
         let units = Array(code.utf16)
@@ -127,11 +157,7 @@ enum CodeSyntaxHighlighter {
             result = scanCLike(units, spec: spec)
         }
 
-        if code.utf16.count <= 4096 {
-            cache.setObject(CacheBox(result), forKey: "\(lang)\u{0}\(code)" as NSString)
-        } else {
-            cache.setObject(CacheBox(result), forKey: cacheKey)
-        }
+        cache.setObject(CacheBox(result), forKey: lookupKey)
         return result
     }
 
@@ -155,6 +181,230 @@ enum CodeSyntaxHighlighter {
 
     // MARK: - Language Registry
 
+    private static let swiftSpec = LanguageSpec(
+        keywords: [
+            "actor", "as", "associatedtype", "async", "await", "break", "case", "catch",
+            "class", "continue", "default", "defer", "deinit", "do", "else", "enum",
+            "extension", "fallthrough", "fileprivate", "for", "func", "guard", "if",
+            "import", "in", "init", "inout", "internal", "is", "let", "mutating",
+            "nonisolated", "open", "operator", "override", "private", "protocol",
+            "public", "repeat", "rethrows", "return", "self", "Self", "some", "any",
+            "static", "struct", "subscript", "super", "switch", "throw", "throws",
+            "try", "typealias", "var", "weak", "where", "while"
+        ],
+        constants: ["true", "false", "nil"],
+        lineComments: ["//"],
+        blockCommentStart: "/*",
+        blockCommentEnd: "*/",
+        supportsSingleQuoteString: false,
+        supportsBacktickString: false,
+        supportsTripleQuotes: true,
+        supportsAtAttribute: true,
+        supportsHashAttribute: true,
+        caseInsensitiveKeywords: false,
+        highlightCapitalizedTypes: true
+    )
+
+    private static let bashSpec = LanguageSpec(
+        keywords: [
+            "if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while",
+            "until", "case", "esac", "function", "return", "local", "export", "readonly",
+            "unset", "set", "shift", "break", "continue", "exit", "source", "echo",
+            "printf", "cd", "pwd", "eval", "exec", "trap"
+        ],
+        constants: ["true", "false"],
+        lineComments: ["#"],
+        blockCommentStart: nil,
+        blockCommentEnd: nil,
+        supportsSingleQuoteString: true,
+        supportsBacktickString: true,
+        supportsTripleQuotes: false,
+        supportsAtAttribute: false,
+        supportsHashAttribute: false,
+        caseInsensitiveKeywords: false,
+        highlightCapitalizedTypes: false
+    )
+
+    private static let pythonSpec = LanguageSpec(
+        keywords: [
+            "and", "as", "assert", "async", "await", "break", "class", "continue",
+            "def", "del", "elif", "else", "except", "finally", "for", "from", "global",
+            "if", "import", "in", "is", "lambda", "match", "case", "nonlocal", "not",
+            "or", "pass", "raise", "return", "try", "while", "with", "yield", "self"
+        ],
+        constants: ["True", "False", "None"],
+        lineComments: ["#"],
+        blockCommentStart: nil,
+        blockCommentEnd: nil,
+        supportsSingleQuoteString: true,
+        supportsBacktickString: false,
+        supportsTripleQuotes: true,
+        supportsAtAttribute: true,
+        supportsHashAttribute: false,
+        caseInsensitiveKeywords: false,
+        highlightCapitalizedTypes: true
+    )
+
+    private static let jsTsSpec = LanguageSpec(
+        keywords: [
+            "as", "async", "await", "break", "case", "catch", "class", "const",
+            "continue", "debugger", "default", "delete", "do", "else", "enum", "export",
+            "extends", "finally", "for", "from", "function", "get", "if", "implements",
+            "import", "in", "instanceof", "interface", "keyof", "let", "new", "of",
+            "private", "protected", "public", "readonly", "return", "set", "static",
+            "super", "switch", "this", "throw", "try", "type", "typeof", "var", "void",
+            "while", "with", "yield"
+        ],
+        constants: ["true", "false", "null", "undefined", "NaN", "Infinity"],
+        lineComments: ["//"],
+        blockCommentStart: "/*",
+        blockCommentEnd: "*/",
+        supportsSingleQuoteString: true,
+        supportsBacktickString: true,
+        supportsTripleQuotes: false,
+        supportsAtAttribute: true,
+        supportsHashAttribute: false,
+        caseInsensitiveKeywords: false,
+        highlightCapitalizedTypes: true
+    )
+
+    private static let rustSpec = LanguageSpec(
+        keywords: [
+            "as", "async", "await", "break", "const", "continue", "crate", "dyn",
+            "else", "enum", "extern", "fn", "for", "if", "impl", "in", "let", "loop",
+            "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self",
+            "static", "struct", "super", "trait", "type", "unsafe", "use", "where", "while"
+        ],
+        constants: ["true", "false", "Some", "None", "Ok", "Err"],
+        lineComments: ["//"],
+        blockCommentStart: "/*",
+        blockCommentEnd: "*/",
+        supportsSingleQuoteString: false,
+        supportsBacktickString: false,
+        supportsTripleQuotes: false,
+        supportsAtAttribute: false,
+        supportsHashAttribute: true,
+        caseInsensitiveKeywords: false,
+        highlightCapitalizedTypes: true
+    )
+
+    private static let sqlSpec = LanguageSpec(
+        keywords: [
+            "select", "from", "where", "insert", "into", "values", "update", "set",
+            "delete", "create", "table", "index", "view", "drop", "alter", "add",
+            "join", "inner", "left", "right", "outer", "full", "on", "group", "by",
+            "order", "asc", "desc", "having", "limit", "offset", "as", "and", "or",
+            "not", "in", "is", "like", "between", "case", "when", "then", "else",
+            "end", "distinct", "union", "all", "exists", "primary", "key", "foreign",
+            "references", "default", "constraint", "begin", "commit", "rollback", "with"
+        ],
+        constants: ["true", "false", "null"],
+        lineComments: ["--"],
+        blockCommentStart: "/*",
+        blockCommentEnd: "*/",
+        supportsSingleQuoteString: true,
+        supportsBacktickString: false,
+        supportsTripleQuotes: false,
+        supportsAtAttribute: false,
+        supportsHashAttribute: false,
+        caseInsensitiveKeywords: true,
+        highlightCapitalizedTypes: false
+    )
+
+    private static let cLikeCommonKeywords: Set<String> = [
+        "auto", "break", "case", "catch", "class", "const", "continue", "default",
+        "defer", "do", "else", "enum", "extends", "final", "finally", "for", "fun",
+        "func", "go", "goto", "if", "implements", "import", "in", "inline", "interface",
+        "let", "map", "namespace", "new", "object", "override", "package", "private",
+        "protected", "public", "range", "return", "select", "sizeof", "static",
+        "struct", "super", "switch", "template", "this", "throw", "throws", "try",
+        "type", "typedef", "typename", "using", "val", "var", "virtual", "void",
+        "volatile", "when", "while"
+    ]
+
+    private static let cLikeCommonConstants: Set<String> = [
+        "true", "false", "null", "nil", "nullptr", "NULL"
+    ]
+
+    private static let rubySpec = LanguageSpec(
+        keywords: [
+            "def", "end", "class", "module", "if", "elsif", "else", "unless", "case",
+            "when", "while", "until", "for", "in", "do", "begin", "rescue", "ensure",
+            "return", "yield", "break", "next", "self", "super", "require", "include", "attr_accessor"
+        ],
+        constants: cLikeCommonConstants,
+        lineComments: ["#"],
+        blockCommentStart: nil,
+        blockCommentEnd: nil,
+        supportsSingleQuoteString: true,
+        supportsBacktickString: false,
+        supportsTripleQuotes: false,
+        supportsAtAttribute: false,
+        supportsHashAttribute: false,
+        caseInsensitiveKeywords: false,
+        highlightCapitalizedTypes: true
+    )
+
+    private static let goSpec = LanguageSpec(
+        keywords: cLikeCommonKeywords,
+        constants: cLikeCommonConstants,
+        lineComments: ["//"],
+        blockCommentStart: "/*",
+        blockCommentEnd: "*/",
+        supportsSingleQuoteString: true,
+        supportsBacktickString: true,
+        supportsTripleQuotes: false,
+        supportsAtAttribute: false,
+        supportsHashAttribute: false,
+        caseInsensitiveKeywords: false,
+        highlightCapitalizedTypes: true
+    )
+
+    private static let javaSpec = LanguageSpec(
+        keywords: cLikeCommonKeywords,
+        constants: cLikeCommonConstants,
+        lineComments: ["//"],
+        blockCommentStart: "/*",
+        blockCommentEnd: "*/",
+        supportsSingleQuoteString: true,
+        supportsBacktickString: false,
+        supportsTripleQuotes: false,
+        supportsAtAttribute: true,
+        supportsHashAttribute: false,
+        caseInsensitiveKeywords: false,
+        highlightCapitalizedTypes: true
+    )
+
+    private static let kotlinSpec = LanguageSpec(
+        keywords: cLikeCommonKeywords,
+        constants: cLikeCommonConstants,
+        lineComments: ["//"],
+        blockCommentStart: "/*",
+        blockCommentEnd: "*/",
+        supportsSingleQuoteString: true,
+        supportsBacktickString: false,
+        supportsTripleQuotes: true,
+        supportsAtAttribute: true,
+        supportsHashAttribute: false,
+        caseInsensitiveKeywords: false,
+        highlightCapitalizedTypes: true
+    )
+
+    private static let cCppSpec = LanguageSpec(
+        keywords: cLikeCommonKeywords,
+        constants: cLikeCommonConstants,
+        lineComments: ["//"],
+        blockCommentStart: "/*",
+        blockCommentEnd: "*/",
+        supportsSingleQuoteString: true,
+        supportsBacktickString: false,
+        supportsTripleQuotes: false,
+        supportsAtAttribute: false,
+        supportsHashAttribute: true,
+        caseInsensitiveKeywords: false,
+        highlightCapitalizedTypes: true
+    )
+
     private static func resolveFamily(for lang: String) -> LanguageFamily? {
         switch lang {
         case "json", "jsonc":
@@ -172,164 +422,27 @@ enum CodeSyntaxHighlighter {
         case "markdown", "md":
             return .markdown
         case "swift":
-            return .clike(LanguageSpec(
-                keywords: [
-                    "actor", "as", "associatedtype", "async", "await", "break", "case", "catch",
-                    "class", "continue", "default", "defer", "deinit", "do", "else", "enum",
-                    "extension", "fallthrough", "fileprivate", "for", "func", "guard", "if",
-                    "import", "in", "init", "inout", "internal", "is", "let", "mutating",
-                    "nonisolated", "open", "operator", "override", "private", "protocol",
-                    "public", "repeat", "rethrows", "return", "self", "Self", "some", "any",
-                    "static", "struct", "subscript", "super", "switch", "throw", "throws",
-                    "try", "typealias", "var", "weak", "where", "while"
-                ],
-                constants: ["true", "false", "nil"],
-                lineComments: ["//"],
-                blockCommentStart: "/*",
-                blockCommentEnd: "*/",
-                supportsSingleQuoteString: false,
-                supportsBacktickString: false,
-                supportsTripleQuotes: true,
-                supportsAtAttribute: true,
-                supportsHashAttribute: true,
-                caseInsensitiveKeywords: false,
-                highlightCapitalizedTypes: true
-            ))
+            return .clike(swiftSpec)
         case "bash", "sh", "zsh", "shell":
-            return .clike(LanguageSpec(
-                keywords: [
-                    "if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while",
-                    "until", "case", "esac", "function", "return", "local", "export", "readonly",
-                    "unset", "set", "shift", "break", "continue", "exit", "source", "echo",
-                    "printf", "cd", "pwd", "eval", "exec", "trap"
-                ],
-                constants: ["true", "false"],
-                lineComments: ["#"],
-                blockCommentStart: nil,
-                blockCommentEnd: nil,
-                supportsSingleQuoteString: true,
-                supportsBacktickString: true,
-                supportsTripleQuotes: false,
-                supportsAtAttribute: false,
-                supportsHashAttribute: false,
-                caseInsensitiveKeywords: false,
-                highlightCapitalizedTypes: false
-            ))
+            return .clike(bashSpec)
         case "python", "py":
-            return .clike(LanguageSpec(
-                keywords: [
-                    "and", "as", "assert", "async", "await", "break", "class", "continue",
-                    "def", "del", "elif", "else", "except", "finally", "for", "from", "global",
-                    "if", "import", "in", "is", "lambda", "match", "case", "nonlocal", "not",
-                    "or", "pass", "raise", "return", "try", "while", "with", "yield", "self"
-                ],
-                constants: ["True", "False", "None"],
-                lineComments: ["#"],
-                blockCommentStart: nil,
-                blockCommentEnd: nil,
-                supportsSingleQuoteString: true,
-                supportsBacktickString: false,
-                supportsTripleQuotes: true,
-                supportsAtAttribute: true,
-                supportsHashAttribute: false,
-                caseInsensitiveKeywords: false,
-                highlightCapitalizedTypes: true
-            ))
+            return .clike(pythonSpec)
         case "javascript", "js", "jsx", "typescript", "ts", "tsx":
-            return .clike(LanguageSpec(
-                keywords: [
-                    "as", "async", "await", "break", "case", "catch", "class", "const",
-                    "continue", "debugger", "default", "delete", "do", "else", "enum", "export",
-                    "extends", "finally", "for", "from", "function", "get", "if", "implements",
-                    "import", "in", "instanceof", "interface", "keyof", "let", "new", "of",
-                    "private", "protected", "public", "readonly", "return", "set", "static",
-                    "super", "switch", "this", "throw", "try", "type", "typeof", "var", "void",
-                    "while", "with", "yield"
-                ],
-                constants: ["true", "false", "null", "undefined", "NaN", "Infinity"],
-                lineComments: ["//"],
-                blockCommentStart: "/*",
-                blockCommentEnd: "*/",
-                supportsSingleQuoteString: true,
-                supportsBacktickString: true,
-                supportsTripleQuotes: false,
-                supportsAtAttribute: true,
-                supportsHashAttribute: false,
-                caseInsensitiveKeywords: false,
-                highlightCapitalizedTypes: true
-            ))
+            return .clike(jsTsSpec)
         case "rust", "rs":
-            return .clike(LanguageSpec(
-                keywords: [
-                    "as", "async", "await", "break", "const", "continue", "crate", "dyn",
-                    "else", "enum", "extern", "fn", "for", "if", "impl", "in", "let", "loop",
-                    "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self",
-                    "static", "struct", "super", "trait", "type", "unsafe", "use", "where", "while"
-                ],
-                constants: ["true", "false", "Some", "None", "Ok", "Err"],
-                lineComments: ["//"],
-                blockCommentStart: "/*",
-                blockCommentEnd: "*/",
-                supportsSingleQuoteString: false,
-                supportsBacktickString: false,
-                supportsTripleQuotes: false,
-                supportsAtAttribute: false,
-                supportsHashAttribute: true,
-                caseInsensitiveKeywords: false,
-                highlightCapitalizedTypes: true
-            ))
+            return .clike(rustSpec)
         case "sql":
-            return .clike(LanguageSpec(
-                keywords: [
-                    "select", "from", "where", "insert", "into", "values", "update", "set",
-                    "delete", "create", "table", "index", "view", "drop", "alter", "add",
-                    "join", "inner", "left", "right", "outer", "full", "on", "group", "by",
-                    "order", "asc", "desc", "having", "limit", "offset", "as", "and", "or",
-                    "not", "in", "is", "like", "between", "case", "when", "then", "else",
-                    "end", "distinct", "union", "all", "exists", "primary", "key", "foreign",
-                    "references", "default", "constraint", "begin", "commit", "rollback", "with"
-                ],
-                constants: ["true", "false", "null"],
-                lineComments: ["--"],
-                blockCommentStart: "/*",
-                blockCommentEnd: "*/",
-                supportsSingleQuoteString: true,
-                supportsBacktickString: false,
-                supportsTripleQuotes: false,
-                supportsAtAttribute: false,
-                supportsHashAttribute: false,
-                caseInsensitiveKeywords: true,
-                highlightCapitalizedTypes: false
-            ))
-        case "c", "cpp", "c++", "h", "go", "golang", "java", "kotlin", "kt", "ruby", "rb":
-            let isRuby = lang == "ruby" || lang == "rb"
-            return .clike(LanguageSpec(
-                keywords: isRuby ? [
-                    "def", "end", "class", "module", "if", "elsif", "else", "unless", "case",
-                    "when", "while", "until", "for", "in", "do", "begin", "rescue", "ensure",
-                    "return", "yield", "break", "next", "self", "super", "require", "include", "attr_accessor"
-                ] : [
-                    "auto", "break", "case", "catch", "class", "const", "continue", "default",
-                    "defer", "do", "else", "enum", "extends", "final", "finally", "for", "fun",
-                    "func", "go", "goto", "if", "implements", "import", "in", "inline", "interface",
-                    "let", "map", "namespace", "new", "object", "override", "package", "private",
-                    "protected", "public", "range", "return", "select", "sizeof", "static",
-                    "struct", "super", "switch", "template", "this", "throw", "throws", "try",
-                    "type", "typedef", "typename", "using", "val", "var", "virtual", "void",
-                    "volatile", "when", "while"
-                ],
-                constants: ["true", "false", "null", "nil", "nullptr", "NULL"],
-                lineComments: isRuby ? ["#"] : ["//"],
-                blockCommentStart: isRuby ? nil : "/*",
-                blockCommentEnd: isRuby ? nil : "*/",
-                supportsSingleQuoteString: true,
-                supportsBacktickString: lang == "go" || lang == "golang",
-                supportsTripleQuotes: lang == "kotlin" || lang == "kt",
-                supportsAtAttribute: lang == "java" || lang == "kotlin" || lang == "kt",
-                supportsHashAttribute: lang == "c" || lang == "cpp" || lang == "c++" || lang == "h",
-                caseInsensitiveKeywords: false,
-                highlightCapitalizedTypes: true
-            ))
+            return .clike(sqlSpec)
+        case "ruby", "rb":
+            return .clike(rubySpec)
+        case "go", "golang":
+            return .clike(goSpec)
+        case "java":
+            return .clike(javaSpec)
+        case "kotlin", "kt":
+            return .clike(kotlinSpec)
+        case "c", "cpp", "c++", "h":
+            return .clike(cCppSpec)
         default:
             return nil
         }
@@ -373,7 +486,11 @@ enum CodeSyntaxHighlighter {
         u == space || u == tab
     }
     private static func substring(_ units: [UInt16], _ start: Int, _ end: Int) -> String {
-        String(utf16CodeUnits: Array(units[start..<end]), count: end - start)
+        guard end > start else { return "" }
+        return units.withUnsafeBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return "" }
+            return String(utf16CodeUnits: base + start, count: end - start)
+        }
     }
 
     private static func scanQuotedString(_ units: [UInt16], from start: Int, delimiter: UInt16, allowMultiline: Bool) -> Int {
@@ -829,10 +946,9 @@ enum CodeSyntaxHighlighter {
         var i = 0
         let n = units.count
 
-        func matches(_ prefix: String, at idx: Int) -> Bool {
-            let p = Array(prefix.utf16)
-            guard idx + p.count <= n else { return false }
-            for k in 0..<p.count where units[idx + k] != p[k] { return false }
+        func matches(_ prefix: [UInt16], at idx: Int) -> Bool {
+            guard idx + prefix.count <= n else { return false }
+            for k in 0..<prefix.count where units[idx + k] != prefix[k] { return false }
             return true
         }
 
@@ -844,7 +960,7 @@ enum CodeSyntaxHighlighter {
             var matchedComment = false
             for lc in spec.lineComments where matches(lc, at: i) {
                 let start = i
-                i += lc.utf16.count
+                i += lc.count
                 while i < n && units[i] != lf { i += 1 }
                 tokens.append(CodeSyntaxToken(range: NSRange(location: start, length: i - start), kind: .comment))
                 matchedComment = true
@@ -855,9 +971,9 @@ enum CodeSyntaxHighlighter {
             // 2. Block comments
             if let bs = spec.blockCommentStart, let be = spec.blockCommentEnd, matches(bs, at: i) {
                 let start = i
-                i += bs.utf16.count
+                i += bs.count
                 while i < n && !matches(be, at: i) { i += 1 }
-                if i < n { i += be.utf16.count }
+                if i < n { i += be.count }
                 tokens.append(CodeSyntaxToken(range: NSRange(location: start, length: i - start), kind: .comment))
                 continue
             }

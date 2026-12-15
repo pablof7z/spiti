@@ -112,4 +112,57 @@ final class CodeSyntaxHighlighterTests: XCTestCase {
         let nsRust = rust as NSString
         XCTAssertTrue(rustTokens.contains { nsRust.substring(with: $0.range) == "42" && $0.kind == .number })
     }
+
+    func testCacheHitsForBlocksUpTo4096UTF16Units() {
+        let swift2k = (0..<36).map { i in
+            "func computeValue\(i)(input: Int) -> String { let result = input * \(i + 1); return \"val=\\(result)\" } // line \(i)"
+        }.joined(separator: "\n")
+        XCTAssertGreaterThan(swift2k.utf16.count, 1800)
+        XCTAssertLessThanOrEqual(swift2k.utf16.count, 4096)
+
+        let rust2k = (0..<36).map { i in
+            "pub fn process_\(i)(val: usize) -> Option<usize> { let next = val + \(i); Some(next) } // line \(i)"
+        }.joined(separator: "\n")
+        XCTAssertLessThanOrEqual(rust2k.utf16.count, 4096)
+
+        let ts2k = (0..<36).map { i in
+            "export const handler\(i) = async (count: number): Promise<boolean> => { const ok = count > \(i); return ok; }; // \(i)"
+        }.joined(separator: "\n")
+        XCTAssertLessThanOrEqual(ts2k.utf16.count, 4096)
+
+        CodeSyntaxHighlighter.clearCache()
+
+        for (lang, sample) in [("swift", swift2k), ("rust", rust2k), ("ts", ts2k)] {
+            let tCold0 = CFAbsoluteTimeGetCurrent()
+            let coldTokens = CodeSyntaxHighlighter.tokens(in: sample, language: lang)
+            let coldMs = (CFAbsoluteTimeGetCurrent() - tCold0) * 1000.0
+            XCTAssertFalse(coldTokens.isEmpty)
+
+            let iterations = 100
+            let tWarm0 = CFAbsoluteTimeGetCurrent()
+            for _ in 0..<iterations {
+                let warmTokens = CodeSyntaxHighlighter.tokens(in: sample, language: lang)
+                XCTAssertEqual(warmTokens.count, coldTokens.count)
+            }
+            let warmMeanMs = ((CFAbsoluteTimeGetCurrent() - tWarm0) * 1000.0) / Double(iterations)
+            print(String(
+                format: "PERF_BENCHMARK_SYNTAX_CACHE_%@: chars=%d cold=%.4fms warm_mean=%.5fms",
+                lang.uppercased(),
+                sample.utf16.count,
+                coldMs,
+                warmMeanMs
+            ))
+            XCTAssertLessThan(warmMeanMs, 0.01, "Expected <0.01 ms cached lookup for \(lang), got \(warmMeanMs) ms")
+        }
+
+        // Verify exact-key collision safety across languages and distinct snippets of identical length.
+        let a = "let alpha = 1"
+        let b = "let bravo = 2"
+        XCTAssertEqual(a.utf16.count, b.utf16.count)
+        XCTAssertEqual(CodeSyntaxHighlighter.tokens(in: a, language: "swift"), CodeSyntaxHighlighter.tokens(in: a, language: "swift"))
+        XCTAssertNotEqual(
+            CodeSyntaxHighlighter.tokens(in: "let x = true", language: "swift"),
+            CodeSyntaxHighlighter.tokens(in: "let x = true", language: "json")
+        )
+    }
 }

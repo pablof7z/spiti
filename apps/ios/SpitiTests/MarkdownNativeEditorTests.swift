@@ -528,6 +528,200 @@ final class MarkdownNativeEditorTests: XCTestCase {
         }
     }
 
+    func testCodeBlockPlainTypingFastPathPreservesSyntaxHighlightingParityAndUndoRedo() throws {
+        let initial = """
+        # Notes
+
+        Intro paragraph before code.
+
+        ```swift
+        func greet(name: String) -> String {
+            let msg = "hi"
+            return msg
+        }
+        ```
+
+        Follow-up with [Ref](docs/ref.md) and #home and **bold**.
+
+        ```json
+        {"ok": true}
+        ```
+        """
+        try withEditor(markdown: initial) { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            let undo = try XCTUnwrap(editor.undoManager)
+            undo.groupsByEvent = false
+
+            // Move caret into the Swift code block so it becomes active (uncollapsed).
+            let msgRange = (editor.text as NSString).range(of: "\"hi\"")
+            XCTAssertNotEqual(msgRange.location, NSNotFound)
+            editor.selectedRange = NSRange(location: NSMaxRange(msgRange), length: 0)
+            coordinator.textViewDidChangeSelection(editor)
+
+            // Re-locate after fences expand for the active block.
+            let activeMsgRange = (editor.text as NSString).range(of: "\"hi\"")
+            XCTAssertNotEqual(activeMsgRange.location, NSNotFound)
+            let caretLoc = NSMaxRange(activeMsgRange)
+            editor.selectedRange = NSRange(location: caretLoc, length: 0)
+            coordinator.textViewDidChangeSelection(editor)
+
+            func assertCodeBlockMatchesFreshStyle(file: StaticString = #filePath, line: UInt = #line) {
+                let currentSel = coordinator.debugMetadataSnapshot().projection.sourceRange(forDisplayRange: editor.selectedRange)
+                let fresh = MarkdownProseStyler.style(
+                    markdown: document.markdown,
+                    accentColor: .systemBlue,
+                    appearance: .default,
+                    activeSourceSelection: currentSel
+                )
+                let snap = coordinator.debugMetadataSnapshot()
+                XCTAssertEqual(snap.projection.source, fresh.projection.source, file: file, line: line)
+                XCTAssertEqual(snap.projection.displayText, fresh.projection.displayText, file: file, line: line)
+                XCTAssertEqual(editor.text, fresh.projection.displayText, file: file, line: line)
+                XCTAssertEqual(snap.fencedCodeBlocks, fresh.fencedCodeBlocks, file: file, line: line)
+                XCTAssertEqual(snap.links.map(\.range), fresh.links.map(\.range), file: file, line: line)
+                XCTAssertEqual(snap.hashtags.map(\.range), fresh.hashtags.map(\.range), file: file, line: line)
+
+                // Verify exact foreground colors, fonts, and codeBlockSurface across the active code block body.
+                let activeBlock = fresh.fencedCodeBlocks[0]
+                let displayBody = fresh.projection.displayRange(forSourceRange: activeBlock.bodyRange)
+                for offset in displayBody.location..<NSMaxRange(displayBody) {
+                    let actualColor = editor.textStorage.attribute(.foregroundColor, at: offset, effectiveRange: nil) as? UIColor
+                    let expectedColor = fresh.attributedText.attribute(.foregroundColor, at: offset, effectiveRange: nil) as? UIColor
+                    XCTAssertEqual(actualColor, expectedColor, "Foreground color mismatch at offset \(offset)", file: file, line: line)
+                    let actualFont = editor.textStorage.attribute(.font, at: offset, effectiveRange: nil) as? UIFont
+                    let expectedFont = fresh.attributedText.attribute(.font, at: offset, effectiveRange: nil) as? UIFont
+                    XCTAssertEqual(actualFont, expectedFont, "Font mismatch at offset \(offset)", file: file, line: line)
+                    XCTAssertNotNil(editor.textStorage.attribute(.codeBlockSurface, at: offset, effectiveRange: nil), file: file, line: line)
+                }
+            }
+
+            let countBefore = coordinator.nativeFastPathEditCount
+
+            // Group 1: type code (keywords, numbers, punctuation) via fast path.
+            undo.beginUndoGrouping()
+            let typed = " + String(42)"
+            for ch in typed {
+                editor.insertText(String(ch))
+            }
+            undo.endUndoGrouping()
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, countBefore + typed.count)
+            XCTAssertTrue(document.markdown.contains("let msg = \"hi\" + String(42)"))
+            assertCodeBlockMatchesFreshStyle()
+
+            // Group 2: backspace inside code block via fast path.
+            let countBeforeDelete = coordinator.nativeFastPathEditCount
+            undo.beginUndoGrouping()
+            editor.deleteBackward() // ')'
+            editor.deleteBackward() // '2'
+            undo.endUndoGrouping()
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, countBeforeDelete + 2)
+            XCTAssertTrue(document.markdown.contains("let msg = \"hi\" + String(4"))
+            assertCodeBlockMatchesFreshStyle()
+
+            // Verify special characters still bail out of fast path (`\n`, `\t`, `` ` ``, `~`).
+            undo.beginUndoGrouping()
+            XCTAssertFalse(coordinator.textView(editor, shouldChangeTextIn: editor.selectedRange, replacementText: "`"))
+            XCTAssertFalse(coordinator.textView(editor, shouldChangeTextIn: editor.selectedRange, replacementText: "~"))
+            XCTAssertFalse(coordinator.textView(editor, shouldChangeTextIn: editor.selectedRange, replacementText: "\t"))
+            XCTAssertFalse(coordinator.textView(editor, shouldChangeTextIn: editor.selectedRange, replacementText: "\n"))
+            undo.endUndoGrouping()
+            undo.undo() // revert the special-char edits back to the fast-path state
+            assertCodeBlockMatchesFreshStyle()
+
+            // Test undo/redo across a fresh fast-path group.
+            let markdownBeforeUndo = document.markdown
+            undo.beginUndoGrouping()
+            for ch in "0)" {
+                editor.insertText(String(ch))
+            }
+            undo.endUndoGrouping()
+            XCTAssertNotEqual(document.markdown, markdownBeforeUndo)
+            assertCodeBlockMatchesFreshStyle()
+
+            undo.undo()
+            XCTAssertEqual(document.markdown, markdownBeforeUndo)
+            assertCodeBlockMatchesFreshStyle()
+
+            undo.redo()
+            XCTAssertTrue(document.markdown.contains("0)"))
+            assertCodeBlockMatchesFreshStyle()
+        }
+    }
+
+    func testCodeBlockPlainTypingTimingProbeOn60LineBlockIn8500CharNote() throws {
+        let prosePrefix = (0..<25).map { idx in
+            """
+            ## Section \(idx)
+
+            Household notes for **item \(idx)** with [Ref \(idx)](docs/ref-\(idx).md), [[notes/page-\(idx).md|Page \(idx)]], and #tag\(idx % 7) in normal prose.
+            """
+        }.joined(separator: "\n\n")
+
+        let codeLines = (0..<60).map { idx in
+            "    let value\(idx): Int = computeScore(input: \(idx), label: \"item-\(idx)\") // line \(idx)"
+        }.joined(separator: "\n")
+        let codeBlock = "```swift\nfunc runPipeline() -> Int {\n\(codeLines)\n    return value0\n}\n```"
+
+        let proseSuffix = (25..<50).map { idx in
+            """
+            ## Section \(idx)
+
+            More notes for **item \(idx)** with [Ref \(idx)](docs/ref-\(idx).md) and #tag\(idx % 5) after the code block.
+            """
+        }.joined(separator: "\n\n")
+
+        let fullDoc = prosePrefix + "\n\n" + codeBlock + "\n\n" + proseSuffix
+        XCTAssertGreaterThanOrEqual(fullDoc.utf16.count, 8500)
+
+        try withEditor(markdown: fullDoc) { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            _ = coordinator.fittedHeight(forWidth: 390, in: editor)
+
+            // Focus inside the 60-line Swift code block (around line 30).
+            let targetRange = (editor.text as NSString).range(of: "// line 30")
+            XCTAssertNotEqual(targetRange.location, NSNotFound)
+            editor.selectedRange = NSRange(location: targetRange.location, length: 0)
+            coordinator.textViewDidChangeSelection(editor)
+
+            // Re-locate after the active code block expands its fences.
+            let expandedTarget = (editor.text as NSString).range(of: "// line 30")
+            XCTAssertNotEqual(expandedTarget.location, NSNotFound)
+            editor.selectedRange = NSRange(location: expandedTarget.location, length: 0)
+            coordinator.textViewDidChangeSelection(editor)
+
+            // Warm up 5 keystrokes.
+            for ch in " + 1 " {
+                editor.insertText(String(ch))
+            }
+            let countBeforeBench = coordinator.nativeFastPathEditCount
+            XCTAssertGreaterThanOrEqual(countBeforeBench, 5)
+
+            let sample = "let delta = count * 2 + offset // fast "
+            var samplesMs: [Double] = []
+            samplesMs.reserveCapacity(sample.count)
+            for ch in sample {
+                let t0 = CFAbsoluteTimeGetCurrent()
+                editor.insertText(String(ch))
+                samplesMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+            }
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, countBeforeBench + sample.count)
+
+            let sorted = samplesMs.sorted()
+            let medianMs = sorted[sorted.count / 2]
+            let meanMs = samplesMs.reduce(0, +) / Double(samplesMs.count)
+            print(String(
+                format: "PERF_BENCHMARK_CODE_BLOCK_FAST_PATH_8500: chars=%d keys=%d median=%.4fms mean=%.4fms min=%.4fms max=%.4fms",
+                document.markdown.utf16.count,
+                sample.count,
+                medianMs,
+                meanMs,
+                sorted.first ?? 0,
+                sorted.last ?? 0
+            ))
+            XCTAssertLessThan(medianMs, 4.0, "Code-block plain-typing fast path median regressed: \(medianMs) ms/key")
+        }
+    }
+
     private func withEditor(
         markdown: String,
         onSpawnChecklist: @escaping (String, String, String) -> Void = { _, _, _ in },

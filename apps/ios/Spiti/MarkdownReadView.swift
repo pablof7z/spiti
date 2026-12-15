@@ -1605,6 +1605,46 @@ private struct MarkdownCodeBlockCard: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var copied = false
 
+    private final class HighlightCacheBox: NSObject {
+        let code: String
+        let attributed: AttributedString
+        init(code: String, attributed: AttributedString) {
+            self.code = code
+            self.attributed = attributed
+        }
+    }
+
+    private static let highlightCache: NSCache<NSString, HighlightCacheBox> = {
+        let cache = NSCache<NSString, HighlightCacheBox>()
+        cache.countLimit = 64
+        return cache
+    }()
+
+    private func cachedHighlightedAttributedString() -> AttributedString {
+        let pointSize = AppearanceTypography.scaledPointSize(for: .callout, fontSize: fontSize)
+        let lang = language ?? ""
+        let schemeTag = colorScheme == .dark ? "d" : "l"
+        let utf16Count = code.utf16.count
+        let isExact = utf16Count <= 8192
+        let key: NSString = isExact
+            ? ("\(lang)\u{0}\(pointSize.bitPattern)\u{0}\(schemeTag)\u{0}\(code)" as NSString)
+            : ("\(lang):\(pointSize.bitPattern):\(schemeTag):\(utf16Count):\(code.hashValue)" as NSString)
+        if let cached = Self.highlightCache.object(forKey: key),
+           isExact || cached.code == code {
+            return cached.attributed
+        }
+        let monoUIFont = UIFont.monospacedSystemFont(ofSize: pointSize, weight: .regular)
+        let highlighted = CodeSyntaxHighlighter.attributedString(
+            for: code,
+            language: language,
+            font: monoUIFont,
+            baseColor: .label
+        )
+        let attributed = AttributedString(highlighted)
+        Self.highlightCache.setObject(HighlightCacheBox(code: code, attributed: attributed), forKey: key)
+        return attributed
+    }
+
     private var surfaceFill: Color {
         colorScheme == .dark
             ? Color.white.opacity(0.045)
@@ -1618,17 +1658,7 @@ private struct MarkdownCodeBlockCard: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             ScrollView(.horizontal, showsIndicators: true) {
-                let monoUIFont = UIFont.monospacedSystemFont(
-                    ofSize: AppearanceTypography.scaledPointSize(for: .callout, fontSize: fontSize),
-                    weight: .regular
-                )
-                let highlighted = CodeSyntaxHighlighter.attributedString(
-                    for: code,
-                    language: language,
-                    font: monoUIFont,
-                    baseColor: .label
-                )
-                Text(AttributedString(highlighted))
+                Text(cachedHighlightedAttributedString())
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 12)
